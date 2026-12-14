@@ -17,7 +17,7 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifica
 COPY --from=build /node-manager /usr/local/bin/node-manager
 
 # The compose files of this commit, for the hosts to take out of the image of a tag: the manager of a host reads
-# /compose/core.yaml or /compose/worker.yml from it (see compose_source.py), so that the settings of a deployment always
+# /compose/core.yaml or /compose/worker.yml from it (see go/bundle.go), so that the settings of a deployment always
 # match its images. The self-update of the manager reads the file of the manager's own service: on a core host that is
 # /compose/deployer.yml, on a worker host the service is part of worker.yml. The label says that the image has the
 # files. Its value is the version of this layout. A file that is added to the layout does not change the version, because

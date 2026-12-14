@@ -53,13 +53,12 @@ Implementation entry points:
 
 | Responsibility | Source |
 | --- | --- |
-| Ownership and authenticated request IDs | [`BenchmarkReservations`](../src/logos/benchmarks/reservations.py) |
-| Acquire ownership and authenticate benchmark traffic | [`internal.py`](../src/logos/routers/internal.py) |
-| Capacity admission and request completion | [`logosnode_facade.py`](../src/logos/sdi/logosnode_facade.py) |
-| Keep production entries queued during reservation | [`base_scheduler.py`](../src/logos/pipeline/base_scheduler.py) |
-| Lane selection and final transport check | [`logosnode_registry.py`](../src/logos/logosnode_registry.py) |
-| Drain requests and prepare the model | [`capacity_planner.py`](../src/logos/capacity/capacity_planner.py) |
-| Release ownership when the job task finishes | [`main.py`](../src/logos/main.py) |
+| Reserve worker lanes for a benchmark | [Worker reservation](../go/worker/benchmark.go) |
+| Admit manual runs and check capacity | [Manual admission](../go/nightly/manual_admission.go) |
+| Keep production entries queued during reservation | [Warm queue](../go/worker/warm_queue.go) |
+| Select an available lane | [Warm dispatch](../go/worker/warm.go) |
+| Prepare a cold model | [Cold dispatch](../go/worker/cold.go) |
+| Execute the measurement and release ownership | [Manual runner](../go/nightly/manual_execute.go) |
 
 ## Manual runs and nightly runs
 

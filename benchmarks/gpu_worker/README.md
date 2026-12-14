@@ -36,7 +36,7 @@ Run these commands from the repository root with Python 3.11+ and Docker Buildx.
 scratch=$(mktemp -d)
 git worktree add --detach "$scratch/reference" cfd5f149ea230b58c5611e14ed18e03e98bdb9b6
 docker build -t logos-worker-sim:reference -f "$scratch/reference/e2e/harness/nodesim/Dockerfile" "$scratch/reference"
-docker buildx build --load --target go-worker --build-context python-worker=docker-image://logos-worker-sim:reference \
+docker buildx build --load --target go-worker --build-context vllm-runtime=docker-image://logos-worker-sim:reference \
   -t logos-worker-sim:release -f logos-workernode/Dockerfile logos-workernode
 docker run --rm --entrypoint cat logos-worker-sim:release /usr/local/bin/logos-worker > "$scratch/worker"
 chmod 0755 "$scratch/worker"

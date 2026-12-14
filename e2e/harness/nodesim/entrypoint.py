@@ -1,7 +1,7 @@
 """Container entrypoint for a simulated worker node.
 
 Materialises the GPU scenario this node was configured with, then hands over to
-the real ``logos_worker_node`` process. Nothing about the worker is patched —
+the Go worker process. Nothing about the worker is patched —
 the only difference from production is which binaries are first on ``PATH``.
 
 Configured entirely through the environment so a compose file can describe a

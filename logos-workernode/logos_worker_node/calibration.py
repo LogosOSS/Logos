@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
 from logos_worker_node.gpu_slice import calibration_gpu_slice, parse_gpu_indices
-from logos_worker_node.gpu_watchdog import DEFAULT_POLL_INTERVAL_S
+from logos_worker_node.node_health import DEFAULT_POLL_INTERVAL_S
 from logos_worker_node.vllm_compat import (
     _BAKED_QUANT_METHODS_FILENAME,
     _FATAL_LOAD_ERROR_PATTERNS,
@@ -1211,7 +1211,7 @@ def _build_vllm_cmd(
         cmd.append("--disable-custom-all-reduce")
     backend = probe_attention_backend(plan)
     if backend:
-        from logos_worker_node.vllm_process import ATTENTION_BACKEND_FLAG  # noqa: PLC0415
+        from logos_worker_node.vllm_launch import ATTENTION_BACKEND_FLAG  # noqa: PLC0415
 
         cmd.extend([ATTENTION_BACKEND_FLAG, backend])
     cmd.extend(strip_host_args(extra_args))
@@ -1225,7 +1225,7 @@ def probe_attention_backend(plan: dict[str, Any]) -> str:
     model overrides) wins, otherwise the serving auto-detection; a backend
     already set in ``extra_args`` is left to them.
     """
-    from logos_worker_node.vllm_process import (  # noqa: PLC0415
+    from logos_worker_node.vllm_launch import (  # noqa: PLC0415
         auto_attention_backend,
         detect_cuda_arch,
         resolve_attention_backend,
@@ -1280,7 +1280,7 @@ def spawn_vllm(
     # Expand ``{model_path}`` the same way serving does, with this probe's
     # effective cache, token, and ``--revision`` pin — otherwise LoRA args
     # like ``jev-decision={model_path}/adapter_vllm`` reach Popen unchanged.
-    from logos_worker_node.vllm_process import MODEL_PATH_PLACEHOLDER, expand_model_path
+    from logos_worker_node.vllm_launch import MODEL_PATH_PLACEHOLDER, expand_model_path
 
     if any(MODEL_PATH_PLACEHOLDER in arg for arg in cmd):
         cmd = expand_model_path(cmd, str(plan["model"]), env.get("HF_HOME"), token=env.get("HF_TOKEN"))
@@ -2397,7 +2397,7 @@ def calibrate_model(
     # inside the probe's closures is observable here without a shared
     # mutable object threaded through every level.
     cache_use_reserved: list[bool] = [False]
-    from logos_worker_node.profile_fingerprint import calibration_plan  # noqa: PLC0415
+    from logos_worker_node.vllm_launch import calibration_plan  # noqa: PLC0415
 
     # The lane's KV size and context length are a choice inside the range this
     # measures; only a KV size pinned for calibration itself is kept.

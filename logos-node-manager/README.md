@@ -652,15 +652,7 @@ cd logos-node-manager/go
 go test -race ./...
 ```
 
-The Python reference suite checks the deployment and record formats used by older installations:
-
-```bash
-cd logos-node-manager
-uv sync --locked --extra dev --no-install-project --python 3.13
-.venv/bin/python -m pytest
-```
-
-The unit tests need no Docker. `FakeDocker` in `tests/conftest.py` simulates the engine.
+The Go unit tests simulate Docker and exercise persisted deployment records without a running engine.
 
 `tests/smoke/run-smoke.sh` runs the real manager container against a dummy worker, with real Docker, a local registry
 and no GPU. It covers a normal deployment, a broken release that is rolled back, a tag that does not exist, a deployment

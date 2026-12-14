@@ -13,11 +13,7 @@ import (
 // Route selection is checked without a principal. A supported protected
 // operation must reach its authentication check, and none may run anonymously.
 func TestMigrationRoutes(t *testing.T) {
-	file := os.Getenv("LOGOS_AGENT_ROUTING_CONTRACT")
-	if file == "" {
-		t.Skip("use benchmarks/agent_worker_api/route_coverage.py")
-	}
-	data, err := os.ReadFile(file)
+	data, err := os.ReadFile("testdata/routes.json")
 	if err != nil {
 		t.Fatal(err)
 	}

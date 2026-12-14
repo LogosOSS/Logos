@@ -122,7 +122,7 @@ management APIs and database migrations.
 
 The [system design](https://logososs.github.io/Logos/developer/system-design) covers the deployment
 view, the data model and the request flow. The
-[request lifecycle reference](logos-orchestrator/src/logos/pipeline/README.md) describes the
+[orchestrator guide](logos-orchestrator/README.md) describes the
 classification, scheduling, context-resolution, forwarding and completion boundaries.
 
 ## Repository layout
@@ -151,11 +151,11 @@ classification, scheduling, context-resolution, forwarding and completion bounda
 
 ## Development
 
-Use the Go version in each service's `go.mod` for native development. The reference suites and benchmark tools use Python 3.13 with [uv](https://docs.astral.sh/uv/).
+Use the Go version in each service's `go.mod` for native development. The test harness and benchmark tools use Python 3.13 with [uv](https://docs.astral.sh/uv/).
 Use Docker Compose for the stack and Node.js for `logos-ui/` and `docs/`. Pushing to the repository requires [Artemis developer access](https://request.aet.cit.tum.de/).
 
 ```bash
-(cd logos-orchestrator && uv sync --locked --python 3.13) # Python reference and benchmark tools
+(cd logos-orchestrator && uv sync --locked --only-group benchmark-cli --python 3.13) # Optional GuideLLM CLI
 uv venv .venv-pre-commit --python 3.13                     # from the repository root
 uv pip install --python .venv-pre-commit/bin/python --no-deps --require-hashes \
   -r tools/pre-commit/requirements.lock
@@ -176,8 +176,8 @@ page covers SSH and database access to `logos-test.aet.cit.tum.de`.
 
 Dependabot checks Maven (including the Spring Boot parent), uv projects, pip inputs, the UI and documentation npm
 manifests, GitHub Actions, Dockerfiles and Compose images weekly. Routine groups include major, minor and patch
-versions. The agent and node manager share a uv group. GitHub Actions, benchmark tools and pre-commit hooks share a CI tooling PR.
-The orchestrator and UI keep their own SQLAlchemy and TypeScript compatibility rules. FastAPI has a separate pip
+versions. GitHub Actions, benchmark tools and pre-commit hooks share a CI tooling PR.
+The UI has a TypeScript compatibility rule. FastAPI has a separate pip
 group because the worker image must also satisfy vLLM's requirements. PostgreSQL, Redis and Liquibase image majors
 are reviewed by dependency so a migration can proceed on its own timeline. Security updates have separate groups
 in the service, application and image configurations.

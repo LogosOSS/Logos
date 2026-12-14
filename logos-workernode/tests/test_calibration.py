@@ -3704,7 +3704,7 @@ def test_spawn_vllm_expands_model_path_with_plan_cache_token_and_revision(monkey
             seen["popen_env"] = kwargs.get("env")
             self.pid = 4242
 
-    monkeypatch.setattr("logos_worker_node.vllm_process.expand_model_path", expand)
+    monkeypatch.setattr("logos_worker_node.vllm_launch.expand_model_path", expand)
     monkeypatch.setattr("subprocess.Popen", FakePopen)
     pin = "ba3f0d584994b37998f235c0a3f6f1beff32ba1e"
     plan = {

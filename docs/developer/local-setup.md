@@ -58,22 +58,14 @@ cd logos-orchestrator/go
 go test -mod=readonly -race ./...
 ```
 
-The Python reference supplies the behavior tests and the baseline for performance comparisons.
-Use Python 3.13 and the locked dependencies for this environment.
+Paired comparisons build the original Python services from the historical revision pinned in the workflow.
+The current controller and worker are built from Go. For operator benchmarks the runtime image
+includes GuideLLM. To install that CLI separately, run the following from the repository root.
 
 ```bash
 cd logos-orchestrator
-uv sync --locked --python 3.13
+uv sync --locked --only-group benchmark-cli --python 3.13
 ```
-
-The `pyproject.toml` in the repository root only configures the formatters.
-It is not the orchestrator package. Thus you can ignore the warning about
-its missing `[project]` table.
-
-In PyCharm, use `logos-orchestrator/.venv/bin/python` as the interpreter. If
-PyCharm shows **Package requirements are not satisfied**, select
-**Sync project**. PyCharm then installs the packages with `uv`. You do not
-need a `requirements.txt` file.
 
 ## Angular UI
 

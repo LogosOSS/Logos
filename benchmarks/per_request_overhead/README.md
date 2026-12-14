@@ -14,7 +14,7 @@ phases transfer; only the last network hop differs.
 
 ## Workload
 
-CI runs the production Go worker executable against the Python orchestrator, PostgreSQL and a deterministic vLLM-compatible HTTP process. The worker starts its own lane and registers over the production WebSocket. The nodesim environment supplies NVIDIA telemetry and CUDA compiler shims. The model process returns a fixed response of roughly 1.5 KB. The client's first-content time includes authentication, scheduler and database work, the relay and stream delivery. The report also includes the phases exposed by the orchestrator's performance trace.
+CI runs the production Go worker executable against the Go orchestrator, PostgreSQL and a deterministic vLLM-compatible HTTP process. The worker starts its own lane and registers over the production WebSocket. The nodesim environment supplies NVIDIA telemetry and CUDA compiler shims. The model process returns a fixed response of roughly 1.5 KB. The client's first-content time includes authentication, scheduler and database work, the relay and stream delivery. The report also includes the phases exposed by the orchestrator's performance trace.
 
 The director times a direct `/is_sleeping` call before the measured blocks to verify the configured 500 ms delay actually reaches the model process. It resets the probe counter, interleaves routed and direct requests and reports how often the worker queried sleep state. A worker may admit a warm request from its current runtime state while probes run independently. The simulated workload covers one warm lane and one client. GPU execution, TLS, cold starts and multi-tenant load require separate measurements.
 
@@ -23,7 +23,6 @@ The director times a direct `/is_sleeping` call before the measured blocks to ve
 | `run_benchmark.py` | Starts and supervises the processes, times both paths and fetches traces |
 | `native_worker.py` | Seeds simulated GPU state, writes one static lane and executes the release binary |
 | `mock_vllm.py`, `mock_lane.py` | Provide the vLLM command and its deterministic HTTP/SSE responses |
-| `worker_under_test.py`, `fake_lane_handle.py` | Run the previous Python bridge with its injected process handle for comparison |
 | `seed.sql` | Populates the benchmark's models, providers, users, permissions and token types |
 | `stats.py`, `report.py` | Calculate percentiles and write the JSON and Markdown reports |
 
@@ -55,17 +54,24 @@ docker cp "$container:/worker" /tmp/logos-overhead-worker
 docker rm "$container"
 docker build -f e2e/harness/nodesim/Dockerfile -t logos-overhead-hardware .
 
-# 5. Prepare the orchestrator, its real classifier and the measured streaming workload.
+# 5. Extract the release orchestrator and its encoder.
+docker build --target native -f logos-orchestrator/Dockerfile -t logos-overhead-orchestrator .
+container=$(docker create logos-overhead-orchestrator)
+scratch=$(mktemp -d)
+docker cp "$container:/usr/local/bin/logos-orchestrator" "$scratch/controller"
+docker cp "$container:/opt/encoder" "$scratch/encoder"
+docker rm "$container"
+export LOGOS_BENCH_ORCHESTRATOR_BIN="$scratch/controller" LOGOS_ENCODER_DIR="$scratch/encoder"
 cd logos-orchestrator
-uv sync --locked
-.venv/bin/python -c 'from sentence_transformers import SentenceTransformer; SentenceTransformer("all-MiniLM-L6-v2")'
+uv venv --python 3.13 .venv
+uv pip install --python .venv/bin/python --no-deps --require-hashes -r ../e2e/requirements.lock
 export LOGOS_BENCH_WORKER_BIN=/tmp/logos-overhead-worker LOGOS_BENCH_WORKER_IMAGE=logos-overhead-hardware
 export HF_HUB_OFFLINE=1 LOGOS_BENCH_STREAM=1 LOGOS_LANE_STATUS_TTL_S=0 LOGOS_BENCH_IS_SLEEPING_DELAY_MS=500
 .venv/bin/python ../benchmarks/per_request_overhead/run_benchmark.py
 .venv/bin/python ../benchmarks/per_request_overhead/pr_comment.py --check
 ```
 
-For the historical reference, unset both `LOGOS_BENCH_WORKER_BIN` and `LOGOS_BENCH_WORKER_IMAGE`. Create `logos-orchestrator/.venv-worker` with `uv venv .venv-worker` from the orchestrator directory and install `../logos-workernode/requirements-standalone.lock` into it using `uv pip install --python .venv-worker/bin/python --no-deps --require-hashes -r ../logos-workernode/requirements-standalone.lock`. Both variants use the same HTTP model, request director and thresholds.
+The Python comparison is reproducible from the historical tree at `5316071d4`. Use the instructions and locks from that revision for the reference run.
 
 Reports land in `benchmarks/per_request_overhead/reports/` (`result.json`
 + `report.md` + per-process logs under `reports/run/`).

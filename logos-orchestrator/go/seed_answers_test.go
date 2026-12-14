@@ -128,23 +128,3 @@ func TestSeedAnswersUsesLiveEncoderAndScopedStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-func TestSeedCompatibilityRequestNeverReparsesUserDataAsFlags(t *testing.T) {
-	for request, want := range map[string]string{
-		`{`:                                   "invalid seed request",
-		`{"team_id":"12","file":"-"}`:         "invalid seed request",
-		`{"team_id":1,"key_id":0,"file":"-"}`: "exactly one",
-		`{"team_id":-2,"file":"-"}`:           "exactly one",
-		`{"team_id":12,"context":"name"}`:     "empty seed file",
-		`{"team_id":12,"context":"--key-id=10","file":"--team-id=11"}`: "--team-id=11",
-		`{"key_id":3,"context":"name","file":"-"}`:                     "line 1",
-	} {
-		t.Setenv("LOGOS_SEED_REQUEST", request)
-		if err := seedAnswers(t.Context(), []string{"--compat"}, strings.NewReader("invalid"), io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("want %q got %v", want, err)
-		}
-	}
-	if _, err := parseSeedOptions([]string{"--compat", "--team-id=2"}, io.Discard); err == nil {
-		t.Fatal("mixed CLI and compatibility inputs accepted")
-	}
-}

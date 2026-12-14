@@ -1,7 +1,6 @@
 """Measure the security API against a disposable PostgreSQL schema and synthetic inventory."""
 
 import argparse
-import ast
 import concurrent.futures
 import contextlib
 import http.client
@@ -38,16 +37,14 @@ def container(name, *args):
 
 def schema():
     root = HERE.parents[1]
-    fixture = ast.parse((root / "logos-agent/tests/fleet_database.py").read_text())
-    queries = [
-        n.value
-        for n in ast.walk(fixture)
-        if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.startswith("CREATE TABLE ")
-    ]
-    names = next(
-        ast.literal_eval(n.value)
-        for n in fixture.body
-        if isinstance(n, ast.Assign) and n.targets[0].id == "CHANGELOG_FILES"
+    queries = [(HERE / "fixture.sql").read_text().rstrip()]
+    names = (
+        "080_security_incidents.xml",
+        "081_security_manual_updates.xml",
+        "094_security_feed_retry_window.xml",
+        "112_fleet_security.xml",
+        "129_fleet_container_exposure.xml",
+        "130_fleet_notes.xml",
     )
     for name in names:
         doc = ET.parse(root / "logos-webservice/src/main/resources/liquibase/changelog" / name)

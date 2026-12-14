@@ -229,7 +229,7 @@ def test_the_fingerprint_follows_every_configured_value_and_ignores_layout():
 
 
 def test_a_calibration_plan_measures_the_full_range_unless_pinned_for_calibration():
-    from logos_worker_node.profile_fingerprint import calibration_plan
+    from logos_worker_node.vllm_launch import calibration_plan
 
     plan = {
         "model": "org/m",

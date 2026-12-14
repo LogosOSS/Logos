@@ -1,4 +1,4 @@
-# Simulated worker node: the real logos_worker_node, fake hardware underneath.
+# Simulated worker node: the release Go worker with simulated hardware.
 #
 # The production image is a CUDA base with vLLM compiled in — several GB, and it
 # needs an NVIDIA container runtime to start. This image swaps that bottom layer
@@ -55,7 +55,18 @@ RUN uv pip install --system --no-cache --no-deps --require-hashes -r /tmp/requir
  && rm /tmp/requirements.lock
 
 COPY --from=control-build /worker /usr/local/bin/logos-worker
-COPY logos-workernode/logos_worker_node/ /app/logos_worker_node/
+# Only vLLM helpers belong in the Linux image. The simulator peer also validates status models.
+COPY logos-workernode/logos_worker_node/__init__.py \
+     logos-workernode/logos_worker_node/_sharded_convert.py \
+     logos-workernode/logos_worker_node/calibration.py \
+     logos-workernode/logos_worker_node/flashinfer_warmup.py \
+     logos-workernode/logos_worker_node/gpu_slice.py \
+     logos-workernode/logos_worker_node/node_health.py \
+     logos-workernode/logos_worker_node/vllm_compat.py \
+     logos-workernode/logos_worker_node/vllm_launch.py \
+     logos-workernode/logos_worker_node/vllm_probe.py \
+     logos-workernode/logos_worker_node/models.py /app/logos_worker_node/
+COPY logos-workernode/logos_worker_node/fixtures/ /app/logos_worker_node/fixtures/
 COPY e2e/harness/ /app/harness/
 RUN ln -s /app/harness/gpusim/bin/nvidia-smi /usr/bin/nvidia-smi
 

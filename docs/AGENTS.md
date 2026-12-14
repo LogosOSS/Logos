@@ -222,17 +222,18 @@ For the Security incidents and Fleet security shots, run `logos-agent` with the
 poller and runner off, so that nothing queues or changes the seeded rows:
 
 ```bash
-cd logos-agent
+cd logos-agent/go
+LOGOS_AGENT_TRIGGERS_ENABLED=false LOGOS_AGENT_SECURITY_ENABLED=false \
 DB_HOST=127.0.0.1 DB_PORT=15432 DB_PASSWORD=root \
 KEYCLOAK_JWKS_URI=http://localhost:18085/realms/tum/protocol/openid-connect/certs \
 KEYCLOAK_ISSUER_URI=http://localhost:18085/realms/tum \
-.venv/bin/python -m uvicorn app.main:app --port 8082 --lifespan off
+go run -mod=readonly .
 ```
 
 Add `"/api/agent": {"target": "http://127.0.0.1:8082", "secure": false, "changeOrigin": true,
 "pathRewrite": {"^/api/agent": ""}}` before `/api` in the proxy configuration. Apply the
-seeds over TCP with `logos-agent/.venv/bin/python docs/seed/apply_sql.py <file>`, first
-`seed/security-incidents.sql`, then `seed/fleet-security.sql`. The capture of these shots
+seeds from the repository root with `PGPASSWORD=root psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 15432 -U postgres -d logosdb -f <file>`,
+first `docs/seed/security-incidents.sql`, then `docs/seed/fleet-security.sql`. The capture of these shots
 calls no `docker` command (see the comment at the top of `seed/capture-screenshots.cjs`).
 `fleet-security.sql` uses `example.org` hosts and the `CVE-2099-` range only. It also
 creates the team `Fleet intake` with a placeholder configuration repository. Start
@@ -300,12 +301,17 @@ the alias `local-default`, application-key requests sent with an alias, plus one
 
 Use the isolated screenshots stack for these images. After the seed, start
 `node docs/seed/nightly-worker.mjs` with Node.js 22 or later.
-Run the seed from the repository root. It uses the Python reference environment and the screenshots database on local port 15432.
+Run the seed from the repository root against the screenshots database on local port 15432.
+The optional example uses the original benchmark calculations to reproduce the illustrated values.
+Extract their pinned source and environment into a temporary directory for this step.
 
 ```bash
+docs_ref=$(mktemp -d)
+git archive 5316071d447d108f95ff00eb9c80be04de461089 logos-orchestrator/{src,pyproject.toml,uv.lock} | tar -x -C "$docs_ref"
 docs_seed() {
   LOGOS_DOCS_ENABLED=true LOGOS_DB_URL=postgresql://postgres:root@127.0.0.1:15432/logosdb \
-    uv run --locked --project logos-orchestrator python "$@"
+    PYTHONPATH="$docs_ref/logos-orchestrator/src" \
+    uv run --locked --project "$docs_ref/logos-orchestrator" --no-install-project --python 3.13.18 python "$@"
 }
 docs_seed docs/seed/request-workload-example.py
 ```

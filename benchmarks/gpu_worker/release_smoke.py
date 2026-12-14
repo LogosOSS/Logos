@@ -14,6 +14,20 @@ from measure import HERE, container, docker
 def smoke(image):
     if json.loads(docker("image", "inspect", "-f", "{{json .Config.Cmd}}", image)) != ["/usr/local/bin/logos-worker"]:
         raise ValueError(f"{image} does not start the native worker by default")
+    # Check the image before mounting the simulated engine and test fixtures.
+    docker(
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--entrypoint",
+        "python3",
+        image,
+        "-c",
+        "from importlib.util import find_spec; "
+        "from logos_worker_node import vllm_probe, vllm_launch, flashinfer_warmup; "
+        "assert not any(find_spec('logos_worker_node.' + name) for name in ('main', 'lane_manager', 'logos_bridge'))",
+    )
     with tempfile.TemporaryDirectory() as temp:
         config = Path(temp, "config.yml")
         config.write_text("worker:\n  port: 8080\nlogos:\n  enabled: false\n")

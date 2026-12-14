@@ -162,7 +162,7 @@ session and never above `MAX_PARALLEL_SESSIONS`, and the slider can only
 lower it. Each session keeps the memory it was started with, and its helper
 containers get the same limit; a new session starts only while the memory
 that starting, running, paused and finalizing sessions reserved, plus its
-own, fits in the budget (`app/memory_budget.py`).
+own, fits in the budget (`go/manual_sessions.go`).
 
 A manually queued session can request its own limit in MiB in **New session**.
 A blank field uses the runner default. A custom limit must fit within the
@@ -372,7 +372,7 @@ which outranks new work, and the repository's own labels move it — a
 `invalid`, `duplicate` and `stale` are not urgency but an answer: the runner
 does not pick that work up at all, and says which label stopped it.
 
-The mapping is in `app/priority.py`, in one table, for a repository that
+The mapping is in `go/trigger_queue.go`, in one table, for a repository that
 labels things differently.
 
 ## Configuration
@@ -650,17 +650,16 @@ sessions, live transcripts, screenshots, and pull-request links.
 ### Local development
 
 ```bash
-uv sync --locked --extra dev --no-install-project --python 3.13
-source .venv/bin/activate
-LOGOS_AGENT_DEV_MODE=1 LOGOS_AGENT_AUTH_DISABLED=1 \
-  uvicorn app.main:app --reload --port 8082
+# From logos-agent, with the development database and identity settings configured
+(cd go && go run -mod=readonly .)
 ```
 
-`LOGOS_AGENT_AUTH_DISABLED` without `LOGOS_AGENT_DEV_MODE` refuses to start —
-an unauthenticated agent runner is not something to leave lying around.
+Core listens on port 8082. Use the development stack for local authentication.
 
 ```bash
-pytest              # capacity gating, state machine, branch derivation
+(cd go && go test -mod=readonly -race ./...)
+(cd worker && go test -mod=readonly -race ./...)
+(cd model-relay && go test -mod=readonly -race ./...)
 ```
 
 ## API
@@ -859,7 +858,7 @@ This option does not change repository-triggered sessions.
 
 The request files are the whole protocol of `logos-github`: the agent writes
 JSON into `/artifacts/github-requests/`, the runner answers into the session's
-read-only state directory within seconds (`app/github_broker.py`). A planted
+read-only state directory within seconds (`worker/cmd/worker/broker.go`). A planted
 link cannot redirect the runner's write, and a request interrupted half way is
 reported rather than repeated.
 
@@ -916,7 +915,7 @@ one active session, not operating keys.
 
 Every comment, review, inline review comment, reply and pull request
 description the agent account publishes ends with a line naming the model
-that wrote it and the session (`app/disclosure.py`). The runner adds it where
+that wrote it and the session (`worker/cmd/worker/repository.go`). The runner adds it where
 the text is published; the GitHub write functions refuse a body without it.
 The launch records the model a session actually runs with, so "the default"
 is resolved once and stays true after the default changes.
@@ -1054,6 +1053,9 @@ statement or a missing package name as sufficient `not_affected` evidence.
 The PostgreSQL lifecycle test uses a temporary schema:
 
 ```bash
-SECURITY_TEST_DATABASE_URL=postgresql+asyncpg://postgres:root@localhost:15432/logosdb \
-  .venv/bin/python -m pytest tests/test_security_database.py
+# Run from the repository root with a dedicated test database.
+export LOGOS_AGENT_SECURITY_SCHEMA="$(mktemp)"
+python3 benchmarks/agent_security/replay.py --write-schema "$LOGOS_AGENT_SECURITY_SCHEMA"
+export LOGOS_AGENT_TEST_DSN='postgresql://postgres@localhost:5432/security_tests?sslmode=disable'
+(cd logos-agent/go && go test -mod=readonly -race -count=1 ./...)
 ```

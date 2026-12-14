@@ -66,13 +66,9 @@ func TestLegacyAttributionAndAdmission(t *testing.T) {
 	}
 }
 
-// The comparison driver replays every snapshot from the Python capacity suites
-// through the same public Go parser used by both kinds of agent process.
-func TestPythonReference(t *testing.T) {
-	path := os.Getenv("LOGOS_AGENT_CAPACITY_REFERENCE")
-	if path == "" {
-		t.Skip("run benchmarks/agent_worker_api/capacity_parity.py for the cross-runtime contract")
-	}
+// Recorded scheduler observations exercise the same parser in both agent processes.
+func TestSchedulerObservations(t *testing.T) {
+	const path = "testdata/scheduler.jsonl"
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)

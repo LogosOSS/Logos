@@ -6,9 +6,8 @@ Process layout (all on 127.0.0.1):
                          + seed.sql must have been applied first)
   mock lane              uvicorn mock_lane:app on LOGOS_BENCH_LANE_PORT
   worker under test      Go release executable with simulated NVIDIA hardware
-                         and one static lane. The Python reference uses a fake
-                         process handle for the same HTTP engine.
-  orchestrator           uvicorn logos.main:app on LOGOS_BENCH_PORT
+                         and one static lane
+  orchestrator           Go release executable on LOGOS_BENCH_PORT
 
 Protocol:
   1. wait until /internal/provider_status reports the provider connected
@@ -20,7 +19,7 @@ Protocol:
      cancels in the pooled median
   4. report: overhead = median(Logos) - median(direct), phase table, verdict
 
-Environment (all optional, defaults in parentheses):
+Environment (both binaries required, defaults in parentheses):
   LOGOS_BENCH_DB_URL          (postgresql://postgres:root@127.0.0.1:5433/logosdb)
   LOGOS_BENCH_PORT            (8090)  orchestrator HTTP port
   LOGOS_BENCH_LANE_PORT       (11436) mock lane port
@@ -45,8 +44,7 @@ Environment (all optional, defaults in parentheses):
   LOGOS_LANE_STATUS_TTL_S     (forwarded to the worker; 0 forces a status rebuild
                                on every acquire so the sleep-probe regression is
                                deterministic)
-  LOGOS_BENCH_WORKER_PYTHON   (auto: <orchestrator>/.venv-worker/bin/python if
-                               it exists, else the orchestrator interpreter)
+  LOGOS_BENCH_ORCHESTRATOR_BIN  production orchestrator executable
   HF_HOME / HF_HUB_OFFLINE    (inherited; see CI workflow for the HF cache)
 """
 
@@ -265,30 +263,20 @@ def run() -> int:
     lane_status_ttl_s = _env("LOGOS_LANE_STATUS_TTL_S", "1.0")
 
     python = sys.executable or "python3"
-    venv_python = _ORCH / ".venv" / "bin" / "python"
-    if venv_python.exists():
-        python = str(venv_python)
-
-    # The legacy worker runs in its own venv (.venv-worker next to the
-    # orchestrator's) so its pinned dependencies from
-    # logos-workernode/requirements.txt cannot replace the orchestrator's
-    # locked versions in the shared environment. Falls back to the
-    # orchestrator interpreter when no worker venv is present.
-    worker_python = _env("LOGOS_BENCH_WORKER_PYTHON", "")
-    if not worker_python:
-        worker_venv_python = _ORCH / ".venv-worker" / "bin" / "python"
-        worker_python = str(worker_venv_python) if worker_venv_python.exists() else python
     native_image = _env("LOGOS_BENCH_WORKER_IMAGE", "")
     native_binary = _env("LOGOS_BENCH_WORKER_BIN", "")
-    if not native_binary and worker_python == python:
-        print("  [worker] no .venv-worker present — sharing the orchestrator interpreter")
+    native_orchestrator = _env("LOGOS_BENCH_ORCHESTRATOR_BIN", "")
+    if not native_orchestrator or not native_binary:
+        raise ValueError("Set LOGOS_BENCH_ORCHESTRATOR_BIN and LOGOS_BENCH_WORKER_BIN to the Go release binaries")
+    native_orchestrator = str(Path(native_orchestrator).resolve())
+    native_binary = str(Path(native_binary).resolve())
 
     orch = f"http://127.0.0.1:{orch_port}"
     lane = f"http://127.0.0.1:{lane_port}"
 
     work_dir = out_dir / "run"
     work_dir.mkdir(parents=True, exist_ok=True)
-    for log_name in ("mock_lane", "worker", "orchestrator"):
+    for log_name in ("worker", "orchestrator"):
         (work_dir / f"{log_name}.log").write_text("")
 
     base_env = dict(os.environ)
@@ -310,60 +298,13 @@ def run() -> int:
     procs: List[_Proc] = []
     result: Optional[Dict[str, Any]] = None
     try:
-        if native_image or native_binary:
-            command = native_command(native_image, native_binary, native_name, python, _HERE)
-            worker = _Proc("go-worker", command, base_env, str(_HERE), work_dir / "worker.log")
-            procs.append(worker)
-        else:
-            # -- 1. mock lane -----------------------------------------------------
-            mock = _Proc(
-                "mock-lane",
-                [
-                    python,
-                    "-m",
-                    "uvicorn",
-                    "mock_lane:app",
-                    "--app-dir",
-                    str(_HERE),
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    str(lane_port),
-                    "--no-access-log",
-                    "--log-level",
-                    "warning",
-                ],
-                base_env,
-                str(_HERE),
-                work_dir / "mock_lane.log",
-            )
-            procs.append(mock)
-            with httpx.Client() as probe:
-                _wait_http(probe, f"{lane}/health", "mock-lane", 60.0, mock)
+        command = native_command(native_image, native_binary, native_name, python, _HERE)
+        worker = _Proc("go-worker", command, base_env, str(_HERE), work_dir / "worker.log")
+        procs.append(worker)
 
-            # -- 2. worker under test --------------------------------------------
-            worker_env = dict(base_env)
-            if worker_python != python:
-                # Venv layout <venv>/bin/python. Deliberately no resolve(): the
-                # bin/python symlink points at the base interpreter, which would
-                # land the venv root outside the venv.
-                worker_env["VIRTUAL_ENV"] = str(Path(worker_python).parent.parent)
-            worker = _Proc(
-                "worker",
-                [worker_python, str(_HERE / "worker_under_test.py")],
-                worker_env,
-                str(_HERE),
-                work_dir / "worker.log",
-            )
-            procs.append(worker)
-
-        # -- 3. orchestrator --------------------------------------------------
         orch_env = dict(base_env)
         orch_env.update(
             {
-                # src/ holds the non-packaged grpclocal package (same layout as
-                # the Dockerfile: generated pb2 files live next to the proto).
-                "PYTHONPATH": str(_ORCH / "src") + os.pathsep + orch_env.get("PYTHONPATH", ""),
                 "LOGOS_DB_URL": db_url,
                 "LOGOS_NODE_DEV_ALLOW_INSECURE_HTTP": "true",
                 "LOGOS_PERF_TRACE": "1" if perf_enabled else "0",
@@ -371,24 +312,8 @@ def run() -> int:
                 "LOGOS_CAPACITY_PLANNER_ENABLED": "false",
             }
         )
-        native_orchestrator = _env("LOGOS_BENCH_ORCHESTRATOR_BIN", "")
-        if native_orchestrator:
-            orch_env["LOGOS_ORCHESTRATOR_LISTEN"] = f"127.0.0.1:{orch_port}"
-            command = [native_orchestrator]
-        else:
-            command = [
-                python,
-                "-m",
-                "uvicorn",
-                "logos.main:app",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(orch_port),
-                "--no-access-log",
-                "--log-level",
-                "warning",
-            ]
+        orch_env["LOGOS_ORCHESTRATOR_LISTEN"] = f"127.0.0.1:{orch_port}"
+        command = [native_orchestrator]
         orchestrator = _Proc(
             "orchestrator",
             command,
@@ -401,8 +326,7 @@ def run() -> int:
             _wait_http(probe, f"{orch}/docs", "orchestrator", 300.0, orchestrator)
         with httpx.Client() as probe:
             _wait_worker_connected(probe, orch, secret, provider_id=1, proc=worker)
-            if native_image or native_binary:
-                _wait_http(probe, f"{lane}/health", "Go-managed mock lane", 90.0, worker)
+            _wait_http(probe, f"{lane}/health", "Go-managed mock lane", 90.0, worker)
 
         # -- 4. measurement ---------------------------------------------------
         payload = _bench_payload(model, stream=stream)
@@ -552,8 +476,7 @@ def run() -> int:
             "sleep_probe_gate": sleep_probe_gate,
             "env": {
                 "python": python,
-                "worker_runtime": "Go" if native_binary else "Python",
-                "worker_python": None if native_binary else worker_python,
+                "worker_runtime": "Go",
                 "orchestrator": orch,
                 "mock_lane": lane,
                 "db_url_host": db_url.split("@")[-1] if "@" in db_url else db_url,

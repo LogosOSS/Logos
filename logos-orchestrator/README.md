@@ -48,13 +48,10 @@ path reuses the existing GuideLLM job, inference logging and result storage.
 
 | Module | Responsibility |
 |---|---|
-| `benchmarks/maintenance.py` | Shared admission and confirmed calibration completion |
-| `benchmarks/nightly.py` | Time policy, progress watchdog and fixed parameter plan |
-| `benchmarks/nightly_scheduler.py` | Pair rotation, worker preparation and restoration |
-| `benchmarks/nightly_store.py` | Persistent opt-in, daily quota, cluster lock and recovery journal |
-| `benchmarks/progress.py` | Measured response progress; excludes transport heartbeats |
-| `benchmarks/reservations.py` | Worker/model ownership and authenticated benchmark requests |
-| `routers/nightly_benchmarks.py` | Internal status and activation API |
+| `go/nightly/scheduler.go` and `window.go` | Scheduling and time policy |
+| `go/nightly/claims.go` and `recovery.go` | Persistent claims and restoration |
+| `go/nightly/manual_admission.go` and `manual_progress.go` | Admission and measured response progress |
+| `go/nightly/status.go` and `configure.go` | Operator status and configuration |
 
 See the [automatic benchmark guide](../docs/admin/automatic-benchmarks.md) for the complete
 policy, operator workflow and test commands. See

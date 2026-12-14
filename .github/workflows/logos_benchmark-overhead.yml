@@ -99,13 +99,11 @@ jobs:
           # Same uv release as the images (ghcr.io/astral-sh/uv:0.13.9).
           version: "0.13.9"
 
-      - name: Install Dependencies
+      - name: Install the benchmark harness
         run: |
-          # Match the orchestrator image instead of resolving newer libraries
-          # whose defaults can change the database driver or request path.
-          uv sync --locked
-          source .venv/bin/activate
-        working-directory: logos-orchestrator
+          uv venv --python 3.13 logos-orchestrator/.venv
+          uv pip install --python logos-orchestrator/.venv/bin/python --no-deps --require-hashes -r e2e/requirements.lock
+          uv pip check --python logos-orchestrator/.venv/bin/python
 
       - name: Build the release worker and simulated GPU environment
         run: |

@@ -6,6 +6,7 @@ COPY *.go ./
 COPY prompts ./prompts
 COPY api_docs ./api_docs
 COPY capacity ./capacity
+COPY testdata ./testdata
 RUN go test -mod=readonly ./... && CGO_ENABLED=0 go build -mod=readonly -trimpath -o /agent-api .
 
 FROM scratch
