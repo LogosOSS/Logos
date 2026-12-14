@@ -36,6 +36,16 @@ class BenchmarkNoticeTest {
     }
 
     @Test
+    void otherOutcomesKeepTheirOriginalDetailSentence() {
+        result.put("status", "lease_lost");
+        assertThat(notice.body()).contains("\nLease lost.\n");
+        result.put("status", "window_closed");
+        assertThat(notice.body()).contains("\nWindow closed.\n");
+        result.put("status", "");
+        assertThat(notice.body()).contains("Benchmark did not finish.");
+    }
+
+    @Test
     void onlyTheLinkedRoundsTimingsAndTrialsDescribeABaseline() {
         result.put("benchmark_id", 1).put("baseline_id", 1).put("selection_policy", "end_to_end_latency_v1")
             .put("median_latency_ms", 39867).put("p95_latency_ms", 70802);

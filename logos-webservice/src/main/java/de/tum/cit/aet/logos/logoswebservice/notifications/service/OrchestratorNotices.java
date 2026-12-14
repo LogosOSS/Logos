@@ -34,7 +34,7 @@ public class OrchestratorNotices {
         this.notifications = notifications;
     }
 
-    @Scheduled(initialDelay = 15000, fixedDelay = 15000)
+    @Scheduled(scheduler = "orchestratorNoticeScheduler", initialDelay = 15000, fixedDelay = 15000)
     @Transactional
     public void publishBenchmarks() {
         var results = jdbc.query("""
@@ -51,7 +51,7 @@ public class OrchestratorNotices {
         }
     }
 
-    @Scheduled(initialDelay = 5000, fixedDelay = 5000)
+    @Scheduled(scheduler = "orchestratorNoticeScheduler", initialDelay = 5000, fixedDelay = 5000)
     @Transactional
     public void publishNodeReports() {
         var reports = jdbc.query("""

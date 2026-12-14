@@ -25,6 +25,14 @@ public class SchedulingConfig {
         return scheduler;
     }
 
+    /** Notification fan-out can wait on Valkey after commit. Keep it off the shared scheduling thread. */
+    @Bean(defaultCandidate = false, destroyMethod = "shutdown")
+    public ThreadPoolTaskScheduler orchestratorNoticeScheduler() {
+        ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setThreadNamePrefix("orchestrator-notices-");
+        return scheduler;
+    }
+
     /** Amortize billing notices outside the inference path and its accounting sweeps. */
     @Bean(defaultCandidate = false, destroyMethod = "shutdown")
     public ThreadPoolTaskScheduler billingNoticeScheduler() {

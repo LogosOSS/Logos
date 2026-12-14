@@ -113,6 +113,34 @@ def database(monkeypatch):
     admin.dispose()
 
 
+@pytest.mark.parametrize("models", [[], ["model-a", "model-b"]])
+def test_standalone_deployment_persists_the_first_report_with_its_models(database, models):
+    from logos.dbutils.dbrequest import LogosNodeDeploymentReport
+
+    engine, database_type = database
+    migration = (
+        Path(__file__).resolve().parents[4]
+        / "logos-webservice/src/main/resources/liquibase/changelog/144_node_deployment_reports.xml"
+    )
+    with engine.begin() as connection:
+        for sql in ElementTree.parse(migration).findall("{*}changeSet/{*}sql"):
+            connection.execute(text(sql.text))
+
+    report = LogosNodeDeploymentReport(
+        shared_key="test-key", deployment_id="demo", tag="v2", outcome="succeeded", sole_replica_models=models
+    )
+    for message in ["first", "retry"]:
+        with database_type() as db:
+            report.message = message
+            db.record_node_deployment(1, "node-a", report.model_dump(exclude={"shared_key"}))
+            db.session.commit()
+
+    with engine.connect() as connection:
+        saved = connection.execute(text("SELECT * FROM node_deployment_reports")).one()
+        assert saved.message == "first"
+        assert saved.sole_replica_models == models
+
+
 def test_global_window_applies_to_existing_and_new_pairs_and_rejects_a_stale_editor(database):
     default = MaintenanceWindow.from_env()
     custom = MaintenanceWindow(time(11, 15), time(13), default.timezone)

@@ -34,7 +34,8 @@ record BenchmarkNotice(JsonNode result) {
             case "interrupted" -> "Benchmark interrupted.";
             case "completed" -> "Benchmark completed.";
             case "capacity_deferred" -> "Benchmark deferred pending GPU capacity.";
-            default -> "Benchmark " + status.replace('_', ' ') + ".";
+            default -> status.isBlank() ? "Benchmark did not finish."
+                : Character.toUpperCase(status.charAt(0)) + status.substring(1).replace('_', ' ').toLowerCase(Locale.ROOT) + ".";
         });
         String reason = result.path("interruption_reason").asText("");
         if (!reason.isBlank()) lines.add("Last interruption: " + sentence(reason));
