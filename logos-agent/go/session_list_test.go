@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 type listFixture struct{ fixtureStore }
@@ -96,5 +97,46 @@ func testSessionListSQL(t *testing.T, d database) {
 	var count int
 	if err := d.QueryRow("SELECT count(*) FROM agent_events WHERE session_id=4 AND kind='status' AND payload->>'status'='cancelled'").Scan(&count); err != nil || count != 1 {
 		t.Fatal(count, err)
+	}
+}
+
+func TestAssignedSessionCancellationWaitsForOwner(t *testing.T) {
+	api := setup(t, unavailableFixture{}, "/unused")
+	t.Setenv("LOGOS_AGENT_DEV_MODE", "true")
+	t.Setenv("LOGOS_AGENT_AUTH_DISABLED", "true")
+	cancel := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, httptest.NewRequest("POST", "/sessions/8/cancel", nil))
+		return w
+	}
+	if w := cancel(); w.Code != 503 {
+		t.Fatal(w.Code, w.Body)
+	}
+	api.store = fixtureStore{}
+	for _, tc := range []struct {
+		status, body string
+		want         int
+	}{
+		{"200", "true", 200}, {"200", "false", 409}, {"200", "unknown", 500}, {"503", "private detail", 503},
+	} {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() { done <- cancel() }()
+		deadline := time.Now().Add(2 * time.Second)
+		var commands []workerCommand
+		for len(commands) == 0 && time.Now().Before(deadline) {
+			commands = api.commands.take(fixtureWorker)
+			time.Sleep(time.Millisecond)
+		}
+		if len(commands) != 1 || commands[0].Operation != "cancel" || commands[0].Arguments["session_id"] != int64(8) {
+			t.Fatal(commands)
+		}
+		ack := httptest.NewRecorder()
+		api.ServeHTTP(ack, request("/worker/v1/replies/"+commands[0].ID+"?code="+tc.status, tc.body))
+		if ack.Code != 200 {
+			t.Fatal(ack.Code, ack.Body)
+		}
+		if w := <-done; w.Code != tc.want || strings.Contains(w.Body.String(), "private detail") {
+			t.Fatal(tc, w.Code, w.Body)
+		}
 	}
 }

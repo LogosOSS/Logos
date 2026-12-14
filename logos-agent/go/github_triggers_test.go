@@ -336,3 +336,35 @@ func testFullRepositoryPoll(t *testing.T, d database) {
 		t.Fatal(after, old, err)
 	}
 }
+
+func TestInlineThreadsGroupRepliesAndFilterUntrustedContext(t *testing.T) {
+	comment := func(id, parent int, user, body string) map[string]any {
+		return map[string]any{"id": id, "in_reply_to_id": parent, "user": map[string]string{"login": user}, "body": body, "pull_request_url": "/pulls/7"}
+	}
+	root := comment(10, 0, "writer", "original feedback")
+	reply := comment(11, 10, "owner", "please revise")
+	g := triggerFixture(t, func(r *http.Request) (any, int, bool) {
+		switch r.URL.Path {
+		case "/repos/example/project/pulls/comments":
+			return []any{root, reply, comment(12, 10, "Agent", "own message"), comment(13, 10, "unknown[bot]", "bot noise"), comment(14, 10, "writer", "already read")}, 200, true
+		case "/repos/example/project/pulls/7/comments":
+			return []any{root, reply, comment(20, 0, "writer", "other context"), comment(21, 0, "outside", "untrusted-words")}, 200, true
+		}
+		return nil, 0, false
+	})
+	p := newGitPoll(g, codingRepository{Slug: "example/project", Base: "main"})
+	for _, unknown := range []bool{false, true} {
+		prs := map[int64]assignedPull{7: {item: gitItem{Title: "Sample"}, branch: "feature/change", unknown: unknown}}
+		got, err := p.threads(t.Context(), time.Now(), prs, map[int64]bool{14: true}, "House")
+		if err != nil || len(got) != 1 || got[0].ref != "thread-7-inline-10-11" || got[0].deferred != unknown {
+			t.Fatal(got, err)
+		}
+		if unknown {
+			continue
+		}
+		c := got[0]
+		if c.reply != "review_comment:7:10" || c.noPush || !strings.Contains(c.task, "please revise") || !strings.Contains(c.task, "other context") || strings.Contains(c.task, "untrusted-words") {
+			t.Fatal(c)
+		}
+	}
+}

@@ -325,6 +325,10 @@ func recordError(ctx context.Context, c change, e engine, cause error) {
 func runDaemon() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	return serveDaemon(ctx)
+}
+
+func serveDaemon(ctx context.Context) int {
 	dir := filepath.Join(stateDirectory(), "deployments")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		log.Print(err)

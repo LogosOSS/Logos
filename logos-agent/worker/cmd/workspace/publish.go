@@ -264,12 +264,12 @@ func verificationBody() string {
 	}
 	return body
 }
-func draftExisting(branch string) error {
+func draftExisting(dir, branch string) error {
 	slug, err := required("LOGOS_REPO_SLUG")
 	if err != nil {
 		return err
 	}
-	raw, err := command(checkout, true, "gh", "pr", "list", "--repo", slug, "--head", branch, "--state", "open", "--json", "number,isDraft")
+	raw, err := command(dir, true, "gh", "pr", "list", "--repo", slug, "--head", branch, "--state", "open", "--json", "number,isDraft")
 	if err != nil {
 		return err
 	}
@@ -283,17 +283,17 @@ func draftExisting(branch string) error {
 	for _, pr := range prs {
 		n := fmt.Sprint(pr.Number)
 		if !pr.IsDraft {
-			if _, err = command(checkout, true, "gh", "pr", "ready", n, "--repo", slug, "--undo"); err != nil {
+			if _, err = command(dir, true, "gh", "pr", "ready", n, "--repo", slug, "--undo"); err != nil {
 				return err
 			}
 		}
-		if _, err = command(checkout, true, "gh", "pr", "edit", n, "--repo", slug, "--body", verificationBody()); err != nil {
+		if _, err = command(dir, true, "gh", "pr", "edit", n, "--repo", slug, "--body", verificationBody()); err != nil {
 			return err
 		}
 	}
 	return nil
 }
-func publishPR(branch, base string) (string, error) {
+func publishPR(dir, branch, base string) (string, error) {
 	slug, err := required("LOGOS_REPO_SLUG")
 	if err != nil {
 		return "", err
@@ -313,7 +313,7 @@ func publishPR(branch, base string) (string, error) {
 			args = append(args, "--reviewer", t)
 		}
 	}
-	out, err := command(checkout, false, "gh", args...)
+	out, err := command(dir, false, "gh", args...)
 	if err == nil {
 		for _, line := range strings.Split(out, "\n") {
 			if strings.HasPrefix(line, "https://") {
@@ -322,7 +322,7 @@ func publishPR(branch, base string) (string, error) {
 		}
 		return "", errors.New("missing pull request URL")
 	}
-	out, err = command(checkout, true, "gh", "pr", "view", head, "--repo", slug, "--json", "number,url")
+	out, err = command(dir, true, "gh", "pr", "view", head, "--repo", slug, "--json", "number,url")
 	if err != nil {
 		return "", err
 	}
@@ -339,7 +339,7 @@ func publishPR(branch, base string) (string, error) {
 			args = append(args, "--add-reviewer", t)
 		}
 	}
-	if _, err = command(checkout, true, "gh", args...); err != nil {
+	if _, err = command(dir, true, "gh", args...); err != nil {
 		return "", err
 	}
 	return pr.URL, nil
@@ -403,7 +403,7 @@ func finalize(r document) error {
 		}
 	}
 	if verification == "failed" {
-		if err = draftExisting(branch); err != nil {
+		if err = draftExisting(checkout, branch); err != nil {
 			return err
 		}
 	}
@@ -426,7 +426,7 @@ func finalize(r document) error {
 		return err
 	}
 	if pushed != "" && (os.Getenv("LOGOS_SESSION_OPEN_PR") == "1" || verification == "failed") {
-		url, err := publishPR(branch, base)
+		url, err := publishPR(checkout, branch, base)
 		if err != nil {
 			return err
 		}

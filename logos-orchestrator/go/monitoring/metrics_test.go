@@ -2,11 +2,15 @@ package monitoring
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	dto "github.com/prometheus/client_model/go"
 	"logos.local/orchestrator/gatewayclient"
 	"logos.local/orchestrator/worker"
@@ -92,5 +96,73 @@ func TestPrometheusScrapeDistinguishesSchedulingEstimatesAndObservedFirstTokens(
 	}
 	if strings.Contains(response.Body.String(), `logos_ettft_accuracy_seconds_count{provider="other"`) {
 		t.Fatal("rerouted token changed prediction accuracy")
+	}
+}
+
+func TestEngineSignalsUseMeasuredMemoryAndAggregateReplicas(t *testing.T) {
+	snapshot := worker.WorkerMetrics{Runtime: map[string]json.RawMessage{
+		"devices":  json.RawMessage(`{"free_memory_mb":64,"total_memory_mb":256,"used_memory_mb":128}`),
+		"capacity": json.RawMessage(`{"free_memory_mb":48,"total_effective_vram_mb":192}`),
+		"lanes": json.RawMessage(`[{"runtime_state":"loaded","model":"small","backend_metrics":{"prefix_cache_hit_rate":0.5,"mtp_draft_tokens_total":20,"mtp_accepted_tokens_total":10}},
+          {"runtime_state":"loaded","model":"small","backend_metrics":{"prefix_cache_hit_rate":0,"mtp_draft_tokens_total":4,"mtp_accepted_tokens_total":2}},
+          {"runtime_state":"sleeping","model":"small"},{}]`),
+	}}
+	got := engineSignals(snapshot)
+	if got.free != 64 || got.used != 128 || got.states["unknown"] != 1 || got.states["loaded"] != 2 || got.states["sleeping"] != 1 || len(got.rates) != 1 {
+		t.Fatal(got)
+	}
+	rate := got.rates["small"]
+	if rate.prefixN != 2 || rate.prefixSum != .5 || rate.drafted != 24 || rate.accepted != 12 {
+		t.Fatal(rate)
+	}
+	delete(snapshot.Runtime, "devices")
+	if fallback := engineSignals(snapshot); fallback.free != 48 || fallback.used != 192 {
+		t.Fatal(fallback)
+	}
+}
+
+func TestConnectedWorkerMetricsAppearInAuthenticatedScrape(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	r := worker.NewRegistry(time.Minute)
+	m := NewMetrics("fixture", r, func(context.Context) ([]gatewayclient.ProviderHealth, error) { return nil, nil })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		conn, err := websocket.Accept(w, q, nil)
+		if err == nil {
+			_ = r.Serve(ctx, conn, worker.Admission{Provider: 7, Worker: "fixture"})
+		}
+	}))
+	defer server.Close()
+	peer, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.CloseNow()
+	for _, msg := range []string{
+		`{"type":"hello","capabilities_models":["demo"]}`,
+		`{"type":"status","runtime":{"devices":{"used_memory_mb":64,"free_memory_mb":192},"lanes":[{"model":"demo","lane_id":"main","runtime_state":"loaded","backend_metrics":{"prefix_cache_hit_rate":0.25,"mtp_draft_tokens_total":20,"mtp_accepted_tokens_total":10}}]}}`,
+	} {
+		if err := wsjson.Write(ctx, peer, json.RawMessage(msg)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for {
+		if s, err := r.Snapshot(7); err == nil && s.HasStatus {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(ctx, "GET", "/metrics", nil)
+	req.Header.Set("Authorization", "Bearer fixture")
+	m.scrape(w, req)
+	for _, want := range []string{"logos_worker_nodes_connected 1", `logos_worker_lanes_by_state{state="loaded"} 1`, `logos_prefix_cache_hit_rate{model="demo",provider="7"} 0.25`, `logos_mtp_acceptance_rate{model="demo",provider="7"} 0.5`, "logos_worker_vram_free_mb 192"} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Error("missing", want)
+		}
 	}
 }

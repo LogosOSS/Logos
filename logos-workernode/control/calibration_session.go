@@ -111,7 +111,7 @@ func (e *laneEngine) calibrationCommand(ctx context.Context, action string, p ma
 		e.calibrating = true
 		e.changedLocked()
 		started := float64(time.Now().UnixNano()) / 1e9
-		go e.calibrate(run, s)
+		go e.calibrate(run, s, runVLLMProbe)
 		return map[string]any{"ok": true, "sleep_level": level, "started_at": started}, true, nil
 	}
 	return nil, false, nil
@@ -198,7 +198,7 @@ func (e *laneEngine) reserveModel(ctx context.Context, name string) {
 	}
 }
 
-func (e *laneEngine) calibrate(ctx context.Context, s *activeCalibration) {
+func (e *laneEngine) calibrate(ctx context.Context, s *activeCalibration, measure measurePosition) {
 	terminal := "calibration_session_finished"
 	e.mu.Lock()
 	e.refreshKeysLocked()
@@ -306,7 +306,7 @@ func (e *laneEngine) calibrate(ctx context.Context, s *activeCalibration) {
 		}
 		e.calibrationEvent("calibration_model_started", name, fmt.Sprintf("sleep_level=%d", level))
 		started := time.Now()
-		r, err := sweepTP(ctx, plan, len(strings.Split(pin, ",")), level, p2p, logDirectory(), runVLLMProbe)
+		r, err := sweepTP(ctx, plan, len(strings.Split(pin, ",")), level, p2p, logDirectory(), measure)
 		if ctx.Err() != nil {
 			e.calibrationEvent("calibration_model_cancelled", name, "")
 			return

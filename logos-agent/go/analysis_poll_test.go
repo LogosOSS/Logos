@@ -200,9 +200,31 @@ func testAnalysisPollingSQL(t *testing.T, d database) {
 	if got, err := d.queueAnalysis(ctx, link, &analysisTarget{head, strings.Repeat("0", 64), "branch", cycle}, selected); got != 0 || err != nil {
 		t.Fatal(got, err)
 	}
-	id, err = d.queueAnalysis(ctx, link, &analysisTarget{head, scope, "branch", cycle}, selected)
-	if err != nil || id == 0 {
-		t.Fatal(id, err)
+	t.Setenv("LOGOS_INTERNAL_SECRET", "test")
+	t.Setenv("LOGOS_AGENT_ANALYSIS_NIGHTLY_HOUR_UTC", "3")
+	var schedule analysisSchedule
+	var checks int
+	g := triggerFixture(t, func(r *http.Request) (any, int, bool) {
+		if r.URL.Path == "/repos/Example/ReadOnly/git/ref/heads/stable" {
+			checks++
+			return map[string]any{"ref": "refs/heads/stable", "object": map[string]string{"type": "commit", "sha": head}}, 200, true
+		}
+		return nil, 0, false
+	})
+	due := time.Now().UTC().Truncate(24 * time.Hour).Add(3 * time.Hour)
+	for _, run := range []struct {
+		offset         time.Duration
+		queued, checks int
+	}{
+		{-time.Hour, 0, 0}, {0, 1, 1}, {time.Minute, 0, 1},
+	} {
+		n, err := schedule.poll(ctx, d, g, due.Add(run.offset))
+		if err != nil || n != run.queued || checks != run.checks {
+			t.Fatal(run, n, checks, err)
+		}
+	}
+	if err := d.QueryRow(`SELECT agent_session_id FROM ai_workflow_analyses WHERE team_repository_id=909 AND status='queued'`).Scan(&id); err != nil {
+		t.Fatal(err)
 	}
 	if err := d.QueryRow("SELECT task FROM agent_sessions WHERE id=$1 AND repo_base_branch='stable' AND trigger_ref LIKE 'workflow-analysis:909:%'", id).Scan(&task); err != nil || !strings.Contains(task, "prepared checkout at commit "+head) {
 		t.Fatal(task, err)

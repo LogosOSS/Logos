@@ -46,6 +46,18 @@ func TestVerifiedHubCacheUsesGitAndLFSLayout(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cacheModelDir(dir, "a/b"), "blobs", lfs)); err != nil {
 		t.Fatal(err)
 	}
+	cmd := lane.Launch{Args: []string{"--revision=main", "--tokenizer", "{model_path}/config.json"}, Env: map[string]string{"HF_HUB_CACHE": dir, "HF_HUB_OFFLINE": "1"}}
+	if err := expandModelPath(ctx, lane.Config{Model: "a/b"}, &cmd); err != nil || cmd.Args[2] != filepath.Join(snap, "config.json") {
+		t.Fatal(cmd, err)
+	}
+	cmd.Args = []string{"--revision", "../other", "{model_path}/config.json"}
+	if err := expandModelPath(ctx, lane.Config{Model: "a/b"}, &cmd); err == nil {
+		t.Fatal("nonlocal revision accepted")
+	}
+	cmd.Args = []string{"--revision", "main", "{model_path}/missing.json"}
+	if err := expandModelPath(ctx, lane.Config{Model: "a/b"}, &cmd); err == nil || !strings.Contains(err.Error(), "offline") {
+		t.Fatal(err)
+	}
 	inv.files[0].hash = strings.Repeat("0", 40)
 	fresh := t.TempDir()
 	if err = persistModel(ctx, srv.URL, fresh, "a/b", inv); err == nil || existingSnapshot(fresh, "a/b") != "" {

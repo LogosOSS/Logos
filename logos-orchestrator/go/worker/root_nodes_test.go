@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"logos.local/orchestrator/profiles"
 )
 
 type rootFixture struct {
@@ -28,6 +30,21 @@ func (f *rootFixture) ReplaceConfig(_ context.Context, _ int64, _ int64, user *i
 	f.recorded = user
 	return 7, true, nil
 }
+func (*rootFixture) InvalidateProfile(_ context.Context, id int64, reason string) ([]profiles.Affected, error) {
+	if id != 4 || reason != "invalidated by admin" {
+		return nil, sql.ErrNoRows
+	}
+	return []profiles.Affected{{Provider: 7, Model: "demo"}, {Provider: 7, Model: "other"}}, nil
+}
+
+func (*rootFixture) ClearUnsupportedRevision(_ context.Context, id int64, name string) (*int64, error) {
+	if id != 7 || name != "m" {
+		return nil, sql.ErrNoRows
+	}
+	n := int64(9)
+	return &n, nil
+}
+
 func TestNodeRootKeyBoundaryAndRecordedAuthor(t *testing.T) {
 	mux := http.NewServeMux()
 	f := &rootFixture{}
@@ -43,6 +60,16 @@ func TestNodeRootKeyBoundaryAndRecordedAuthor(t *testing.T) {
 	for _, path := range []string{"calibrate_uncalibrated", "stop_calibration", "calibration-sharing", "model-profiles/reset", "model-profiles/clear-unsupported", "model-calibrations/invalidate", "node-config/replace", "lanes/delete"} {
 		if w := call(path, "ordinary"); w.Code != 403 {
 			t.Fatalf("%s: %d", path, w.Code)
+		}
+	}
+	for path, want := range map[string]string{"model-calibrations/invalidate": `"model_name":"other"`, "model-profiles/clear-unsupported": `"sync_revision":9`} {
+		if w := call(path, "root"); w.Code != 200 || !strings.Contains(w.Body.String(), want) {
+			t.Fatal(path, w.Code, w.Body)
+		}
+	}
+	for _, action := range []string{"stop_calibration", "calibrate_uncalibrated", "lanes/delete"} {
+		if w := call(action, "root"); w.Code != 503 || !strings.Contains(w.Body.String(), "Worker not connected") {
+			t.Fatal(action, w.Code, w.Body)
 		}
 	}
 	if w := call("node-config/replace", "root"); w.Code != 200 || f.recorded == nil || *f.recorded != 24 {

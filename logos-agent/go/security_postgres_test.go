@@ -312,6 +312,7 @@ func TestSecurityFleetPostgres(t *testing.T) {
 	}
 	request("GET", "/security/fleet/hosts/fleet01", nil, 404)
 	request("GET", fmt.Sprintf("/security/fleet/assessments/%d/events", id), nil, 404)
+	testRemediationStates(t, api, d, assessment, sid)
 }
 func TestSecurityFeedCursorAndOrigins(t *testing.T) {
 	d := securityDatabase(t)
@@ -367,5 +368,104 @@ func TestSecurityFeedCursorAndOrigins(t *testing.T) {
 	}
 	if calls != 3 {
 		t.Fatal("GitHub pages", calls)
+	}
+}
+
+func testRemediationStates(t *testing.T, api *agentAPI, d database, id, sid int64) {
+	t.Helper()
+	calls := 0
+	api.github = *triggerFixture(t, func(r *http.Request) (any, int, bool) {
+		calls++
+		switch strings.ToLower(r.URL.Path) {
+		case "/repos/example/fixture/pulls/4":
+			return secMap{"merged": true, "state": "closed"}, 200, true
+		case "/repos/example/fixture/pulls/5":
+			return secMap{"merged": false, "state": "closed"}, 200, true
+		default:
+			t.Fatal("unexpected lookup", r.URL.Path)
+		}
+		return nil, 0, false
+	})
+	const prefix = "https://github.com/example/fixture/pull/"
+	for _, tc := range []struct{ status, link, want string }{
+		{"running", "", "remediating"},
+		{"failed", "", "failed"},
+		{"succeeded", "", "action_required"},
+		{"succeeded", "https://github.com/other/fixture/pull/4", "failed"},
+		{"succeeded", prefix + "4", "awaiting_deployment"},
+		{"succeeded", prefix + "5", "action_required"},
+	} {
+		if _, err := d.Exec("UPDATE security_assessments SET session_id=$1,status='remediating',pr_url=NULL WHERE id=$2", sid, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec("UPDATE agent_sessions SET status=$1,pr_url=$2 WHERE id=$3", tc.status, tc.link, sid); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := api.reconcileSecurity(t.Context(), d); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var status string
+		if err := d.QueryRow("SELECT status FROM security_assessments WHERE id=$1", id).Scan(&status); err != nil || status != tc.want {
+			t.Fatal(tc, status, err)
+		}
+	}
+	if calls != 2 {
+		t.Fatal(calls)
+	}
+}
+
+func TestUpstreamEvidenceIsBoundedAndDeduplicated(t *testing.T) {
+	api := setup(t, fixtureStore{}, "/unused")
+	api.github = *triggerFixture(t, func(r *http.Request) (any, int, bool) {
+		switch r.URL.Path {
+		case "/repos/example/demo/releases/latest":
+			return secMap{"tag_name": "v1", "body": strings.Repeat("x", 9100)}, 200, true
+		case "/repos/example/missing/releases/latest":
+			return nil, 404, true
+		case "/advisories/GHSA-abcd-efgh-ijkl":
+			return secMap{"withdrawn_at": "2026-01-01"}, 200, true
+		default:
+			t.Fatal(r.URL.Path)
+		}
+		return nil, 0, false
+	})
+	incident := secMap{"upstream_repositories": []any{"example/demo", "invalid", "example/missing"}, "source_data": secMap{"ghsa_id": "GHSA-abcd-efgh-ijkl"}}
+	rows := api.upstream(t.Context(), incident, secMap{"upstream_repositories": []any{"example/demo"}})
+	if len(rows) != 3 || rows[0]["tag"] != "v1" || len(secString(rows[0]["notes"])) != 8000 || rows[1]["error"] == nil || rows[2]["withdrawn_at"] != "2026-01-01" {
+		t.Fatalf("unexpected evidence for %d sources", len(rows))
+	}
+}
+
+func TestSecurityPollerCompletesDatabasePassAndDrainsOnShutdown(t *testing.T) {
+	d := securityDatabase(t)
+	api := setup(t, d, "/unused")
+	t.Setenv("LOGOS_AGENT_SECURITY_ENABLED", "true")
+	t.Setenv("LOGOS_AGENT_SECURITY_FEEDS_ENABLED", "false")
+	t.Setenv("LOGOS_AGENT_TRIGGERS_ENABLED", "false")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	stop := api.background(ctx, d)
+	defer stop()
+	for {
+		api.securityState.mu.Lock()
+		pass, problem := api.securityState.lastPass, api.securityState.lastError
+		api.securityState.mu.Unlock()
+		if problem != "" {
+			t.Fatal(problem)
+		}
+		if pass != nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	stop()
+	if api.securityState.polling {
+		t.Fatal("poller still running after shutdown")
 	}
 }

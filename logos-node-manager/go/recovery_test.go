@@ -212,3 +212,107 @@ esac`)
 		t.Fatal("invalid deadline")
 	}
 }
+
+func TestReacquiredCordonTracksOnlyTheNewGrant(t *testing.T) {
+	fakeDocker(t, "echo 'No such container' >&2; exit 1\n")
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			fmt.Fprint(w, `{"status":"granted","in_flight":{"worker":"9"}}`)
+		case 2:
+			fmt.Fprint(w, `{"status":"denied","reason":"another worker"}`)
+		default:
+			fmt.Fprint(w, `{"status":"granted","drained":true,"session_id":"new","in_flight":{"orchestrator":2}}`)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("NODE_MANAGER_DRAIN_ENABLED", "true")
+	t.Setenv("NODE_MANAGER_NODE_KEY", "fixture")
+	t.Setenv("NODE_MANAGER_ORCHESTRATOR_URL", server.URL)
+	dir := filepath.Join(stateDirectory(), "deployments")
+	c := change{dir, newRecord(dir, "retry", "v2", "test")}
+	c.Record["phase"] = "draining"
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second*5)
+	defer cancel()
+	if err := configuredEngine(false).drain(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadRecord(dir, "retry")
+	if err != nil || calls.Load() != 3 || got["drained_requests"] != 2.0 || got["phase"] != "swapping" || got["session_before"] != "new" || got.stringValue("drain_requested_at") == "" {
+		t.Fatal(err, got, calls.Load())
+	}
+}
+
+func TestSelfUpdateHandOffReentersAfterTheManagerHasChanged(t *testing.T) {
+	root := fakeDocker(t, `case "$1" in
+inspect)
+ case "$*" in
+   *nm-self-update*) echo 'No such container' >&2; exit 1 ;;
+   *) cat "$NODE_MANAGER_PROJECT_DIR/info";;
+ esac ;;
+compose)
+ case "$*" in
+   *'config --images'*) echo repo:release ;;
+   *' pull '*) ;;
+   *) exit 2 ;;
+ esac ;;
+image) echo target ;;
+run) echo launched ;;
+*) exit 3 ;;
+esac`)
+	dir := filepath.Join(stateDirectory(), "self-update")
+	t.Setenv("NODE_MANAGER_SELF_COMPOSE_FILE", filepath.Join(root, "fixture.yaml"))
+	e := configuredEngine(true)
+	if err := os.WriteFile(e.file, []byte("services: {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(id, image string) {
+		t.Helper()
+		var me containerInfo
+		me.ID, me.Image, me.Config.Image = id, image, "repo:release"
+		me.Config.Labels = map[string]string{projectLabel: e.project, serviceLabel: e.service}
+		me.State.Running = true
+		raw, err := json.Marshal([]containerInfo{me})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(root, "info"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(host, "previous")
+	for i, id := range []string{"superseded", "latest"} {
+		r := newRecord(dir, id, "release", "fixture")
+		r["requested_at"] = fmt.Sprintf("2026-03-01T00:00:0%dZ", i)
+		if _, err := submitRecord(dir, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, step := range []struct{ pending, busy bool }{{true, false}, {false, false}, {false, true}} {
+		busy, err := processSelfUpdates(t.Context(), step.pending)
+		if err != nil || busy != step.busy {
+			t.Fatal(i, busy, err)
+		}
+	}
+	assertRecord(t, dir, "superseded", "unchanged", "")
+	record, err := loadRecord(dir, "latest")
+	if err != nil || record["phase"] != "handed_over" || record["previous_image_id"] != "previous" || record["target_image_id"] != "target" {
+		t.Fatal("incomplete handover", err)
+	}
+	write("replacement", "target")
+	for range 2 {
+		if result := runSelfUpdate("latest"); result != 0 {
+			t.Fatal(result)
+		}
+	}
+	assertRecord(t, dir, "latest", "succeeded", "")
+	trace, err := os.ReadFile(filepath.Join(root, "trace"))
+	if err != nil || strings.Contains(string(trace), " up ") || strings.Count(string(trace), "self-update-run latest") != 1 {
+		t.Fatal("swap or handover repeated", err)
+	}
+}

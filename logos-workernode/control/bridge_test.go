@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -257,4 +258,43 @@ func TestLifecycleCommandsWaitForLaneAndWorkerPredecessors(t *testing.T) {
 	finishBarrier()
 	<-follow[0]
 	finishFollow()
+}
+
+func TestBridgeAuthSessionAndLocalTokenFallback(t *testing.T) {
+	t.Setenv("HF_TOKEN", "fixture-local")
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["shared_key"] != "fixture-key" || r.URL.Path != nodeAPI+"auth" || body["configured_models"] == nil {
+			t.Error("wrong bootstrap request", err)
+		}
+		switch calls.Add(1) {
+		case 1:
+			fmt.Fprint(w, `{"worker_id":"assigned","session_token":"a + b","hf_token":"fixture-remote"}`)
+		case 2:
+			fmt.Fprint(w, `{"ws_url":"wss://example.test/worker"}`)
+		case 3:
+			fmt.Fprint(w, `{"ws_url":"file:///invalid"}`)
+		case 4:
+			fmt.Fprint(w, `{}`)
+		default:
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer srv.Close()
+	b := newBridge(bridgeConfig{URL: srv.URL, Key: "fixture-key", AllowInsecureHTTP: true, WorkerID: "local"}, &testEngine{})
+	raw, id, err := b.authenticate(t.Context())
+	u, parseErr := url.Parse(raw)
+	if err != nil || parseErr != nil || id != "assigned" || u.Scheme != "ws" || u.Host != srv.Listener.Addr().String() || u.Path != nodeAPI+"session" || u.Query().Get("token") != "a + b" || os.Getenv("HF_TOKEN") != "fixture-remote" {
+		t.Fatal("session token or remote credentials were not applied", err, parseErr)
+	}
+	raw, id, err = b.authenticate(t.Context())
+	if err != nil || id != "local" || raw != "wss://example.test/worker" || os.Getenv("HF_TOKEN") != "fixture-local" {
+		t.Fatal("fallback credentials were not restored", err)
+	}
+	for range 3 {
+		if _, _, err := b.authenticate(t.Context()); err == nil {
+			t.Fatal("invalid authentication accepted")
+		}
+	}
 }

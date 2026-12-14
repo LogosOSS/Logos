@@ -129,6 +129,36 @@ VALUES($1,$2,$2,array_prepend(1::real,array_fill(0::real,ARRAY[383])),'help','st
 	virtual := "logos-v1.0__policy_default=false__policy_privacy=LOCAL"
 	request(h, virtual, false)
 	request(h, "logos-v1", true)
+
+	for _, tc := range []struct {
+		hints  []string
+		status int
+	}{
+		{[]string{name}, 403}, // The key's local grant was revoked.
+		{[]string{name + "-cloud", name}, 400},
+		{[]string{name + "-cloud," + name}, 400},
+		{[]string{strings.ToUpper(name) + "-CLOUD"}, 200},
+		{[]string{fmt.Sprint(cloud)}, 200},
+	} {
+		h["X-Logos-Provider"] = tc.hints
+		ds, f := a.choices(t.Context(), key, h, name, nil, "")
+		if tc.status != 200 {
+			if f == nil || f.code != tc.status || len(ds) > 0 {
+				t.Fatal(tc, ds, f)
+			}
+		} else if f != nil || len(ds) != 1 || !ds[0].pinCloud || ds[0].provider != int64(cloud) {
+			t.Fatal(tc, ds, f)
+		}
+	}
+	h.Del("X-Logos-Provider")
+	if ds, f := a.choices(t.Context(), key, h, name, nil, "logosnode"); f == nil || f.code != 404 || len(ds) > 0 {
+		t.Fatal("cloud used for local request", ds, f)
+	}
+	h.Set("X-Logos-Gateway-Local-Deployment", fmt.Sprintf("%d/~%d", model, provider))
+	if ds, f := a.choices(t.Context(), key, h, "", nil, ""); f == nil || f.code != 400 || len(ds) > 0 {
+		t.Fatal("unnamed pinned request", ds, f)
+	}
+	h.Del("X-Logos-Gateway-Local-Deployment")
 	if ds, f := a.choices(t.Context(), key, h, "logos-v1", nil, ""); f != nil || len(ds) != 1 || ds[0].provider != int64(cloud) || !ds[0].pinCloud {
 		t.Fatal(ds, f)
 	}

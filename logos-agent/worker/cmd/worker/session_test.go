@@ -16,15 +16,19 @@ import (
 )
 
 func TestLaunchCrossesTrustedCheckoutAndInternalAgentPhases(t *testing.T) {
-	for _, profile := range []string{"platform", "linked", "offline evidence", "registered evidence", "registered patch"} {
+	for _, profile := range []string{"platform", "linked", "offline evidence", "registered evidence", "registered patch", "draft without verifier", "mismatched publication"} {
 		t.Run(profile, func(t *testing.T) { checkLaunch(t, profile) })
 	}
 }
 func checkLaunch(t *testing.T, profile string) {
 	linkedRepo := profile == "linked"
 	emptyRepo := profile == "offline evidence"
-	registered := profile == "registered evidence" || profile == "registered patch"
-	patch := profile == "registered patch"
+	changed := profile == "draft without verifier" || profile == "mismatched publication"
+	patch := profile == "registered patch" || changed
+	registered := profile == "registered evidence" || patch
+	t.Setenv("LOGOS_AGENT_VERIFICATION_SCRATCH_VOLUME", "")
+	const draftURL = "https://github.com/example/project/pull/42"
+	var branchUpdated bool
 	root := t.TempDir()
 	t.Setenv("LOGOS_AGENT_SESSION_UID", strconv.Itoa(os.Getuid()))
 	t.Setenv("LOGOS_AGENT_SESSION_GITHUB_TOKEN", "fixture-checkout")
@@ -85,13 +89,20 @@ func checkLaunch(t *testing.T, profile string) {
 			return response(200, nil), nil
 		case "add_event":
 			return response(200, nil), nil
+		case "set_workspace_base_branch":
+			branchUpdated = true
+			return response(200, nil), nil
 		case "transition_session":
 			row["status"] = args["target"]
 			states = append(states, stringAt(args, "target"))
 			if args["container_id"] != nil {
 				row["container_id"], row["branch_name"] = args["container_id"], args["branch_name"]
 			}
-			if args["pr_url"] != nil {
+			if profile == "draft without verifier" && args["target"] == "failed" {
+				if args["pr_url"] != draftURL || !strings.Contains(stringAt(args, "error"), "verification failed") {
+					return nil, fmt.Errorf("missing verified draft or failure: %v", args)
+				}
+			} else if args["pr_url"] != nil {
 				return nil, fmt.Errorf("unconfirmed PR from an agent-writable artifact")
 			}
 			return response(200, true), nil
@@ -136,6 +147,11 @@ func checkLaunch(t *testing.T, profile string) {
 				}
 			}
 			hasToken := slices.Contains(payload.Env, "GITHUB_TOKEN=fixture-checkout")
+			if phase == "finalize" {
+				if !changed || !hasToken || !slices.Contains(payload.Env, "LOGOS_SESSION_VERIFIED_TREE="+strings.Repeat("b", 40)) || !slices.Contains(payload.Env, "LOGOS_SESSION_VERIFICATION=failed") {
+					return nil, fmt.Errorf("finalizer did not receive the failed verification and matching tree")
+				}
+			}
 			if phase == "snapshot" {
 				if !patch || payload.HostConfig.NetworkMode != "helper" || !hasToken || !slices.Contains(payload.Env, "LOGOS_SESSION_OPEN_PR=1") || !slices.Contains(payload.Env, "LOGOS_SESSION_CHECKOUT_SHA="+strings.Repeat("a", 40)) || !slices.Contains(payload.Env, "LOGOS_SESSION_PR_REVIEWERS=") {
 					return nil, fmt.Errorf("incorrect authority for registered repository patch snapshot")
@@ -196,14 +212,28 @@ func checkLaunch(t *testing.T, profile string) {
 			b := []byte(`{"tokens_in":3,"tokens_out":1,"cost_usd":0.1,"candidate_tree":"untrusted","pr_url":"https://example.invalid/unconfirmed"}`)
 			return response(204, nil), os.WriteFile(filepath.Join(cfg.artifacts, "1", "result.json"), b, 0644)
 		case path == "containers/snapshot/start":
-			data, err := json.Marshal(record{"candidate_tree": strings.Repeat("b", 40), "candidate_paths": []string{}, "comparison_tree": strings.Repeat("b", 40)})
+			paths := []string{}
+			if changed {
+				paths = append(paths, "README.md")
+			}
+			data, err := json.Marshal(record{"candidate_tree": strings.Repeat("b", 40), "candidate_paths": paths, "comparison_tree": strings.Repeat("b", 40)})
 			if err == nil {
 				err = os.WriteFile(filepath.Join(cfg.artifacts, "1", "result.json"), data, 0644)
 			}
 			return response(204, nil), err
-		case path == "containers/prepare/json" || path == "containers/agent/json" || path == "containers/snapshot/json":
+		case path == "containers/finalize/start":
+			tree := strings.Repeat("b", 40)
+			if profile == "mismatched publication" {
+				tree = strings.Repeat("d", 40)
+			}
+			data, err := json.Marshal(record{"published_tree": tree, "pushed_sha": strings.Repeat("c", 40), "pr_base_branch": "main", "pr_url": draftURL})
+			if err != nil {
+				return nil, err
+			}
+			return response(204, nil), os.WriteFile(filepath.Join(cfg.artifacts, "1", "result.json"), data, 0644)
+		case path == "containers/finalize/json" || path == "containers/prepare/json" || path == "containers/agent/json" || path == "containers/snapshot/json":
 			return response(200, record{"State": record{"Status": "exited", "ExitCode": 0}}), nil
-		case (path == "containers/snapshot" || path == "containers/prepare") && req.Method == "DELETE", path == "containers/agent/logs":
+		case (path == "containers/finalize" || path == "containers/snapshot" || path == "containers/prepare") && req.Method == "DELETE", path == "containers/agent/logs":
 			return response(204, nil), nil
 		case path == "containers/json":
 			return response(200, []any{}), nil
@@ -214,6 +244,21 @@ func checkLaunch(t *testing.T, profile string) {
 	s := newSessionManager(&worker{cfg: cfg, core: c, engine: e})
 	if err := s.launchJob(context.Background(), row); err != nil {
 		t.Fatal(err)
+	}
+	if changed {
+		proof, err := readDoc(filepath.Join(cfg.state, "1"), "verification.json", 65536)
+		if err != nil || proof["status"] != "failed" || !phases["finalize"] || !slices.Equal(states, []string{"running", "finalizing", "failed"}) {
+			t.Fatal(err, proof, phases, states)
+		}
+		receipt, err := readDoc(filepath.Join(cfg.state, "workspaces", "4"), "publication.json", 65536)
+		if profile == "draft without verifier" {
+			if err != nil || !branchUpdated || receipt["tree"] != proof["tree"] || receipt["pushed_sha"] != strings.Repeat("c", 40) {
+				t.Fatal(err, receipt, branchUpdated)
+			}
+		} else if !os.IsNotExist(err) || branchUpdated {
+			t.Fatal("unverified publication advanced the workspace", err, receipt)
+		}
+		return
 	}
 	if patch {
 		proof, err := readDoc(filepath.Join(cfg.state, "1"), "verification.json", 65536)

@@ -49,7 +49,7 @@ func followupFixture(t *testing.T, row record) *followFixture {
 		case "retry_session":
 			f.writes[op] = append(f.writes[op], args)
 			return response(200, f.replacement), nil
-		case "record_reply_attempt", "add_event", "abandon_reply", "update_session":
+		case "record_reply_attempt", "add_event", "abandon_reply", "update_session", "record_session_activity", "update_session_usage":
 			f.writes[op] = append(f.writes[op], args)
 			if op == "record_reply_attempt" && args["delivered"] == true {
 				f.row["reply_posted_at"] = "now"
@@ -328,5 +328,57 @@ func TestReviewDeliveryResumesThreadAndReviewerActions(t *testing.T) {
 	}
 	if !slices.Equal(history, []string{"inline", "resolve", "summary", "request", "request"}) {
 		t.Fatal(history)
+	}
+}
+
+func TestLinkedPublicationUsesVerifiedForkAndAssignedOpenIssues(t *testing.T) {
+	t.Setenv("LOGOS_AGENT_SESSION_GITHUB_TOKEN", "fixture")
+	t.Setenv("LOGOS_AGENT_GITHUB_TOKEN", "fixture")
+	t.Setenv("LOGOS_AGENT_BRANCH_PREFIX", "logos/agent/")
+	f := followupFixture(t, record{"id": 42, "repo_slug": "example/project", "trigger_ref": "repo:example/project:issue-8", "trigger_kind": "issue", "open_pull_request": true})
+	f.file(t, false, "closes.txt", "#8 9 10 11 12 9")
+	calls := 0
+	f.s.github.client.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+		switch strings.ToLower(req.URL.Path) {
+		case "/repos/example/project":
+			return response(200, record{"full_name": "example/project", "permissions": record{"push": false}}), nil
+		case "/repos/bot/project":
+			return response(200, record{"fork": true, "full_name": "Bot/project", "parent": record{"full_name": "example/project"}}), nil
+		}
+		calls++
+		issue := record{"state": "open", "assignees": []record{{"login": "bot"}}}
+		switch filepath.Base(req.URL.Path) {
+		case "8", "9":
+		case "10":
+			issue["pull_request"] = record{}
+		case "11":
+			issue["state"] = "closed"
+		case "12":
+			issue["assignees"] = nil
+		default:
+			t.Fatal(req.URL.Path)
+		}
+		return response(200, issue), nil
+	})
+	vars := map[string]string{}
+	if err := f.s.repoCheckout(t.Context(), f.row, "feature", "logos/agent/base", nil, vars); err != nil {
+		t.Fatal(err)
+	}
+	if vars["LOGOS_SESSION_BASE_ON_FORK"] != "1" || !strings.EqualFold(vars["LOGOS_PUSH_REPO_URL"], "https://github.com/bot/project.git") || len(f.writes["update_session"]) != 1 {
+		t.Fatal(vars)
+	}
+	dir := filepath.Join(f.s.w.cfg.artifacts, "42")
+	if err := f.s.refreshPublication(t.Context(), f.row, dir, vars); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 5 || vars["LOGOS_SESSION_CLOSES"] != "8,9" || vars["LOGOS_SESSION_SUBJECT"] != "Work on issue #8" {
+		t.Fatal(calls, vars)
+	}
+	f.row["open_pull_request"] = false
+	for ref, want := range map[string]string{"thread-4": "Answer the question on #4", "pr-4-review-6": "Address the review on #4", "pr-4": "Carry on with pull request #4"} {
+		f.row["trigger_ref"] = ref
+		if err := f.s.refreshPublication(t.Context(), f.row, dir, vars); err != nil || vars["LOGOS_SESSION_SUBJECT"] != want || vars["LOGOS_SESSION_CLOSES"] != "" || calls != 5 {
+			t.Fatal(ref, vars, err)
+		}
 	}
 }
