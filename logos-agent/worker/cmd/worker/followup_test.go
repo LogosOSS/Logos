@@ -144,38 +144,119 @@ func TestChecksPreserveUnknownStateAndBoundRetry(t *testing.T) {
 		t.Fatal(err, f.writes)
 	}
 }
-func TestRequestedReviewUsesTrustedCommitAndFallsBackOnUnplacedLines(t *testing.T) {
-	f := followupFixture(t, record{"id": 8, "repo_slug": "example/project", "trigger_ref": "pr-3-review-request", "trigger_kind": "review-request", "reply_target": "issue:3", "status": "succeeded", "model": "tiny"})
+func TestRequestedReview(t *testing.T) {
 	sha := strings.Repeat("b", 40)
-	f.file(t, true, "reviewed-sha", sha)
-	f.file(t, false, "reply.md", "Summary")
-	f.file(t, false, "review-comments.json", `[{"path":"app.go","line":2,"body":"Please rename"},{"body":"additional"}]`)
-	var posts []string
-	f.s.github.client.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
-		if req.Method == http.MethodGet {
-			return response(200, []any{}), nil
-		}
-		var p record
-		if err := json.NewDecoder(req.Body).Decode(&p); err != nil {
-			return nil, err
-		}
-		posts = append(posts, req.URL.Path)
-		if strings.HasSuffix(req.URL.Path, "/reviews") {
-			if p["commit_id"] != sha || p["event"] != "COMMENT" || !strings.Contains(stringAt(p, "body"), "additional") {
-				t.Fatal(p)
+	const valid = `[{"path":" app.go ","line":2,"body":" Fix missing check "}]`
+	for _, tc := range []struct {
+		name, answer, findings, state, want string
+	}{
+		{"approval", " accepted ", "", "open", "APPROVE"},
+		{"empty list", "Accepted", "[]", "open", "APPROVE"},
+		{"inline", "Rejected", valid, "open", "REQUEST_CHANGES"},
+		{"unplaced", "Rejected", valid, "open", "REQUEST_CHANGES"},
+		{"failed", "Accepted", "", "failed", "abandon_reply"},
+		{"closed", "Accepted", "", "closed", "abandon_reply"},
+		{"wrong target", "Accepted", "", "malformed", "abandon_reply"},
+		{"duplicate", "Accepted", "", "delivered", "delivered"},
+		{"outdated", "Accepted", "", "moved", "retry_session"},
+		{"missing commit", "Accepted", "", "unknown", "retry_session"},
+		{"summary", "Looks good", "", "open", "retry_session"},
+		{"inconsistent", "Accepted", valid, "open", "retry_session"},
+		{"empty rejection", "Rejected", "[]", "open", "retry_session"},
+		{"corrupt", "Accepted", "null", "open", "retry_session"},
+		{"empty file", "Accepted", " ", "open", "retry_session"},
+		{"invalid line", "Rejected", `[{"path":"app.go","line":true,"body":"fix"}]`, "open", "retry_session"},
+		{"no path", "Rejected", `[{"line":1,"body":"fix"}]`, "open", "retry_session"},
+		{"too long", "Rejected", `[{"path":"app.go","line":1,"body":"` + strings.Repeat("ü", 501) + `"}]`, "open", "retry_session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := followupFixture(t, record{"id": 8, "repo_slug": "example/project", "trigger_ref": "pr-3-review-request", "trigger_kind": "review-request", "reply_target": "issue:3", "status": "succeeded", "model": "tiny"})
+			if tc.state == "failed" {
+				f.row["status"] = "failed"
 			}
-			return response(422, nil), nil
-		}
-		if !strings.Contains(stringAt(p, "body"), "app.go:2") || !strings.Contains(stringAt(p, "body"), "additional") || !strings.Contains(stringAt(p, "body"), "Summary") {
-			t.Fatal(p)
-		}
-		return response(201, record{"html_url": "https://example.invalid/pr"}), nil
-	})
-	if err := f.s.deliver(t.Context(), 8); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(posts, []string{"/repos/example/project/pulls/3/reviews", "/repos/example/project/issues/3/comments"}) || f.row["reply_posted_at"] == nil {
-		t.Fatal(posts, f.row)
+			if tc.state == "malformed" {
+				f.row["reply_target"] = "issue:3:42"
+			}
+			if tc.state != "unknown" {
+				f.file(t, true, "reviewed-sha", sha)
+			}
+			f.file(t, false, "reply.md", tc.answer)
+			if tc.findings != "" {
+				f.file(t, false, "review-comments.json", tc.findings)
+			}
+			posts := 0
+			f.s.github.client.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+				const path = "/repos/example/project/pulls/3"
+				if req.Method == http.MethodGet && req.URL.Path == path+"/reviews" {
+					if tc.state == "delivered" {
+						return response(200, []ghComment{{Body: "<!-- logos answer 8 -->", User: ghUser{Login: "Bot"}}}), nil
+					}
+					return response(200, []any{}), nil
+				}
+				if req.Method == http.MethodGet && req.URL.Path == path {
+					head, state := sha, "open"
+					if tc.state == "closed" {
+						state = "closed"
+					}
+					if tc.state == "moved" {
+						head = strings.Repeat("c", 40)
+					}
+					return response(200, record{"state": state, "head": record{"sha": head}}), nil
+				}
+				if req.Method != http.MethodPost || req.URL.Path != path+"/reviews" || tc.want != "APPROVE" && tc.want != "REQUEST_CHANGES" {
+					t.Fatal(req.Method, req.URL)
+				}
+				posts++
+				var payload record
+				if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+					return nil, err
+				}
+				body := stringAt(payload, "body")
+				if payload["commit_id"] != sha || payload["event"] != tc.want || !strings.Contains(body, "<!-- logos answer 8 -->") {
+					t.Fatal(payload)
+				}
+				if tc.want == "APPROVE" {
+					if payload["comments"] != nil || !strings.HasPrefix(body, "Accepted\n\n") {
+						t.Fatal(payload)
+					}
+				} else if posts == 1 {
+					notes := payload["comments"].([]any)
+					n := notes[0].(map[string]any)
+					if len(notes) != 1 || n["path"] != "app.go" || n["side"] != "RIGHT" || n["line"] != float64(2) || !strings.HasPrefix(n["body"].(string), "Fix missing check\n\n") {
+						t.Fatal(payload)
+					}
+					if tc.name == "unplaced" {
+						return response(422, nil), nil
+					}
+				} else if payload["comments"] != nil || !strings.Contains(body, "app.go:2") || !strings.Contains(body, "Fix missing check") {
+					t.Fatal(payload)
+				}
+				return response(201, record{"html_url": "https://example.invalid/pr"}), nil
+			})
+			if err := f.s.deliver(t.Context(), 8); err != nil {
+				t.Fatal(err)
+			}
+			switch tc.want {
+			case "retry_session", "abandon_reply":
+				if posts != 0 || len(f.writes[tc.want]) != 1 || f.row["reply_posted_at"] != nil {
+					t.Fatal(posts, f.writes)
+				}
+				if tc.want == "retry_session" && !strings.Contains(stringAt(f.writes[tc.want][0], "note"), "Accepted") {
+					t.Fatal(f.writes)
+				}
+			default:
+				expected := 1
+				if tc.name == "unplaced" {
+					expected = 2
+				}
+				if tc.state == "delivered" {
+					expected = 0
+				}
+				if posts != expected || f.row["reply_posted_at"] == nil {
+					t.Fatal(posts, f.writes)
+				}
+			}
+		})
 	}
 }
 

@@ -19,8 +19,22 @@ from pathlib import Path
 from typing import Any
 
 from . import db, repository_context
+from .config import REPLY_FILE, REVIEW_COMMENTS_FILE, REVIEW_FINDING_CHARS
 
 logger = logging.getLogger(__name__)
+
+REVIEW_OUTPUT = (
+    f"After completing the review, write exactly one word to `$LOGOS_ARTIFACT_DIR/{REPLY_FILE}`. "
+    "Use `Accepted` to approve if there are no blocking issues. Skip nits and optional suggestions. "
+    "Use `Rejected` to request changes if the diff introduces a concrete problem that must be fixed "
+    "before merging. If you cannot review the diff, leave the verdict file absent. "
+    "Keep summaries and checks in your private final message.\n\n"
+    f"Only for `Rejected`, write the blocking findings to `$LOGOS_ARTIFACT_DIR/{REVIEW_COMMENTS_FILE}` "
+    'as a nonempty JSON list of `{"path": ..., "line": ..., "body": ...}` objects. '
+    "Use a repository-relative path and a changed line number on the new side of the diff. "
+    "Explain the impact and required fix in one or two short sentences per finding "
+    f"({REVIEW_FINDING_CHARS} characters maximum)."
+)
 
 # Conventions every session is held to, whatever kind of work it is.
 HOUSE_RULES = (Path(__file__).with_name("prompts") / "house_rules.txt").read_text(encoding="utf-8").strip()

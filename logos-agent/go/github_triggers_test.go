@@ -150,7 +150,7 @@ func TestTriggerCandidatesRespectAssignmentReviewConsentAndReadOnlyMentions(t *t
 	if c := found["pr-2-assigned"]; c.branch == "" || c.kind != "takeover" {
 		t.Fatal(c)
 	}
-	if c := found["pr-4-review-requested-team-maintainers-event-99"]; !c.noPush || c.readRef != "refs/pull/4/head" || c.branch != "" {
+	if c := found["pr-4-review-requested-team-maintainers-event-99"]; !strings.Contains(c.task, "exactly one word") || !strings.Contains(c.task, "Rejected") || !c.noPush || c.readRef != "refs/pull/4/head" || c.branch != "" {
 		t.Fatal(c)
 	}
 	if c := found["thread-5-issue-33"]; !c.noPush || c.branch != "" || c.readRef != "refs/pull/5/head" {

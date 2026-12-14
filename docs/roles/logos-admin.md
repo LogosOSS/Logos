@@ -46,6 +46,10 @@ The totals and charts exclude benchmark requests.
 
 ![The Statistics Requests tab with a queued request that has the Benchmark badge](/img/roles/logos-admin-statistics.png)
 
+Failed requests show the error message directly in the request card. Select **View content** to inspect the request and response.
+
+![A failed request with its error visible and View content closed](/img/roles/logos-admin-statistics-request-error.png)
+
 The **Local Providers** tab shows live worker state, memory and GPU metrics.
 The **Requests** filters do not change this view. Each worker node has its own section. Next to the name of the
 worker, the page shows `version: <commit>` and an info icon. `<commit>` is the
@@ -324,7 +328,7 @@ Select **Stop benchmark** to cancel the active batch.
 
 **Stopped · benchmark window ended** means fewer than half of the test's requests completed successfully before the scheduled end.
 In **Overview**, expand the last attempt to see its completed request count. The nightly summary shows the result across rounds.
-The unfinished test does not produce a completed measurement. Earlier completed measurements remain in **Benchmark runs**.
+The unfinished test does not produce a completed measurement. Earlier completed measurements remain in **All benchmark runs**.
 Expand **View stop details & configuration** to read the technical reason.
 This stop alone does not confirm that the worker is ready. Actual worker errors remain errors.
 
@@ -334,8 +338,8 @@ The [Model Benchmarks guide](../admin/model-benchmarks.md) explains the confirma
 
 The **Performance → Overview** section shows **Workers**, **Currently deployed** and **Timeline**.
 Select **Benchmarks** for manual runs, **Request measurements** for request times, or **Analysis** for comparisons.
-Expand **Benchmark runs** to read saved runs grouped by dataset.
-Without a nightly series, expand **Benchmark runs** to find **Highest recorded throughput** for each provider's latest captured workload.
+Expand **All benchmark runs** to read saved runs grouped by dataset.
+Without a nightly series, expand **All benchmark runs** to find **Highest recorded throughput** for each provider's latest captured workload.
 Older workloads are not ranked against it. Unknown controls do not establish a comparison.
 Manual benchmarks do not apply these parameters automatically. Nightly runs with saved request datasets can apply verified improvements.
 
@@ -370,7 +374,7 @@ Select **Last adoption** when available to find the last confirmed adoption if t
 Each trial shows its change from the baseline of its round, if available.
 Select a run to open the benchmark dialog with its settings and any reason for exclusion.
 Select **Show all** to open the full timeline at its newest run. Scroll left to see older runs.
-Expand **What does Logos check?** to see how Logos selects a trial.
+Under the timeline, **What does Logos check?** summarizes the three adoption checks.
 Every matched request must complete with the expected finish reason. An output length difference above 20% raises a warning.
 Automatic adoption requires a lower median response time and a p95 at or below the measured baseline for that worker and model.
 The confirmation run must meet both latency limits. Output throughput is a separate measurement.
@@ -380,7 +384,7 @@ Compare the two baseline measurements and the repeated candidate. The original a
 
 ![Latency recheck with repeated response times and the measured difference between baseline runs](../static/img/roles/logos-admin-benchmark-latency-recheck.png)
 
-Expand **Benchmark runs** to see the latest 5 results per dataset.
+Expand **All benchmark runs** to see the latest 5 results per dataset.
 A baseline shows its own throughput and 0% change. Missing comparisons show why the baseline is unavailable. Select **Show all** to read older results.
 Select **Before**, **After** or **Change** to sort all results from highest to lowest.
 Select the same column again to reverse the order. Missing values stay at the end.
@@ -414,7 +418,7 @@ Select **Edit model settings** to open the model editor for the selected worker.
 Open a row under **Running lanes** to compare the live values with the saved configuration.
 Select **View performance** to return to the same worker's overview and timeline.
 
-Expand **Benchmark history** to inspect measurements and previous adoption decisions.
+**Benchmark history** shows the measurement. **Run comparison** shows the best measured, best passing and last adopted runs when available.
 **Best measured result** and **Best passing result** show median response time and output tokens per second.
 The first value is the one Logos used to select the run.
 Select a run in **Timeline** to compare its parameters with the round baseline.
@@ -424,7 +428,7 @@ A fresh comparison must verify a historical candidate before automatic adoption.
 
 ![Worker runtime settings with benchmark history expanded](../static/img/roles/logos-admin-deployed-configuration.png)
 
-The reported settings are visible on desktop and mobile. Benchmark history starts closed.
+The reported settings and benchmark history are visible on desktop and mobile. Warnings and exclusions start closed.
 **Analysis** opens with **Compare parameter values** expanded. Select the **Reference run**, **Parameter** and **Metric**.
 The chart shows one parameter at a time, with a dashed reference line and measured changes. Select **Prefix caching** or **N-gram decoding** when those settings have comparable results.
 Only matching workloads and other captured settings enter the comparison.
@@ -484,9 +488,9 @@ Rounds for the same model can share the measured baseline within the window.
 The worker returns to service after the model block ends.
 The dataset keeps its original freeze date across runs. Its content hash remains in the configuration details.
 Logos sends one notification after the last round of each scheduled run.
-The inbox shows a preview of up to three lines. Select the notification to read the full message and mark it as read.
+The inbox shows a preview of up to three lines. Select the notification to mark it as read. Select the arrow at its right edge to read the full message.
 Select **View benchmark** with its number to open the benchmark dialog.
-The **Benchmark runs** table groups runs by dataset. Select a column heading to change the order.
+The **All benchmark runs** table groups runs by dataset. Select a column heading to change the order.
 Each sortable column cycles through the initial order, ascending order and descending order.
 
 ![Benchmark notification with a link to its captured measurement](../static/img/roles/logos-admin-benchmark-notification.png)
@@ -743,8 +747,9 @@ If a comparable benchmark found a better placement, then the purple banner
 **Recommended by benchmark** shows it. Select **Use recommendation** to set the size, the
 KV cache memory and the context length. You can change them afterwards.
 
-**Advanced settings** has groups: **Placement**, **Engine** and, under **All engine settings**,
-**Memory and precision**, **Performance and stability**, **Serving** and **Arguments**.
+**Advanced settings** shows **Placement**, **Engine**, **Arguments** and **Custom settings**
+when you open the editor. Enter vLLM command-line flags one per line in **Extra arguments**.
+Open **All engine settings** for **Memory and precision**, **Performance and stability**, and **Serving**.
 Read the explanation below each field. For example, **Speculative decoding** accepts a vLLM
 configuration as JSON. With no specification, decoding is off.
 
@@ -953,6 +958,30 @@ shows the reason and the end of the container log of the new container.
 If the core fails, the workers do not start. They have the status **Not
 started**. Fix the cause and deploy again.
 
+### Read the notification of a deployment
+
+When a deployment ends, Logos sends one notification to the Logos admins. It
+sends one notification for each deployment, not one for each node. A deployer
+that reports late does not send a second notification.
+
+![Notifications of deployments that succeeded, failed and were rolled back](../static/img/roles/logos-admin-deployment-notification.png)
+
+Each notification has these parts:
+
+* **Title.** The title shows the number of the deployment and the result:
+  **succeeded**, **failed**, **rolled back** or **abandoned**.
+* **Message.** After a success, the message names the version that runs now and
+  the number of deployers that updated, for example *Now runs 1.0.0 · 2/2
+  deployers updated*. A build of `main` shows as *a new version*. After a
+  failure, a rollback or an abandon, the message starts with the number of
+  deployers that updated, for example *0/2 deployers updated*. The first line of
+  the reason follows.
+* **View details.** Click the link to open the page of the deployment. The link
+  also works when the page of another deployment is open.
+
+Click a notification to mark it as read. Click the arrow at its right edge to
+read the full message. The inbox keeps every notification.
+
 ### Add a core or agent worker deployer
 
 1. In the part **Deployers**, click **Add a deployer**.
@@ -991,7 +1020,7 @@ A measured charge of zero stays zero and does not trigger a notification.
 Open a card to see the affected model, provider, reason and UTC time window.
 Select **View prices** to inspect the model’s tariffs, or **View billing** if the model is unavailable.
 
-Opening a card or following its link marks it as read for you. When the underlying billing issue has been resolved for every request in the group, the notification becomes read for all affected administrators. It remains in **All**.
+Selecting a card, opening its full message with the arrow, or following its link marks it as read for you. When the underlying billing issue has been resolved for every request in the group, the notification becomes read for all affected administrators. It remains in **All**.
 
 ![Billing notifications showing a booked estimate and a request without a calculated charge](/img/roles/logos-admin-cloud-billing-notifications.png)
 
@@ -1223,14 +1252,14 @@ The page has these parts, from top to bottom:
   **Runner artifact disk** shows the capacity and free space of the filesystem that stores agent artifacts.
   Docker volumes can use a different filesystem. This view does not set disk limits.
 
-Select a session to read **Agent messages** as the agent works. **Agent** identifies
-the parent. **Subagent** and a short identifier distinguish child messages.
-Short messages are visible inline. Select a long message preview to expand
-its paragraphs, lists and code. Open **Diagnostic log** to see tool activity
-and runner output, including the logs of older sessions.
+Select a session to see all recorded **Agent messages** together. Select the
+**Agent messages** heading to hide or show the entire conversation.
+**Agent** identifies the parent. **Subagent** and a short identifier distinguish
+child messages. Open **Diagnostic log** to see tool activity and runner output,
+including the logs of older sessions.
 The message view keeps up to 64 recent messages and marks shortened text.
 
-![Expanded agent session with parent and child messages and a code sample](/img/roles/logos-admin-agents-messages.png)
+![An open session with all agent messages visible and the diagnostic log collapsed](/img/roles/logos-admin-agents-messages.png)
 
 Repository analyses of the linked repositories of the teams also run here.
 Each night, the runner checks for stable GitHub releases published after the last successful analysis. It only uses release commits on the linked branch. Promoting an older prerelease may not trigger a scan.
@@ -1308,7 +1337,7 @@ In a private session, the agent can read issues from the linked repository.
 It cannot create a fork, push a branch, post a comment, or open a pull request.
 It cannot capture Dev screenshots.
 In **Task**, ask for the issue link, the proposed change, and the checks in the final response.
-Expand the session and open **Agent messages** to review the result.
+Expand the session to review the result under **Agent messages**.
 
 The session list and the session details show the repository of a session on
 a linked repository. In the session list, the repository shows below the task,

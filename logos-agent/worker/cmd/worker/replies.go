@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"logos.local/agent/prompts"
 )
 
 const maxReplyRunes = 60000
@@ -145,7 +147,11 @@ func (s *sessionManager) noteDelivery(ctx context.Context, id int64, delivered b
 }
 func (s *sessionManager) noAnswer(ctx context.Context, row record) error {
 	if stringAt(row, "status") == "succeeded" {
-		replaced, err := s.retry(ctx, row, "")
+		var note string
+		if stringAt(row, "trigger_kind") == "review-request" && !strings.Contains(stringAt(row, "task"), prompts.ReviewOutput()) {
+			note = "This review format overrides any request for a summary.\n\n" + prompts.ReviewOutput()
+		}
+		replaced, err := s.retry(ctx, row, note)
 		if err != nil {
 			return err
 		}
@@ -166,14 +172,14 @@ func (s *sessionManager) deliver(ctx context.Context, id int64) error {
 		return err
 	}
 	target, err := parseTarget(stringAt(row, "reply_target"))
-	if err == nil {
+	if stringAt(row, "trigger_kind") == "review-request" {
+		err = s.requestedReview(ctx, row, target)
+	} else if err == nil {
 		switch stringAt(row, "trigger_kind") {
 		case "review":
 			err = s.reviewReply(ctx, row, target)
-		case "review-request":
-			err = s.requestedReview(ctx, row, target)
 		default:
-			err = s.singleReply(ctx, row, target, "")
+			err = s.singleReply(ctx, row, target)
 		}
 	}
 	if err != nil && ctx.Err() == nil {
@@ -185,15 +191,15 @@ func (s *sessionManager) deliver(ctx context.Context, id int64) error {
 	return err
 }
 
-func (s *sessionManager) singleReply(ctx context.Context, row record, target replyTarget, extra string) error {
+func (s *sessionManager) singleReply(ctx context.Context, row record, target replyTarget) error {
 	id, slug := idAt(row, "id"), defaultSlug(row)
 	text, err := s.replyFile(id, "reply.md")
 	if err != nil {
 		return err
 	}
 	var body []string
-	if first := strings.TrimSpace(text + extra); first != "" {
-		body = append(body, first)
+	if text != "" {
+		body = append(body, text)
 	}
 	answers, err := s.commentAnswers(id)
 	if err != nil {

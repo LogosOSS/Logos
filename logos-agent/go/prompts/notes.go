@@ -16,6 +16,11 @@ var repository string
 //go:embed environment_notes.txt
 var environment string
 
+//go:embed review_output.txt
+var reviewOutput string
+
+func ReviewOutput() string { return strings.TrimSpace(reviewOutput) }
+
 var notes struct{ Offline, Hosts, Unrestricted, Cache, Read, Comment, Close string }
 
 func init() {

@@ -58,6 +58,7 @@ from .config import (
     REPLY_DIR,
     REPLY_FILE,
     REVIEW_COMMENTS_FILE,
+    REVIEW_FINDING_CHARS,
     REVIEWED_SHA_FILE,
     settings,
 )
@@ -361,12 +362,11 @@ def _proxy_url(base: str, session_id: int, token: str) -> str:
 
 
 def resumption_base(session: dict[str, Any]) -> str:
-    """The branch a workspace moves to when it takes this session's work up again.
-
-    The work's own branch when it exists on GitHub — published by the
-    session, or a pull request handed over — and otherwise the repository's
-    base branch the work started from.
-    """
+    """Resume a requested review at the PR head and other work at its published branch or base."""
+    if session.get("trigger_kind") == "review-request":
+        target = re.fullmatch(r"issue:(\d+)", str(session.get("reply_target") or ""))
+        if target:
+            return f"refs/pull/{target.group(1)}/head"
     branch = str(session.get("branch_name") or "")
     if branch and (session.get("pr_url") or not branch.startswith(settings.branch_prefix)):
         return branch
@@ -3577,8 +3577,8 @@ class SessionManager:
         # GitHub credential, so it wrote the answer into its artefact
         # directory and this is where the answer is posted — by the process
         # that does hold the token. Posted even for a failed session: a
-        # partial answer beats silence on a thread where a person is
-        # waiting.
+        # partial answer can help someone waiting in a thread. Requested
+        # reviews require a successful session before submitting a verdict.
         await self._post_reply(session_id)
 
     @staticmethod
@@ -3717,61 +3717,47 @@ class SessionManager:
         await self._post_single_reply(session_id, session or {}, target)
 
     async def _post_requested_review(self, session_id: int, session: dict[str, Any], target: str) -> None:
-        """Deliver a review the agent was asked for: a summary plus inline comments.
-
-        The comments go on the lines they are about, as one review that only
-        comments. A summary alone is also a review. When GitHub cannot
-        place a line, the same remarks are posted as a conversation comment.
-        """
-        read = self._read_review_comments(session_id)
-        if read is None:
-            await db.record_reply_attempt(session_id, delivered=False)
+        """Submit one explicit verdict for a completed review of the current head."""
+        match = re.fullmatch(r"issue:(\d+)", target)
+        if match is None or session.get("status") != SessionStatus.SUCCEEDED.value:
+            # Settlement already handles retries for failed sessions. Never vote on partial output.
+            await db.abandon_reply(session_id, attempts=_MAX_REPLY_ATTEMPTS)
             return
-        comments, unplaced = read
-        if not target.startswith("issue:"):
-            await self._post_single_reply(
-                session_id, session, target, extra=self._render_review_comments(comments) + unplaced
-            )
+        answer = await self._read_answer(session_id)
+        if answer is None:
             return
-        body = await self._read_answer(session_id)
-        if body is None:
-            return
-        if not (body or comments or unplaced):
+        verdict = answer.capitalize()
+        commit_id = self._reviewed_sha(session_id)
+        try:
+            comments = self._read_review_comments(session_id)
+        except (ValueError, RecursionError):
+            logger.info("session %s wrote invalid review findings", session_id)
             await self._no_answer(session_id, session)
             return
-        number = int(target.partition(":")[2])
-        commit_id = self._reviewed_sha(session_id)
-        if not commit_id:
-            # Without the commit that was read, the line numbers would be
-            # read against whatever the pull request's head is now.
-            await self._post_single_reply(
-                session_id, session, target, extra=self._render_review_comments(comments) + unplaced
-            )
+        if comments is None:
+            await db.record_reply_attempt(session_id, delivered=False)
             return
+        # A missing answer or a legacy summary must never count as approval.
+        if not commit_id or verdict != ("Rejected" if comments else "Accepted"):
+            await self._no_answer(session_id, session)
+            return
+
+        number = int(match.group(1))
         marker = _answer_marker(session_id)
-        review_body = "\n\n".join(part for part in (body, unplaced.strip(), marker) if part)
-        if len(review_body) > _MAX_REPLY_CHARS:
-            await self._post_single_reply(
-                session_id, session, target, extra=self._render_review_comments(comments) + unplaced
-            )
-            return
         try:
             url = ""
             if not await github.pull_review_contains(number, marker):
-                url = await github.create_pull_review(
-                    number, review_body, comments, commit_id=commit_id, footer=_footer(session_id, session)
+                pull = await github.pull_request(number)
+                if pull["state"] != "open":
+                    await db.abandon_reply(session_id, attempts=_MAX_REPLY_ATTEMPTS)
+                    return
+                if pull["head"]["sha"] != commit_id:
+                    logger.info("pull request #%s moved since session %s reviewed it", number, session_id)
+                    await self._no_answer(session_id, session)
+                    return
+                url = await self._submit_verdict(
+                    number, verdict, comments, commit_id=commit_id, marker=marker, footer=_footer(session_id, session)
                 )
-        except github.GitHubError as exc:
-            if exc.status == 422:
-                logger.info("session %s: GitHub refused the inline comments, posting them as text: %s", session_id, exc)
-                await self._post_single_reply(
-                    session_id, session, target, extra=self._render_review_comments(comments) + unplaced
-                )
-                return
-            await db.record_reply_attempt(session_id, delivered=False)
-            logger.warning("could not post the review of session %s (will retry): %s", session_id, exc)
-            await db.add_event(session_id, EventKind.ERROR, {"error": f"could not post the review: {exc}"})
-            return
         except Exception as exc:
             await db.record_reply_attempt(session_id, delivered=False)
             logger.warning("could not post the review of session %s (will retry): %s", session_id, exc)
@@ -3782,6 +3768,35 @@ class SessionManager:
         logger.info("session %s reviewed at %s", session_id, url)
 
     @staticmethod
+    async def _submit_verdict(
+        number: int, verdict: str, comments: list[dict[str, Any]], *, commit_id: str, marker: str, footer: str
+    ) -> str:
+        """Keep the change request even when GitHub cannot anchor an inline finding."""
+        try:
+            return await github.create_pull_review(
+                number,
+                f"{verdict}\n\n{marker}",
+                comments,
+                event="APPROVE" if verdict == "Accepted" else "REQUEST_CHANGES",
+                commit_id=commit_id,
+                footer=footer,
+            )
+        except github.GitHubError as exc:
+            if exc.status != 422 or not comments:
+                raise
+        reasons = "\n".join(f"- `{c['path']}:{c['line']}` {c['body']}" for c in comments)
+        if len(reasons) > REVIEW_FINDING_CHARS:
+            reasons = reasons[: REVIEW_FINDING_CHARS - 1].rstrip() + "…"
+        return await github.create_pull_review(
+            number,
+            f"Rejected\n\n{reasons}\n\n{marker}",
+            [],
+            event="REQUEST_CHANGES",
+            commit_id=commit_id,
+            footer=footer,
+        )
+
+    @staticmethod
     def _reviewed_sha(session_id: int) -> str:
         """The commit a requested review read, as the trusted checkout recorded it."""
         try:
@@ -3789,55 +3804,33 @@ class SessionManager:
         except OSError:
             return ""
 
-    def _read_review_comments(self, session_id: int) -> tuple[list[dict[str, Any]], str] | None:
-        """The inline comments a requested review wrote, and the text of any that cannot be placed.
-
-        None when the file could not be read (the next pass tries again). A
-        file that is not valid JSON, or an entry without a usable path, line
-        and body, is not dropped: it comes back as text, so it is still said.
-        """
+    def _read_review_comments(self, session_id: int) -> list[dict[str, Any]] | None:
+        """Read blocking findings. Malformed output requires a fresh review, I/O errors a retry."""
         try:
             raw = read_artifact_text(artifact_dir(session_id), REVIEW_COMMENTS_FILE, limit=settings.artifact_max_bytes)
         except FileNotFoundError:
-            return [], ""
+            return []
         except OSError as exc:
             logger.warning("could not read the review comments of session %s (will retry): %s", session_id, exc)
             return None
-        try:
-            entries = json.loads(raw)
-        except ValueError:
-            entries = None
+        entries = json.loads(raw)
         if not isinstance(entries, list):
-            return ([], f"\n\n```\n{raw.strip()}\n```") if raw.strip() else ([], "")
+            raise ValueError("review findings must be a list")
         comments: list[dict[str, Any]] = []
-        leftover: list[str] = []
         for entry in entries:
             if not isinstance(entry, dict):
-                leftover.append(str(entry))
-                continue
+                raise ValueError("review finding must be an object")
             file, line, text = entry.get("path"), entry.get("line"), entry.get("body")
-            if not isinstance(text, str) or not text.strip():
-                continue
-            if (
-                isinstance(file, str)
-                and file.strip()
-                and isinstance(line, int)
-                and not isinstance(line, bool)
-                and line > 0
-            ):
-                comments.append({"path": file.strip(), "line": line, "body": text.strip()})
-            else:
-                leftover.append(f"**`{file}`**\n\n{text.strip()}" if file else text.strip())
-        return comments, "".join(f"\n\n{item}" for item in leftover)
+            if not isinstance(file, str) or not file.strip():
+                raise ValueError("review finding needs a path")
+            if not isinstance(text, str) or not 0 < len(text.strip()) <= REVIEW_FINDING_CHARS:
+                raise ValueError("review finding needs a short body")
+            if not isinstance(line, int) or isinstance(line, bool) or line <= 0:
+                raise ValueError("review finding needs a positive line number")
+            comments.append({"path": file.strip(), "line": line, "body": text.strip()})
+        return comments
 
-    @staticmethod
-    def _render_review_comments(comments: list[dict[str, Any]]) -> str:
-        """Inline comments said as text, each under the line it is about."""
-        return "".join(f"\n\n**`{c['path']}:{c['line']}`**\n\n{c['body']}" for c in comments)
-
-    async def _post_single_reply(
-        self, session_id: int, session: dict[str, Any], target: str, *, extra: str = ""
-    ) -> None:
+    async def _post_single_reply(self, session_id: int, session: dict[str, Any], target: str) -> None:
         """One answer, posted where its question was asked.
 
         A review whose threads are gone (the review was deleted) owes its
@@ -3854,7 +3847,6 @@ class SessionManager:
         body = await self._read_answer(session_id)
         if body is None:
             return
-        body = (body + extra).strip()
         answers = await self._combined_review_answers(session_id)
         if answers is None:
             return
@@ -3981,7 +3973,14 @@ class SessionManager:
             await db.abandon_reply(session_id, attempts=_MAX_REPLY_ATTEMPTS)
             return
         logger.info("session %s left no answer; taking the work up again instead of saying so", session_id)
-        replacement = await self.take_up_again(session or {})
+        if session.get("trigger_kind") == "review-request" and conventions.REVIEW_OUTPUT not in session.get("task", ""):
+            # A queued task can still contain the old instructions to publish a summary.
+            replacement = await self.take_up_again(
+                session,
+                note=f"This review format overrides any request for a summary.\n\n{conventions.REVIEW_OUTPUT}",
+            )
+        else:
+            replacement = await self.take_up_again(session)
         if replacement is None and await self._may_try_again(session or {}):
             # The replacement could not be created — a database that blinked,
             # not a decision. Left owing an answer, so the next sweep tries

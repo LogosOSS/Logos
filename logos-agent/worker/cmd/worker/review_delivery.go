@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 type inlineNote struct {
@@ -22,98 +23,113 @@ type inlineNote struct {
 	Body string `json:"body"`
 }
 
-func (s *sessionManager) inlineNotes(id int64) ([]inlineNote, string, error) {
-	raw, err := s.replyFile(id, "review-comments.json")
-	if err != nil || raw == "" {
-		return nil, "", err
+const findingLimit = 500
+
+func reviewFindings(raw []byte) ([]inlineNote, bool) {
+	var notes []inlineNote
+	if json.Unmarshal(raw, &notes) != nil || notes == nil {
+		return nil, false
 	}
-	var items []any
-	d := json.NewDecoder(strings.NewReader(raw))
-	d.UseNumber()
-	if d.Decode(&items) != nil || items == nil {
-		return nil, "\n\n```\n" + raw + "\n```", nil
-	}
-	var accepted []inlineNote
-	var extra strings.Builder
-	for _, item := range items {
-		obj, ok := item.(map[string]any)
-		if !ok {
-			b, _ := json.Marshal(item)
-			fmt.Fprintf(&extra, "\n\n%s", b)
-			continue
-		}
-		body := strings.TrimSpace(stringAt(obj, "body"))
-		if body == "" {
-			continue
-		}
-		path := strings.TrimSpace(stringAt(obj, "path"))
-		number, ok := obj["line"].(json.Number)
-		line, _ := number.Int64()
-		if ok && line > 0 && path != "" {
-			accepted = append(accepted, inlineNote{Path: path, Line: line, Body: body})
-			continue
-		}
-		if path != "" {
-			fmt.Fprintf(&extra, "\n\n**`%s`**\n\n%s", path, body)
-		} else {
-			fmt.Fprintf(&extra, "\n\n%s", body)
+	for i := range notes {
+		n := &notes[i]
+		n.Body, n.Path = strings.TrimSpace(n.Body), strings.TrimSpace(n.Path)
+		if n.Path == "" || n.Line <= 0 || n.Body == "" || utf8.RuneCountInString(n.Body) > findingLimit {
+			return nil, false
 		}
 	}
-	return accepted, extra.String(), nil
+	return notes, true
 }
+
+func (s *sessionManager) findings(id int64) ([]inlineNote, bool, error) {
+	limit := int64(envInt("LOGOS_AGENT_ARTIFACT_MAX_BYTES", 1<<20))
+	raw, err := artifact(filepath.Join(s.w.cfg.artifacts, fmt.Sprint(id)), "review-comments.json", limit)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, true, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	notes, valid := reviewFindings(raw)
+	return notes, valid, nil
+}
+
+func (s *sessionManager) submitVerdict(ctx context.Context, row record, path, sha, mark string, notes []inlineNote, posted *ghComment) error {
+	footer := "\n\n" + disclosure(row)
+	suffix := "\n\n" + mark + footer
+	review := record{"commit_id": sha, "event": "APPROVE", "body": "Accepted" + suffix}
+	var reasons []string
+	if len(notes) > 0 {
+		review["event"] = "REQUEST_CHANGES"
+		review["body"] = "Rejected" + suffix
+		comments := make([]record, 0, len(notes))
+		for _, n := range notes {
+			comments = append(comments, record{"path": n.Path, "line": n.Line, "side": "RIGHT", "body": n.Body + footer})
+			reasons = append(reasons, fmt.Sprintf("- `%s:%d` %s", n.Path, n.Line, n.Body))
+		}
+		review["comments"] = comments
+	}
+	post := func() error { return s.github.call(ctx, defaultSlug(row), http.MethodPost, path, nil, review, posted) }
+	err := post()
+	if !errors.Is(err, gitHubError(422)) || len(notes) == 0 {
+		return err
+	}
+	// GitHub may reject an inline anchor. Preserve the verdict and the reviewed commit.
+	summary := strings.Join(reasons, "\n")
+	if runes := []rune(summary); len(runes) > findingLimit {
+		summary = strings.TrimRightFunc(string(runes[:findingLimit-1]), unicode.IsSpace) + "…"
+	}
+	delete(review, "comments")
+	review["body"] = "Rejected\n\n" + summary + suffix
+	return post()
+}
+
 func (s *sessionManager) requestedReview(ctx context.Context, row record, target replyTarget) error {
 	id, slug := idAt(row, "id"), defaultSlug(row)
-	notes, extra, err := s.inlineNotes(id)
+	abandon := func() error {
+		return s.w.core.store(ctx, "abandon_reply", record{"session_id": id, "attempts": 5}, true, nil)
+	}
+	if target.number <= 0 || target.comment != 0 || stringAt(row, "status") != "succeeded" {
+		return abandon()
+	}
+	answer, err := s.replyFile(id, "reply.md")
 	if err != nil {
 		return err
 	}
-	plain := func() error {
-		var body strings.Builder
-		for _, c := range notes {
-			fmt.Fprintf(&body, "\n\n**`%s:%d`**\n\n%s", c.Path, c.Line, c.Body)
-		}
-		body.WriteString(extra)
-		return s.singleReply(ctx, row, target, body.String())
+	notes, valid, err := s.findings(id)
+	if err != nil {
+		return err
 	}
-	if len(notes) == 0 || target.comment != 0 {
-		return plain()
+	verdict := "Accepted"
+	if len(notes) > 0 {
+		verdict = "Rejected"
 	}
 	saved, err := artifact(filepath.Join(s.w.cfg.state, fmt.Sprint(id)), "reviewed-sha", 256)
-	sha := string(bytes.TrimSpace(saved))
-	if err != nil || !commitHash.MatchString(sha) {
-		return plain()
-	}
-	body, err := s.replyFile(id, "reply.md")
-	if err != nil {
-		return err
+	sha := strings.TrimSpace(string(saved))
+	if !valid || !strings.EqualFold(answer, verdict) || err != nil || !commitHash.MatchString(sha) {
+		return s.noAnswer(ctx, row)
 	}
 	mark := fmt.Sprintf("<!-- logos answer %d -->", id)
-	var parts []string
-	for _, x := range []string{body, strings.TrimSpace(extra), mark} {
-		if x != "" {
-			parts = append(parts, x)
-		}
-	}
-	body = strings.Join(parts, "\n\n")
-	if len([]rune(body)) > maxReplyRunes {
-		return plain()
-	}
-	path := fmt.Sprintf("/pulls/%d/reviews", target.number)
-	exists, err := s.github.markerIn(ctx, slug, path, mark)
+	path := fmt.Sprintf("/pulls/%d", target.number)
+	exists, err := s.github.markerIn(ctx, slug, path+"/reviews", mark)
 	if err != nil {
 		return err
 	}
 	var posted ghComment
 	if !exists {
-		var comments []record
-		for _, c := range notes {
-			comments = append(comments, record{"path": c.Path, "line": c.Line, "side": "RIGHT", "body": c.Body + "\n\n" + disclosure(row)})
+		var pull struct {
+			State string
+			Head  struct{ SHA string }
 		}
-		err = s.github.call(ctx, slug, http.MethodPost, path, nil, record{"commit_id": sha, "event": "COMMENT", "body": body + "\n\n" + disclosure(row), "comments": comments}, &posted)
-		if errors.Is(err, gitHubError(422)) {
-			return plain()
+		if err = s.github.get(ctx, slug, path, nil, &pull); err != nil {
+			return err
 		}
-		if err != nil {
+		if pull.State != "open" {
+			return abandon()
+		}
+		if pull.Head.SHA != sha {
+			return s.noAnswer(ctx, row)
+		}
+		if err = s.submitVerdict(ctx, row, path+"/reviews", sha, mark, notes, &posted); err != nil {
 			return err
 		}
 	}
@@ -151,13 +167,13 @@ func (s *sessionManager) reviewReply(ctx context.Context, row record, target rep
 	id, slug := idAt(row, "id"), defaultSlug(row)
 	match := reviewReference.FindStringSubmatch(localReference(row))
 	if target.comment != 0 || len(match) != 3 || match[1] != strconv.FormatInt(target.number, 10) {
-		return s.singleReply(ctx, row, target, "")
+		return s.singleReply(ctx, row, target)
 	}
 	var review struct{ User ghUser }
 	path := fmt.Sprintf("/pulls/%d/reviews/%s", target.number, match[2])
 	err := s.github.get(ctx, slug, path, nil, &review)
 	if errors.Is(err, gitHubError(404)) {
-		return s.singleReply(ctx, row, target, "")
+		return s.singleReply(ctx, row, target)
 	}
 	if err != nil {
 		return err

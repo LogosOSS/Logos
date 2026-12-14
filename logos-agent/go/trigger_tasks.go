@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"text/template"
+
+	"logos.local/agent/prompts"
 )
 
 //go:embed prompts/triggers/*.txt
@@ -18,6 +20,8 @@ type taskFields struct {
 	Number                                                                       int64
 	Title, Body, Branch, Base, Requester, Reviewer, Conversation, Inline, Others string
 }
+
+func (taskFields) ReviewOutput() string { return prompts.ReviewOutput() }
 
 func limitedText(s string, limit int, suffix string) string {
 	r := []rune(strings.TrimSpace(s))
