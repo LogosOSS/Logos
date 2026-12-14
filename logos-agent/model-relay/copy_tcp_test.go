@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"net"
+	"os"
 	"runtime"
 	"testing"
 	"time"
@@ -103,7 +104,13 @@ func TestConcurrentBulkTunnelsDrainOnOneProcessor(t *testing.T) {
 	previous := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(previous)
 	const tunnels = 4
-	const payloadSize = (512 << 10) + 37
+	payload := func(stream int) []byte {
+		data := make([]byte, (512<<10)+37)
+		for i := range data {
+			data[i] = byte((i + stream) % 251)
+		}
+		return data
+	}
 	type stream struct{ writer, reader net.Conn }
 	var streams [tunnels]stream
 	for i := range streams {
@@ -116,14 +123,14 @@ func TestConcurrentBulkTunnelsDrainOnOneProcessor(t *testing.T) {
 	written := make(chan error, tunnels)
 	for i, s := range streams {
 		go func() {
-			_, err := s.writer.Write(bytes.Repeat([]byte{byte(i)}, payloadSize))
+			_, err := s.writer.Write(payload(i))
 			s.writer.Close()
 			written <- err
 		}()
 	}
 	for i, s := range streams {
 		got, err := io.ReadAll(s.reader)
-		if err != nil || !bytes.Equal(got, bytes.Repeat([]byte{byte(i)}, payloadSize)) {
+		if err != nil || !bytes.Equal(got, payload(i)) {
 			t.Fatalf("stream %d: read %d bytes, error %v", i, len(got), err)
 		}
 	}
@@ -134,33 +141,74 @@ func TestConcurrentBulkTunnelsDrainOnOneProcessor(t *testing.T) {
 	}
 }
 
-func TestTunnelSharesATurnBetweenSmallWrites(t *testing.T) {
-	var dst bytes.Buffer
-	writer := tunnelWriter{dst: &dst, budget: 8}
-	for _, tc := range []struct {
-		data string
-		want int
-	}{{"abc", 3}, {"defgh", 8}, {"ij", 2}, {"klmnopq", 7}} {
-		if err := writer.send([]byte(tc.data)); err != nil || writer.forwarded != tc.want {
-			t.Fatalf("writing %q: forwarded=%d, error=%v", tc.data, writer.forwarded, err)
-		}
-	}
-	if dst.String() != "abcdefghijklmnopq" {
-		t.Fatalf("forwarded %q", dst.String())
-	}
+type incompleteWrite struct {
+	net.Conn
+	err error
 }
-
-type incompleteWrite struct{ err error }
 
 func (w incompleteWrite) Write([]byte) (int, error) { return 0, w.err }
 
-func TestTunnelStopsOnWriteFailure(t *testing.T) {
-	w := tunnelWriter{dst: incompleteWrite{io.ErrClosedPipe}, budget: tunnelReadSize}
-	if err := w.send([]byte("sample")); err != io.ErrClosedPipe || w.forwarded != 0 {
-		t.Fatal(w.forwarded, err)
+func TestTunnelWriteFailureInterruptsReadAhead(t *testing.T) {
+	for _, failure := range []error{io.ErrClosedPipe, nil} {
+		client, source := tcpPair(t)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			forwardStream(incompleteWrite{err: failure}, source, source, time.Minute)
+		}()
+		if _, err := client.Write([]byte("sample")); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("reader still running after failed write", failure)
+		}
+		if _, err := source.Write([]byte("response")); err != nil {
+			t.Fatal(err)
+		}
+		client.SetReadDeadline(time.Now().Add(time.Second))
+		reply := make([]byte, len("response"))
+		if _, err := io.ReadFull(client, reply); err != nil || string(reply) != "response" {
+			t.Fatal("reverse direction closed", err)
+		}
 	}
-	w.dst = incompleteWrite{}
-	if err := w.send([]byte("sample")); err != io.ErrShortWrite || w.forwarded != 0 {
-		t.Fatal(w.forwarded, err)
+}
+
+type interruptedRead struct {
+	first *byte
+	step  int
+}
+
+func (r *interruptedRead) Read(b []byte) (int, error) {
+	r.step++
+	switch r.step {
+	case 1:
+		r.first = &b[0]
+		return copy(b, "first"), nil
+	case 2:
+		return 0, os.ErrDeadlineExceeded
+	case 3:
+		return 0, nil
+	case 4:
+		return 0, os.ErrDeadlineExceeded
+	default:
+		if r.first == &b[0] {
+			return 0, io.ErrUnexpectedEOF
+		}
+		return copy(b, "last"), io.EOF
+	}
+}
+
+func TestReadAheadRetainsTheWritersBufferAcrossInterruptedReads(t *testing.T) {
+	_, source := tcpPair(t)
+	chunks := make(chan []byte)
+	go readTunnel(source, &interruptedRead{}, time.Minute, chunks, nil)
+	var received []string
+	for data := range chunks {
+		received = append(received, string(data))
+	}
+	if len(received) != 2 || received[0] != "first" || received[1] != "last" {
+		t.Fatal(received)
 	}
 }
