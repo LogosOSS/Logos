@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -62,9 +63,12 @@ func (g *Gateway) startCloudQueue(ctx context.Context) {
 		done := make(chan struct{}, min(n, 20))
 		active := 0
 		for ctx.Err() == nil {
-			for active < cap(done) && ctx.Err() == nil {
+			for active < cap(done) && ctx.Err() == nil && g.deploy.takesWork() {
+				// Counted before the claim, so a deployer never sees zero batches while one is being claimed.
+				g.deploy.batches.Add(1)
 				b, err := g.claimQueue(ctx, ttl)
 				if err != nil {
+					g.deploy.batches.Add(-1)
 					if !errors.Is(err, sql.ErrNoRows) && ctx.Err() == nil {
 						log.Printf("claim batch: %v", err)
 					}
@@ -74,6 +78,7 @@ func (g *Gateway) startCloudQueue(ctx context.Context) {
 				workers.Add(1)
 				go func() {
 					defer workers.Done()
+					defer g.deploy.batches.Add(-1)
 					if err := g.runQueue(ctx, b, ttl, slots, g.executeQueued); err != nil && ctx.Err() == nil && !errors.Is(err, sql.ErrNoRows) {
 						log.Printf("execute batch %d: %v", b.id, err)
 					}
@@ -107,7 +112,11 @@ func (g *Gateway) runQueue(ctx context.Context, b queueLease, ttl int, slots cha
 	// admitted responses reach their ordinary billing and checkpoint paths.
 	admit, stop := context.WithDeadline(ctx, b.deadline)
 	defer stop()
-	if b.cancelled {
+	// An instance that leaves service starts no further line, and leaves the rest to the one that takes over.
+	retired := g.deploy.retirement()
+	unwatch := context.AfterFunc(retired, stop)
+	defer unwatch()
+	if b.cancelled || retired.Err() != nil {
 		stop()
 	}
 
@@ -119,6 +128,7 @@ func (g *Gateway) runQueue(ctx context.Context, b queueLease, ttl int, slots cha
 		interval := min(5*time.Second, time.Duration(ttl)*time.Second/3)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		renewed := time.Now()
 		for {
 			select {
 			case <-heartbeatDone:
@@ -128,12 +138,19 @@ func (g *Gateway) runQueue(ctx context.Context, b queueLease, ttl int, slots cha
 			case <-ticker.C:
 			}
 			var cancelled bool
-			err := g.db.QueryRowContext(ctx, `UPDATE batch_objects SET lease_expires_at=now()+$3*interval '1 second',updated_at=now()
+			query, done := context.WithTimeout(ctx, interval)
+			err := g.db.QueryRowContext(query, `UPDATE batch_objects SET lease_expires_at=now()+$3*interval '1 second',updated_at=now()
 				WHERE id=$1 AND runner_id=$2 RETURNING (cancel_requested OR status='cancelling')`, b.id, b.runner, ttl).Scan(&cancelled)
+			done()
 			if err != nil {
+				// A database that is being replaced does not answer for a moment, and the lease still holds.
+				if !errors.Is(err, sql.ErrNoRows) && time.Since(renewed) < time.Duration(ttl)*time.Second/2 {
+					continue
+				}
 				cancel()
 				return
 			}
+			renewed = time.Now()
 			if cancelled {
 				stop()
 			}
@@ -172,6 +189,13 @@ func (g *Gateway) runQueue(ctx context.Context, b queueLease, ttl int, slots cha
 		return err
 	}
 	rows.Close()
+	// The lines that have a result. A batch that stops early for another instance has fewer than it has lines.
+	var saved atomic.Int64
+	for _, line := range lines {
+		if finished[line.customID] {
+			saved.Add(1)
+		}
+	}
 	pending := make(chan queueLine)
 	var workers sync.WaitGroup
 	var first sync.Once
@@ -186,12 +210,13 @@ func (g *Gateway) runQueue(ctx context.Context, b queueLease, ttl int, slots cha
 					return
 				}
 				result, failed := queueResult(line.customID, status, body)
-				cancelled, err := g.checkpointQueue(ctx, b, line.customID, result, failed, ttl)
+				cancelled, err := g.saveLine(ctx, b, line.customID, result, failed, ttl)
 				if err != nil {
 					first.Do(func() { workErr = err })
 					cancel()
 					return
 				}
+				saved.Add(1)
 				if cancelled {
 					stop()
 					return
@@ -218,7 +243,33 @@ sendLines:
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if retired.Err() != nil && saved.Load() < int64(len(lines)) {
+		return g.releaseQueue(ctx, b)
+	}
 	return g.finalizeQueue(ctx, b, lines, "completed")
+}
+
+// releaseQueue gives up the lease of an unfinished batch, so that another instance goes on with it at once.
+func (g *Gateway) releaseQueue(ctx context.Context, b queueLease) error {
+	_, err := g.db.ExecContext(ctx, `UPDATE batch_objects SET runner_id=NULL,lease_expires_at=NULL,updated_at=now() WHERE id=$1 AND runner_id=$2`, b.id, b.runner)
+	return err
+}
+
+// saveLine checkpoints a finished line. The line is paid for already, so a database that does not answer for a moment
+// is asked again for as long as the lease holds.
+func (g *Gateway) saveLine(ctx context.Context, b queueLease, custom string, row []byte, failed bool, ttl int) (bool, error) {
+	until := time.Now().Add(time.Duration(ttl) * time.Second / 2)
+	for pause := 100 * time.Millisecond; ; pause = min(10*time.Second, 2*pause) {
+		cancelled, err := g.checkpointQueue(ctx, b, custom, row, failed, ttl)
+		if err == nil || errors.Is(err, sql.ErrNoRows) || time.Now().Add(pause).After(until) {
+			return cancelled, err
+		}
+		select {
+		case <-ctx.Done():
+			return false, err
+		case <-time.After(pause):
+		}
+	}
 }
 
 func runQueueLine(ctx, admit context.Context, b queueLease, line queueLine, slots chan struct{}, dispatch queuedDispatch) (int, []byte, bool) {

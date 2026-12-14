@@ -26,9 +26,10 @@ type providerCaps struct {
 	blocked atomic.Pointer[providerLease]
 }
 
-// Only immutable sets are published. A failed spend query still leaves a short
-// lease on the set of providers known to have a limit. Those providers fail
-// closed once the last successful spend snapshot expires.
+// Only immutable sets are published. A provider with a limit fails closed once
+// the last successful spend snapshot expires. A provider without one is served
+// on the last list of limits also when nothing can be read, for example while
+// the database is replaced.
 func (a *admission) checkProviderCap(_ context.Context, provider int) *admissionFailure {
 	now := time.Now()
 	if l := a.caps.blocked.Load(); l != nil && now.Before(l.expires) {
@@ -37,7 +38,7 @@ func (a *admission) checkProviderCap(_ context.Context, provider int) *admission
 		}
 		return nil
 	}
-	if l := a.caps.active.Load(); l != nil && now.Before(l.expires) && !l.providers[provider] {
+	if l := a.caps.active.Load(); l != nil && !l.providers[provider] {
 		return nil
 	}
 	return &admissionFailure{503, "Provider monthly spend limit is unavailable", nil}

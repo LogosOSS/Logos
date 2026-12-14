@@ -181,9 +181,7 @@ func (g *Gateway) submitCloudJob(w http.ResponseWriter, r *http.Request, k gatew
 		}
 		result, err := json.Marshal(map[string]any{"data": data, "status_code": status})
 		if err == nil {
-			finish, done := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer done()
-			_, err = g.db.ExecContext(finish, `UPDATE jobs SET status='success',result_payload=$2::jsonb,updated_at=now() WHERE id=$1 AND status='running'`, id, string(result))
+			err = g.saveJobAnswer(context.WithoutCancel(ctx), id, string(result))
 		}
 		if err != nil {
 			log.Printf("persist job %d: %T", id, err)
@@ -195,6 +193,24 @@ func (g *Gateway) submitCloudJob(w http.ResponseWriter, r *http.Request, k gatew
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(202)
 	return json.NewEncoder(w).Encode(map[string]any{"job_id": id, "team_id": k.team, "status_url": location})
+}
+
+// How long the gateway keeps trying to save the answer of a job.
+const jobSaveWindow = 5 * time.Minute
+
+// saveJobAnswer stores the answer of a job. The provider is paid and the answer exists only here, so a database that
+// does not answer for a moment, for example while a deployment replaces it, is asked again.
+func (g *Gateway) saveJobAnswer(ctx context.Context, id int, result string) error {
+	until := time.Now().Add(jobSaveWindow)
+	for pause := 500 * time.Millisecond; ; pause = min(15*time.Second, 2*pause) {
+		attempt, done := context.WithTimeout(ctx, 10*time.Second)
+		_, err := g.db.ExecContext(attempt, `UPDATE jobs SET status='success',result_payload=$2::jsonb,updated_at=now() WHERE id=$1 AND status='running'`, id, result)
+		done()
+		if err == nil || time.Now().Add(pause).After(until) {
+			return err
+		}
+		time.Sleep(pause)
+	}
 }
 
 // Retain file metadata in the job history while transmitting the original bytes
