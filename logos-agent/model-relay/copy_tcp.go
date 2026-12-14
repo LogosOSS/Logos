@@ -9,10 +9,10 @@ import (
 	"time"
 )
 
-// Flush short reads immediately. During sustained transfers, yield after
-// forwarding 256 KiB so other tunnels can deliver data and control frames.
+// Flush short reads immediately. Let bulk responses drain multiple TLS
+// records per syscall, then give other tunnels a turn after half a MiB.
 func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duration) {
-	var buffer [64 << 10]byte
+	var buffer [128 << 10]byte
 	var forwarded int
 	lastActivity := time.Now()
 	if err := src.SetReadDeadline(lastActivity.Add(idleTimeout)); err != nil {
@@ -26,7 +26,7 @@ func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 			}
 			lastActivity = time.Now()
 			forwarded += n
-			if forwarded >= 256<<10 {
+			if forwarded >= 512<<10 {
 				runtime.Gosched()
 				forwarded = 0
 			}
