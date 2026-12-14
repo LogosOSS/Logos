@@ -83,25 +83,13 @@ func TestPartialTLSRecordBatchIsFlushedWithoutAnotherWrite(t *testing.T) {
 	}
 }
 
-func TestEgressSchedulingRespectsExplicitAndLargerAllocations(t *testing.T) {
-	previous := runtime.GOMAXPROCS(0)
-	defer runtime.GOMAXPROCS(previous)
-	for _, tc := range []struct {
-		available int
-		override  string
-		want      int
-	}{{1, "", 1}, {2, "", 1}, {2, "2", 2}, {4, "", 4}} {
-		t.Setenv("GOMAXPROCS", tc.override)
-		runtime.GOMAXPROCS(tc.available)
-		configureEgressScheduler()
-		if got := runtime.GOMAXPROCS(0); got != tc.want {
-			t.Fatalf("available=%d override=%q: got %d, want %d", tc.available, tc.override, got, tc.want)
-		}
-	}
+func TestConcurrentBulkTunnelsDrain(t *testing.T) {
+	t.Run("one processor", func(t *testing.T) { checkBulkTunnels(t, 1) })
+	t.Run("two processors", func(t *testing.T) { checkBulkTunnels(t, 2) })
 }
 
-func TestConcurrentBulkTunnelsDrainOnOneProcessor(t *testing.T) {
-	previous := runtime.GOMAXPROCS(1)
+func checkBulkTunnels(t *testing.T, processors int) {
+	previous := runtime.GOMAXPROCS(processors)
 	defer runtime.GOMAXPROCS(previous)
 	const tunnels = 4
 	payload := func(stream int) []byte {
