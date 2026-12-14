@@ -29,6 +29,9 @@ func TestFrozenSourceIsImmutableAcrossConcurrentClaims(t *testing.T) {
 	if allowed, e := a.canStart(ctx, now.Add(2*time.Hour)); e != nil || allowed {
 		t.Fatal(allowed, e)
 	}
+	if state, err := a.policy(ctx, &now); err != nil || state["ready"] != false || state["cutoff"] != nil {
+		t.Fatal(state, err)
+	}
 	var wg sync.WaitGroup
 	results := make(chan string, 2)
 	for range 2 {
@@ -57,10 +60,16 @@ func TestFrozenSourceIsImmutableAcrossConcurrentClaims(t *testing.T) {
 	if e != nil || m.ID != id {
 		t.Fatal(m, e)
 	}
+	if state, err := a.policy(ctx, &now); err != nil || state["ready"] != true || state["user_id"] != int64(12) || state["request_count"] != 100 || state["error"] != nil {
+		t.Fatal(state, err)
+	}
 	later := now.Add(24 * time.Hour)
 	s, e := a.freeze(ctx, later, false)
 	if e != nil || !s.Problem.Valid || s.Problem.String != "Only 0 of 100 successful FULL requests exist before the nightly cutoff" {
 		t.Fatal(s, e)
+	}
+	if state, err := a.policy(ctx, &later); err != nil || state["ready"] != false || state["error"] != s.Problem.String {
+		t.Fatal(state, err)
 	}
 	if _, e := db.Exec("UPDATE log_entry SET privacy_level='FULL'"); e != nil {
 		t.Fatal(e)

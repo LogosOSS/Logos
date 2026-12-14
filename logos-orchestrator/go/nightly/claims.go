@@ -221,7 +221,7 @@ func (a *API) finishRound(ctx context.Context, pair int64, state string, report 
 		updated = data{}
 	}
 	session := obj(updated["nightly_session"])
-	same := str(session["date"]) == day && int64(numeric(session["window_revision"])) == revision
+	same := session != nil && str(session["date"]) == day && int64(numeric(session["window_revision"])) == revision
 	if !same {
 		session = data{"date": day, "window_revision": revision, "rounds": 0, "successful_configurations": 0}
 		delete(updated, "last_round_result")

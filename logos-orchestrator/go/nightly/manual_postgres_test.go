@@ -75,6 +75,21 @@ REPORT
 		t.Fatal("unapproved spend", e, charged.Load())
 	}
 	denied.Store(0)
+	for _, tc := range []struct{ kind, endpoint, problem string }{
+		{"cloud", "http://example.invalid", "credentials require HTTPS"},
+		{"cloud", "https://example.invalid/?q=1", "no valid endpoint"},
+		{"logosnode", "", "lane preparation is unavailable"},
+	} {
+		if _, err := db.Exec("UPDATE providers SET base_url=$1,provider_type=$2", tc.endpoint, tc.kind); err != nil {
+			t.Fatal(err)
+		}
+		if id, _, err := a.submitBenchmark(t.Context(), settings, "", nil, nil); err == nil || !strings.Contains(err.Error(), tc.problem) || id != 0 || charged.Load() != 0 {
+			t.Fatal(tc, id, err, charged.Load())
+		}
+	}
+	if _, err := db.Exec("UPDATE providers SET base_url=$1,provider_type='cloud'", origin.URL); err != nil {
+		t.Fatal(err)
+	}
 	id, done, e := a.submitBenchmark(t.Context(), settings, "", nil, nil)
 	if e != nil {
 		t.Fatal(e)

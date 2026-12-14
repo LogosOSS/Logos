@@ -72,3 +72,76 @@ func TestNodeBenchmarkViewsThroughDatabase(t *testing.T) {
 		t.Fatal(result)
 	}
 }
+
+func TestNightlyAdoptionRequiresAnIndependentLatencyConfirmation(t *testing.T) {
+	run := func(id int64, median, tail int, params data) measurement {
+		return measurement{ID: id, SampleSize: 1, Configuration: data{
+			"workload": data{"id": "frozen"},
+			"nightly":  data{"baseline_id": 1, "series_key": "series", "selection_policy": selectionPolicy, "parameters": params},
+		}, Metrics: data{
+			"request_totals":     data{"total": 1, "successful": 1, "errored": 0, "incomplete": 0},
+			"request_latency_ms": data{"successful": data{"percentiles": data{"p50": median, "p95": tail}}},
+			"replay_samples":     []any{data{"source_log_id": 8, "output_tokens": 4, "finish_reason": "stop"}},
+		}}
+	}
+	search := data{"workload_id": "frozen", "series_key": "series"}
+	b := run(1, 60, 90, data{})
+	params := data{"max_num_seqs": 8, "max_num_batched_tokens": 128, "kv_cache_dtype": "fp8", "enable_prefix_caching": true, "speculative_config": ngram}
+	trial := run(2, 54, 85, params)
+	confirm := run(3, 55, 90, params)
+	if got := qualifiedAdoption(b, trial, confirm, search); got["benchmark_id"] != int64(3) || got["trial_benchmark_id"] != int64(2) || got["baseline_median_latency_ms"] != 60.0 {
+		t.Fatal(got, compare(confirm, b, false, false))
+	}
+	if summary := measureResult(confirm, b); summary["p95_latency_ms"] != 90.0 || len(summary["changes"].([]data)) != len(params) {
+		t.Fatal(summary)
+	}
+	for _, bad := range []measurement{b, trial, run(3, 60, 85, params), run(3, 51, 91, params), run(3, 52, 80, data{"max_num_seqs": 9})} {
+		if got := qualifiedAdoption(b, trial, bad, search); got != nil {
+			t.Fatal("unconfirmed improvement", got)
+		}
+	}
+	for name, value := range (data{"max_num_seqs": 65537, "max_num_batched_tokens": -1, "kv_cache_dtype": "unknown", "enable_prefix_caching": 1, "speculative_config": "custom", "gpu_devices": "1"}) {
+		bad := data{name: value}
+		if got := qualifiedAdoption(b, run(2, 50, 80, bad), run(3, 50, 80, bad), search); got != nil {
+			t.Fatal(name, got)
+		}
+	}
+}
+
+func TestBaselineIdentityTracksPlacementAndEngineButIgnoresLiveUsage(t *testing.T) {
+	state := data{"last_run_date": "2026-02-15", "last_run_window_revision": 2, "window_revision": 2}
+	settings := baselineSettings(nil, &snapshot{ID: "replay", Count: 5})
+	journal := data{"lane_config": data{"gpu_devices": "0", "vllm_config": data{"max_num_seqs": 8}}, "model": "demo", "provider_id": 10}
+	gpu := data{"device_id": "GPU-a", "name": "fixture", "memory_total_mb": 16000}
+	runtime := data{"version_checksum": "unknown", "service_version": "v1", "devices": data{"telemetry_available": true, "devices": []any{gpu}}}
+	lane := data{"nightly_vllm_version": "v1", "nightly_engine_fingerprint": "engine"}
+	fingerprint := func() string {
+		t.Helper()
+		value, err := baselineFingerprint(state, data{"series_key": "s"}, settings, journal, runtime, lane)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	initial := fingerprint()
+	gpu["memory_free_mb"] = 10
+	if initial == "" || fingerprint() != initial {
+		t.Fatal("volatile memory changed the baseline")
+	}
+	lane["effective_gpu_devices"] = "1"
+	if v := fingerprint(); v == initial || v == "" {
+		t.Fatal("placement changed without invalidating the baseline")
+	}
+	lane["occupied_gpu_devices"] = "0"
+	if fingerprint() != initial {
+		t.Fatal("effective rather than occupied placement was used")
+	}
+	lane["nightly_engine_fingerprint"] = "changed"
+	if fingerprint() == initial {
+		t.Fatal("engine change ignored")
+	}
+	delete(gpu, "device_id")
+	if fingerprint() != "" {
+		t.Fatal("hardware identity missing")
+	}
+}
