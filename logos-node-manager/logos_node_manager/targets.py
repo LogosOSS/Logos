@@ -16,12 +16,28 @@ from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     from logos_node_manager.deployer import Deployer
+    from logos_node_manager.docker_ops import ContainerInfo
     from logos_node_manager.state import Deployment, FailureKind
 
 
 def short_id(image_id: str | None) -> str:
     """The short form of an image ID, as ``docker images`` prints it."""
     return (image_id or "none").removeprefix("sha256:")[:12]
+
+
+def start_failure(name: str, info: "ContainerInfo") -> str | None:
+    """Why a container that a deployment started failed its start, or None.
+
+    The restart policy brings a crashing service back, so a restart count above zero means that it crashed while it
+    started.
+    """
+    if info.status in ("exited", "dead") and info.exit_code != 0:
+        return f"{name} exited with code {info.exit_code}"
+    if info.restarting or info.restart_count > 0:
+        return f"{name} restarted {info.restart_count} time(s)"
+    if info.health == "unhealthy":
+        return f"the health check reports {name} as unhealthy"
+    return None
 
 
 class Budget:

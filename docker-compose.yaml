@@ -155,7 +155,7 @@ services:
     # deployment copies only the compose file to its VM, so a mount of
     # ./rate-limit-gateway/... would resolve to a missing path there.
     image: ${REGISTRY:-ghcr.io/logososs}/logos-rate-gateway:${IMAGE_TAG:-latest}
-    container_name: logos-rate-gateway
+    # No container_name: a deployment can start a second copy next to this one before it takes this one out.
     restart: unless-stopped
     depends_on:
       - traefik
@@ -415,6 +415,9 @@ services:
       LOGOS_ORCHESTRATOR_URL: "http://logos-orchestrator:8080"
       LOGOS_INTERNAL_SECRET: "${LOGOS_INTERNAL_SECRET:-}"
       LOGOS_GATEWAY_MAX_IN_FLIGHT: "${LOGOS_GATEWAY_MAX_IN_FLIGHT:-0}"
+      # How long a new request waits while a deployment replaces the database. Keep it below the 60 s after which
+      # Traefik gives up on a request whose body was not read.
+      LOGOS_GATEWAY_DEPLOY_WAIT_SECONDS: "${LOGOS_GATEWAY_DEPLOY_WAIT_SECONDS:-50}"
       LOGOS_GATEWAY_BUDGET_CACHE_TTL_SECONDS: "${LOGOS_GATEWAY_BUDGET_CACHE_TTL_SECONDS:-15}"
       LOGOS_GATEWAY_BUDGET_CACHE_MAX_STALE_SECONDS: "${LOGOS_GATEWAY_BUDGET_CACHE_MAX_STALE_SECONDS:-60}"
       LOGOS_GATEWAY_BUDGET_RESERVATION_MICRO_CENTS: "${LOGOS_GATEWAY_BUDGET_RESERVATION_MICRO_CENTS:-1000000}"

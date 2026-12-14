@@ -379,9 +379,9 @@ of a deployment would otherwise restart the manager in the middle of its own dep
 |---|---|
 | `pulling` | Notes the containers of the project and keeps their images under the local tag `node-manager-rollback`. Then runs `docker compose pull` for every service and checks that the host has the source of every bind mount that says `create_host_path: false`: Docker would refuse such a container only after Compose stopped the old one. If the pull or this check fails, the running services are not touched. |
 | `draining` | Passes at once. The core has no node to cordon. |
-| `swapping` | Runs `docker compose up -d --remove-orphans --scale <service>=<n>`. The number comes from `LOGOS_WEBSERVICE_REPLICAS` in the `.env` (1 if it is missing or not a number). If every container is the one that ran before, nothing is replaced and the phase `verifying` follows. |
-| `verifying` | Waits until each active service has its configured number of running containers, including separate webservice and gateway replica counts, until every health check reports `healthy`, until no new container restarted, exited with an error or reports `unhealthy`, and until `NODE_MANAGER_CORE_HEALTH_URL` answers. All of it must hold for the stability window. The time limit is `CORE_VERIFY_TIMEOUT_S` (15 minutes). The new webservice applies its database migrations first, and the orchestrator counts as healthy once it answers at all. A container that the deployment did not replace and that reports `unhealthy` is waited for like one that is not ready yet. If nothing was replaced, the deployment ends as `unchanged` when all of this holds. |
-| `rolling_back` | Runs `docker compose up` with the compose file that ran before and checks the services like a new version. `IMAGE_TAG` is the tag that ran before while it still names the kept images on the host: Compose then leaves the containers alone that the failed deployment did not replace, and a later deployment of that tag has nothing to replace. If the tag has moved on (`latest`), `IMAGE_TAG` is `node-manager-rollback`, and Compose makes every service anew. The deployment ends as `rolled_back`, or as `failed` (`rollback_failed`) when the previous version does not come up either. |
+| `swapping` | Runs `docker compose up -d --remove-orphans --scale <service>=<n>`. The number comes from `LOGOS_WEBSERVICE_REPLICAS` in the `.env` (1 if it is missing or not a number). If every container is the one that ran before, nothing is replaced and the phase `verifying` follows. With the rolling replacement, the services are replaced in steps instead (see "Rolling replacement"). |
+| `verifying` | Waits until each active service has its configured number of running containers, including separate webservice and gateway replica counts, until every health check reports `healthy`, until no new container restarted, exited with an error or reports `unhealthy`, and until `NODE_MANAGER_CORE_HEALTH_URL` answers. All of it must hold for the stability window. The time limit is `CORE_VERIFY_TIMEOUT_S` (15 minutes). The new webservice applies its database migrations first, and the orchestrator counts as healthy once it answers at all. A container that the deployment did not replace and that reports `unhealthy` is waited for like one that is not ready yet. If nothing was replaced, the deployment ends as `unchanged` when all of this holds. With the rolling replacement, the old copies are ended then. |
+| `rolling_back` | Runs `docker compose up` with the compose file that ran before and checks the services like a new version. `IMAGE_TAG` is the tag that ran before while it still names the kept images on the host: Compose then leaves the containers alone that the failed deployment did not replace, and a later deployment of that tag has nothing to replace. If the tag has moved on (`latest`), `IMAGE_TAG` is `node-manager-rollback`, and Compose makes every service anew. The deployment ends as `rolled_back`, or as `failed` (`rollback_failed`) when the previous version does not come up either. A rolling replacement rolls back in steps as well. |
 
 * **A failed core rolls back.** When `docker compose up` fails or the check does not pass, the manager starts the
   images that ran before with the compose file that ran before. The record keeps the reason (`swap_failed` or
@@ -401,6 +401,50 @@ of a deployment would otherwise restart the manager in the middle of its own dep
   `DOCKER_CONFIG` to it). GHCR needs no login. To pull from another registry that needs one (`REGISTRY` in the `.env`
   file), run `DOCKER_CONFIG=/opt/logos/.docker docker login <registry>` on the host. A new login is visible at once. A
   pull from a registry that needs a login fails without it, and the running services are not touched.
+
+### Rolling replacement
+
+With `NODE_MANAGER_ROLLING_ENABLED=true` in the `.env` of the core host, a core deployment lets cloud requests go on
+while it replaces Logos. New requests are answered or held, and requests that already run finish. The setting is off by
+default. It is an environment variable of the manager, so a change needs
+`docker compose -p logos-deployer -f docker-compose.deployer.yml --env-file .env up -d`. A host whose
+`docker-compose.deployer.yml` does not pass the variable on needs the current `docker-compose.core.yml` first.
+
+The `swapping` phase replaces the services in this order. Only Traefik, the rate gateway, the database and the
+inference gateway are handled apart, and only when they changed:
+
+1. **Traefik** (`traefik`, `traefik-discovery`). Its restart cuts the requests that run.
+2. **Rate gateway** (nginx). A new copy starts next to the old one. When a request through it reaches the inference
+   gateway, the old copy is taken out: the file `/tmp/logos-retire` makes its health check fail, and Traefik sends it no
+   further requests.
+3. **Database.** The inference gateways hold new requests, `compose up` replaces the database, and the gateways let the
+   requests go on once they reach the new one and have read the spend limits again. A request waits at most
+   `LOGOS_GATEWAY_DEPLOY_WAIT_SECONDS` (50 s), then gets a 503 that names the planned update.
+4. **Webservice.** It brings the database up to the new version.
+5. **Inference gateway.** New copies start next to the old ones. When they reach the database, the old ones leave
+   service (`/internal/deploy/retire`): their health check fails, and they start no new batch work.
+6. **Every other service**, with `--remove-orphans`. Requests to local models are cut when the orchestrator is replaced.
+
+The old copies of the rate gateway and the inference gateway stay until the new version passed the checks of
+`verifying`. Then the manager waits until the old inference gateway finished its requests, jobs and batches, at most
+`CORE_DRAIN_TIMEOUT_S` (30 minutes), and removes the old copies. A request that runs longer is cut. From this point on
+there is no rollback: an error while the old copies are removed ends the deployment as `succeeded`, with a note.
+
+A failed check before that brings the old copies back into service and removes the new ones. The database goes back
+under a hold as well. The other services, and a service whose old copy is gone, are replaced as in a plain rollback.
+
+A service counts as changed when the layers or run settings of its image differ, its configuration differs, or not all of
+its copies run. The deployment replaces everything at once, as without the setting, and notes why, when:
+
+* no rollback is possible;
+* no inference gateway runs, or the running one does not answer the manager (a version without this feature, so the
+  first deployment that brings it replaces everything at once);
+* the compose file gives the rate gateway or the inference gateway a `container_name`;
+* the old or new image of one of these does not carry the label `io.logos.rolling`;
+* a Traefik label of one of them changes, because Traefik drops a router or service that two copies define differently.
+
+The record keeps the steps it took (`rolling`, `rolling_services`, `verified_at`, `retiring_since`), so a restart of the
+manager goes on where it was.
 
 ## Dedicated agent-worker host
 
@@ -545,6 +589,8 @@ All settings are environment variables with the prefix `NODE_MANAGER_`.
 | `SCALE_SERVICE`, `REPLICAS_VARIABLE` | `logos-webservice`, `LOGOS_WEBSERVICE_REPLICAS` | Core host: the service scaled explicitly by the deployer and its replica count. The readiness check also waits for every Go inference gateway configured by `LOGOS_GATEWAY_REPLICAS`, which defaults to one. |
 | `CORE_VERIFY_TIMEOUT_S` | 900 | Core host: how long the services get to come up. |
 | `CORE_HEALTH_URL` | `<Logos>/api/info` | Core host: the address that must answer after a deployment. Empty or not set: the default. The check cannot be switched off. |
+| `ROLLING_ENABLED` | false | Core host: whether a deployment lets cloud requests go on (see "Rolling replacement"). The core compose file sets it from `NODE_MANAGER_ROLLING_ENABLED` in the `.env`. |
+| `CORE_DRAIN_TIMEOUT_S` | 1800 | Core host: how long a rolling replacement waits for the old inference gateway to finish its requests, jobs and batches. |
 | `SELF_PROJECT_NAME`, `SELF_SERVICE`, `SELF_CONTAINER` | worker: the project of the worker, `logos-node-manager`, `logos-node-manager`. Core: `logos-deployer` for all three | The manager's own service, which a self-update replaces (see "Self-update"). |
 | `SELF_COMPOSE_FILE` | worker: `COMPOSE_FILE`. Core: `<PROJECT_DIR>/docker-compose.deployer.yml` | The compose file that defines that service. |
 | `SELF_VERIFY_TIMEOUT_S` | 180 | How long the new manager gets to become healthy after the swap. Its health check runs every 30 s, and the first run comes one interval after the start. |
@@ -559,8 +605,12 @@ at the start of every deployment, so a change needs no restart: `REGISTRY`, `NOD
 
 * Only `docker compose` creates the worker container, so Compose stays the one definition of its GPUs, volumes and
   limits.
-* `docker compose config` is only called with `--images`. Its normal output contains the resolved environment, which
-  holds secrets. No output of it is logged, and neither is the environment of a command.
+* The output of `docker compose config` contains the resolved environment, which holds secrets. The manager calls it
+  with `--images`, `--hash` and `-q`, which print none of it, and with `--format json`, of which it reads only the
+  images, container names, Traefik labels and bind mounts of the services. No output of it is logged, and neither is the
+  environment of a command.
+* A rolling replacement removes the old copies that new ones took over from, and no other container by name. It takes
+  them out of the pool of Traefik and waits for their requests first.
 * A command that runs out of time is stopped together with every process it started: the group gets SIGTERM, and
   SIGKILL after 10 s. No old command goes on while the manager moves to the next step. What the Docker engine has
   already begun, for example stopping a container, goes on and is not undone. The rollback tries again for this reason.
@@ -713,7 +763,8 @@ replaces the container at once, as a manual `docker compose up` does. With the d
 * **A core deployment has no drain.** The users of the environment notice the restart of the webservice, and a rollback
   restarts it once more.
   With one copy of the webservice there is a gap with no page and no API, while the new one starts and applies its
-  migrations. A report that Logos cannot take during that time is sent again after the restart.
+  migrations. A report that Logos cannot take during that time is sent again after the restart. The rolling
+  replacement covers cloud requests only, and not the user interface and the management API.
 * **An abandoned plan does not recall an order.** Logos cannot take back an order that the manager already fetched.
   The node manager has no command to cancel a deployment. A deployment that is queued or started finishes, or goes back,
   on its own.

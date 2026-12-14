@@ -528,6 +528,9 @@ These variables of the `.env` file control the deployments of a host:
 | `NODE_MANAGER_DRAIN_ENABLED` | Worker host | `true` drains the worker before each update (see [Drain a Worker Node During an Update](#drain-a-worker-node-during-an-update)). |
 | `NODE_MANAGER_COMPOSE_FROM_TAG` | Core and worker host | `true` takes the compose file from the image of the tag (see [Let the Node Manager Get the Compose File](#let-the-node-manager-get-the-compose-file)). |
 | `NODE_MANAGER_SELF_UPDATE` | Core and worker host | `true` updates the node manager after each deployment (see [Let the Node Manager Update Itself](#let-the-node-manager-update-itself)). |
+| `NODE_MANAGER_ROLLING_ENABLED` | Core host | `true` replaces the core in steps, so that cloud requests continue (see [Cloud requests during a core deployment](#cloud-requests-during-a-core-deployment)). Default: `false`. |
+| `NODE_MANAGER_CORE_DRAIN_TIMEOUT_S` | Core host | The time that the old inference gateway has to finish. Default: `1800`. |
+| `LOGOS_GATEWAY_DEPLOY_WAIT_SECONDS` | Core | The time that a new request waits while the deployer replaces the database. Default: `50`. |
 
 ### Change the settings of a host
 
@@ -570,6 +573,62 @@ Logos reads the builds from GitHub: the successful runs of the workflow
 **Logos - Build**. It also checks that `ghcr.io/logososs` has the image. A newer
 push to `main` cancels the build of the push before it. Thus, not every commit is
 on the list.
+
+### Cloud requests during a core deployment
+
+By default, a core deployment replaces all changed services at once. The requests
+that run stop. New requests fail until the new version answers.
+
+The core deployer can replace the services in steps instead. Then new cloud
+requests get an answer or wait. Cloud requests that run can finish. Requests to
+local models can still stop, because the deployment replaces the orchestrator.
+
+To start to use the steps:
+
+1. Copy the new `docker-compose.yaml` to the core host, unless the core deployer
+   [takes it from the image of the tag](#let-the-node-manager-get-the-compose-file).
+2. Deploy the new version. This deployment replaces all services at once.
+3. Copy the new file `logos-node-manager/docker-compose.core.yml` to
+   `docker-compose.deployer.yml` on the core host.
+4. In the `.env` file of the core host, set `NODE_MANAGER_ROLLING_ENABLED=true`.
+5. Start the core deployer with the new version:
+
+   ```bash
+   NODE_MANAGER_IMAGE_TAG=<new version> docker compose -p logos-deployer -f docker-compose.deployer.yml --env-file .env up -d
+   ```
+
+The next deployments use the steps. If the deployer cannot use the steps, it
+replaces all services at once. The record of the deployment gives the reason.
+
+The order of the steps is:
+
+1. Traefik, only if it changed. The restart of Traefik stops the requests that
+   run.
+2. The rate gateway, only if it changed. A new copy starts next to the old copy.
+3. The database, only if it changed. New requests wait while the deployer
+   replaces the database.
+4. The web service. It applies the database changes.
+5. The inference gateway, only if it changed. New copies replace the old copies.
+6. All other services.
+
+The old copies stay until the new version passes the checks. If a check fails,
+the deployer brings the old copies back. If the checks pass, the old copies
+finish their requests, jobs and batches. Then the deployer removes them.
+
+The limits are:
+
+* A new request waits at most 50 s while the deployer replaces the database. Then
+  it gets the status `503` and a message that starts with `Planned update`. Logos
+  does not charge this request.
+* `LOGOS_GATEWAY_DEPLOY_WAIT_SECONDS` sets this time. Keep it below 60 s,
+  because Traefik can stop a request that waits longer.
+* After the checks pass, the old inference gateway has 30 minutes to finish. Then
+  the deployer stops its requests. `NODE_MANAGER_CORE_DRAIN_TIMEOUT_S` sets this
+  time.
+* Logos can fail to record the cost of a request that finishes while the
+  deployer replaces the database.
+* The web application and the management API restart as before.
+* A manual update with `docker compose up -d` does not use the steps.
 
 ### Builds that lack a database change
 
@@ -763,9 +822,9 @@ Tune the limits for each deployment in the `.env` of the node (all optional):
   LOGOS_RATE_LIMIT_WHITELISTED_IPS="129.79.32.0/20 1.2.3.4"
   ```
 
-  The gateway skips malformed entries and writes a line to `docker logs
-  logos-rate-gateway`. A typo in the `.env` gives "no whitelist". It cannot
-  crash-loop the gateway (and with it the whole stack).
+  The gateway skips malformed entries and writes a line to its log (`docker
+  compose logs logos-rate-gateway`). A typo in the `.env` gives "no whitelist".
+  It cannot crash-loop the gateway (and with it the whole stack).
 - `LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS` — the proxy ranges trusted by the orchestrator and web service.
   Both services select the rightmost untrusted address in `X-Forwarded-For`.
   The default is the private address space (`10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`).
@@ -819,7 +878,7 @@ The 400 body names the scheme and the `X-Forwarded-Proto` that the orchestrator
 saw. To verify the chain, check the address of the gateway and the trusted list:
 
 ```bash
-docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' logos-rate-gateway
+docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' $(docker compose ps -q logos-rate-gateway)
 docker inspect traefik | grep -- '--entrypoints.internal8090.forwardedHeaders'
 ```
 
@@ -944,9 +1003,11 @@ Gateway settings include the following.
   Set the value to `0` for a database lookup on each request. The orchestrator also uses this setting for other reference data.
 - `REDIS_HOST` / `REDIS_PORT` (default `logos-redis` / `6379` in compose) —
   the shared rate-limit store for the inference gateway. It is ephemeral. A
-  Valkey restart clears the window (the limits reset for up to 60 s). If a per-key
-  limit is set and Valkey is not reachable, then cloud admission fails closed
-  (503).
+  Valkey restart clears the window (the limits reset for up to 60 s). If Valkey is
+  not reachable, then the gateway serves the request and does not check the
+  per-key rate limit. A monthly budget that the gateway cannot read does not stop
+  a request either. The gateway still refuses a provider with a spend limit if it
+  cannot read the spend.
 - `LOGOS_GATEWAY_MAX_IN_FLIGHT` (default `0`) — the concurrent request limit for
   each gateway replica. The value `0` disables this limit. A positive value
   includes provider work after a client disconnects. Excess requests receive

@@ -93,6 +93,11 @@ files, env vars, TLS).
 The Webservice owns the PostgreSQL schema (Liquibase). The diagram below is a
 **simplified** view of the entities that the role guides and the API clients use.
 
+During a deployment and after a rollback, the previous version runs on the
+changed database. Keep every table and column that it uses, with the same name
+and type. Give a new required column a default value. Remove old tables and
+columns in a later release.
+
 <img
   src={useBaseUrl('/img/system-design/data-model.svg')}
   alt="Logos simplified data model — User, Team, ApiKey, Model, Provider, Policy, LogEntry, BatchObject"

@@ -126,6 +126,10 @@ class Settings:
     replicas_variable: str = "LOGOS_WEBSERVICE_REPLICAS"
     core_verify_timeout_s: float = 900.0
     core_health_url: str = ""
+    # Core host only. Whether a deployment replaces the inference gateway, the rate gateway and the database without
+    # cutting cloud requests (see ``rolling``), and how long it then waits for the old copies to finish their requests.
+    rolling_enabled: bool = False
+    core_drain_timeout_s: float = 1800.0
 
     # The manager's own service, which a self-update replaces. A worker host has the manager next to the worker, in the
     # compose file of the worker. A core host has it in a compose project of its own, ``logos-deployer``, so that a
@@ -180,6 +184,8 @@ class Settings:
             replicas_variable=_text(env, "REPLICAS_VARIABLE", "LOGOS_WEBSERVICE_REPLICAS"),
             core_verify_timeout_s=_seconds(env, "CORE_VERIFY_TIMEOUT_S", 900.0),
             core_health_url=_text(env, "CORE_HEALTH_URL", health_default),
+            rolling_enabled=core and _flag(env, "ROLLING_ENABLED", False),
+            core_drain_timeout_s=_seconds(env, "CORE_DRAIN_TIMEOUT_S", 1800.0),
             self_project_name=_text(env, "SELF_PROJECT_NAME", project_name if kind == WORKER else self_name),
             self_compose_file=Path(_text(env, "SELF_COMPOSE_FILE", str(self_compose_default))),
             self_service=_text(env, "SELF_SERVICE", self_name),
