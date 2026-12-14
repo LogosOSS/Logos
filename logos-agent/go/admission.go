@@ -54,7 +54,15 @@ const advisoryJob = `(s.team_repository_id IS NULL AND NULLIF(s.trigger_ref,'') 
 const repositoryJobs = `(` + manualJob + `) OR ` + advisoryJob + ` OR (s.trigger_kind='analysis' AND s.no_push IS TRUE AND s.reply_target IS NULL AND s.reaction_target IS NULL) OR (s.trigger_kind IN ('issue','comment','review','review-request','takeover')
     AND NULLIF(s.trigger_ref,'') IS NOT NULL AND ` + repositorySource + `)`
 
-const peekQueue = `SELECT row_to_json(selected) FROM (SELECT s.id, s.model, s.workspace_id, s.memory_override_mb,
+// Admission and grant checks share predicates. Keep the composed SQL in
+// typed constants and bind all session, worker and policy values separately.
+type policyQuery string
+
+func (q policyQuery) row(ctx context.Context, db queryRow, args ...any) *sql.Row {
+	return db.QueryRowContext(ctx, string(q), args...)
+}
+
+const peekQueue policyQuery = `SELECT row_to_json(selected) FROM (SELECT s.id, s.model, s.workspace_id, s.memory_override_mb,
        s.inference_provider_id, s.inference_model_id
   FROM agent_sessions s
  WHERE s.status = 'queued'
@@ -76,7 +84,7 @@ const peekQueue = `SELECT row_to_json(selected) FROM (SELECT s.id, s.model, s.wo
        )
  ORDER BY (s.trigger_ref IS NOT NULL), s.priority DESC, s.created_at
  LIMIT 1) selected`
-const claimQueue = `SELECT s.id FROM agent_sessions s
+const claimQueue policyQuery = `SELECT s.id FROM agent_sessions s
  WHERE s.id = $1
    AND s.status = 'queued'
    AND (NOT $6 OR (` + manualJob + `))
@@ -192,7 +200,7 @@ func claim(ctx context.Context, tx *sql.Tx, worker string, args map[string]any) 
 		}
 	}
 	var chosen int64
-	err = tx.QueryRowContext(ctx, claimQueue, id, max, budget, mem, legacy, manual, repository).Scan(&chosen)
+	err = claimQueue.row(ctx, tx, id, max, budget, mem, legacy, manual, repository).Scan(&chosen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return json.RawMessage("null"), 0, nil
 	}
@@ -208,8 +216,8 @@ func claim(ctx context.Context, tx *sql.Tx, worker string, args map[string]any) 
 		return nil, 0, err
 	}
 	var data json.RawMessage
-	const selectedWorkerSession = "SELECT row_to_json(s) FROM (" + workerSessionProjection + " WHERE s.id=$1) s"
-	err = tx.QueryRowContext(ctx, selectedWorkerSession, chosen).Scan(&data)
+	const selectedWorkerSession policyQuery = "SELECT row_to_json(s) FROM (" + workerSessionProjection + " WHERE s.id=$1) s"
+	err = selectedWorkerSession.row(ctx, tx, chosen).Scan(&data)
 	return data, chosen, err
 }
 
@@ -234,7 +242,7 @@ func (d database) peek(ctx context.Context, args map[string]any) (json.RawMessag
 		}
 	}
 	var row json.RawMessage
-	err := d.QueryRowContext(ctx, peekQueue, triggered, remote, manual, repository).Scan(&row)
+	err := peekQueue.row(ctx, d, triggered, remote, manual, repository).Scan(&row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return json.RawMessage("null"), nil
 	}

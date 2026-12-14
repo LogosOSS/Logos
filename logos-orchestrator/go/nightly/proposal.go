@@ -184,7 +184,7 @@ func (a *API) choose(ctx context.Context, excluded int64, opts, hist []data, lim
 	if e != nil {
 		return -1
 	}
-	rows, e := a.DB.QueryContext(ctx, identity.EffectiveDeploymentsSQL+`SELECT DISTINCT m.id,p.id FROM effective_deployments d JOIN providers p ON p.id=d.provider_id JOIN models m ON m.id=d.model_id WHERE p.provider_type='logosnode' AND m.name=$2 ORDER BY p.id,m.id`, id, name.String)
+	rows, e := identity.LocalPlacements.Query(ctx, a.DB, id, name.String)
 	if e != nil {
 		return -1
 	}

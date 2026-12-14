@@ -21,7 +21,7 @@ RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /agent-api .
 # The worker is also copied to the aggregate image pinned by dedicated deployments.
 FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS worker-build
 WORKDIR /src/worker
-COPY logos-agent/worker/go.mod ./
+COPY logos-agent/worker/go.mod logos-agent/worker/go.sum ./
 COPY logos-agent/worker/cmd/worker ./cmd/worker
 COPY logos-agent/go/go.mod ../go/go.mod
 COPY logos-agent/go/capacity ../go/capacity

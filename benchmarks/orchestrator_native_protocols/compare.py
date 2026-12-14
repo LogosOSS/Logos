@@ -54,6 +54,7 @@ def main(workload=None, summarize_rounds=summarize):
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--before", dest="reference_only", action="store_true")
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--coverage-dir", type=Path, help="collect counters from instrumented smoke runs")
     parser.add_argument("--media", action="store_true", help="exercise public audio and its usage ledger")
     parser.add_argument("--decision", action="store_true", help="exercise the calibrated SystemOne decision profile")
     parser.add_argument(

@@ -2,6 +2,7 @@
 package testdb
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"net/url"
@@ -9,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lib/pq"
+	_ "github.com/lib/pq"
 )
 
 func Open(t *testing.T) (*sql.DB, string) {
@@ -22,19 +23,37 @@ func Open(t *testing.T) (*sql.DB, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { admin.Close() })
+	// Keep the session-local schema helper on one connection. Bind the name
+	// as data and have PostgreSQL quote the identifier for both operations.
+	conn, err := admin.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
 	var name string
-	if e := admin.QueryRow("SELECT current_database()").Scan(&name); e != nil || name != "logos_orchestrator_test" {
+	if e := conn.QueryRowContext(t.Context(), "SELECT current_database()").Scan(&name); e != nil || name != "logos_orchestrator_test" {
 		t.Fatal("requires logos_orchestrator_test database", e)
 	}
 	schema := "orchestrator_test_" + strings.ToLower(rand.Text())[:14]
-	if _, err := admin.Exec("CREATE SCHEMA " + pq.QuoteIdentifier(schema)); err != nil {
+	if _, err := conn.ExecContext(t.Context(), `CREATE FUNCTION pg_temp.test_schema(schema_name text, release boolean)
+ RETURNS void LANGUAGE plpgsql AS $$
+ BEGIN
+  IF release THEN
+   EXECUTE format('DROP SCHEMA %I CASCADE',schema_name);
+  ELSE
+   EXECUTE format('CREATE SCHEMA %I',schema_name);
+  END IF;
+ END $$`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(t.Context(), "SELECT pg_temp.test_schema($1,false)", schema); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if _, err := admin.Exec("DROP SCHEMA " + pq.QuoteIdentifier(schema) + " CASCADE"); err != nil {
+		if _, err := conn.ExecContext(context.Background(), "SELECT pg_temp.test_schema($1,true)", schema); err != nil {
 			t.Error(err)
 		}
-		admin.Close()
 	})
 	if strings.HasPrefix(dsn, "postgres") {
 		u, e := url.Parse(dsn)

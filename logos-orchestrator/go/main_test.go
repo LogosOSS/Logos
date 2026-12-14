@@ -134,3 +134,26 @@ func TestReleaseServerWithMigratedDatabaseAndEncoder(t *testing.T) {
 		t.Fatalf("expected unauthenticated gRPC response, got %v", err)
 	}
 }
+
+func TestLivenessOnlyProbesLocalListener(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/livez" {
+			t.Errorf("redirect followed to %s", r.URL.Path)
+		}
+		http.Redirect(w, r, "/other", http.StatusFound)
+	}))
+	defer server.Close()
+	_, port, _ := net.SplitHostPort(server.Listener.Addr().String())
+	for _, host := range []string{"", "localhost", "0.0.0.0", "127.0.0.1"} {
+		t.Setenv("LOGOS_ORCHESTRATOR_LISTEN", net.JoinHostPort(host, port))
+		if err := liveness(); err == nil || !strings.Contains(err.Error(), "302") {
+			t.Fatalf("%s: %v", host, err)
+		}
+	}
+	for _, host := range []string{"remote.invalid", "192.0.2.1"} {
+		t.Setenv("LOGOS_ORCHESTRATOR_LISTEN", net.JoinHostPort(host, port))
+		if err := liveness(); err == nil || !strings.Contains(err.Error(), "local listener") {
+			t.Fatalf("%s: %v", host, err)
+		}
+	}
+}

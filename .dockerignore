@@ -30,6 +30,7 @@
 !logos-agent/model-relay/cmd/agent-health/*.go
 !logos-agent/model-relay/cmd/worker-compat/*.go
 !logos-agent/worker/go.mod
+!logos-agent/worker/go.sum
 !logos-agent/worker/cmd/workspace
 !logos-agent/worker/cmd/worker
 !logos-agent/go/capacity

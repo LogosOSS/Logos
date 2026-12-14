@@ -28,8 +28,6 @@ type Store interface {
 }
 type Postgres struct{ DB *sql.DB }
 
-const projection = `SELECT m.name,coalesce(m.description,''),coalesce((SELECT json_agg(a.alias ORDER BY a.alias) FROM model_aliases a WHERE a.model_id=m.id),'[]'::json),m.recommended_default FROM models m`
-
 func models(rows *sql.Rows, err error) ([]Model, error) {
 	if err != nil {
 		return nil, err
@@ -50,14 +48,11 @@ func models(rows *sql.Rows, err error) ([]Model, error) {
 	return out, rows.Err()
 }
 
-const grantedModelsSQL = identity.EffectiveDeploymentsSQL + projection + ` WHERE EXISTS (SELECT FROM effective_deployments d WHERE d.model_id=m.id) ORDER BY m.id`
-const allNamesSQL = projection + " ORDER BY m.id"
-
 func (p Postgres) Models(ctx context.Context, key int) ([]Model, error) {
-	return models(p.DB.QueryContext(ctx, grantedModelsSQL, key))
+	return models(identity.GrantedModels.Query(ctx, p.DB, key))
 }
 func (p Postgres) Names(ctx context.Context) ([]Model, error) {
-	return models(p.DB.QueryContext(ctx, allNamesSQL))
+	return models(p.DB.QueryContext(ctx, `SELECT m.name,coalesce(m.description,''),coalesce((SELECT json_agg(a.alias ORDER BY a.alias) FROM model_aliases a WHERE a.model_id=m.id),'[]'::json),m.recommended_default FROM models m ORDER BY m.id`))
 }
 
 type Catalog struct {

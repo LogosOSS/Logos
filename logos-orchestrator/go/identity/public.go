@@ -30,7 +30,9 @@ type KeyStore interface {
 
 const callerSQL = `SELECT k.id,k.team_id,k.user_id,coalesce(k.name,''),coalesce(k.key_type::text,''),coalesce(k.environment::text,''),
  coalesce(u.role::text,''),coalesce(k.log::text,'BILLING'),coalesce(k.default_priority,0),coalesce(t.priority,0),
- coalesce(k.settings,'{}'::jsonb),t.default_local_rpm_limit,t.default_local_tpm_limit FROM api_keys k LEFT JOIN users u ON u.id=k.user_id LEFT JOIN teams t ON t.id=k.team_id WHERE k.is_active AND `
+ coalesce(k.settings,'{}'::jsonb),t.default_local_rpm_limit,t.default_local_tpm_limit FROM api_keys k LEFT JOIN users u ON u.id=k.user_id LEFT JOIN teams t ON t.id=k.team_id WHERE k.is_active
+ AND k.internal_service IS NOT DISTINCT FROM $3::text
+ AND (($2::bigint IS NULL AND k.key_value=$1::text) OR ($1::text IS NULL AND k.id=$2))`
 
 func scanCaller(row *sql.Row) (Caller, error) {
 	var c Caller
@@ -38,14 +40,11 @@ func scanCaller(row *sql.Row) (Caller, error) {
 	return c, err
 }
 
-const byBearerSQL = callerSQL + "k.internal_service IS NULL AND k.key_value=$1"
-const byServiceIDSQL = callerSQL + "k.internal_service='agent' AND k.id=$1"
-
 func (p Postgres) Lookup(ctx context.Context, key string) (Caller, error) {
-	return scanCaller(p.DB.QueryRowContext(ctx, byBearerSQL, key))
+	return scanCaller(p.DB.QueryRowContext(ctx, callerSQL, key, nil, nil))
 }
 func (p Postgres) Agent(ctx context.Context, id int) (Caller, error) {
-	return scanCaller(p.DB.QueryRowContext(ctx, byServiceIDSQL, id))
+	return scanCaller(p.DB.QueryRowContext(ctx, callerSQL, nil, id, "agent"))
 }
 
 type Public struct {
@@ -99,10 +98,8 @@ type BatchKeyStore interface {
 	BatchKey(context.Context, int) (Caller, error)
 }
 
-const activeBatchKeySQL = callerSQL + "k.internal_service IS NULL AND k.id=$1"
-
 func (p Postgres) BatchKey(ctx context.Context, id int) (Caller, error) {
-	return scanCaller(p.DB.QueryRowContext(ctx, activeBatchKeySQL, id))
+	return scanCaller(p.DB.QueryRowContext(ctx, callerSQL, nil, id, nil))
 }
 
 // AuthenticateBatch permits a batch-scoped credential only on the batch API.

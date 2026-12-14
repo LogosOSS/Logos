@@ -23,10 +23,18 @@ def docker(*args):
 
 
 @contextlib.contextmanager
-def container(name, options):
+def container(name, options, counters=None):
+    if counters is not None:
+        previous = set(counters.glob("covcounters.*"))
+        options = ["-e", "GOCOVERDIR=/counters", "-v", f"{counters}:/counters", *options]
     cid = docker("run", "-d", "--name", name, *options)
     try:
         yield
+        if counters is not None:
+            # Both Go services run as PID 1 and flush counters on graceful exit.
+            docker("stop", "--time", "30", cid)
+            if not set(counters.glob("covcounters.*")) - previous:
+                raise RuntimeError(f"No coverage written by {name}")
     except Exception:
         subprocess.run(["docker", "logs", "--tail", "160", cid], check=False)
         raise
@@ -63,6 +71,11 @@ def arm_receipt(args, arm, index):
 def run(args, scratch, *, workload=None, native_protocols=False):
     if docker("network", "inspect", "-f", "{{.Internal}}", args.network) != "true":
         raise ValueError("use an isolated E2E network")
+    coverage = getattr(args, "coverage_dir", None)
+    if coverage is not None:
+        if not (args.smoke and native_protocols and not args.reference_only and args.native_orchestrator):
+            raise ValueError("coverage requires a native-only smoke run")
+        coverage = coverage.resolve()
     paths = ["logos-orchestrator/src"]
     fixture_mounts = []
     if native_protocols:
@@ -253,6 +266,7 @@ def run(args, scratch, *, workload=None, native_protocols=False):
                         "LOGOS_CAPACITY_PLANNER_ENABLED=true",
                         controller,
                     ],
+                    coverage / "controller" if coverage else None,
                 )
             )
             worker = name + "-gpu"
@@ -304,6 +318,7 @@ def run(args, scratch, *, workload=None, native_protocols=False):
                             "LOGOS_URL=http://" + name + ":8080",
                             *command,
                         ],
+                        coverage / "worker" if coverage else None,
                     )
                 )
             output = scratch / (random + ".json")
@@ -345,7 +360,11 @@ def run(args, scratch, *, workload=None, native_protocols=False):
                     else []
                 ),
                 *(["--blocks", "1"] if args.cold and (args.smoke or not args.reference_only) else []),
-                *(["--samples", "4", "--warmup", "2", "--blocks", "1"] if args.smoke and not args.cold else []),
+                *(
+                    ["--samples", "4", "--warmup", "2", "--blocks", "1"]
+                    if args.smoke and not args.cold and not getattr(args, "media", False)
+                    else []
+                ),
             )
             data = json.loads(output.read_text())
             print(

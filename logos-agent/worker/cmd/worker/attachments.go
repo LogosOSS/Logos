@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"io"
 	"mime"
@@ -65,13 +66,28 @@ func attachmentURLs(text string) []string {
 	}
 	return out
 }
+
+// Special-use ranges, including documentation, shared space and transition
+// networks that can still satisfy IsGlobalUnicast (RFC 6890).
+//
+//go:embed special_use.cidr
+var specialUseCIDRs string
+
+var specialUse = func() []netip.Prefix {
+	var ranges []netip.Prefix
+	for _, cidr := range strings.Fields(specialUseCIDRs) {
+		ranges = append(ranges, netip.MustParsePrefix(cidr))
+	}
+	return ranges
+}()
+
 func publicAddress(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.Zone() != "" {
 		return false
 	}
-	for _, s := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/32", "2001:db8::/32", "2002::/16"} {
-		if netip.MustParsePrefix(s).Contains(ip) {
+	for _, prefix := range specialUse {
+		if prefix.Contains(ip) {
 			return false
 		}
 	}

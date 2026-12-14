@@ -17,10 +17,9 @@ import (
 	"github.com/lib/pq"
 )
 
-const providerFields = `id,base_url,coalesce(api_key,''),coalesce(auth_name,''),coalesce(auth_format,''),coalesce(cloud_provider_type::text,'')`
-
 func providers(ctx context.Context, db *sql.DB, azure bool) ([]provider, error) {
-	rows, e := db.QueryContext(ctx, "SELECT "+providerFields+` FROM providers WHERE provider_type='cloud' AND coalesce(base_url,'')<>'' AND (coalesce(cloud_provider_type::text,'')='azure')=$1 ORDER BY id`, azure)
+	rows, e := db.QueryContext(ctx, `SELECT id,base_url,coalesce(api_key,''),coalesce(auth_name,''),coalesce(auth_format,''),coalesce(cloud_provider_type::text,'')
+ FROM providers WHERE provider_type='cloud' AND coalesce(base_url,'')<>'' AND (coalesce(cloud_provider_type::text,'')='azure')=$1 ORDER BY id`, azure)
 	if e != nil {
 		return nil, e
 	}
@@ -65,7 +64,8 @@ func knownBatch(ctx context.Context, db *sql.Tx, id int64) (map[string]bool, err
 }
 func checkProvider(ctx context.Context, tx *sql.Tx, p provider, lock bool) error {
 	var current provider
-	query := "SELECT " + providerFields + ` FROM providers WHERE id=$1 AND provider_type='cloud'`
+	query := `SELECT id,base_url,coalesce(api_key,''),coalesce(auth_name,''),coalesce(auth_format,''),coalesce(cloud_provider_type::text,'')
+ FROM providers WHERE id=$1 AND provider_type='cloud'`
 	if lock {
 		query += " FOR NO KEY UPDATE"
 	}

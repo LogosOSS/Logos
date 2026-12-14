@@ -180,16 +180,6 @@ func bestReadyModel(all []deployment, ranked []classification.Candidate, policy 
 	return chosen
 }
 
-const candidatesSQL = identity.EffectiveDeploymentsSQL + `SELECT m.id,m.name,p.id,coalesce(p.name,''),p.provider_type::text,region.privacy_level::text,coalesce(m.weight_cost,0),
- coalesce((SELECT json_agg(a.alias ORDER BY a.alias) FROM model_aliases a WHERE a.model_id=m.id),'[]'::json)
- FROM effective_deployments g JOIN models m ON m.id=g.model_id JOIN providers p ON p.id=g.provider_id
- JOIN provider_processing_privacy region ON region.provider_id=p.id
- WHERE NOT EXISTS(SELECT FROM nightly_benchmarks n WHERE n.recovery->>'provider_id'=p.id::text
- AND (coalesce(n.recovery->>'model_scoped','false')<>'true' OR n.recovery->>'model'=m.name))
- AND NOT EXISTS(SELECT FROM maintenance_calibration c WHERE c.provider_id=p.id)
- AND NOT EXISTS(SELECT FROM maintenance_benchmark b LEFT JOIN jobs j ON j.id=b.job_id WHERE b.provider_id=p.id
- AND coalesce(nullif(j.request_payload->>'model',''),m.name)=m.name) ORDER BY m.id,p.id`
-
 func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, model string, payload map[string]any, requiredKind string) ([]deployment, *fault) {
 	if benchmark, ok := ctx.Value(benchmarkKey{}).(BenchmarkTarget); ok {
 		return a.benchmarkDeployment(ctx, benchmark, model)
@@ -328,7 +318,7 @@ func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, mod
 }
 
 func allowedDeployments(ctx context.Context, db *sql.DB, keyID int) ([]deployment, *fault) {
-	rows, err := db.QueryContext(ctx, candidatesSQL, keyID)
+	rows, err := identity.InferenceCandidates.Query(ctx, db, keyID)
 	if err != nil {
 		return nil, &fault{503, "Deployment catalog unavailable"}
 	}

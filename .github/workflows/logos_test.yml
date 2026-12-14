@@ -138,8 +138,9 @@ jobs:
               --worker-cpus 0 --fixture-cpus 1 --coverage-dir "$out/counters" --output "$out/$suite.json"
           done
           docker run --rm -v "$out:/out" "$toolchain" go tool covdata textfmt -i=/out/counters -o=/out/integration.out
-          python3 benchmarks/gateway_replay/merge_go_coverage.py --module logos.local/worker --directory logos-workernode/control \
-            --out logos-workernode/control/coverage/unit.out "$out/unit.out" "$out/integration.out"
+          mkdir -p reports
+          cp "$out/unit.out" reports/worker-unit.out
+          cp "$out/integration.out" reports/worker-integration.out
 
       - name: Generate Coverage Report
         run: |
@@ -169,7 +170,8 @@ jobs:
           path: |
             logos-orchestrator/coverage.xml
             logos-workernode/coverage.xml
-            logos-workernode/control/coverage/unit.out
+            reports/worker-unit.out
+            reports/worker-integration.out
             reports/coverage.xml
             reports/go-dialects.out
           retention-days: 1
@@ -529,9 +531,36 @@ jobs:
           path: logos-ui/coverage/wrappers.xml
           retention-days: 1
 
+  test-native-stack:
+    name: Test native inference and maintenance with simulated GPUs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      BASE: 619d1ed078fb87f2a2bc4b43a0d3bcc50572e635
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.BASE }}
+          path: reference
+      - name: Prepare migrated database, controller and worker
+        run: bash benchmarks/orchestrator_native_protocols/prepare.sh
+      - name: Exercise public protocols, manual jobs and nightly recovery
+        run: bash benchmarks/orchestrator_native_protocols/coverage.sh
+      - name: Upload native process coverage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-stack-coverage
+          path: ${{ runner.temp }}/native-coverage/profiles/*.out
+          if-no-files-found: error
+          retention-days: 1
+
   quality:
     name: SonarQube Cloud Analysis
-    needs: [test, test-node-manager, test-agent, test-webservice, test-gateway, test-ui-export, test-posix-wrapper, test-windows-wrapper]
+    needs: [test, test-native-stack, test-node-manager, test-agent, test-webservice, test-gateway, test-ui-export, test-posix-wrapper, test-windows-wrapper]
     # Pull requests from forks and from Dependabot get no repository secrets,
     # so the analysis cannot authenticate there. Dependency updates change no
     # analysed source; the push to main after the merge is analysed as usual.
@@ -571,12 +600,20 @@ jobs:
           name: gateway-coverage
           path: logos-gateway/coverage
 
+      - name: Download controller and simulated GPU worker profiles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-stack-coverage
+          path: reports/native
+
       - name: Merge Go coverage from native and protocol contract tests
         run: |
           python3 benchmarks/gateway_replay/merge_go_coverage.py --out logos-gateway/coverage/gateway.coverage \
             logos-gateway/coverage/unit.out logos-gateway/coverage/http.out reports/go-dialects.out
           python3 benchmarks/gateway_replay/merge_go_coverage.py --module logos.local/orchestrator --directory logos-orchestrator/go \
-            --out logos-orchestrator/go/coverage/unit.out logos-gateway/coverage/orchestrator.out
+            --out logos-orchestrator/go/coverage/unit.out logos-gateway/coverage/orchestrator.out reports/native/controller.out
+          python3 benchmarks/gateway_replay/merge_go_coverage.py --module logos.local/worker --directory logos-workernode/control \
+            --out logos-workernode/control/coverage/unit.out reports/worker-unit.out reports/worker-integration.out reports/native/worker.out
 
       - name: Download web service build
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

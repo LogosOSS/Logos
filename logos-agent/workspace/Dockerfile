@@ -9,7 +9,7 @@
 # warms compiler/plugin dependencies that dependency:go-offline can miss.
 FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS workspace-control
 WORKDIR /src
-COPY logos-agent/worker/go.mod .
+COPY logos-agent/worker/go.mod logos-agent/worker/go.sum ./
 COPY logos-agent/worker/cmd/workspace ./cmd/workspace
 RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /workspace-control ./cmd/workspace
 

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	_ "embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -40,6 +41,12 @@ import (
 	"logos.local/orchestrator/protocols"
 	"logos.local/orchestrator/worker"
 )
+
+// The default Docker bridge policy trusts only the RFC 1918 ranges.
+// An explicitly empty environment value disables proxy trust.
+//
+//go:embed trusted_proxies.cidr
+var defaultTrustedProxies string
 
 func configured(key, fallback string) string {
 	if v, ok := os.LookupEnv(key); ok {
@@ -89,7 +96,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	networks, err := worker.TrustedNetworks(configured("LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"))
+	networks, err := worker.TrustedNetworks(configured("LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS", defaultTrustedProxies))
 	if err != nil {
 		return err
 	}
@@ -296,14 +303,39 @@ func liveness() error {
 	if err != nil {
 		return err
 	}
-	if host == "" || host == "0.0.0.0" {
+	// Health probes never leave the container or follow a redirect.
+	if host == "" || host == "localhost" {
 		host = "127.0.0.1"
 	}
-	if host == "::" {
-		host = "::1"
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return errors.New("health check requires a local listener address")
 	}
-	client := http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{}}
-	res, err := client.Get("http://" + net.JoinHostPort(host, port) + "/livez")
+	if ip.IsUnspecified() {
+		host = "127.0.0.1"
+		if ip.To4() == nil {
+			host = "::1"
+		}
+	} else if !ip.IsLoopback() {
+		addresses, err := net.InterfaceAddrs()
+		if err != nil {
+			return err
+		}
+		local := false
+		for _, address := range addresses {
+			if n, ok := address.(*net.IPNet); ok && n.IP.Equal(ip) {
+				local = true
+				break
+			}
+		}
+		if !local {
+			return errors.New("health check requires a local listener address")
+		}
+	}
+	endpoint := url.URL{Scheme: "http", Host: net.JoinHostPort(host, port), Path: "/livez"}
+	client := http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := client.Get(endpoint.String())
 	if err != nil {
 		return err
 	}

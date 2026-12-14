@@ -11,9 +11,7 @@ import (
 
 // Restrict every announcement to local deployments currently accessible to the caller.
 func (p Postgres) WarmupProviders(ctx context.Context, key int, model string) ([]int64, error) {
-	rows, err := p.DB.QueryContext(ctx, identity.EffectiveDeploymentsSQL+`SELECT DISTINCT g.provider_id FROM effective_deployments g
- JOIN models m ON m.id=g.model_id JOIN providers p ON p.id=g.provider_id WHERE m.name=$2 AND p.provider_type='logosnode'
- ORDER BY g.provider_id`, key, model)
+	rows, err := identity.WarmupProviders.Query(ctx, p.DB, key, model)
 	if err != nil {
 		return nil, err
 	}
