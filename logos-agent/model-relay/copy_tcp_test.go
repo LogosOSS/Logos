@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 )
@@ -103,6 +104,7 @@ func TestConcurrentBulkTunnelsDrainOnOneProcessor(t *testing.T) {
 	previous := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(previous)
 	const tunnels = 4
+	const payloadSize = (512 << 10) + 37
 	type stream struct{ writer, reader net.Conn }
 	var streams [tunnels]stream
 	for i := range streams {
@@ -115,14 +117,14 @@ func TestConcurrentBulkTunnelsDrainOnOneProcessor(t *testing.T) {
 	written := make(chan error, tunnels)
 	for i, s := range streams {
 		go func() {
-			_, err := s.writer.Write(bytes.Repeat([]byte{byte(i)}, 512<<10))
+			_, err := s.writer.Write(bytes.Repeat([]byte{byte(i)}, payloadSize))
 			s.writer.Close()
 			written <- err
 		}()
 	}
 	for i, s := range streams {
 		got, err := io.ReadAll(s.reader)
-		if err != nil || !bytes.Equal(got, bytes.Repeat([]byte{byte(i)}, 512<<10)) {
+		if err != nil || !bytes.Equal(got, bytes.Repeat([]byte{byte(i)}, payloadSize)) {
 			t.Fatalf("stream %d: read %d bytes, error %v", i, len(got), err)
 		}
 	}
@@ -130,5 +132,44 @@ func TestConcurrentBulkTunnelsDrainOnOneProcessor(t *testing.T) {
 		if err := <-written; err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+type batchWriter struct {
+	bytes.Buffer
+	writes []int
+	failAt int
+}
+
+func (w *batchWriter) Write(b []byte) (int, error) {
+	w.writes = append(w.writes, len(b))
+	switch w.failAt {
+	case len(w.writes):
+		return 0, io.ErrClosedPipe
+	case -1:
+		return 0, nil
+	}
+	return w.Buffer.Write(b)
+}
+
+func TestTunnelBatchWritesTheTailAndStopsOnFailure(t *testing.T) {
+	payload := append(bytes.Repeat([]byte{1}, 64<<10), []byte("tail")...)
+	var dst batchWriter
+	writer := tunnelWriter{dst: &dst, single: true}
+	if err := writer.send(payload); err != nil || !bytes.Equal(dst.Bytes(), payload) || !slices.Equal(dst.writes, []int{64 << 10, 4}) {
+		t.Fatal(dst.writes, err)
+	}
+	dst = batchWriter{}
+	parallel := tunnelWriter{dst: &dst}
+	if err := parallel.send(payload); err != nil || !slices.Equal(dst.writes, []int{len(payload)}) {
+		t.Fatal(dst.writes, err)
+	}
+	dst = batchWriter{failAt: 1}
+	if err := writer.send(payload); err != io.ErrClosedPipe || len(dst.writes) != 1 {
+		t.Fatal(dst.writes, err)
+	}
+	dst = batchWriter{failAt: -1}
+	if err := writer.send(payload); err != io.ErrShortWrite || len(dst.writes) != 1 {
+		t.Fatal(dst.writes, err)
 	}
 }
