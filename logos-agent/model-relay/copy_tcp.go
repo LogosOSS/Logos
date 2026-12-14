@@ -9,29 +9,41 @@ import (
 	"time"
 )
 
-// The reader can collect the next TCP burst while the writer drains the
-// previous one. An unbuffered handoff keeps at most one read ahead and
-// guarantees the writer has finished with a buffer before we reuse it.
-func readTunnel(src net.Conn, reader io.Reader, idleTimeout time.Duration, chunks chan<- []byte, stop <-chan struct{}) {
-	defer close(chunks)
-	var buffers [2][128 << 10]byte
+// Each direction owns two buffers. A buffer is either free, being read,
+// queued for the writer or still in use by the socket write.
+type tunnelQueue struct {
+	free, ready chan []byte
+}
+
+func newTunnelQueue() tunnelQueue {
+	q := tunnelQueue{make(chan []byte, 2), make(chan []byte, 2)}
+	for range cap(q.free) {
+		q.free <- make([]byte, 128<<10)
+	}
+	return q
+}
+
+func (q tunnelQueue) read(src net.Conn, reader io.Reader, idleTimeout time.Duration, stop <-chan struct{}) {
+	defer close(q.ready)
 	lastActivity := time.Now()
 	if src.SetReadDeadline(lastActivity.Add(idleTimeout)) != nil {
 		return
 	}
-	i := 0
+	var data []byte
 	for {
-		data := buffers[i][:]
-		n, err := reader.Read(data)
-		if n > 0 {
+		if data == nil {
 			select {
-			case chunks <- data[:n]:
-				// Timeouts and empty reads never transfer buffer ownership.
-				i = 1 - i
-				lastActivity = time.Now()
+			case data = <-q.free:
 			case <-stop:
 				return
 			}
+		}
+		n, err := reader.Read(data)
+		if n > 0 {
+			// Taking a free buffer guarantees space in ready, even on shutdown.
+			q.ready <- data[:n]
+			data = nil
+			lastActivity = time.Now()
 		}
 		if err == nil {
 			continue
@@ -49,18 +61,40 @@ func readTunnel(src net.Conn, reader io.Reader, idleTimeout time.Duration, chunk
 	}
 }
 
+// Combine two reads in one TCP writev when both are already queued.
+// Never wait for more bytes before sending a partial TLS record.
+func (q tunnelQueue) write(dst net.Conn) bool {
+	var pair [2][]byte
+	var pending net.Buffers
+	for first := range q.ready {
+		if len(q.ready) == 0 {
+			if n, err := dst.Write(first); err != nil || n != len(first) {
+				return false
+			}
+			q.free <- first[:cap(first)]
+			continue
+		}
+		second := <-q.ready
+		pair[0], pair[1] = first, second
+		pending = pair[:]
+		if n, err := pending.WriteTo(dst); err != nil || n != int64(len(first)+len(second)) {
+			return false
+		}
+		q.free <- first[:cap(first)]
+		q.free <- second[:cap(second)]
+	}
+	return true
+}
+
 func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duration) {
-	chunks := make(chan []byte)
+	q := newTunnelQueue()
 	stop := make(chan struct{})
 	var group sync.WaitGroup
-	group.Go(func() { readTunnel(src, reader, idleTimeout, chunks, stop) })
-	defer group.Wait()
-	for data := range chunks {
-		if n, err := dst.Write(data); err != nil || n != len(data) {
-			close(stop)
-			// Interrupt only this direction. The peer may still send its response.
-			src.SetReadDeadline(time.Now())
-			return
-		}
+	group.Go(func() { q.read(src, reader, idleTimeout, stop) })
+	if !q.write(dst) {
+		close(stop)
+		// Interrupt only this direction. The peer may still send its response.
+		src.SetReadDeadline(time.Now())
 	}
+	group.Wait()
 }

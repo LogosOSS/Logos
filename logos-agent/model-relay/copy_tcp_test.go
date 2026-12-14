@@ -202,13 +202,44 @@ func (r *interruptedRead) Read(b []byte) (int, error) {
 
 func TestReadAheadRetainsTheWritersBufferAcrossInterruptedReads(t *testing.T) {
 	_, source := tcpPair(t)
-	chunks := make(chan []byte)
-	go readTunnel(source, &interruptedRead{}, time.Minute, chunks, nil)
+	q := newTunnelQueue()
+	go q.read(source, &interruptedRead{}, time.Minute, nil)
 	var received []string
-	for data := range chunks {
+	for data := range q.ready {
 		received = append(received, string(data))
 	}
 	if len(received) != 2 || received[0] != "first" || received[1] != "last" {
 		t.Fatal(received)
+	}
+}
+
+func TestQueuedTunnelWritesRecycleOnlyAfterBothBlocksDrain(t *testing.T) {
+	for _, failure := range []bool{false, true} {
+		q := newTunnelQueue()
+		for _, value := range []string{"first", "second"} {
+			b := <-q.free
+			q.ready <- b[:copy(b, value)]
+		}
+		close(q.ready)
+		if failure {
+			if q.write(incompleteWrite{err: io.ErrClosedPipe}) || len(q.free) != 0 {
+				t.Fatal("failed write released a buffer")
+			}
+			continue
+		}
+		reader, writer := tcpPair(t)
+		reader.SetReadDeadline(time.Now().Add(time.Second))
+		if !q.write(writer) || len(q.free) != 2 {
+			t.Fatal("did not release both buffers")
+		}
+		writer.Close()
+		if got, err := io.ReadAll(reader); err != nil || string(got) != "firstsecond" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+		for range 2 {
+			if b := <-q.free; len(b) != 128<<10 {
+				t.Fatalf("short recycled buffer: %d", len(b))
+			}
+		}
 	}
 }
