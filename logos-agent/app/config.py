@@ -86,10 +86,11 @@ REPLY_DIR = "replies"
 
 # The inline comments of a review the agent was asked for: a JSON list of
 # ``{"path", "line", "body"}`` objects, ``line`` being a line of the new
-# file inside the diff. The runner posts them with the summary in
+# file inside the diff. The runner posts them with the verdict in
 # ``REPLY_FILE`` as one pull-request review, so each remark sits on the code
 # it is about.
 REVIEW_COMMENTS_FILE = "review-comments.json"
+REVIEW_FINDING_CHARS = 500
 
 # The commit a requested review read, relative to the session's state
 # directory: recorded by the runner right after the trusted checkout, before

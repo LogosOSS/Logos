@@ -468,7 +468,7 @@ use it the way you use a person's:
 | assign it an issue | works on it and opens a pull request |
 | assign it a pull request | takes it over, on that pull request's own branch |
 | request changes on one of its pull requests | addresses that review on its branch |
-| add it as a reviewer | submits a review of the diff, including a summary when there are no inline findings |
+| add it as a reviewer | approves the pull request or requests changes with short inline findings |
 | comment on a pull request it is responsible for | reads the thread and answers (within a day of writing) |
 | mention it anywhere by name | answers there (within a day); changes code only if that is what was asked |
 
@@ -508,14 +508,18 @@ team through CODEOWNERS when a PR is ready for review. The Logos agent
 recognizes requests to either `logos-maintainers` or `logos-developers`
 (`LOGOS_AGENT_REVIEW_TEAMS`) and checks who requested the review.
 
-**A requested review is a review, not a commit.** Being added as a
-reviewer — by name or through a team — never gets the agent the branch:
-the session reads `refs/pull/<n>/head`, may not push, and its findings land
-as one review whose inline comments (`review-comments.json`) sit on the
-lines they are about, with `reply.md` as the summary. A line GitHub cannot
-place turns the remarks into one ordinary comment instead. A change on a
-pull request the agent does not own is asked for in a comment by somebody
-whose word counts (see below).
+**Requested reviews.** The agent reads `refs/pull/<n>/head` without push
+access. It writes one word to `reply.md`. **Accepted** approves the pull
+request. **Rejected** requests changes and includes one inline comment per
+blocking issue in `review-comments.json` (up to 500 characters each). The
+agent skips nits and keeps its summary and checks in the session. If GitHub
+cannot place the comments, the change request includes up to 500 characters
+of findings.
+
+The runner checks that the pull request is still open and its head matches
+the reviewed commit before submitting a verdict. A new head or an
+incomplete verdict triggers a fresh review within the usual retry limit.
+Failed sessions cannot submit a verdict.
 
 **It reads the pull request it is asked about.** A question on somebody
 else's pull request used to be answered from a checkout of the default
@@ -739,8 +743,7 @@ an `Authorization` header, and the token is what authorises the read.
   a new session. This is the only way back for work the runner took on
   itself: a trigger counts as handled the moment a session exists for it, so
   no later pass finds that issue, review or question again.
-- **Nothing merges itself.** A person
-  approves and merges exactly as they do for human work.
+- **Merging.** The agent can submit a review. A person decides whether to merge.
 - **Screenshots show the running Dev instance.** Platform sessions that request
   Dev screenshots capture the current shared instance in one-shot containers.
   The screenshots do not put the session's changes on Dev or prove that they

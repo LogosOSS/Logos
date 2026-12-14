@@ -70,7 +70,8 @@ class TestDisclosure:
         with pytest.raises(ValueError):
             disclosure.disclose("text", "")
 
-    async def test_a_review_names_the_model_on_every_inline_comment(self, monkeypatch):
+    @pytest.mark.parametrize("event", ["APPROVE", "REQUEST_CHANGES"])
+    async def test_a_review_submits_the_verdict_and_discloses_the_model(self, monkeypatch, event):
         sent: list = []
 
         class FakeClient:
@@ -90,12 +91,18 @@ class TestDisclosure:
         monkeypatch.setattr(github.httpx, "AsyncClient", FakeClient)
         monkeypatch.setattr(github, "settings", replace(github.settings, github_token="tok"))
 
-        await github.create_pull_review(
-            1, "summary", [{"path": "a.py", "line": 3, "body": "nit"}], commit_id="abc", footer="<sub>m</sub>"
-        )
+        accepted = event == "APPROVE"
+        body = "Accepted" if accepted else "Rejected"
+        comments = [] if accepted else [{"path": "a.py", "line": 3, "body": "Lost update."}]
+        await github.create_pull_review(1, body, comments, event=event, commit_id="abc", footer="<sub>m</sub>")
 
-        assert sent[0]["body"].endswith("<sub>m</sub>")
-        assert sent[0]["comments"][0]["body"] == "nit\n\n<sub>m</sub>"
+        assert sent[0]["event"] == event
+        assert sent[0]["commit_id"] == "abc"
+        assert sent[0]["body"] == body + "\n\n<sub>m</sub>"
+        if accepted:
+            assert sent[0]["comments"] == []
+        else:
+            assert sent[0]["comments"][0]["body"] == "Lost update.\n\n<sub>m</sub>"
 
     def test_the_pull_request_description_ends_with_the_disclosure(self, monkeypatch):
         monkeypatch.setenv("LOGOS_SESSION_CLOSES", "12")

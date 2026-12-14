@@ -2476,6 +2476,10 @@ class TestBeingAskedForAReview:
         assert "Add dynamic Scheduler" in queued["task"]
         assert "do not change, commit or push anything" in queued["task"]
         assert "review-comments.json" in queued["task"]
+        assert "reply.md" in queued["task"]
+        assert "Accepted" in queued["task"] and "Rejected" in queued["task"]
+        assert "blocking" in queued["task"]
+        assert "Write the summary of your review" not in queued["task"]
 
     async def test_a_configured_team_review_request_is_answered(self, monkeypatch):
         # Asking logos-maintainers never puts LogosOSSAgent in
