@@ -243,8 +243,6 @@ services:
     depends_on:
       logos-db:
         condition: service_healthy
-    volumes:
-      - data_volume:/src/logos
     environment:
       LOGOS_GATEWAY_PUBLIC_ORIGIN: "${LOGOS_GATEWAY_PUBLIC_ORIGIN:-https://${LOGOS_DOMAIN:-localhost}}"
       DB_PASSWORD: "${LOGOS_DB_PASSWORD:?LOGOS_DB_PASSWORD must be set}"
@@ -886,7 +884,6 @@ volumes:
   traefik-discovery:
   agent_model_local:
   agent_model_cloud:
-  data_volume:
   postgres_data:
   agent_artifacts:
   agent_state:

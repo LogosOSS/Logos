@@ -307,11 +307,12 @@ Extract their pinned source and environment into a temporary directory for this 
 
 ```bash
 docs_ref=$(mktemp -d)
-git archive 5316071d447d108f95ff00eb9c80be04de461089 logos-orchestrator/{src,pyproject.toml,uv.lock} | tar -x -C "$docs_ref"
+git archive 5316071d447d108f95ff00eb9c80be04de461089 logos-orchestrator/{src/logos/benchmarks,pyproject.toml,uv.lock} | tar -x -C "$docs_ref"
+uv sync --locked --project "$docs_ref/logos-orchestrator" --no-install-project --python 3.13.18
 docs_seed() {
   LOGOS_DOCS_ENABLED=true LOGOS_DB_URL=postgresql://postgres:root@127.0.0.1:15432/logosdb \
     PYTHONPATH="$docs_ref/logos-orchestrator/src" \
-    uv run --locked --project "$docs_ref/logos-orchestrator" --no-install-project --python 3.13.18 python "$@"
+    "$docs_ref/logos-orchestrator/.venv/bin/python" "$@"
 }
 docs_seed docs/seed/request-workload-example.py
 ```

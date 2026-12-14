@@ -3,18 +3,14 @@ package de.tum.cit.aet.logos.logoswebservice.gateway;
 import java.util.List;
 
 /**
- * Privacy gate for the direct-cloud path — mirrors
- * {@code pipeline._privacy_ok} / {@code PRIVACY_ORDER} in the orchestrator.
+ * Privacy gate for the direct-cloud path. The Go gateway and orchestrator
+ * use {@code privacyLevels} in their respective {@code selection.go} files.
  *
  * <p>Order is the Postgres / orchestrator trust axis (most trusted first),
  * not Java enum declaration order.
  */
 final class GatewayPrivacy {
 
-    /**
-     * Most trusted → least trusted. Keep in sync with
-     * {@code ThresholdLevel} in {@code logos-orchestrator/.../dbmodules.py}.
-     */
     static final List<String> PRIVACY_ORDER = List.of(
         "LOCAL",
         "CLOUD_IN_EU_BY_EU_PROVIDER",

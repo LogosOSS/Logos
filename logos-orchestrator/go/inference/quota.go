@@ -10,6 +10,9 @@ import (
 	"logos.local/orchestrator/identity"
 )
 
+// MeKeysService reports usage over the same window. RateLimitWindowConsistencyTest checks both values.
+const rateLimitWindowSeconds = 60
+
 type sample struct {
 	at     time.Time
 	tokens int64
@@ -60,7 +63,7 @@ func (q *localQuota) admit(c identity.Caller, now time.Time) (bool, string) {
 		q.windows[c.ID] = w
 	}
 	w.last = now
-	cutoff := now.Add(-time.Minute)
+	cutoff := now.Add(-rateLimitWindowSeconds * time.Second)
 	w.requests = slices.DeleteFunc(w.requests, func(t time.Time) bool { return t.Before(cutoff) })
 	w.tokens = slices.DeleteFunc(w.tokens, func(s sample) bool { return s.at.Before(cutoff) })
 	if tpm != nil {
@@ -69,12 +72,12 @@ func (q *localQuota) admit(c identity.Caller, now time.Time) (bool, string) {
 			used += p.tokens
 		}
 		if used >= *tpm {
-			return false, fmt.Sprintf("TPM limit reached (%d/60s)", *tpm)
+			return false, fmt.Sprintf("TPM limit reached (%d/%ds)", *tpm, rateLimitWindowSeconds)
 		}
 	}
 	if rpm != nil {
 		if int64(len(w.requests)) >= *rpm {
-			return false, fmt.Sprintf("RPM limit reached (%d/60s)", *rpm)
+			return false, fmt.Sprintf("RPM limit reached (%d/%ds)", *rpm, rateLimitWindowSeconds)
 		}
 		w.requests = append(w.requests, now)
 	}

@@ -41,16 +41,21 @@ func TestLocalRateOverridesAndWindow(t *testing.T) {
 		t.Fatal("first admission rejected")
 	}
 	q.record(5, 12, now)
-	if ok, reason := q.admit(c, now); ok || reason != "TPM limit reached (12/60s)" {
-		t.Fatal(reason)
+	for _, elapsed := range []time.Duration{0, time.Minute} {
+		if ok, reason := q.admit(c, now.Add(elapsed)); ok || reason != "TPM limit reached (12/60s)" {
+			t.Fatalf("after %v: admitted=%t, reason=%q", elapsed, ok, reason)
+		}
 	}
-	later := now.Add(time.Minute + time.Millisecond)
+	later := now.Add(time.Minute + time.Nanosecond)
 	for i := 0; i < 2; i++ {
 		if ok, _ := q.admit(c, later); !ok {
 			t.Fatal("RPM capacity lost")
 		}
 	}
-	if ok, reason := q.admit(c, later); ok || reason != "RPM limit reached (2/60s)" {
+	if ok, reason := q.admit(c, later.Add(time.Minute)); ok || reason != "RPM limit reached (2/60s)" {
+		t.Fatal(reason)
+	}
+	if ok, reason := q.admit(c, later.Add(time.Minute+time.Nanosecond)); !ok {
 		t.Fatal(reason)
 	}
 }

@@ -162,8 +162,6 @@ services:
     depends_on:
       logos-db:
         condition: service_healthy
-    volumes:
-      - data_volume:/src/logos
     environment:
       LOGOS_GATEWAY_PUBLIC_ORIGIN: "${LOGOS_GATEWAY_PUBLIC_ORIGIN:-http://${LOGOS_DOMAIN:-localhost}:${LOGOS_TRAEFIK_UI_PORT:-18081}}"
       DB_PASSWORD: root
@@ -648,7 +646,6 @@ volumes:
   agent_artifacts:
   agent_state:
     name: logos_agent_state
-  data_volume:
   postgres_data:
 
 networks:
