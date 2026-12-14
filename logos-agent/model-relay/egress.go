@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -382,7 +383,17 @@ func listenEgress(host, port string) (net.Listener, error) {
 	return net.Listen(network, net.JoinHostPort(host, port))
 }
 
+// Keep ready sockets on a single run queue on small allocations. For these
+// I/O-bound tunnels, handing off between two processors adds tail latency.
+// Respect an operator override and leave larger allocations to the runtime.
+func configureEgressScheduler() {
+	if os.Getenv("GOMAXPROCS") == "" && runtime.GOMAXPROCS(0) == 2 {
+		runtime.GOMAXPROCS(1)
+	}
+}
+
 func serveEgress() error {
+	configureEgressScheduler()
 	proxy, err := newEgressProxy()
 	if err != nil {
 		return err

@@ -9,10 +9,14 @@ import (
 	"time"
 )
 
-// Flush short reads immediately. Let bulk responses drain multiple TLS
-// records per syscall, then give other tunnels a turn after half a MiB.
+// Write each read immediately. A single run queue needs more frequent
+// scheduling points so that a busy socket cannot delay other tunnels.
 func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duration) {
 	var buffer [128 << 10]byte
+	yieldAfter := 512 << 10
+	if runtime.GOMAXPROCS(0) == 1 {
+		yieldAfter = 32 << 10
+	}
 	var forwarded int
 	lastActivity := time.Now()
 	if err := src.SetReadDeadline(lastActivity.Add(idleTimeout)); err != nil {
@@ -26,7 +30,7 @@ func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 			}
 			lastActivity = time.Now()
 			forwarded += n
-			if forwarded >= 512<<10 {
+			if forwarded >= yieldAfter {
 				runtime.Gosched()
 				forwarded = 0
 			}

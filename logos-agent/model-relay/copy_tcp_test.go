@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"net"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -78,5 +79,56 @@ func TestPartialTLSRecordBatchIsFlushedWithoutAnotherWrite(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("origin closure did not stop the copy")
+	}
+}
+
+func TestEgressSchedulingRespectsExplicitAndLargerAllocations(t *testing.T) {
+	previous := runtime.GOMAXPROCS(0)
+	defer runtime.GOMAXPROCS(previous)
+	for _, tc := range []struct {
+		available int
+		override  string
+		want      int
+	}{{1, "", 1}, {2, "", 1}, {2, "2", 2}, {4, "", 4}} {
+		t.Setenv("GOMAXPROCS", tc.override)
+		runtime.GOMAXPROCS(tc.available)
+		configureEgressScheduler()
+		if got := runtime.GOMAXPROCS(0); got != tc.want {
+			t.Fatalf("available=%d override=%q: got %d, want %d", tc.available, tc.override, got, tc.want)
+		}
+	}
+}
+
+func TestConcurrentBulkTunnelsDrainOnOneProcessor(t *testing.T) {
+	previous := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(previous)
+	const tunnels = 4
+	type stream struct{ writer, reader net.Conn }
+	var streams [tunnels]stream
+	for i := range streams {
+		writer, source := tcpPair(t)
+		reader, target := tcpPair(t)
+		streams[i] = stream{writer, reader}
+		reader.SetReadDeadline(time.Now().Add(5 * time.Second))
+		go copyTunnel(target, source, source)
+	}
+	written := make(chan error, tunnels)
+	for i, s := range streams {
+		go func() {
+			_, err := s.writer.Write(bytes.Repeat([]byte{byte(i)}, 512<<10))
+			s.writer.Close()
+			written <- err
+		}()
+	}
+	for i, s := range streams {
+		got, err := io.ReadAll(s.reader)
+		if err != nil || !bytes.Equal(got, bytes.Repeat([]byte{byte(i)}, 512<<10)) {
+			t.Fatalf("stream %d: read %d bytes, error %v", i, len(got), err)
+		}
+	}
+	for range streams {
+		if err := <-written; err != nil {
+			t.Fatal(err)
+		}
 	}
 }
