@@ -44,7 +44,7 @@ public class RemoteCodeNotices {
     private record Pin(Model model, String node, String commit) {}
 
     /** A cleared or replaced verdict must also close the task for admins who were offline. */
-    @Scheduled(initialDelay = 15000, fixedDelay = 15000)
+    @Scheduled(scheduler = "orchestratorNoticeScheduler", initialDelay = 15000, fixedDelay = 15000)
     @Transactional
     public void reconcile() {
         if (!Boolean.TRUE.equals(jdbc.queryForObject(
