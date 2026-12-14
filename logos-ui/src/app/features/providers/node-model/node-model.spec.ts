@@ -1757,10 +1757,15 @@ describe('NodeModel', () => {
     };
     const page = (): NodeModel => fixture.componentInstance;
 
-    it('shows placement and engine at once and keeps the rest under All engine settings', async () => {
+    it('shows Extra arguments before Custom settings while All engine settings is closed', async () => {
       const root = await open();
 
-      expect(Array.from(root.querySelectorAll('h3.group')).map((h) => h.textContent!.trim())).toEqual(['Placement', 'Engine']);
+      expect(Array.from(root.querySelectorAll('h3.group')).map((h) => h.textContent!.trim())).toEqual(['Placement', 'Engine', 'Arguments']);
+      const extraArguments = root.querySelector<HTMLTextAreaElement>('#adv-extra_args')!;
+      const customSettings = root.querySelector('h3.subhead')!;
+      expect(extraArguments.compareDocumentPosition(customSettings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(root.querySelector('.all-toggle')?.getAttribute('aria-expanded')).toBe('false');
+      expect(root.textContent).toContain('can mark the calibration of this model as outdated');
       expect(root.querySelector('#adv-dtype')).toBeNull();
 
       Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.includes('All engine settings'))!.click();
@@ -1768,7 +1773,7 @@ describe('NodeModel', () => {
 
       expect(root.querySelector('#adv-dtype')).not.toBeNull();
       expect(Array.from(root.querySelectorAll('h3.group')).map((h) => h.textContent!.trim())).toContain('Memory and precision');
-      expect(root.textContent).toContain('can mark the calibration of this model as outdated');
+      expect(root.querySelectorAll('#adv-extra_args')).toHaveLength(1);
     });
 
     it('points the toggle of All engine settings to the right when closed and down when open', async () => {

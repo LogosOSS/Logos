@@ -1,4 +1,3 @@
-@use './performance-disclosure' as disclosure;
 @use './performance-panel' as panel;
 :host { display: grid; gap: 12px; min-width: 0; }
 .results-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
@@ -12,11 +11,10 @@ td span, td small { display: block; margin-top: .25rem; overflow-wrap: anywhere;
 .numeric { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .dates { font-variant-numeric: tabular-nums; }
 .results-more { margin-top: 1rem; color: rgb(var(--color-typography-100)); background: rgb(var(--color-surface-0)); border-color: rgb(var(--color-outline-300)); }
-.run-history > summary { cursor: pointer; padding: .5rem 0; color: rgb(var(--color-typography-0)); }
 .sortable button { display: inline-flex; align-items: center; gap: .5rem; min-height: 2.75rem; padding: .5rem 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; white-space: nowrap; }
 .sortable { padding-top: .5rem; padding-bottom: .5rem; }
 .sortable[aria-sort='ascending'], .sortable[aria-sort='descending'] { color: rgb(var(--color-typography-0)); }
-.sortable button:focus-visible, .run-history > summary:focus-visible { outline: 2px solid rgb(var(--color-primary-500)); outline-offset: 2px; }
+.sortable button:focus-visible { outline: 2px solid rgb(var(--color-primary-500)); outline-offset: 2px; }
 @media (max-width: 767px) {
   .run-history :is(table, tbody, tr, td) { display: block; }
   .run-history thead { display: block; }
@@ -43,15 +41,8 @@ td span, td small { display: block; margin-top: .25rem; overflow-wrap: anywhere;
 .top-configuration__details dt { color: rgb(var(--color-typography-500)); }
 @media (max-width: 767px) { .top-configuration__details { grid-template-columns: 1fr; } }
 
-.run-history { @include panel.expandable; &[open] { @include panel.expanded; } }
-@media (max-width: 600px) {
-  .run-history > summary {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    row-gap: .25rem;
-  }
-  .run-history > summary small { grid-column: 2; }
-}
+.run-history { @include panel.surface; padding: 0; }
+.run-history__heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; }
 .benchmark-result-dialog {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -212,7 +203,8 @@ td span, td small { display: block; margin-top: .25rem; overflow-wrap: anywhere;
   outline: 2px solid rgb(var(--color-primary-500)); outline-offset: 2px;
 }
 .timeline-policy {
-  @include disclosure.section;
+  padding-top: 1rem;
+  h4 { margin: 0 0 .75rem; font-size: 1rem; }
   margin-top: 1rem;
   border-top: 1px solid rgb(var(--color-outline-200));
   font-size: .875rem;
@@ -235,7 +227,10 @@ td span, td small { display: block; margin-top: .25rem; overflow-wrap: anywhere;
     border-radius: .5rem;
   }
 
-  i { flex: none; margin-top: .2rem; color: rgb(var(--color-primary-600)); }
+  i { flex: none; margin-top: .2rem; }
+  .pi-sync { color: rgb(var(--color-info)); }
+  .pi-shield { color: rgb(var(--color-success)); }
+  .pi-chart-line { color: rgb(var(--color-text-accent)); }
 }
 .timeline-policy .timeline-policy__adoption { margin-top: .75rem; }
 @media (max-width: 767px) {

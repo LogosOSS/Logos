@@ -593,6 +593,11 @@
               />
             </label>
 
+            <p class="hint hint--note">
+              <i class="pi pi-info-circle" aria-hidden="true"></i>
+              Changing a setting can mark the calibration of this model as outdated.
+            </p>
+
             @for (g of groups; track g.id) {
               @if (g.top && groupVisible(g)) {
                 <h3 class="group">{{ g.title }}</h3>
@@ -602,32 +607,8 @@
               }
             }
 
-            <button
-              class="all-toggle"
-              type="button"
-              [attr.aria-expanded]="showAll()"
-              (click)="allOpen.set(!allOpen())"
-            >
-              <span>All engine settings</span>
-              <i class="pi" [class.pi-chevron-down]="showAll()" [class.pi-chevron-right]="!showAll()" aria-hidden="true"></i>
-            </button>
-            @if (showAll()) {
-              <p class="hint hint--note">
-                <i class="pi pi-info-circle" aria-hidden="true"></i>
-                Changing a setting can mark the calibration of this model as outdated.
-              </p>
-              @for (g of groups; track g.id) {
-                @if (!g.top && groupVisible(g)) {
-                  <h3 class="group">{{ g.title }}</h3>
-                  @for (f of fieldsOf(g); track f.key) {
-                    <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ $implicit: f }" />
-                  }
-                }
-              }
-            }
-
             <h3 class="subhead">Custom settings</h3>
-            <p class="hint">Any other vLLM setting. The worker rejects names it does not know.</p>
+            <p class="hint">Additional vLLM settings by name and value. For flags starting with <code>--</code>, use <strong>Extra arguments</strong>.</p>
             @for (row of a.custom; track $index; let i = $index) {
               <div class="crow">
                 <input
@@ -669,6 +650,26 @@
               <i class="pi pi-plus" aria-hidden="true"></i>
               Add setting
             </button>
+
+            <button
+              class="all-toggle"
+              type="button"
+              [attr.aria-expanded]="showAll()"
+              (click)="allOpen.set(!allOpen())"
+            >
+              <span>All engine settings</span>
+              <i class="pi" [class.pi-chevron-down]="showAll()" [class.pi-chevron-right]="!showAll()" aria-hidden="true"></i>
+            </button>
+            @if (showAll()) {
+              @for (g of groups; track g.id) {
+                @if (!g.top && groupVisible(g)) {
+                  <h3 class="group">{{ g.title }}</h3>
+                  @for (f of fieldsOf(g); track f.key) {
+                    <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ $implicit: f }" />
+                  }
+                }
+              }
+            }
           </section>
         } @else if (advanced().length > 0 || !measured()) {
           <section class="card" aria-labelledby="adv-title">
