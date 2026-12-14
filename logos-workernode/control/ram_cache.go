@@ -259,7 +259,7 @@ func (e *laneEngine) usesRAMLocked(name string) bool {
 	return false
 }
 
-func (e *laneEngine) replanRAM(ctx context.Context) {
+func (e *laneEngine) replanRAM(ctx context.Context, memory func() map[string]any, diskSpace func(string) map[string]any) {
 	e.mu.Lock()
 	r := e.ram
 	if r == nil {
@@ -292,7 +292,7 @@ func (e *laneEngine) replanRAM(ctx context.Context) {
 		held += float64(v.size) / mib
 	}
 	e.mu.Unlock()
-	mem := device.HostMemory()
+	mem := memory()
 	available, total := number(mem["available_mb"]), number(mem["total_mb"])
 	if total <= 0 {
 		return
@@ -332,8 +332,8 @@ func (e *laneEngine) replanRAM(ctx context.Context) {
 	r.first = false
 	e.mu.Unlock()
 	room := func() bool {
-		free := device.Disk(r.home)
-		return number(device.HostMemory()["available_mb"]) > floor && number(free["free_mb"]) > number(free["total_mb"])*.1
+		free := diskSpace(r.home)
+		return number(memory()["available_mb"]) > floor && number(free["free_mb"]) > number(free["total_mb"])*.1
 	}
 	for _, c := range order {
 		if ctx.Err() != nil {
@@ -351,8 +351,8 @@ func (e *laneEngine) replanRAM(ctx context.Context) {
 		if exists || (!first && now.Sub(since) < 180*time.Second) {
 			continue
 		}
-		disk := device.Disk(r.home)
-		if float64(c.size)/mib > min(number(disk["free_mb"])-.1*number(disk["total_mb"]), number(device.HostMemory()["available_mb"])-floor) {
+		disk := diskSpace(r.home)
+		if float64(c.size)/mib > min(number(disk["free_mb"])-.1*number(disk["total_mb"]), number(memory()["available_mb"])-floor) {
 			continue
 		}
 		tmp, err := os.MkdirTemp(r.home, ".copy-")
@@ -386,7 +386,7 @@ func (e *laneEngine) ramLoop(ctx context.Context) {
 	timer := time.NewTicker(time.Minute)
 	defer timer.Stop()
 	for {
-		e.replanRAM(ctx)
+		e.replanRAM(ctx, device.HostMemory, device.Disk)
 		e.mu.Lock()
 		changed := e.changed
 		rev := e.revision

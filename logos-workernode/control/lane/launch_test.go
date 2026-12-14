@@ -117,3 +117,52 @@ func TestAutoTPPrefersCalibratedGeometryBeforeSizingHeuristic(t *testing.T) {
 		t.Fatal(x)
 	}
 }
+
+func TestPlacementAccountsForSharedReplicasAndNightlyReserve(t *testing.T) {
+	cfg, err := Decode(map[string]any{"model": "fixture/small", "vllm_config": map[string]any{"tensor_parallel_size": 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Engine.KV = "1G"
+	w := settings.Defaults()
+	snap := device.ParseNvidia("0,GPU-a,fixture,5,16000,2,41,90,8.6\n1,GPU-b,fixture,5,16000,2,41,90,8.6\n2,GPU-c,fixture,5,16000,2,41,90,8.6\n3,GPU-d,fixture,5,16000,2,41,90,8.6")
+	if len(snap.Devices) != 4 {
+		t.Fatal(snap)
+	}
+	profile := map[string]any{"base_residency_mb": 8000.0}
+	estimate := Estimate(cfg, profile)
+	if estimate <= 8000 {
+		t.Fatal(estimate)
+	}
+	replica := Resident{Devices: []int{0, 1}, Share: 12500, Awake: true}
+	got, err := Place(cfg, w, snap, profile, []Resident{replica}, nil)
+	if err != nil || got.GPUs != "2,3" {
+		t.Fatal(got.GPUs, err)
+	}
+	for i := range snap.Devices {
+		snap.Devices[i].Free = estimate/2 + 200
+	}
+	if _, err := Place(cfg, w, snap, profile, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PlaceWithBudget(cfg, w, snap, profile, nil, nil, true); err == nil {
+		t.Fatal("nightly placement consumed reserve")
+	}
+	if _, err := Place(cfg, w, snap, profile, nil, []int{1, 2, 3}); err == nil {
+		t.Fatal("insufficient free GPUs accepted")
+	}
+	cfg.Engine.KV = ""
+	for _, tc := range []struct {
+		profile map[string]any
+		want    float64
+	}{
+		{map[string]any{"base_residency_mb": 1000.0, "kv_budget_mb": 120.0}, 1120},
+		{map[string]any{"base_residency_mb": 1000.0, "loaded_vram_mb": 1200.0}, 1200},
+		{map[string]any{"base_residency_mb": 1000.0}, 1350},
+		{map[string]any{"loaded_vram_mb": 4000.0}, 4000},
+	} {
+		if n := Estimate(cfg, tc.profile); n != tc.want {
+			t.Error(n, tc.want)
+		}
+	}
+}

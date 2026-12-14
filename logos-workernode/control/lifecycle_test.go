@@ -240,3 +240,75 @@ func TestCrashRecoveryOwnsTheReplacementAndLateRequestRelease(t *testing.T) {
 		t.Fatalf("recovered process moved from its original GPU group: %s TP=%d", recovered.GPUs, recovered.Engine.TP)
 	}
 }
+
+func TestApplyLanesRejectsPartialChangesAndRestoresServingModel(t *testing.T) {
+	e, c := newTestLaneEngine(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	apply := func(rows ...lane.Config) map[string]any {
+		t.Helper()
+		v, err := e.Command(ctx, "apply_lanes", map[string]any{"lanes": rows})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.(map[string]any)
+	}
+	if _, err := e.apply(ctx, []lane.Config{c, c}); err == nil {
+		t.Fatal("duplicate id accepted")
+	}
+	e.reserved = []int{0}
+	if _, err := e.apply(ctx, []lane.Config{c}); err == nil {
+		t.Fatal("reservation ignored")
+	}
+	e.reserved = nil
+	e.calibrating = true
+	if answer := apply(c); answer["calibrating"] != true || answer["ok"] != false {
+		t.Fatal(answer)
+	}
+	e.calibrating = false
+	for _, op := range []string{"added", "unchanged"} {
+		answer := apply(c)
+		actions := answer["actions"].([]map[string]string)
+		if answer["success"] != true || len(actions) != 1 || actions[0]["action"] != op {
+			t.Fatal(answer)
+		}
+	}
+	broken := c
+	broken.Model = "fail-model"
+	result := apply(broken)
+	if result["success"] != false || result["rolled_back"] != true || len(result["errors"].([]string)) == 0 {
+		t.Fatal(result)
+	}
+	if _, err := e.Acquire(ctx, c.LaneID()); err != nil {
+		t.Fatal("previous service unavailable", err)
+	}
+	e.Release(c.LaneID())
+	if _, err := e.Command(ctx, "delete_lane", map[string]any{"lane_id": c.LaneID(), "expected_model": broken.Model}); err == nil {
+		t.Fatal("stale delete removed restored model")
+	}
+	if answer := apply(); answer["success"] != true || len(answer["lanes"].([]map[string]any)) != 0 {
+		t.Fatal(answer)
+	}
+}
+
+func TestLaneCommandsRejectInvalidReservationsBeforeLaunch(t *testing.T) {
+	e, _ := newTestLaneEngine(t)
+	for _, tc := range []struct {
+		action string
+		params map[string]any
+	}{
+		{"add_lane", map[string]any{"nightly_restore_mib_by_gpu": map[string]any{"0": 128}}},
+		{"add_lane", map[string]any{"nightly_gpu_budget": true, "nightly_restore_mib_by_gpu": "invalid"}},
+		{"delete_lane", map[string]any{"expected_model": ""}},
+		{"apply_lanes", map[string]any{"lanes": "invalid"}},
+		{"apply_lanes", map[string]any{"lanes": []map[string]any{{"model": ""}}}},
+		{"unknown", nil},
+	} {
+		if _, err := e.Command(t.Context(), tc.action, tc.params); err == nil {
+			t.Fatalf("accepted %s %v", tc.action, tc.params)
+		}
+	}
+	if len(e.lanes) != 0 {
+		t.Fatal("invalid command had side effects")
+	}
+}

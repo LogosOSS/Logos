@@ -16,7 +16,7 @@ DOCKERFILE
 sudo chown 10001:10001 "$out/controller"
 mapfile -t args < "$RUNNER_TEMP/release-args"
 args+=(--smoke --coverage-dir "$out" --native-orchestrator controller-coverage:test)
-for scenario in native media structured decision; do
+for scenario in native media structured decision node; do
   mode=()
   if [ "$scenario" != native ]; then mode+=("--$scenario"); fi
   python3 benchmarks/orchestrator_native_protocols/compare.py "${args[@]}" "${mode[@]}" \

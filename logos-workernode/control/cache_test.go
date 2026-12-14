@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"logos.local/worker/lane"
 )
@@ -96,5 +97,103 @@ func TestModelPathHonorsPinnedRevisionAndLoRACompleteness(t *testing.T) {
 	}
 	if err := expandModelPath(t.Context(), c, &cmd); err != nil || cmd.Args[len(cmd.Args)-1] != "a="+adapter {
 		t.Fatal(cmd.Args, err)
+	}
+}
+
+func TestRAMCacheRevisionAndEviction(t *testing.T) {
+	disk, ram := t.TempDir(), t.TempDir()
+	t.Setenv("HF_HOME", disk)
+	const name = "fixture/small"
+	src := cacheModelDir(filepath.Join(disk, "hub"), name)
+	dst := cacheModelDir(filepath.Join(ram, "hub"), name)
+	install := func(rev string) {
+		t.Helper()
+		dir := filepath.Join(src, "snapshots", rev)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(src, "refs"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		file, err := os.Create(filepath.Join(dir, "model.safetensors"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = file.Truncate(10 * mib); err != nil {
+			t.Fatal(err)
+		}
+		if err = file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(src, "refs", "main"), []byte(rev), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	install(first)
+	t.Setenv("LOGOS_TMPFS_CACHE_PATH", disk)
+	e := &laneEngine{}
+	e.initRAMCache()
+	if e.ram != nil {
+		t.Fatal("cache may not evict from the source directory")
+	}
+	t.Setenv("LOGOS_TMPFS_CACHE_PATH", ram)
+	e.initRAMCache()
+	if e.ram == nil {
+		t.Fatal("independent cache not initialized")
+	}
+	e.cfg.Logos.Configured = []string{name}
+	e.profiles = map[string]map[string]any{name: {"base_residency_mb": 256, "host_ram_residual_mb": 64}}
+	available := float64(16000)
+	memory := func() map[string]any { return map[string]any{"total_mb": 32000.0, "available_mb": available} }
+	diskSpace := func(string) map[string]any { return map[string]any{"total_mb": 12000.0, "free_mb": 8000.0} }
+	plan := func() { e.replanRAM(t.Context(), memory, diskSpace) }
+	check := func(rev string) {
+		t.Helper()
+		entry, exists := cacheInventory(dst)
+		if exists != (rev != "") || entry.revision != rev || e.ram.entries[name].revision != rev {
+			t.Fatalf("want revision %q, inventory=%v index=%v", rev, entry, e.ram.entries)
+		}
+	}
+	plan()
+	check(first)
+	e.initRAMCache()
+	check(first)
+	plan()
+	install(second)
+	e.calibratingModel = name
+	plan()
+	check(first)
+	e.calibratingModel = ""
+	plan()
+	check("") // replacement must remain eligible for the full quiet period
+	e.ram.since[name] = time.Now().Add(-4 * time.Minute)
+	plan()
+	check(second)
+	available = 4096
+	plan()
+	check("")
+	if _, ok := e.ram.since[name]; ok {
+		t.Fatal("reserve pressure did not reset the quiet period")
+	}
+	if entry, ok := cacheInventory(src); !ok || entry.revision != second {
+		t.Fatal("disk source changed during eviction")
+	}
+}
+
+func TestRAMCacheLiveLaneProtectsItsOwnWeights(t *testing.T) {
+	c, err := lane.Decode(map[string]any{"lane_id": "one", "model": "fixture/small", "vllm_config": map[string]any{"enable_sleep_mode": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := &managedLane{config: c, ramHome: t.TempDir(), sleeping: "sleeping"}
+	e := &laneEngine{lanes: map[string]*managedLane{"one": live}}
+	row := e.ramCandidatesLocked()[c.Model]
+	if !row.sleep || row.replicas != 1 || row.asleep != 1 || !e.usesRAMLocked(c.Model) {
+		t.Fatal(row)
+	}
+	live.exitCode = new(int)
+	if e.usesRAMLocked(c.Model) {
+		t.Fatal("exited lane still pins weights")
 	}
 }

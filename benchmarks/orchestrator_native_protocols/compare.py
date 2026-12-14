@@ -55,6 +55,7 @@ def main(workload=None, summarize_rounds=summarize):
     parser.add_argument("--before", dest="reference_only", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--coverage-dir", type=Path, help="collect counters from instrumented smoke runs")
+    parser.add_argument("--node", action="store_true", help="check the native node administration contracts")
     parser.add_argument("--media", action="store_true", help="exercise public audio and its usage ledger")
     parser.add_argument("--decision", action="store_true", help="exercise the calibrated SystemOne decision profile")
     parser.add_argument(
@@ -73,6 +74,10 @@ def main(workload=None, summarize_rounds=summarize):
     def revision(ref):
         return subprocess.check_output(["git", "-C", HERE, "rev-parse", ref], text=True).strip()
 
+    if args.node:
+        if not args.smoke or args.reference_only:
+            parser.error("node checks require a native-only smoke run")
+        workload = HERE / "node_client.py"
     args.base = revision(args.base + "^{commit}")
     source_trees = {
         source: revision(args.base + ":" + source)
