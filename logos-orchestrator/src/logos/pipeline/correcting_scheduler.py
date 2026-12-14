@@ -1351,7 +1351,11 @@ class ClassificationCorrectingScheduler(BaseScheduler):
                     continue
                 if reserved:
                     if not self._uses_ettft_routing():
-                        self._logosnode.book_warm_lane(model_id, provider_id, request_id, context_tokens)
+                        # Only peers that survived request filtering could serve a similar arrival.
+                        eligible = frozenset(
+                            pid for mid, pid, kind, *_ in scored if mid == model_id and kind == "logosnode"
+                        )
+                        self._logosnode.book_warm_lane(model_id, provider_id, request_id, context_tokens, eligible)
                     logger.info(
                         "Reserved logosnode model=%s worker=%s " "(score=%.2f, tier=%s, wait=%.1fs)",
                         style_model(self._logosnode.get_model_name(model_id, provider_id) or model_id),

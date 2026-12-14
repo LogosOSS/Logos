@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import threading
 import time
 from dataclasses import fields
@@ -18,6 +17,7 @@ from logos.logosnode_registry import (
     _lane_metric_float,
     _lane_ttft_p95_seconds,
 )
+from logos.logosnode_snapshot import engine_metric
 from logos.monitoring import prometheus_metrics as prom
 
 from ..models import (
@@ -1185,17 +1185,6 @@ class LogosNodeDataProvider:
             external = max(0, reported - self._active_at_snapshot.get(model_id, 0))
             return active + external, len(self._fresh_reservations.get(model_id, ()))
 
-    @staticmethod
-    def _engine_metric(value: Any) -> float | None:
-        """Preserve unknown engine gauges instead of inventing an idle zero."""
-        if value is None or isinstance(value, bool):
-            return None
-        try:
-            numeric = float(value)
-        except (TypeError, ValueError, OverflowError):
-            return None
-        return numeric if math.isfinite(numeric) and numeric >= 0 else None
-
     def _get_model_engine_lanes(self, model_id: int, snapshot: Optional[Dict[str, Any]]) -> list[dict[str, Any]]:
         """Expose current lane observations without historical aggregation."""
         model_name = self._model_id_to_name.get(model_id)
@@ -1211,8 +1200,8 @@ class LogosNodeDataProvider:
                 {
                     "lane_id": str(lane.get("lane_id") or ""),
                     "runtime_state": str(lane.get("runtime_state") or "unknown"),
-                    "requests_running": self._engine_metric(backend.get("requests_running")),
-                    "queue_waiting": self._engine_metric(backend.get("queue_waiting")),
+                    "requests_running": engine_metric(backend.get("requests_running")),
+                    "queue_waiting": engine_metric(backend.get("queue_waiting")),
                 }
             )
         return result

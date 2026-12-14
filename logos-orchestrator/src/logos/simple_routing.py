@@ -19,6 +19,7 @@ class LaneBooking(NamedTuple):
     lane_id: str
     revision: int
     context_tokens: int
+    eligible_workers: frozenset[int] = frozenset()
 
 
 def unqueued_context_limit(lanes, profiles: dict) -> float:
@@ -73,9 +74,17 @@ class WarmLaneBookings:
             max(round_floor, self.rounds.get(lid, 0)),
         )
 
-    def book(self, request_id: str, lid: str, revision: int, turn: int, context_tokens: int) -> None:
+    def book(
+        self,
+        request_id: str,
+        lid: str,
+        revision: int,
+        turn: int,
+        context_tokens: int,
+        eligible_workers: frozenset[int] = frozenset(),
+    ) -> None:
         self.release(request_id, revision)
-        self.requests[request_id] = LaneBooking(lid, revision, context_tokens)
+        self.requests[request_id] = LaneBooking(lid, revision, context_tokens, eligible_workers)
         self.active[lid] += 1
         self.fresh[lid] += 1
         self.rounds[lid] = turn
