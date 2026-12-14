@@ -18,7 +18,7 @@ def invoke(*args):
 def test_file_and_context_cannot_add_owner_options():
     invoke("--team-id", "12", "--context=--key-id=10", "--", "--team-id=11").assert_called_once_with(
         "/usr/local/bin/logos-orchestrator",
-        ["logos-orchestrator", "seed-answers", "--team-id=12", "--context=--key-id=10", "--", "--team-id=11"],
+        ["logos-orchestrator", "seed-answers", "--team-id=12", "--context=--key-id=10", "--file=--team-id=11"],
     )
 
 
@@ -30,8 +30,7 @@ def test_stdin_and_positional_file_before_flags():
             "seed-answers",
             "--key-id=14",
             "--context=shop",
-            "--",
-            path[0] if path else "-",
+            "--file=" + (path[0] if path else "-"),
         ]
 
 

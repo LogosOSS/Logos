@@ -15,10 +15,10 @@ def main():
     if (args.team_id if args.team_id is not None else args.key_id) <= 0:
         parser.error("owner ID must be positive")
     selector = f"--team-id={args.team_id}" if args.team_id is not None else f"--key-id={args.key_id}"
-    # Bind the context to its option. A filename starting with a dash is still data.
+    # Bind both strings to their options, including filenames that start with a dash.
     os.execv(
         "/usr/local/bin/logos-orchestrator",
-        ["logos-orchestrator", "seed-answers", selector, f"--context={args.context}", "--", args.file],
+        ["logos-orchestrator", "seed-answers", selector, f"--context={args.context}", f"--file={args.file}"],
     )
 
 

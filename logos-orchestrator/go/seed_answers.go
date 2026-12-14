@@ -101,6 +101,13 @@ func verifySeedOwner(ctx context.Context, tx *sql.Tx, team, key int) error {
 // The operator CLI accepts its optional input file before, between or after flags.
 func seedInputPath(flags *flag.FlagSet, args []string) (string, error) {
 	var files []string
+	flags.Func("file", "input file instead of the positional path, or - for stdin", func(path string) error {
+		if path == "" {
+			return errors.New("empty seed file name")
+		}
+		files = append(files, path)
+		return nil
+	})
 	if end := slices.Index(args, "--"); end >= 0 {
 		files = append(files, args[end+1:]...)
 		args = args[:end]
