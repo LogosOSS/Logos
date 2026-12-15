@@ -21,7 +21,7 @@ class StaleSnapshot(Exception):
 
 BODY_LIMITS = {
     "/security/inventory": 8 * 1024 * 1024,
-    "/security/scans/trivy": 16 * 1024 * 1024,
+    "/security/scans/trivy": 64 * 1024 * 1024,
 }
 
 

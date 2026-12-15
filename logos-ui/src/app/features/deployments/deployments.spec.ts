@@ -519,13 +519,17 @@ describe('Deployments', () => {
       try {
         await create();
         component.createdKey.set(created);
-        await component.copyKey();
+        fixture.detectChanges();
+        const button = document.querySelector<HTMLButtonElement>('.reveal button.btn-copy')!;
+        button.click();
+        await fixture.whenStable();
         expect(writeText).toHaveBeenCalledWith('secret-key');
-        expect(component.keyCopied()).toBe(true);
+        expect(button.textContent).toContain('Copied');
 
         writeText.mockRejectedValueOnce(new Error('denied'));
-        await component.copyKey();
-        expect(component.keyCopied()).toBe(false);
+        button.click();
+        await fixture.whenStable();
+        expect(button.textContent).toContain('Copy failed');
       } finally {
         Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
       }
@@ -533,8 +537,7 @@ describe('Deployments', () => {
 
     it('copies nothing when there is no key', async () => {
       await create();
-      await component.copyKey();
-      expect(component.keyCopied()).toBe(false);
+      expect(document.querySelector('.reveal button.btn-copy')).toBeNull();
     });
   });
 });
@@ -637,13 +640,15 @@ describe('DeploymentDetail', () => {
           step_details: [makeStep({ status: 'failed', failure: 'swap_failed', failure_logs: 'port in use' })],
         }),
       );
-      const component = fixture.componentInstance;
-      await component.copyLog();
+      const button = fixture.nativeElement.querySelector('button.btn-copy') as HTMLButtonElement;
+      button.click();
+      await fixture.whenStable();
       expect(writeText).toHaveBeenCalledWith('port in use');
-      expect(component.copied()).toBe(true);
+      expect(button.textContent).toContain('Copied');
       writeText.mockRejectedValueOnce(new Error('denied'));
-      await component.copyLog();
-      expect(component.copied()).toBe(false);
+      button.click();
+      await fixture.whenStable();
+      expect(button.textContent).toContain('Copy failed');
     } finally {
       Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
     }
@@ -651,8 +656,7 @@ describe('DeploymentDetail', () => {
 
   it('copies nothing when the deployment has no log', async () => {
     await create(makePlan({ step_details: [makeStep()] }));
-    await fixture.componentInstance.copyLog();
-    expect(fixture.componentInstance.copied()).toBe(false);
+    expect(fixture.nativeElement.querySelector('button.btn-copy')).toBeNull();
   });
 
   it('says how long a deployment took, in seconds, minutes or hours', async () => {

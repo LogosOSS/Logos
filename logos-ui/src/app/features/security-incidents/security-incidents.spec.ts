@@ -9,7 +9,7 @@ import { roleGuard } from '../../core/auth/guards/role.guard';
 describe('Security incident dashboard', () => {
   afterEach(() => TestBed.resetTestingModule());
   it('restricts direct navigation to Logos Admin', () => {
-    const route = routes.flatMap(r => r.children ?? []).find(r => r.path === 'agents/security');
+    const route = routes.flatMap(r => r.children ?? []).find(r => r.path === 'agents/security/incidents');
     expect(route?.data?.['roles']).toEqual(['logos_admin']);
     expect(route?.canActivate).toContain(roleGuard);
   });

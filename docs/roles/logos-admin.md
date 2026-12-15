@@ -1221,9 +1221,10 @@ The page has these parts, from top to bottom:
   change.
 - **Memory per session (MiB)** sets the memory limit of each new session. A
   running session keeps its memory limit.
-- **Sessions at once** sets the maximum number of sessions that run at the
-  same time. The maximum is the number of sessions that the memory budget
-  holds. You can only set a lower value. The value 0 starts no new session.
+- **Sessions at once** limits how many sessions run at the same time.
+  Move the slider all the way to the right to use the full memory budget,
+  even when it holds more than 100 sessions. You can set a lower limit
+  from 0 to 100. At 0, running sessions finish and no new sessions start.
 - **Model inference** sets where new sessions send model requests. Only Logos Admins can change this setting.
 - **Session lists.** **Active**, **Queue** and **Finished** show the
   sessions. Select a session to show its details and messages. Use the
@@ -1371,7 +1372,7 @@ the progress and download the results. See [App Admin → Batches](app-admin.md#
 
 ## Security incidents
 
-Open **Agents**, then select **Security incidents**. Only Logos Admins can open
+Open **Agents**, select **Fleet security**, then select **Security incidents →**. Only Logos Admins can open
 this page or use its API. The examples below are illustrative. They do not show
 the security state of a production system.
 
@@ -1449,7 +1450,7 @@ for the request format and other source options.
 
 ## Fleet security
 
-Open **Security incidents**, then select **Fleet security →**. Only Logos Admins can open this page. The
+Open **Agents**, then select **Fleet security**. Only Logos Admins can open this page. The
 examples below are illustrative. They use `example.org` names and do not show a real fleet.
 
 The page answers one question: which hosts are critically vulnerable now? The fleet orchestrator sends the
@@ -1518,10 +1519,21 @@ rating, as described above. An override from an admin stays in effect until the 
 
 ### Read a host
 
-Select a host. The page shows the operating system, the kernel, the containers with their images, and the
-findings of all severities.
+Select a host. The page shows the operating system and the kernel. Below them is one row for each source of
+findings. **Host OS** is the first row. It holds the findings in the packages of the operating system. Each
+container has its own row with its image. The containers with urgent or unconfirmed findings come first.
 
-![A host with its containers and findings](/img/roles/logos-admin-fleet-host.png)
+![A host with the Host OS row and one row for each container](/img/roles/logos-admin-fleet-host.png)
+
+Each row shows the number of findings for each rating. Select a row to show its findings of all severities.
+The page shows 100 findings at first. It adds the next findings when you scroll to the end of the list. Set
+the **Rating** and **Severity** filters to make the list shorter.
+
+Select **Copy report** to copy all findings of the host as Markdown. Filters and closed rows do not limit the report.
+The report has one section for the operating system and one section for each container.
+Each section has a table of the findings. For urgent,
+unconfirmed and relevant findings, it also gives the rationale, the recommended action and the open
+questions. Use the report to give the findings to the person or the agent that repairs the host.
 
 Select an advisory ID to read the details. The details show the Trivy severity, the rating, the rationale and
 the recommended action. They also show open questions, earlier answers, the override and the event history.
@@ -1529,7 +1541,8 @@ If an agent session rated the finding, a link opens that session on the **Agents
 
 ### Answer a question
 
-1. Select the host, then select the advisory ID of an **Unconfirmed** finding.
+1. Select the host and the row of the container or of **Host OS**. Then select the advisory ID of an
+   **Unconfirmed** finding.
 2. Read the question and the hosts it applies to.
 3. Check the fact on the hosts. Do not guess.
 4. Enter the answer in **Answer**. Use at least 20 characters and at most 2000 characters.
@@ -1609,10 +1622,9 @@ gets 401. A key of another team gets 403. The key can use only the three routes 
 |---|---|---|
 | `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` | not set | The team whose API keys can send intake data. |
 | `LOGOS_AGENT_FLEET_ASSESS_SEVERITIES` | `CRITICAL,HIGH` | More severities that the model rates: `HIGH`, `MEDIUM` or `LOW`. The model always rates `CRITICAL` findings and known exploited vulnerabilities. Logos ignores an unknown name and writes a warning to the log. |
-| `LOGOS_AGENT_FLEET_MAX_ACTIVE` | `2` | The maximum number of fleet rating sessions that run at the same time. |
 
 Each request needs a `Content-Length` header. A request without it gets 411. A request with a body over the
-limit gets 413. The limit is 8 MiB on the inventory route and 16 MiB on the scan route. Set a limit in the
+limit gets 413. The limit is 8 MiB on the inventory route and 64 MiB on the scan route. Set a limit in the
 proxy in front of the agent service too.
 
 ### Link a configuration repository

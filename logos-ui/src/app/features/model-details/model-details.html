@@ -358,21 +358,7 @@
                 <div class="log-selector__actions">
 
                   @if (completeLog()) {
-                    <button
-                      class="btn-copy-log"
-                      type="button"
-                      [class.btn-copy-log--ok]="logCopied()"
-                      [class.btn-copy-log--error]="logCopyFailed()"
-                      (click)="copyLog()"
-                    >
-                      @if (logCopied()) {
-                        <i class="pi pi-check"></i> Copied!
-                      } @else if (logCopyFailed()) {
-                        <i class="pi pi-times"></i> Copy failed
-                      } @else {
-                        <i class="pi pi-copy"></i> Copy log
-                      }
-                    </button>
+                    <app-copy-button label="Copy log" [text]="completeLog() ?? ''" />
                   }
 
                   <button

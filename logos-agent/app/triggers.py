@@ -55,7 +55,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from . import controls, db, github, inference_settings, priority, repository_context
+from . import controls, db, github, inference_settings, memory_budget, priority, repository_context
 from .asyncio_tasks import cancel_and_wait
 from .config import REPLY_DIR, REPLY_FILE, settings
 from .conventions import REVIEW_OUTPUT, for_task
@@ -165,7 +165,12 @@ def _next_auto_name(existing: set[str]) -> str:
 
 def max_active_sessions(ceiling: int | None = None) -> int:
     """The shared parallel ceiling when no manual work takes precedence."""
-    return max(0, settings.max_parallel_sessions if ceiling is None else ceiling)
+    return max(0, _parallel_ceiling() if ceiling is None else ceiling)
+
+
+def _parallel_ceiling() -> int:
+    """How many default-sized sessions may run at once on this host."""
+    return memory_budget.parallel_ceiling(settings.session_memory_mb)
 
 
 def queue_workspace_limit() -> int:
@@ -174,11 +179,11 @@ def queue_workspace_limit() -> int:
     Larger than the parallel-session ceiling: a pause stops *starting*, not
     writing work down, and each waiting session needs a workspace of its
     own. Execution is still capped by the scheduler's admission against
-    ``max_parallel_sessions`` — a queued session beyond that ceiling waits
+    the parallel ceiling — a queued session beyond that ceiling waits
     for a real execution slot before it starts. Free workspaces are reused
     first; this limit only caps how many new ones the poller may create.
     """
-    parallel = settings.max_parallel_sessions
+    parallel = _parallel_ceiling()
     configured = settings.max_queue_workspaces
     if configured > 0:
         return max(configured, parallel)
@@ -1510,7 +1515,7 @@ class TriggerPoller:
         Sessions the runner queues have nobody to prepare a working copy for
         them, so it makes its own. Each is one Docker volume holding one
         shallow clone. Starting a session is still capped at
-        ``max_parallel_sessions`` by the scheduler; workspaces beyond that
+        the parallel ceiling by the scheduler; workspaces beyond that
         only hold queued or paused rows so a pause can still write waiting
         work down.
 
@@ -1544,7 +1549,7 @@ class TriggerPoller:
             if str(workspace.get("base_branch") or "") == base_branch:
                 await self._name_workspace(workspace, preferred_name)
                 return int(workspace["id"])
-        if len(workspaces) < settings.max_parallel_sessions:
+        if len(workspaces) < _parallel_ceiling():
             return await self._create_queue_workspace(
                 workspaces, base_branch=base_branch, preferred_name=preferred_name
             )

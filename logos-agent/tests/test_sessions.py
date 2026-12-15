@@ -2576,13 +2576,14 @@ class TestOverlappingAdmission:
         return fake
 
     async def test_overlapping_passes_cannot_exceed_the_parallel_ceiling(self, monkeypatch, tmp_path):
-        from app import capacity, sessions
+        from app import capacity, controls, sessions
 
-        monkeypatch.setattr(
-            sessions,
-            "settings",
-            replace(sessions.settings, artifact_root=str(tmp_path), max_parallel_sessions=2),
-        )
+        monkeypatch.setattr(sessions, "settings", replace(sessions.settings, artifact_root=str(tmp_path)))
+
+        async def ceiling_of_two():
+            return {"mode": "running", "mode_reason": "", "max_parallel": 2, "updated_by": "tobias"}
+
+        monkeypatch.setattr(controls.db, "get_controls", ceiling_of_two)
         reading = capacity.Reading(load=0.0, busy_slots=0, total_slots=1, queue_total=0, ok=True)
         states = {sid: "queued" for sid in (1, 2, 3, 4)}
         queue = [{"id": sid, "workspace_id": sid} for sid in states]
@@ -2626,7 +2627,7 @@ class TestOverlappingAdmission:
         assert sorted(launched) == [1, 2]
 
     async def test_queue_only_workspaces_still_wait_for_an_execution_slot(self, monkeypatch, tmp_path):
-        # Extra workspaces beyond max_parallel_sessions may hold queued
+        # Extra workspaces beyond the parallel ceiling may hold queued
         # sessions while the runner is paused, but the scheduler still
         # refuses to start once running+paused fill the execution ceiling.
         from app import capacity, controls, sessions
@@ -2674,11 +2675,7 @@ class TestOverlappingAdmission:
         # session; the rest wait for the next pass's own observation.
         from app import capacity, sessions
 
-        monkeypatch.setattr(
-            sessions,
-            "settings",
-            replace(sessions.settings, artifact_root=str(tmp_path), max_parallel_sessions=4),
-        )
+        monkeypatch.setattr(sessions, "settings", replace(sessions.settings, artifact_root=str(tmp_path)))
         reading = capacity.Reading(load=0.0, busy_slots=0, total_slots=1, queue_total=0, ok=True)
         states = {sid: "queued" for sid in (1, 2, 3, 4)}
         queue = [{"id": sid, "workspace_id": sid} for sid in states]
@@ -2730,11 +2727,7 @@ class TestOverlappingAdmission:
         # gates a claim must be taken after the admission lock is held.
         from app import capacity, sessions
 
-        monkeypatch.setattr(
-            sessions,
-            "settings",
-            replace(sessions.settings, artifact_root=str(tmp_path), max_parallel_sessions=4),
-        )
+        monkeypatch.setattr(sessions, "settings", replace(sessions.settings, artifact_root=str(tmp_path)))
         idle = capacity.Reading(load=0.0, busy_slots=0, total_slots=10, queue_total=0, ok=True)
         # At or above the start threshold, below the pause threshold: the
         # platform has work, but nothing to interrupt.

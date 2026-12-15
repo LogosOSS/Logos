@@ -137,7 +137,7 @@ a session resumed at exactly the load that paused it pauses again next tick.
 A **workspace** is one working copy on one Docker volume. **One session runs in
 a workspace at a time** — two would write over each other. Parallelism comes
 from having several workspaces; the *execution* ceiling across running and
-paused sessions is `MAX_PARALLEL_SESSIONS`. The trigger poller may hold more
+paused sessions follows from the memory budget below. The trigger poller may hold more
 workspaces than that so assigned work can wait its turn (queued or paused)
 without losing comments to the lookback window — capped at
 `MAX_QUEUE_WORKSPACES` (default: five times the parallel ceiling). Free
@@ -153,19 +153,22 @@ against a **memory budget**: the memory all sessions together may claim,
 `LOGOS_AGENT_MEMORY_BUDGET_MB`, or by default `LOGOS_AGENT_HOST_MEMORY_SHARE`
 (50 %) of the memory the Docker host reports. An operator sets the **memory
 per session** on the Agents page (default `LOGOS_AGENT_SESSION_MEMORY_MB`).
-The parallel ceiling follows from it, the budget divided by the memory per
-session and never above `MAX_PARALLEL_SESSIONS`, and the slider can only
-lower it. Each session keeps the memory it was started with, and its helper
-containers get the same limit; a new session starts only while the memory
-that starting, running, paused and finalizing sessions reserved, plus its
-own, fits in the budget (`app/memory_budget.py`).
+The dedicated worker requires a known budget to start. Core admits no
+sessions until the worker reports its budget. The maximum is the budget
+divided by the memory per session. The slider can lower it or restore the
+full budget. Local scheduling calculations without a budget use a fallback
+of 10 sessions.
+
+Each session keeps the memory it started with and its helper containers
+get the same limit. A new session starts only if its memory and the memory
+reserved by starting, running, paused and finalizing sessions fit in the
+budget (`app/memory_budget.py`).
 
 A manually queued session can request its own limit in MiB in **New session**.
 A blank field uses the runner default. A custom limit must fit within the
-known host and runner memory budget on its own; it can wait until the
-necessary memory is free. Custom limits use the actual reserved total rather
-than the count derived from the default, while still respecting the configured
-parallel cap and operator controls. Explicit retries keep the override. The runner
+known host and runner memory budget on its own. It can wait until the
+necessary memory is free. For custom limits, the runner checks the actual
+reserved memory and any limit set by the operator. Explicit retries keep the override. The runner
 default and automated session limits are unchanged.
 
 If Docker cleanup fails, a container keeps its reservation until Docker
@@ -393,7 +396,6 @@ unused and can be removed.
 | `LOGOS_AGENT_TRIGGERS_ENABLED` | `true` | Kill switch for reacting to the repository |
 | `LOGOS_AGENT_ANALYSIS_NIGHTLY_HOUR_UTC` | `0` | UTC hour to check linked repositories for new stable GitHub releases or changed branches due for refresh; `-1` turns it off |
 | `LOGOS_AGENT_ANALYSIS_REFRESH_DAYS` | `30` | Days since the last successful analysis before a changed linked branch is eligible without a release. Use a positive integer up to 36500; invalid values use the default. Skipped and failed analyses do not reset the clock. |
-| `LOGOS_AGENT_MAX_PARALLEL_SESSIONS` | `10` | Hard ceiling on concurrent (running + paused) sessions |
 | `LOGOS_AGENT_MAX_QUEUE_WORKSPACES` | `0` (= 5× parallel) | Cap on live workspaces holding waiting triggered work |
 | `LOGOS_AGENT_START_BELOW_LOAD` | `0.60` | Start only below this load |
 | `LOGOS_AGENT_PAUSE_ABOVE_LOAD` | `0.85` | Pause at or above this load |

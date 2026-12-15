@@ -37,7 +37,6 @@ _INTERVAL = 5
 
 async def _report(budget: memory_budget.Budget, ready: bool) -> dict:
     resources = Resources(
-        max_parallel=settings.max_parallel_sessions,
         session_memory_mb=settings.session_memory_mb,
         budget_mb=budget.budget_mb,
         host_mb=budget.host_mb,

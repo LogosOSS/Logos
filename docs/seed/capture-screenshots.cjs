@@ -442,7 +442,7 @@ async function deploymentPage(page, number) {
 
 // The Security incidents page with the status filter set to `filter`.
 async function securityIncidents(page, filter) {
-  await page.goto(BASE + "/agents/security");
+  await page.goto(BASE + "/agents/security/incidents");
   await page.locator("article.incident").first().waitFor();
   await page.locator(".toolbar select").selectOption(filter);
   await page.locator("article.incident").first().waitFor();
@@ -450,21 +450,22 @@ async function securityIncidents(page, filter) {
 
 // The Fleet security page with its seeded hosts. Classes below Critical stay collapsed.
 async function fleetOverview(page) {
-  await page.goto(BASE + "/agents/security/fleet");
+  await page.goto(BASE + "/agents/security");
   await page.getByRole("heading", { name: "Critical hosts" }).waitFor();
   await page.locator(".host-key").first().waitFor();
 }
 
-// Expands a host and waits for its findings table.
+// Expands a host and waits for the list of sources.
 async function openFleetHost(page, host) {
   await page.locator("button.host-toggle").filter({ hasText: host }).click();
-  await page.locator("table.findings tbody tr").first().waitFor();
+  await page.locator("button.source-toggle").first().waitFor();
 }
 
 // Expands one finding of an expanded host, so the evidence, the question and the override form show.
 async function openFleetFinding(page, host, advisory) {
   await openFleetHost(page, host);
-  await page.locator("button.finding-toggle").filter({ hasText: advisory }).click();
+  for (const source of await page.locator("button.source-toggle").all()) await source.click();
+  await page.locator("button.finding-toggle").filter({ hasText: advisory }).first().click();
   await page.locator(".evidence").waitFor();
 }
 
@@ -1380,7 +1381,7 @@ const SHOTS = [
     user: APP_ADMIN,
     needs: "a user with more than one API key (the seed gives each user one)", go: (p) => aiTools(p, "Team") },
   { file: "roles/ai-tools-step-model.png", user: APP_ADMIN, go: (p) => aiTools(p, "Model", "llama-3.1-8b-instruct") },
-  { file: "roles/ai-tools-step-install.png", user: APP_ADMIN, go: (p) => aiTools(p, "Install", "llama-3.1-8b-instruct") },
+  { file: "roles/ai-tools-step-install.png", user: APP_ADMIN, go: (p) => aiTools(p, "Install") },
 
   // App Developer
   { file: "roles/app-developer-models.png", user: DEVELOPER, go: (p) => p.goto(BASE + "/models") },
@@ -1393,6 +1394,29 @@ const SHOTS = [
       const team = p.locator(".team-card").filter({ has: p.getByText("Logos", { exact: true }) });
       await team.getByRole("button", { name: "Expand models", exact: true }).click();
       await p.getByRole("heading", { name: "Choose your logging level", exact: true }).waitFor();
+    },
+  },
+  {
+    file: "roles/app-developer-my-workspace-budget.png",
+    user: DEVELOPER,
+    go: async (p) => {
+      // Keep the example isolated from the other team members and their workspace shots.
+      await p.route("**/api/teams/mine", async (route) => {
+        const response = await route.fetch();
+        const teams = await response.json();
+        await route.fulfill({ response, json: teams.map((team) =>
+          team.name === "Logos" ? { ...team, team_monthly_budget_micro_cents: team.budget_used_micro_cents } : team) });
+      });
+      await p.route("**/api/teams/*/logging-onboarding", (route) => route.fulfill({ json: { pending: false } }));
+      await p.goto(BASE + "/my-workspace");
+      const team = p.locator(".team-card").filter({ has: p.getByText("Logos", { exact: true }) });
+      await team.getByText(/Monthly member cloud budget exhausted/).waitFor();
+      await team.getByRole("button", { name: "Expand models", exact: true }).click();
+      await team.locator(".models-list").waitFor();
+    },
+    after: async (p) => {
+      await p.unroute("**/api/teams/mine");
+      await p.unroute("**/api/teams/*/logging-onboarding");
     },
   },
   // The Security incidents and Fleet security pages. They read the agent runner API on /api/agent and call no

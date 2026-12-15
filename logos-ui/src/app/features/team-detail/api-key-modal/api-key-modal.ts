@@ -30,6 +30,7 @@ import {
   sloLabel,
   sloOfPriority,
 } from '../tabs/key-slo';
+import { CopyButton } from '../../../shared/components/copy-button/copy-button';
 
 const MICRO = 100_000_000;
 
@@ -51,7 +52,7 @@ function intOrMinus1(s: string): number {
 @Component({
   selector: 'app-api-key-modal',
   standalone: true,
-  imports: [FormsModule, ModalFormComponent, SearchInputComponent, ErrorMessageComponent],
+  imports: [CopyButton, FormsModule, ModalFormComponent, SearchInputComponent, ErrorMessageComponent],
   templateUrl: './api-key-modal.html',
   changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './api-key-modal.scss',
@@ -141,7 +142,6 @@ export class ApiKeyModalComponent implements OnChanges {
   // ── save / copy / rotate ─────────────────────────────────────────────────
   saveLoading = signal(false);
   saveError = signal('');
-  copied = signal(false);
   rotateConfirm = signal(false);
   rotateLoading = signal(false);
   rotateError = signal('');
@@ -176,7 +176,6 @@ export class ApiKeyModalComponent implements OnChanges {
     this.fLog.set(key.log ?? 'BILLING');
     this.fCustom.set(!!key.use_custom_permissions);
     this.saveError.set('');
-    this.copied.set(false);
     this.rotateConfirm.set(false);
     this.rotateError.set('');
   }
@@ -276,13 +275,6 @@ export class ApiKeyModalComponent implements OnChanges {
     return this.selectedProviderIds().has(id);
   }
 
-  async copyKey(): Promise<void> {
-    const v = this.effectiveKeyValue();
-    if (!v) return;
-    await navigator.clipboard.writeText(v);
-    this.copied.set(true);
-    setTimeout(() => this.copied.set(false), 2000);
-  }
 
   maskedKey(): string {
     const v = this.effectiveKeyValue();

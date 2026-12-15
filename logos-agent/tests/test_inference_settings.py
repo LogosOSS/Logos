@@ -287,9 +287,7 @@ async def test_capacity_endpoint_reports_remote_admission_independently_of_local
     monkeypatch.setattr(controls, "current", AsyncMock(return_value=control))
     from app.worker_control import Resources, Status
 
-    resources = Resources(
-        max_parallel=2, session_memory_mb=2048, budget_mb=4096, cloud_relay=blocked_by != "unconfigured"
-    )
+    resources = Resources(session_memory_mb=2048, budget_mb=4096, cloud_relay=blocked_by != "unconfigured")
     worker = Status("dev-runner", datetime.now(timezone.utc), True, resources)
     monkeypatch.setattr(main.worker_control, "status", AsyncMock(return_value=worker))
     monkeypatch.setattr(db, "reserved_memory_mb", AsyncMock(return_value=4096 if blocked_by == "memory" else 0))

@@ -14,7 +14,7 @@
         <i class="pi pi-refresh" aria-hidden="true"></i> Refresh
       </button>
       <a class="btn-secondary" routerLink="/agents/security">
-        <i class="pi pi-shield" aria-hidden="true"></i> Security incidents
+        <i class="pi pi-shield" aria-hidden="true"></i> Fleet security
       </a>
     </div>
   </header>
@@ -465,8 +465,8 @@
               {{ ctl.max_parallel_available === 1 ? 'session' : 'sessions' }} of
               {{ ctl.session_memory_mb | number }} MiB.
             } @else {
-              The host's memory is unknown; only the configured ceiling of
-              {{ ctl.max_parallel_configured }} applies.
+              The host's memory is unknown; at most {{ ctl.max_parallel_available }}
+              {{ ctl.max_parallel_available === 1 ? 'session runs' : 'sessions run' }} at once.
             }
           </span>
         </div>
@@ -475,7 +475,7 @@
           <span class="field__label">
             Sessions at once
             <span class="field__value">{{ limitShown() }}</span>
-            @if (ctl.max_parallel_override === null) {
+            @if (limitDraft() === null ? ctl.max_parallel_override === null : limitPosition() === limitCeiling()) {
               <span class="field__optional">(maximum)</span>
             }
           </span>
@@ -486,9 +486,10 @@
               min="0"
               [max]="limitCeiling()"
               step="1"
-              [value]="limitShown()"
-              (input)="limitDraft.set($any($event.target).value)"
-              (change)="applyLimit(limitDraft())"
+              [value]="limitPosition()"
+              [attr.aria-valuetext]="limitShown()"
+              (input)="limitDraft.set($any($event.target).valueAsNumber)"
+              (change)="applyLimit($any($event.target).valueAsNumber)"
               [disabled]="controlBusy()"
               aria-label="How many sessions may run at once"
             />
@@ -496,7 +497,7 @@
               <button
                 type="button"
                 class="link-btn"
-                (click)="applyLimit('')"
+                (click)="applyLimit(null)"
                 [disabled]="controlBusy()"
                 title="Go back to the most sessions the memory budget holds"
               >

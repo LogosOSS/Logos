@@ -292,9 +292,7 @@
       </button>
     } @else {
       @if (createResult()!.logos_keys.length) {
-        <button class="btn-secondary" type="button" (click)="copyApiKeys()">
-          {{ copiedKeys() ? 'Copied!' : 'Copy Key' }}
-        </button>
+        <app-copy-button label="Copy key" [text]="createResult()!.logos_keys.join('\n')" />
       }
       <button class="btn-primary" type="button" (click)="closeCreateDialog()">Done</button>
     }

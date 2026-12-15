@@ -186,7 +186,6 @@ class FakeAgentService {
       admits_new_sessions: true,
       max_parallel: 2,
       max_parallel_override: null,
-      max_parallel_configured: 10,
       max_parallel_available: 2,
       session_memory_mb: 4096,
       session_memory_override: null,
@@ -1128,10 +1127,34 @@ describe('Agents', () => {
     });
 
     it('lowers the ceiling below the maximum and clears it at the maximum', async () => {
-      await component.applyLimit('1');
-      await component.applyLimit('5');
+      await component.applyLimit(1);
+      await component.applyLimit(5);
 
       expect(agentService.controlBodies).toEqual([{ max_parallel: 1 }, { clear_max_parallel: true }]);
+    });
+
+    it('keeps the full memory budget reachable above the largest manual limit', async () => {
+      const state = await agentService.getControls();
+      agentService.getControls = async () => ({
+        ...state,
+        memory_budget_mb: 65536,
+        session_memory_mb: 512,
+        max_parallel_available: 128,
+        max_parallel: 128,
+      });
+      await component.refresh();
+
+      expect(component.limitCeiling()).toBe(101);
+      expect(component.limitPosition()).toBe(101);
+      expect(component.limitShown()).toBe(128);
+      component.limitDraft.set(100);
+      expect(component.limitShown()).toBe(100);
+      await component.applyLimit(100);
+      component.limitDraft.set(101);
+      expect(component.limitShown()).toBe(128);
+      await component.applyLimit(101);
+
+      expect(agentService.controlBodies).toEqual([{ max_parallel: 100 }, { clear_max_parallel: true }]);
     });
   });
 

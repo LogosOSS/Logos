@@ -27,7 +27,7 @@ from dataclasses import dataclass, field, replace
 
 import httpx
 
-from . import worker_runtime
+from . import memory_budget, worker_runtime
 from .config import settings
 from .live_capacity import prepare as prepare_live_capacity
 
@@ -654,7 +654,7 @@ def start_decision(reading: Reading, *, running: int, paused: int, max_parallel:
     decision takes it as an argument rather than reading the configured
     value here.
     """
-    ceiling = settings.max_parallel_sessions if max_parallel is None else max_parallel
+    ceiling = memory_budget.parallel_ceiling(settings.session_memory_mb) if max_parallel is None else max_parallel
     if not reading.ok:
         return False, f"capacity unknown ({reading.detail})"
     if not reading.reclaimable:

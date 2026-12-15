@@ -29,16 +29,9 @@
     @if (commit(); as fullCommit) {
       <div class="hint__commit-row">
         <code #commitText class="hint__commit">{{ fullCommit }}</code>
-        <button type="button" class="btn-copy" (click)="copy()">
-          @if (copied()) {
-            <i class="pi pi-check" aria-hidden="true"></i> Copied
-          } @else {
-            <i class="pi pi-copy" aria-hidden="true"></i> Copy
-          }
-        </button>
+        <app-copy-button [text]="fullCommit" (failed)="selectCommit()" />
       </div>
     }
   </div>
 
-  <span class="hint__sr-only" aria-live="polite">{{ copied() ? 'Commit copied to clipboard' : '' }}</span>
 </span>

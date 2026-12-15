@@ -74,9 +74,7 @@
 
               <div class="key-value-row">
                 <span class="key-value-display">{{ maskedKey(key.key_value) }}</span>
-                <button class="btn-copy" type="button" (click)="copyKey(key)">
-                  {{ isCopied(key.id) ? 'Copied!' : 'Copy Key' }}
-                </button>
+                <app-copy-button label="Copy key" [text]="key.key_value" />
                 <button class="btn-rotate" type="button" (click)="requestRotate(key)">
                   <i class="pi pi-refresh" aria-hidden="true"></i> Rotate
                 </button>

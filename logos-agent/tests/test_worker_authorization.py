@@ -30,7 +30,7 @@ async def test_worker_must_drain_enroll_and_keep_its_bound_key_and_installation(
         "X-Logos-Worker": worker,
         "X-Logos-Installation": str(uuid4()),
     }
-    heartbeat = {"ready": True, "resources": {"max_parallel": 1, "session_memory_mb": 512, "budget_mb": 1024}}
+    heartbeat = {"ready": True, "resources": {"session_memory_mb": 512, "budget_mb": 1024}}
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=main.app), base_url="https://dev/worker/v1/", headers=headers
     ) as client:

@@ -1,4 +1,4 @@
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { MyKeysService } from '../../core/services/my-keys.service';
 import { MyKey, ModelAccess } from '../../shared/models/my-key.model';
@@ -269,6 +269,7 @@ describe('the tool comparison', () => {
 describe('AiTools key and clipboard actions', () => {
   let service: FakeMyKeysService;
   let component: AiTools;
+  let fixture: ComponentFixture<AiTools>;
 
   beforeEach(async () => {
     service = new FakeMyKeysService();
@@ -276,8 +277,10 @@ describe('AiTools key and clipboard actions', () => {
       imports: [AiTools],
       providers: [{ provide: MyKeysService, useValue: service }],
     }).compileComponents();
-    component = TestBed.createComponent(AiTools).componentInstance;
-    await component.ngOnInit();
+    fixture = TestBed.createComponent(AiTools);
+    component = fixture.componentInstance;
+    fixture.detectChanges();
+    await fixture.whenStable();
   });
 
   afterEach(() => {
@@ -292,13 +295,18 @@ describe('AiTools key and clipboard actions', () => {
     expect(component.selectedKey()).toEqual(KEY);
   });
 
-  it('leaves the copy button unchanged when the clipboard refuses the write', async () => {
+  it('shows a clipboard error for the command on the selected platform', async () => {
     const writeText = vi.fn().mockRejectedValue(new Error('denied'));
     vi.stubGlobal('navigator', { clipboard: { writeText } });
-    component.copyCmd('npm install');
-    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('npm install'));
-    await Promise.resolve();
-    expect(component.copiedCmd()).toBeNull();
+    component.activeTool.set('claudecode');
+    component.step.set(4);
+    component.installTab.set('mac');
+    fixture.detectChanges();
+    const button = fixture.nativeElement.querySelector('.terminal-block button.btn-copy') as HTMLButtonElement;
+    button.click();
+    await fixture.whenStable();
+    expect(writeText).toHaveBeenCalledWith(component.claudeCodeInstallCommands.mac);
+    expect(button.textContent).toContain('Copy failed');
   });
 });
 
