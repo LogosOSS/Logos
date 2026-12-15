@@ -1670,14 +1670,24 @@ def _snapshot_lane(provider_id: int, lane_id: str) -> dict | None:
     return next((item for item in lanes if isinstance(item, dict) and str(item.get("lane_id", "")) == lane_id), None)
 
 
+_BENCHMARK_RESERVED = "Worker is reserved for benchmarks. The lane was not restarted."
+
+
 async def _restart_lane_from_config(provider_id: int, lane_id: str) -> dict:
     """Take the lane out of the rotation, wait until it is idle, and restart it from the node config.
 
-    The planner's hold keeps routing away for the whole restart, also when the
-    caller stopped waiting for the answer.
+    The planner's hold and the restart marker last until the worker has answered, also when the caller stopped
+    waiting: a command that timed out here goes on restarting on the worker, and another restart or a request
+    must not meet the lane meanwhile.
     """
     planner = _main._capacity_planner
+    dispatched: list[asyncio.Future] = []
     planner._hold_lane_cold(provider_id, lane_id)
+
+    def release() -> None:
+        planner._release_lane_cold(provider_id, lane_id)
+        _restarting_lanes.discard((provider_id, lane_id))
+
     try:
         deadline = time.monotonic() + _LANE_RESTART_IDLE_WAIT_S
         while True:
@@ -1693,6 +1703,9 @@ async def _restart_lane_from_config(provider_id: int, lane_id: str) -> dict:
                     detail=f"Lane '{lane_id}' still serves {busy} request(s). It was not restarted.",
                 )
             await asyncio.sleep(1.0)
+        # A benchmark may have reserved the worker while the lane drained.
+        if benchmark_reservations.provider_owner(provider_id) is not None:
+            raise HTTPException(status_code=409, detail=_BENCHMARK_RESERVED)
         try:
             return await _main._logosnode_registry.send_command(
                 provider_id,
@@ -1705,14 +1718,19 @@ async def _restart_lane_from_config(provider_id: int, lane_id: str) -> dict:
                     "from_node_config": True,
                 },
                 timeout_seconds=_LANE_RESTART_COMMAND_S,
+                on_dispatched=dispatched.append,
             )
         except LogosNodeOfflineError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except LogosNodeCommandError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
     finally:
-        planner._release_lane_cold(provider_id, lane_id)
-        _restarting_lanes.discard((provider_id, lane_id))
+        pending = dispatched[0] if dispatched else None
+        if pending is not None and not pending.done():
+            # The wait ended, the restart did not: the guards go once the worker answers or its session ends.
+            pending.add_done_callback(lambda done: (done.cancelled() or done.exception(), release()))
+        else:
+            release()
 
 
 @router.post("/internal/logosnode/lanes/restart", tags=["admin"])
@@ -1736,10 +1754,9 @@ async def internal_logosnode_restart_lane(data: InternalRestartLaneRequest, requ
         return admin_error_response(404, f"Lane '{data.lane_id}' not found on this worker")
     if _main._capacity_planner is None:
         raise HTTPException(status_code=503, detail="Capacity planner not ready")
-    if benchmark_reservations.is_nightly_reserved(data.provider_id) or (
-        benchmark_reservations.owner(data.provider_id, "*") is not None
-    ):
-        return admin_error_response(409, "Worker is reserved for benchmarks. The lane was not restarted.")
+    # Any reservation of the worker counts: a manual benchmark holds one model, a nightly run the whole worker.
+    if benchmark_reservations.provider_owner(data.provider_id) is not None:
+        return admin_error_response(409, _BENCHMARK_RESERVED)
     if registry.is_calibrating(data.provider_id):
         return admin_error_response(409, "Worker is calibrating. The lane was not restarted.")
     if registry.is_cordoned(data.provider_id):

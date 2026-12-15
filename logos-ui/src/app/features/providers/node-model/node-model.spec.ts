@@ -164,6 +164,37 @@ describe('NodeModel', () => {
     expect(fixture.componentInstance.reloadingLane()).toBeNull();
   });
 
+  it('frees the restart buttons of the next model when the page moves on during a restart', async () => {
+    let finish!: () => void;
+    service['restartLane'].mockReturnValue(new Promise<{ restarted: boolean }>((resolve) => (finish = () => resolve({ restarted: true }))));
+    service['getNodeConfig'].mockResolvedValue({ ...config, entries: [config.entries[0], { ...config.entries[0], model_name: 'org/b' }] });
+    service['getNodeInsights'].mockImplementation(async () => insights(['org/a', 'org/b'].map((name) => insight({
+      model_name: name,
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2, max_num_seqs: 4, gpu_devices: [0] } },
+      ] },
+    }))));
+    const root = await create();
+    const page = fixture.componentInstance;
+    page.reloadAsk.set('a');
+    const pending = page.reloadLane();
+    expect(page.reloadingLane()).toBe('a');
+
+    query.next(convertToParamMap({ model: 'org/b' }));
+    await settle();
+    await settle();
+    // The restart of the model left goes on; it must not keep this page busy or leave a question open.
+    expect(page.reloadingLane()).toBeNull();
+    expect(page.reloadAsk()).toBeNull();
+    expect((root.querySelector('.lane-report button') as HTMLButtonElement).disabled).toBe(false);
+
+    finish();
+    await pending;
+    expect(page.reloadingLane()).toBeNull();
+    expect(page.notice()).toBeNull();
+  });
+
   it('shows no restart button for a lane that matches the configuration', async () => {
     const root = await create();
     expect(root.querySelector('.lane-report button')).toBeNull();

@@ -6,12 +6,14 @@ The lane keeps its id, so its lock and its place in the planner's records stay.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 import logos as main_mod
+from logos.benchmarks.reservations import BenchmarkReservations
 from logos.dbutils.dbrequest import InternalRestartLaneRequest
 from logos.routers import internal as internal_mod
 
@@ -40,7 +42,10 @@ def _setup(monkeypatch, snap=None, *, calibrating=False, cordoned=False, reserve
     monkeypatch.setattr(internal_mod, "_INTERNAL_SECRET", "secret")
     monkeypatch.setattr(main_mod, "_logosnode_registry", registry)
     monkeypatch.setattr(main_mod, "_capacity_planner", planner)
-    monkeypatch.setattr(internal_mod.benchmark_reservations, "is_nightly_reserved", lambda *a, **k: reserved)
+    reservations = BenchmarkReservations()
+    if reserved:
+        reservations.reserve(1, "*", 7)
+    monkeypatch.setattr(internal_mod, "benchmark_reservations", reservations)
     monkeypatch.setattr(internal_mod, "_LANE_RESTART_IDLE_WAIT_S", 0.0)
     internal_mod._restarting_lanes.clear()
     return registry, planner
@@ -122,4 +127,90 @@ async def test_reports_a_refusal_of_the_worker(monkeypatch):
 
     assert response.status_code == 502
     assert "spawn failed" in json.loads(response.body)["error"]
+    assert not internal_mod._restarting_lanes
+
+
+@pytest.mark.asyncio
+async def test_a_manual_benchmark_of_one_model_blocks_the_restart(monkeypatch):
+    registry, planner = _setup(monkeypatch)
+    internal_mod.benchmark_reservations.reserve(1, "org/model-a", 5)
+
+    response = await _call()
+
+    assert response.status_code == 409
+    assert "reserved for benchmarks" in json.loads(response.body)["error"]
+    registry.send_command.assert_not_awaited()
+    planner._hold_lane_cold.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_benchmark_that_reserves_the_worker_while_the_lane_drains_stops_the_restart(monkeypatch):
+    registry, planner = _setup(monkeypatch, _snapshot(active_requests=1))
+
+    async def drained(_seconds):
+        internal_mod.benchmark_reservations.reserve(1, "org/model-a", 5)
+        busy["value"]["runtime"]["lanes"][0]["active_requests"] = 0
+
+    busy = {"value": registry.peek_runtime_snapshot(1)}
+    monkeypatch.setattr(internal_mod, "_LANE_RESTART_IDLE_WAIT_S", 5.0)
+    monkeypatch.setattr(internal_mod.asyncio, "sleep", drained)
+
+    response = await _call()
+
+    assert response.status_code == 409
+    assert "reserved for benchmarks" in json.loads(response.body)["error"]
+    registry.send_command.assert_not_awaited()
+    planner._release_lane_cold.assert_called_once_with(1, "lane-1")
+    assert not internal_mod._restarting_lanes
+
+
+@pytest.mark.asyncio
+async def test_the_guards_stay_until_the_worker_answers_a_command_that_timed_out(monkeypatch):
+    from logos.logosnode_registry import LogosNodeCommandError
+
+    answer: asyncio.Future = asyncio.get_running_loop().create_future()
+
+    async def timing_out(*_args, on_dispatched=None, **_kwargs):
+        on_dispatched(answer)
+        raise LogosNodeCommandError("timed out")
+
+    _, planner = _setup(monkeypatch, send=timing_out)
+
+    response = await _call()
+
+    assert response.status_code == 502
+    # The worker goes on restarting: no other restart is accepted and the lane stays out of the rotation.
+    planner._release_lane_cold.assert_not_called()
+    assert (1, "lane-1") in internal_mod._restarting_lanes
+    again = await _call()
+    assert again.status_code == 409
+    assert "already restarting" in json.loads(again.body)["error"]
+
+    answer.set_result({"restarted": True})
+    await asyncio.sleep(0)
+
+    planner._release_lane_cold.assert_called_once_with(1, "lane-1")
+    assert not internal_mod._restarting_lanes
+
+
+@pytest.mark.asyncio
+async def test_the_guards_go_when_the_session_ends_without_an_answer(monkeypatch):
+    from logos.logosnode_registry import LogosNodeOfflineError
+
+    answer: asyncio.Future = asyncio.get_running_loop().create_future()
+
+    async def offline(*_args, on_dispatched=None, **_kwargs):
+        on_dispatched(answer)
+        raise LogosNodeOfflineError("worker went away")
+
+    _, planner = _setup(monkeypatch, send=offline)
+
+    response = await _call()
+    assert response.status_code == 503
+    planner._release_lane_cold.assert_not_called()
+
+    answer.set_exception(LogosNodeOfflineError("session ended"))
+    await asyncio.sleep(0)
+
+    planner._release_lane_cold.assert_called_once_with(1, "lane-1")
     assert not internal_mod._restarting_lanes

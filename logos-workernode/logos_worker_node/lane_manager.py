@@ -1342,9 +1342,12 @@ class LaneManager:
         if not changed:
             # A forced restart without new values runs under today's overrides,
             # even if they change the layout; benchmark candidates keep theirs.
-            current_data = self._refresh_node_overrides(
-                lane_id, current, topology=True, ignore_explicit=from_node_config
-            ).model_dump()
+            refreshed = self._refresh_node_overrides(lane_id, current, topology=True, ignore_explicit=from_node_config)
+            if from_node_config:
+                # The saved configuration decides the layout again: a TP chosen by an earlier reconfiguration
+                # no longer holds, so the profile's TP is resolved before the topology and lock checks below.
+                refreshed = self._auto_tensor_parallel(refreshed.model_copy(update={"auto_tensor_parallel": True}))
+            current_data = refreshed.model_dump()
 
         parallel_changed = False
         if current.vllm_config is not None and current_data.get("vllm_config"):
@@ -1354,7 +1357,9 @@ class LaneManager:
                 or requested_vllm.parallel_gpu_count != current.vllm_config.parallel_gpu_count
             )
             if parallel_changed:
-                current_data["auto_tensor_parallel"] = False
+                if not (from_node_config and not changed):
+                    # A restart from the node config takes its TP from the saved configuration, not from a selection.
+                    current_data["auto_tensor_parallel"] = False
                 # Automatic placement belongs to the old parallel topology.
                 # Static operator pins remain authoritative.
                 if lane_id not in self._static_lane_ids:

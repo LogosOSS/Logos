@@ -463,6 +463,9 @@ export class NodeModel implements OnInit {
           this.calibrateAsk.set(false);
           this.stopAsk.set(false);
           this.retryAsk.set(false);
+          // A restart of the model left finishes without touching this page, so its flags are cleared here.
+          this.reloadAsk.set(null);
+          this.reloadingLane.set(null);
         }
         this.providerId.set(id);
         this.modelName.set(model);
