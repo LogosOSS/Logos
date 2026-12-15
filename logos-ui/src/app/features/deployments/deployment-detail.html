@@ -46,7 +46,7 @@
           @if (p.reason) {
             <span class="lg-alert__hint">{{ p.reason }}</span>
           }
-          @if (p.abandoned_by) {
+          @if (p.abandoned_by && !p.reason) {
             <span class="lg-alert__hint">Abandoned by {{ p.abandoned_by }}.</span>
           }
         </div>
@@ -107,10 +107,7 @@
             <div class="lg-panel__title">Container log</div>
             <div class="lg-panel__sub">The last lines of the new container on {{ log.deployer_name }}.</div>
           </div>
-          <button type="button" class="btn-copy" (click)="copyLog()">
-            <i class="pi" [class.pi-copy]="!copied()" [class.pi-check]="copied()" aria-hidden="true"></i>
-            {{ copied() ? 'Copied' : 'Copy' }}
-          </button>
+          <app-copy-button [text]="log.failure_logs ?? ''" />
         </div>
         <div class="lg-panel__body">
           <pre class="lg-log">{{ log.failure_logs }}</pre>

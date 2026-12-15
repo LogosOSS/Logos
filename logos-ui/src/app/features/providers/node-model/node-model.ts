@@ -580,6 +580,13 @@ export class NodeModel implements OnInit {
           this.calibrateAsk.set(false);
           this.stopAsk.set(false);
           this.retryAsk.set(false);
+          // What was typed or looked up about the commit of the model left must not be approved for this one.
+          this.commitInput.set('');
+          this.latestCommit.set('');
+          this.commitLookupFailed.set(false);
+          this.rejectedCommit.set('');
+          this.rejecting.set(false);
+          this.rejectError.set(null);
         }
         this.providerId.set(id);
         this.modelName.set(model);
@@ -863,12 +870,15 @@ export class NodeModel implements OnInit {
   }
 
   private async loadRejection(model: string): Promise<void> {
+    let commit = '';
     try {
-      const answer = await this.service.getRemoteCodeRejection(model);
-      this.rejectedCommit.set(answer.commit ?? '');
+      commit = (await this.service.getRemoteCodeRejection(model)).commit ?? '';
     } catch {
       // Without the answer the admin is offered the commit again: asking twice does no harm.
-      this.rejectedCommit.set('');
+    }
+    // An answer for the model left is not about the one shown now.
+    if (model === this.modelName()) {
+      this.rejectedCommit.set(commit);
     }
   }
 
@@ -878,15 +888,22 @@ export class NodeModel implements OnInit {
     if (!newer || this.rejecting()) {
       return;
     }
+    const model = this.modelName();
     this.rejecting.set(true);
     this.rejectError.set(null);
     try {
-      await this.service.rejectRemoteCodeCommit(this.modelName(), newer);
-      this.rejectedCommit.set(newer);
+      await this.service.rejectRemoteCodeCommit(model, newer);
+      if (model === this.modelName()) {
+        this.rejectedCommit.set(newer);
+      }
     } catch {
-      this.rejectError.set('The decision could not be saved. Try again.');
+      if (model === this.modelName()) {
+        this.rejectError.set('The decision could not be saved. Try again.');
+      }
     } finally {
-      this.rejecting.set(false);
+      if (model === this.modelName()) {
+        this.rejecting.set(false);
+      }
     }
   }
 
@@ -910,6 +927,10 @@ export class NodeModel implements OnInit {
       // A plain request: the Logos session must not reach another site.
       const response = await fetch(`https://huggingface.co/api/models/${model}`, { signal });
       const sha = response.ok ? ((await response.json()) as { sha?: string }).sha : undefined;
+      if (signal.aborted) {
+        // The page moved on to another model while the Hub answered.
+        return;
+      }
       if (typeof sha === 'string' && COMMIT_HASH.test(sha)) {
         this.latestCommit.set(sha);
         if (this.approvedCommit()) {

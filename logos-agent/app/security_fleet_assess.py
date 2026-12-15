@@ -135,22 +135,13 @@ DUE = "(a.status = 'queued' OR (a.status = 'failed' AND a.updated_at < now() - i
 
 
 async def due_batches() -> list[dict]:
-    """Batches to queue now: at most `fleet_max_active` minus the active fleet sessions.
+    """Every batch that is due. The runner's admission decides how many of their sessions run at once.
 
     Each batch is `{"subject_kind", "subject_key", "assessment_ids"}`, up to 25 queued pairs sharing
     their first subject, ordered by subject kind (image first), key, then assessment id. A pair due
     again after a failure is retried alone, so it cannot fail other pairs with it.
     """
     async with db.sessionmaker()() as conn:
-        active = (
-            await conn.execute(
-                text("SELECT count(*) FROM agent_sessions WHERE trigger_kind = :kind AND status = ANY(:active)"),
-                {"kind": TRIGGER_KIND, "active": sorted(ACTIVE)},
-            )
-        ).scalar_one()
-        room = settings.fleet_max_active - active
-        if room <= 0:
-            return []
         rows = (await conn.execute(text(f"""WITH {PRESENT_CTE},
                 firsts AS (
                     SELECT DISTINCT ON (a.id) a.id, p.subject_kind, p.subject_key
@@ -173,8 +164,6 @@ async def due_batches() -> list[dict]:
             and len(current["assessment_ids"]) < MAX_BATCH
         ):
             current["assessment_ids"].append(assessment_id)
-            continue
-        if len(batches) == room:
             continue
         batch = {"subject_kind": kind, "subject_key": key, "assessment_ids": [assessment_id]}
         batches.append(batch)

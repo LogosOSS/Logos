@@ -118,6 +118,45 @@ def test_the_approval_pins_one_commit_and_replaces_other_revisions():
     assert remote_code.with_remote_code(plain, True) is None
 
 
+def test_the_bare_flag_does_not_take_the_next_argument_with_it():
+    legacy = {
+        "model_name": "m",
+        "capability": {},
+        "overrides": {
+            "extra_args": ["--trust-remote-code", "--max-num-seqs", "8", "--revision", "main", "--enforce-eager"]
+        },
+    }
+    allowed = remote_code.with_remote_code(legacy, True, SHA)
+    assert allowed["overrides"]["extra_args"] == [
+        "--max-num-seqs",
+        "8",
+        "--enforce-eager",
+        "--trust-remote-code",
+        f"--revision={SHA}",
+        f"--code-revision={SHA}",
+    ]
+
+
+def test_the_approval_is_not_masked_by_the_capability_arguments_of_an_imported_entry():
+    imported = {
+        "model_name": "m",
+        "capability": {"extra_args": ["--max-num-seqs", "8", "--revision=main"], "tensor_parallel_size": 2},
+        "overrides": {"extra_args": ["--enforce-eager"]},
+    }
+    allowed = remote_code.with_remote_code(imported, True, SHA)
+    # The worker lets a capability's extra_args mask the overrides', so the approval lives in one place only.
+    assert "extra_args" not in allowed["capability"]
+    assert allowed["capability"]["tensor_parallel_size"] == 2
+    assert allowed["overrides"]["extra_args"] == [
+        "--max-num-seqs",
+        "8",
+        "--trust-remote-code",
+        f"--revision={SHA}",
+        f"--code-revision={SHA}",
+    ]
+    assert remote_code.pinned_commit(allowed) == SHA
+
+
 def test_an_entry_pinned_to_another_commit_is_not_approved_for_this_one():
     other = {"capability": {}, "overrides": {"extra_args": ["--revision", "d" * 40]}}
     assert remote_code.with_remote_code(other, True, SHA) is None

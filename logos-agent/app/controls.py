@@ -17,7 +17,7 @@ depending on what is wrong:
   next pass and nothing resumes until the switch is released. Paused, not
   cancelled: the work survives and picks up mid-task.
 
-Alongside it, a ceiling for now, overriding the configured one.
+An operator can lower the ceiling derived from the memory budget.
 
 All of it is persisted, because a runner that forgets it was stopped is not
 stopped, and read through a short-lived cache so the scheduler can consult it
@@ -52,24 +52,28 @@ class Controls:
 
     mode: str = RUNNING
     mode_reason: str = ""
-    # None means "whatever the environment configured".
+    # None uses the full memory budget.
     max_parallel_override: int | None = None
     # The memory of one session; None means LOGOS_AGENT_SESSION_MEMORY_MB.
     session_memory_override: int | None = None
     updated_by: str = ""
 
     # The operator API uses the last limits reported by the dedicated worker.
-    configured_parallel: int | None = None
+    # `remote` without a reported budget means that no worker has reported.
+    remote: bool = False
     configured_memory_mb: int | None = None
     reported_budget: memory_budget.Budget | None = None
 
     @property
-    def parallel_limit(self) -> int:
-        return settings.max_parallel_sessions if self.configured_parallel is None else self.configured_parallel
-
-    @property
     def budget(self) -> memory_budget.Budget | None:
-        return self.reported_budget if self.configured_parallel is not None else memory_budget.current()
+        return self.reported_budget if self.remote else memory_budget.current()
+
+    def _budget_holds(self, session_mb: int) -> int:
+        """How many sessions of ``session_mb`` may run at once before an operator lowers it."""
+        budget = self.budget
+        if budget is not None:
+            return budget.ceiling(session_mb)
+        return 0 if self.remote else memory_budget.UNBUDGETED_PARALLEL
 
     @property
     def paused(self) -> bool:
@@ -84,9 +88,8 @@ class Controls:
 
     @property
     def max_parallel_available(self) -> int:
-        """The most sessions that may run at once: what the memory budget holds, within the configured cap."""
-        budget = self.budget
-        return min(self.parallel_limit, budget.ceiling(self.session_memory_mb)) if budget else self.parallel_limit
+        """The most sessions that may run at once: what the memory budget holds."""
+        return self._budget_holds(self.session_memory_mb)
 
     @property
     def max_parallel(self) -> int:
@@ -95,11 +98,15 @@ class Controls:
         return available if self.max_parallel_override is None else min(self.max_parallel_override, available)
 
     def parallel_for(self, memory_override_mb: int | None) -> int:
-        """Use actual reserved memory to admit a heterogeneous manual session."""
+        """The ceiling for a session; one with its own memory is admitted by the memory actually reserved.
+
+        Sessions of different sizes share the budget, so the count of such a session is bounded only by
+        the most sessions the budget could hold at all.
+        """
         if memory_override_mb is None:
             return self.max_parallel
-        configured = self.parallel_limit
-        return configured if self.max_parallel_override is None else min(configured, self.max_parallel_override)
+        most = self._budget_holds(memory_budget.MIN_SESSION_MB)
+        return most if self.max_parallel_override is None else min(most, self.max_parallel_override)
 
     @property
     def _reason_suffix(self) -> str:

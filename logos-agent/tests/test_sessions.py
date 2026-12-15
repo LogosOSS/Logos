@@ -2576,13 +2576,14 @@ class TestOverlappingAdmission:
         return fake
 
     async def test_overlapping_passes_cannot_exceed_the_parallel_ceiling(self, monkeypatch, tmp_path):
-        from app import capacity, sessions
+        from app import capacity, controls, sessions
 
-        monkeypatch.setattr(
-            sessions,
-            "settings",
-            replace(sessions.settings, artifact_root=str(tmp_path), max_parallel_sessions=2),
-        )
+        monkeypatch.setattr(sessions, "settings", replace(sessions.settings, artifact_root=str(tmp_path)))
+
+        async def ceiling_of_two():
+            return {"mode": "running", "mode_reason": "", "max_parallel": 2, "updated_by": "tobias"}
+
+        monkeypatch.setattr(controls.db, "get_controls", ceiling_of_two)
         reading = capacity.Reading(load=0.0, busy_slots=0, total_slots=1, queue_total=0, ok=True)
         states = {sid: "queued" for sid in (1, 2, 3, 4)}
         queue = [{"id": sid, "workspace_id": sid} for sid in states]
@@ -2626,7 +2627,7 @@ class TestOverlappingAdmission:
         assert sorted(launched) == [1, 2]
 
     async def test_queue_only_workspaces_still_wait_for_an_execution_slot(self, monkeypatch, tmp_path):
-        # Extra workspaces beyond max_parallel_sessions may hold queued
+        # Extra workspaces beyond the parallel ceiling may hold queued
         # sessions while the runner is paused, but the scheduler still
         # refuses to start once running+paused fill the execution ceiling.
         from app import capacity, controls, sessions
@@ -2674,11 +2675,7 @@ class TestOverlappingAdmission:
         # session; the rest wait for the next pass's own observation.
         from app import capacity, sessions
 
-        monkeypatch.setattr(
-            sessions,
-            "settings",
-            replace(sessions.settings, artifact_root=str(tmp_path), max_parallel_sessions=4),
-        )
+        monkeypatch.setattr(sessions, "settings", replace(sessions.settings, artifact_root=str(tmp_path)))
         reading = capacity.Reading(load=0.0, busy_slots=0, total_slots=1, queue_total=0, ok=True)
         states = {sid: "queued" for sid in (1, 2, 3, 4)}
         queue = [{"id": sid, "workspace_id": sid} for sid in states]
@@ -2730,11 +2727,7 @@ class TestOverlappingAdmission:
         # gates a claim must be taken after the admission lock is held.
         from app import capacity, sessions
 
-        monkeypatch.setattr(
-            sessions,
-            "settings",
-            replace(sessions.settings, artifact_root=str(tmp_path), max_parallel_sessions=4),
-        )
+        monkeypatch.setattr(sessions, "settings", replace(sessions.settings, artifact_root=str(tmp_path)))
         idle = capacity.Reading(load=0.0, busy_slots=0, total_slots=10, queue_total=0, ok=True)
         # At or above the start threshold, below the pause threshold: the
         # platform has work, but nothing to interrupt.
@@ -5662,6 +5655,22 @@ class TestFollowingTheChecks:
         assert taken and "Logos Lint" in taken[0]
         assert (12, {"checks_watch": "done"}) in updates
 
+    @pytest.mark.parametrize("state,head", [("closed", "d" * 40), ("open", "e" * 40)])
+    async def test_closed_or_superseded_pr_ends_its_failed_check_watch(self, monkeypatch, state, head):
+        from unittest.mock import AsyncMock
+
+        from app import sessions
+
+        taken, updates = self.install(monkeypatch, checks=("failed", "test failure"))
+        monkeypatch.setattr(
+            sessions.github, "pull_request", AsyncMock(return_value={"state": state, "head": {"sha": head}})
+        )
+        await sessions.manager._take_up_a_red_build(
+            {**self.ROW, "pr_url": "https://github.com/x/y/pull/42"}, "logos/agent/issue-797", "d" * 40
+        )
+        assert taken == []
+        assert (12, {"checks_watch": "done"}) in updates
+
     async def test_checks_that_have_not_concluded_are_not_a_failure(self, monkeypatch):
         from app import sessions
 
@@ -6132,6 +6141,12 @@ class TestAFailureThatSaysWhy:
                 {"id": 7}, {"base_branch": "main", "volume_name": "vol"}, "logos/agent/x", "/artifacts/7"
             )
 
+    async def test_diagnostics_keep_line_breaks_and_strip_color_before_truncation(self, monkeypatch):
+        from app import sessions
+
+        self.install(monkeypatch, code=1, lines=["\x1b[31m" * 50 + "compiler error\x1b[0m", "^[[2mfailed^[[22m"])
+        assert await sessions.manager._what_it_printed("cid-1") == "compiler error\nfailed"
+
     async def test_a_helper_that_worked_leaves_nothing_behind(self, monkeypatch):
         from app import sessions
 
@@ -6411,12 +6426,7 @@ async def test_cancel_from_supervisor_task_still_removes_container(monkeypatch):
 
 
 class TestRequestedReviewDelivery:
-    """A review the agent was asked for lands as a review with inline comments.
-
-    The remarks sit on the lines they are about. Where GitHub cannot place
-    them, they are said as one ordinary answer, so nothing the review found
-    is lost.
-    """
+    """Only a successful review of the current pull request head can cast a vote."""
 
     ROW = {
         "id": 31,
@@ -6426,164 +6436,168 @@ class TestRequestedReviewDelivery:
         "reply_posted_at": None,
         "status": "succeeded",
     }
-
     SHA = "0123456789abcdef0123456789abcdef01234567"
+    FINDING = {"path": "app/x.py", "line": 12, "body": "This drops the error."}
 
-    def install(self, monkeypatch, tmp_path, *, refuse=None, already=False, sha=SHA):
+    def install(self, monkeypatch, tmp_path, *, refuse=None, already=False, sha=SHA, head=SHA, status="succeeded"):
+        from unittest.mock import AsyncMock
+
         from app import github, sessions
 
-        recorded = TestReviewReplyDelivery().install(monkeypatch, tmp_path, self.ROW)
+        recorded = TestReviewReplyDelivery().install(monkeypatch, tmp_path, {**self.ROW, "status": status})
         recorded["reviews"] = []
-        recorded["commits"] = []
+        recorded["retry"] = AsyncMock(return_value=32)
+        recorded["abandon"] = AsyncMock()
         if sha:
             (tmp_path / "state" / "31").mkdir(parents=True, exist_ok=True)
             (tmp_path / "state" / "31" / "reviewed-sha").write_text(sha + "\n")
 
-        async def fake_create(number, body, comments, *, commit_id, footer):
-            if refuse is not None:
+        async def fake_create(number, body, comments, *, event, commit_id, footer):
+            if refuse and comments:
                 raise github.GitHubError("refused", status=refuse)
-            recorded["commits"].append(commit_id)
-            recorded["reviews"].append((number, body, comments))
+            recorded["reviews"].append((number, event, commit_id, body, comments))
             return "https://github.com/x/y/pull/772#pullrequestreview-1"
 
-        async def fake_contains(_number, _marker):
-            return already
-
-        monkeypatch.setattr(sessions.github, "create_pull_review", fake_create)
-        monkeypatch.setattr(sessions.github, "pull_review_contains", fake_contains)
+        monkeypatch.setattr(sessions.SessionManager, "take_up_again", recorded["retry"])
+        monkeypatch.setattr(sessions.db, "abandon_reply", recorded["abandon"])
+        monkeypatch.setattr(github, "create_pull_review", fake_create)
+        monkeypatch.setattr(github, "pull_review_contains", AsyncMock(return_value=already))
+        monkeypatch.setattr(github, "pull_request", AsyncMock(return_value={"state": "open", "head": {"sha": head}}))
         return recorded
 
     @staticmethod
-    def write(tmp_path, *, summary=None, comments=None):
+    def write(tmp_path, verdict, comments=None):
         directory = tmp_path / "31"
         directory.mkdir(parents=True, exist_ok=True)
-        if summary is not None:
-            (directory / "reply.md").write_text(summary)
+        if verdict is not None:
+            (directory / "reply.md").write_text(verdict)
         if comments is not None:
             (directory / "review-comments.json").write_text(
                 comments if isinstance(comments, str) else json.dumps(comments)
             )
 
-    async def test_inline_comments_are_posted_as_one_review(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize(
+        "verdict,event,comments",
+        [("accepted\n", "APPROVE", []), ("Rejected", "REQUEST_CHANGES", [FINDING])],
+    )
+    async def test_one_word_verdict_on_the_reviewed_commit(self, monkeypatch, tmp_path, verdict, event, comments):
         from app import sessions
 
         recorded = self.install(monkeypatch, tmp_path)
-        self.write(
-            tmp_path,
-            summary="One real problem.",
-            comments=[{"path": "app/x.py", "line": 12, "body": "This drops the error."}],
-        )
+        self.write(tmp_path, verdict, comments or None)
 
         await sessions.SessionManager()._post_reply(31)
 
-        assert recorded["reviews"] == [
-            (
-                772,
-                "One real problem.\n\n" + sessions._answer_marker(31),
-                [{"path": "app/x.py", "line": 12, "body": "This drops the error."}],
-            )
-        ]
+        body = verdict.strip().capitalize() + "\n\n" + sessions._answer_marker(31)
+        assert recorded["reviews"] == [(772, event, self.SHA, body, comments)]
         assert recorded["summaries"] == []
         assert recorded["attempts"] == [(31, True)]
-        # Anchored to the commit that was read, not to whatever the head is now.
-        assert recorded["commits"] == [self.SHA]
 
-    async def test_without_the_reviewed_commit_the_comments_are_said_as_text(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize(
+        "verdict,comments",
+        [
+            ("## Review summary\n" + "Looks good. " * 400, None),
+            ("Accepted\n\nActually, one bug.", None),
+            (None, [FINDING]),
+            ("Accepted", [FINDING]),
+            ("Accepted", "invalid json"),
+            ("Accepted", "{}"),
+            ("Rejected", []),
+            ("Rejected", [None]),
+            ("Rejected", [{"line": 2, "body": "missing path"}]),
+            ("Rejected", [{**FINDING, "body": "x" * 501}]),
+            ("Rejected", [{"path": "a.py", "line": True, "body": "bad line"}]),
+        ],
+    )
+    async def test_ambiguous_output_is_retried_privately(self, monkeypatch, tmp_path, verdict, comments):
         from app import sessions
 
-        recorded = self.install(monkeypatch, tmp_path, sha="")
-        self.write(tmp_path, summary="Summary.", comments=[{"path": "a.py", "line": 3, "body": "wrong"}])
+        recorded = self.install(monkeypatch, tmp_path)
+        self.write(tmp_path, verdict, comments)
 
         await sessions.SessionManager()._post_reply(31)
 
-        assert recorded["reviews"] == []
-        assert recorded["summaries"] == [(772, "Summary.\n\n**`a.py:3`**\n\nwrong\n\n" + sessions._answer_marker(31))]
+        assert recorded["reviews"] == recorded["summaries"] == []
+        recorded["retry"].assert_awaited_once()
+        assert "exactly one word" in recorded["retry"].await_args.kwargs["note"]
+        recorded["abandon"].assert_awaited_once()
 
-    async def test_comments_github_cannot_place_are_said_as_text(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("sha,head", [("", SHA), (SHA, "f" * 40)])
+    async def test_a_missing_or_stale_commit_requires_a_new_review(self, monkeypatch, tmp_path, sha, head):
+        from app import sessions
+
+        recorded = self.install(monkeypatch, tmp_path, sha=sha, head=head)
+        self.write(tmp_path, "Accepted")
+
+        await sessions.SessionManager()._post_reply(31)
+
+        assert recorded["reviews"] == recorded["summaries"] == []
+        recorded["retry"].assert_awaited_once()
+        assert sessions.resumption_base(self.ROW) == "refs/pull/772/head"
+
+    async def test_a_failed_session_cannot_approve_with_a_partial_answer(self, monkeypatch, tmp_path):
+        from app import sessions
+
+        recorded = self.install(monkeypatch, tmp_path, status="failed")
+        self.write(tmp_path, "Accepted")
+
+        await sessions.SessionManager()._post_reply(31)
+
+        assert recorded["reviews"] == recorded["summaries"] == []
+        recorded["retry"].assert_not_awaited()
+        recorded["abandon"].assert_awaited_once()
+
+    async def test_a_closed_pull_request_gets_no_verdict(self, monkeypatch, tmp_path):
+        from app import sessions
+
+        recorded = self.install(monkeypatch, tmp_path)
+        sessions.github.pull_request.return_value = {"state": "closed"}
+        self.write(tmp_path, "Accepted")
+
+        await sessions.SessionManager()._post_reply(31)
+
+        assert recorded["reviews"] == recorded["summaries"] == []
+        recorded["retry"].assert_not_awaited()
+        recorded["abandon"].assert_awaited_once()
+
+    async def test_unplaceable_lines_keep_the_change_request_and_a_short_reason(self, monkeypatch, tmp_path):
         from app import sessions
 
         recorded = self.install(monkeypatch, tmp_path, refuse=422)
-        self.write(
-            tmp_path,
-            summary="One real problem.",
-            comments=[{"path": "app/x.py", "line": 999, "body": "This drops the error."}],
-        )
+        self.write(tmp_path, "Rejected", [self.FINDING, {**self.FINDING, "line": 23, "body": "x" * 500}])
 
         await sessions.SessionManager()._post_reply(31)
 
-        assert recorded["summaries"] == [
-            (
-                772,
-                "One real problem.\n\n**`app/x.py:999`**\n\nThis drops the error.\n\n" + sessions._answer_marker(31),
-            )
-        ]
+        [(number, event, commit_id, body, comments)] = recorded["reviews"]
+        assert (number, event, commit_id, comments) == (772, "REQUEST_CHANGES", self.SHA, [])
+        assert body.startswith("Rejected") and "app/x.py:12" in body and "This drops the error." in body
+        assert len(body) < 550 and "…" in body
+        assert body.endswith(sessions._answer_marker(31))
+        assert recorded["summaries"] == []
         assert recorded["attempts"] == [(31, True)]
 
     async def test_a_failed_post_is_retried_rather_than_said_as_text(self, monkeypatch, tmp_path):
         from app import sessions
 
         recorded = self.install(monkeypatch, tmp_path, refuse=502)
-        self.write(tmp_path, summary="ok", comments=[{"path": "a.py", "line": 1, "body": "b"}])
+        self.write(tmp_path, "Rejected", [self.FINDING])
 
         await sessions.SessionManager()._post_reply(31)
 
-        assert recorded["summaries"] == []
+        assert recorded["reviews"] == recorded["summaries"] == []
         assert recorded["attempts"] == [(31, False)]
 
-    async def test_a_review_already_posted_is_not_posted_again(self, monkeypatch, tmp_path):
+    async def test_a_review_already_posted_is_not_posted_again_even_if_the_head_moved(self, monkeypatch, tmp_path):
         from app import sessions
 
-        recorded = self.install(monkeypatch, tmp_path, already=True)
-        self.write(tmp_path, summary="ok", comments=[{"path": "a.py", "line": 1, "body": "b"}])
+        recorded = self.install(monkeypatch, tmp_path, already=True, head="f" * 40)
+        self.write(tmp_path, "Accepted")
 
         await sessions.SessionManager()._post_reply(31)
 
         assert recorded["reviews"] == []
         assert recorded["attempts"] == [(31, True)]
-
-    async def test_without_inline_comments_it_is_an_ordinary_answer(self, monkeypatch, tmp_path):
-        from app import sessions
-
-        recorded = self.install(monkeypatch, tmp_path)
-        self.write(tmp_path, summary="Looks right; I checked the migration and the tests.")
-
-        await sessions.SessionManager()._post_reply(31)
-
-        assert recorded["reviews"] == []
-        assert recorded["summaries"] == [
-            (772, "Looks right; I checked the migration and the tests.\n\n" + sessions._answer_marker(31))
-        ]
-
-    async def test_an_entry_without_a_line_is_still_said(self, monkeypatch, tmp_path):
-        from app import sessions
-
-        recorded = self.install(monkeypatch, tmp_path)
-        self.write(
-            tmp_path,
-            summary="Two things.",
-            comments=[
-                {"path": "a.py", "line": 3, "body": "placed"},
-                {"path": "README.md", "body": "the whole section is stale"},
-            ],
-        )
-
-        await sessions.SessionManager()._post_reply(31)
-
-        number, body, comments = recorded["reviews"][0]
-        assert comments == [{"path": "a.py", "line": 3, "body": "placed"}]
-        assert "**`README.md`**\n\nthe whole section is stale" in body
-        assert body.startswith("Two things.")
-
-    async def test_a_comments_file_that_is_not_json_is_still_said(self, monkeypatch, tmp_path):
-        from app import sessions
-
-        recorded = self.install(monkeypatch, tmp_path)
-        self.write(tmp_path, summary="Summary.", comments="a.py:3 this is wrong")
-
-        await sessions.SessionManager()._post_reply(31)
-
-        assert recorded["reviews"] == []
-        assert "a.py:3 this is wrong" in recorded["summaries"][0][1]
+        recorded["retry"].assert_not_awaited()
 
 
 @pytest.mark.asyncio

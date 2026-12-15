@@ -428,26 +428,7 @@
   word-break: break-all;
 }
 
-.btn-copy-cmd {
-  flex-shrink: 0;
-  margin-left: 12px;
-  padding: 4px 8px;
-  border: none;
-  background: transparent;
-  color: rgb(var(--color-typography-700));
-  cursor: pointer;
-  border-radius: 8px;
-  transition: color 0.15s, background 0.15s;
-
-  i { font-size: var(--font-size-base); }
-
-  &:hover {
-    color: rgb(var(--color-text-accent));
-    background: rgb(var(--color-primary-400) / var(--opacity-soft));
-  }
-
-  &--done { color: rgb(var(--color-accent-green)); }
-}
+.terminal-block app-copy-button { margin-left: 12px; }
 
 .tab-note {
   font-size: var(--font-size-sm);

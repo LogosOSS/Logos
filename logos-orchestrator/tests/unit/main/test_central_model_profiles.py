@@ -916,7 +916,8 @@ class _ConfigDB:
     def __exit__(self, *exc):
         return False
 
-    def other_node_entries(self, model_names, exclude_provider_id):
+    def other_node_entries(self, model_names, exclude_provider_id, lock=False):
+        self.locked = lock
         return [e for e in self.elsewhere if e["model_name"] in model_names and e["provider_id"] != exclude_provider_id]
 
     def update_node_entries(self, entries, updated_by):
@@ -1000,6 +1001,8 @@ async def test_allowing_a_commit_on_one_worker_approves_it_where_no_other_commit
         f"--code-revision={SHA}",
     ]
     assert pushed == [2] and approved == [(2, ["acme/custom"])]
+    # The rows are read under the lock of their configuration state, so a save meanwhile cannot be overwritten.
+    assert db.locked is True
 
 
 async def test_withdrawing_a_commit_removes_the_flag_only_where_that_commit_is_pinned(monkeypatch):

@@ -304,3 +304,34 @@ async def test_a_deleted_model_needs_the_internal_secret_and_a_name(monkeypatch)
     with pytest.raises(HTTPException) as empty:
         await internal_mod.internal_model_deleted(ModelDeletedRequest(model_name="  "), _request())
     assert empty.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_model_stops_its_lanes_on_every_connected_worker(monkeypatch):
+    registry = MagicMock()
+    registry.active_provider_ids.return_value = [3, 7]
+    snapshots = {
+        3: {"runtime": {"lanes": [{"lane_id": "a", "model": "org/gone"}, {"lane_id": "b", "model": "org/other"}]}},
+        7: {"runtime": {"lanes": [{"lane_id": "c", "model": " org/gone "}, {"model": "org/gone"}]}},
+    }
+    registry.peek_runtime_snapshot.side_effect = snapshots.get
+    monkeypatch.setattr(internal_mod._main, "_logosnode_registry", registry)
+    deleted = []
+
+    async def delete_lane(provider_id, lane_id):
+        deleted.append((provider_id, lane_id))
+        if lane_id == "c":
+            raise RuntimeError("worker went away")
+        return {"status": "ok"}
+
+    monkeypatch.setattr(internal_mod, "_delete_lane", delete_lane)
+
+    # One lane that cannot be stopped does not keep the others from being stopped.
+    assert await internal_mod._stop_model_lanes("org/gone") == 1
+    assert deleted == [(3, "a"), (7, "c")]
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_model_without_a_worker_registry_stops_nothing(monkeypatch):
+    monkeypatch.setattr(internal_mod._main, "_logosnode_registry", None)
+    assert await internal_mod._stop_model_lanes("org/gone") == 0

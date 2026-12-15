@@ -66,7 +66,7 @@ class _FakeDB:
     def get_node_config(self, provider_id):
         return dict(_STORED)
 
-    def other_node_entries(self, model_names, exclude_provider_id):
+    def other_node_entries(self, model_names, exclude_provider_id, lock=False):
         return []
 
     def update_node_entries(self, entries, updated_by):

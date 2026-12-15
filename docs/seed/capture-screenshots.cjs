@@ -13,7 +13,10 @@
  *   NODE_PATH=../logos-ui/node_modules node seed/capture-screenshots.cjs roles/batches.png roles/team-detail-overview.png
  *
  * The Deployments shots need seed/deployments.sql after the role seed. The shot of the running deployment adds
- * seed/deployments-running.sql for that one shot and removes the deployment again.
+ * seed/deployments-running.sql for that one shot and removes the deployment again. The Audit Log shot needs
+ * seed/deployments.sql too: it lists the seeded deployments next to the permission changes of the role seed.
+ * For roles/logos-admin-deployment-notification.png, apply seed/deployment-notices.sql after seed/deployments.sql.
+ * Pass that image path to this script to capture the deployment notifications.
  *
  * The Security incidents and Fleet security shots call no docker command. They need the agent runner API on
  * /api/agent (docs/AGENTS.md, "Stack"), seed/security-incidents.sql and seed/fleet-security.sql, applied with
@@ -439,7 +442,7 @@ async function deploymentPage(page, number) {
 
 // The Security incidents page with the status filter set to `filter`.
 async function securityIncidents(page, filter) {
-  await page.goto(BASE + "/agents/security");
+  await page.goto(BASE + "/agents/security/incidents");
   await page.locator("article.incident").first().waitFor();
   await page.locator(".toolbar select").selectOption(filter);
   await page.locator("article.incident").first().waitFor();
@@ -447,21 +450,22 @@ async function securityIncidents(page, filter) {
 
 // The Fleet security page with its seeded hosts. Classes below Critical stay collapsed.
 async function fleetOverview(page) {
-  await page.goto(BASE + "/agents/security/fleet");
+  await page.goto(BASE + "/agents/security");
   await page.getByRole("heading", { name: "Critical hosts" }).waitFor();
   await page.locator(".host-key").first().waitFor();
 }
 
-// Expands a host and waits for its findings table.
+// Expands a host and waits for the list of sources.
 async function openFleetHost(page, host) {
   await page.locator("button.host-toggle").filter({ hasText: host }).click();
-  await page.locator("table.findings tbody tr").first().waitFor();
+  await page.locator("button.source-toggle").first().waitFor();
 }
 
 // Expands one finding of an expanded host, so the evidence, the question and the override form show.
 async function openFleetFinding(page, host, advisory) {
   await openFleetHost(page, host);
-  await page.locator("button.finding-toggle").filter({ hasText: advisory }).click();
+  for (const source of await page.locator("button.source-toggle").all()) await source.click();
+  await page.locator("button.finding-toggle").filter({ hasText: advisory }).first().click();
   await page.locator(".evidence").waitFor();
 }
 
@@ -550,6 +554,17 @@ const SHOTS = [
     go: async (p) => {
       await p.goto(BASE + "/statistics?tab=requests");
       await p.locator(".rr-badge--benchmark").waitFor();
+    },
+  },
+  {
+    file: "roles/logos-admin-statistics-request-error.png",
+    user: ADMIN,
+    full: true,
+    go: async (p) => {
+      await p.goto(BASE + "/statistics?tab=requests");
+      await p.getByRole("combobox", { name: "Filter requests by state" }).selectOption("error");
+      const request = p.locator(".rr-card").filter({ has: p.locator('[aria-controls="routing-docs-role-request-error"]') });
+      await request.locator(".rr-card__error-message").waitFor();
     },
   },
   {
@@ -727,6 +742,7 @@ const SHOTS = [
       await nodeModel(p, ids, "llama-3.1-8b-instruct");
       await button(p, "Edit model settings").click();
       await p.locator(".savebar").waitFor();
+      await p.getByRole("textbox", { name: /^Extra arguments\b/ }).waitFor();
       // The save bar sticks to the window; in a full-page shot it belongs at the end.
       await p.addStyleTag({ content: ".savebar { position: static !important; }" });
     },
@@ -743,10 +759,10 @@ const SHOTS = [
   {
     file: "roles/logos-admin-node-model-field-help.png",
     user: ADMIN,
+    full: true,
     go: async (p, ids) => {
       await nodeModel(p, ids, "llama-3.1-8b-instruct");
       await button(p, "Edit model settings").click();
-      await button(p, "All engine settings").click();
       await p.getByRole("searchbox", { name: "Filter settings" }).fill("Speculative decoding");
       await p.getByLabel(/Speculative decoding/).waitFor();
       await p.addStyleTag({ content: ".savebar { position: static !important; }" });
@@ -769,6 +785,7 @@ const SHOTS = [
       await nodeModel(p, ids, "mistral-small-3.2-24b");
       await button(p, "Edit model settings").click();
       await p.locator(".grid--single .stack").first().waitFor();
+      await p.getByRole("textbox", { name: /^Extra arguments\b/ }).waitFor();
       await p.addStyleTag({ content: ".savebar { position: static !important; }" });
     },
   },
@@ -929,10 +946,21 @@ const SHOTS = [
       await inbox.getByText("No charge could be calculated", { exact: true }).first().waitFor();
     },
   },
+  {
+    file: "roles/logos-admin-deployment-notification.png",
+    user: ADMIN, needs: "seed/deployment-notices.sql after seed/deployments.sql",
+    go: async (p) => {
+      await deploymentsPage(p);
+      await p.getByRole("button", { name: /^Notifications,/ }).click();
+      const inbox = p.getByRole("dialog", { name: "Notifications" });
+      await inbox.getByText("Deployment #142 succeeded", { exact: true }).first().waitFor();
+      await inbox.getByText("Deployment #141 failed", { exact: true }).first().waitFor();
+    },
+  },
   { file: "roles/logos-admin-billing.png", user: ADMIN, go: (p) => p.goto(BASE + "/billing") },
   { file: "roles/logos-admin-user-management.png", full: true, user: ADMIN, go: (p) => p.goto(BASE + "/user-management") },
   { file: "roles/logos-admin-team-management.png", full: true, user: ADMIN, go: (p) => p.goto(BASE + "/team-management") },
-  { file: "roles/logos-admin-permission-audit.png", user: ADMIN, full: true, go: (p, ids) => p.goto(`${BASE}/permission-audit-log?team_id=${ids.team}`) },
+  { file: "roles/logos-admin-audit-log.png", user: ADMIN, full: true, go: (p) => p.goto(`${BASE}/audit-log`) },
   {
     file: "roles/logos-admin-new-team.png",
     full: true,
@@ -980,8 +1008,8 @@ const SHOTS = [
       await p.goto(BASE + "/agents");
       const session = p.locator("li.session").filter({ hasText: "Fix the flaky login spec" });
       await session.locator(".session__head").click();
-      await session.locator(".agent-message code").waitFor();
-      await session.locator(".agent-message summary").waitFor();
+      await session.getByRole("button", { name: "Agent messages", expanded: true }).waitFor();
+      await session.locator(".agent-message").nth(3).waitFor();
     },
   },
   {
@@ -1037,7 +1065,7 @@ const SHOTS = [
     full: true,
     go: async (p, ids) => {
       await resultsView(p, ids);
-      await p.getByRole("region", { name: "Performance timeline" }).getByText("What does Logos check?", { exact: true }).click();
+      await p.getByRole("region", { name: "Performance timeline" }).getByRole("heading", { name: "What does Logos check?", exact: true }).waitFor();
     },
   },
   {
@@ -1187,8 +1215,9 @@ const SHOTS = [
     user: ADMIN,
     full: true,
     go: async (p, ids) => {
-      await resultsView(p, ids, ["Benchmark history"]);
-      const notes = p.locator(".excluded-runs > summary");
+      await resultsView(p, ids);
+      await p.getByRole("heading", { name: "Benchmark history", exact: true }).waitFor();
+      const notes = p.getByRole("button", { name: /^Warnings and exclusions/ });
       if (await notes.isVisible()) {
         await notes.click();
         const lengths = p.locator(".answer-length-details > summary").first();
@@ -1352,7 +1381,7 @@ const SHOTS = [
     user: APP_ADMIN,
     needs: "a user with more than one API key (the seed gives each user one)", go: (p) => aiTools(p, "Team") },
   { file: "roles/ai-tools-step-model.png", user: APP_ADMIN, go: (p) => aiTools(p, "Model", "llama-3.1-8b-instruct") },
-  { file: "roles/ai-tools-step-install.png", user: APP_ADMIN, go: (p) => aiTools(p, "Install", "llama-3.1-8b-instruct") },
+  { file: "roles/ai-tools-step-install.png", user: APP_ADMIN, go: (p) => aiTools(p, "Install") },
 
   // App Developer
   { file: "roles/app-developer-models.png", user: DEVELOPER, go: (p) => p.goto(BASE + "/models") },
@@ -1365,6 +1394,29 @@ const SHOTS = [
       const team = p.locator(".team-card").filter({ has: p.getByText("Logos", { exact: true }) });
       await team.getByRole("button", { name: "Expand models", exact: true }).click();
       await p.getByRole("heading", { name: "Choose your logging level", exact: true }).waitFor();
+    },
+  },
+  {
+    file: "roles/app-developer-my-workspace-budget.png",
+    user: DEVELOPER,
+    go: async (p) => {
+      // Keep the example isolated from the other team members and their workspace shots.
+      await p.route("**/api/teams/mine", async (route) => {
+        const response = await route.fetch();
+        const teams = await response.json();
+        await route.fulfill({ response, json: teams.map((team) =>
+          team.name === "Logos" ? { ...team, team_monthly_budget_micro_cents: team.budget_used_micro_cents } : team) });
+      });
+      await p.route("**/api/teams/*/logging-onboarding", (route) => route.fulfill({ json: { pending: false } }));
+      await p.goto(BASE + "/my-workspace");
+      const team = p.locator(".team-card").filter({ has: p.getByText("Logos", { exact: true }) });
+      await team.getByText(/Monthly member cloud budget exhausted/).waitFor();
+      await team.getByRole("button", { name: "Expand models", exact: true }).click();
+      await team.locator(".models-list").waitFor();
+    },
+    after: async (p) => {
+      await p.unroute("**/api/teams/mine");
+      await p.unroute("**/api/teams/*/logging-onboarding");
     },
   },
   // The Security incidents and Fleet security pages. They read the agent runner API on /api/agent and call no
@@ -1508,7 +1560,8 @@ const SHOTS = [
     if (!session || session.key !== key) {
       if (session) await session.ctx.close();
       session = { key, ...(await login(browser, shot.user, shot.dark)) };
-      if (shot.user && !shot.file.endsWith("benchmark-notification.png") && !shot.file.endsWith("cloud-billing-notifications.png")) await markNotificationsRead(session.page);
+      const keepsUnread = ["benchmark-notification.png", "cloud-billing-notifications.png", "deployment-notification.png"];
+      if (shot.user && !keepsUnread.some((name) => shot.file.endsWith(name))) await markNotificationsRead(session.page);
     }
     const { page } = session;
     try {

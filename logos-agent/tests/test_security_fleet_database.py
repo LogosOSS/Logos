@@ -934,7 +934,6 @@ from app import security_fleet_assess, security_fleet_models  # noqa: E402
 def fleet_settings(monkeypatch, tmp_path):
     def apply(**values):
         base = {
-            "fleet_max_active": 10,
             "artifact_root": str(tmp_path / "artifacts"),
             "state_root": str(tmp_path / "state"),
         }
@@ -1042,8 +1041,7 @@ async def test_batches_share_one_subject_and_respect_max_active(database, fleet_
         ("host", "c.example.org", host),
     ]
 
-    fleet_settings(fleet_max_active=2)
-    assert [b["assessment_ids"] for b in await security_fleet_assess.due_batches()] == [img[:25], img[25:]]
+    # Active sessions, of the fleet or not, hold no batch back.
     async with database.begin() as conn:
         workspace = (
             await conn.execute(text("INSERT INTO agent_workspaces (name) VALUES ('w') RETURNING id"))
@@ -1057,10 +1055,9 @@ async def test_batches_share_one_subject_and_respect_max_active(database, fleet_
                 text("INSERT INTO agent_sessions (workspace_id, status, trigger_kind) VALUES (:w, :s, :k)"),
                 {"w": workspace, "s": status, "k": kind},
             )
-    assert [b["assessment_ids"] for b in await security_fleet_assess.due_batches()] == [img[:25]]
+    assert [b["assessment_ids"] for b in await security_fleet_assess.due_batches()] == [img[:25], img[25:], img2, host]
 
     # Only queued rows and rows that failed more than six hours ago are due.
-    fleet_settings(fleet_max_active=20)
     async with database.begin() as conn:
         await conn.execute(
             text("UPDATE security_fleet_assessments SET status = 'rated' WHERE id = ANY(:ids)"), {"ids": img}
@@ -1080,8 +1077,6 @@ async def test_batches_share_one_subject_and_respect_max_active(database, fleet_
             {"id": img2[1]},
         )
     assert [b["assessment_ids"] for b in await security_fleet_assess.due_batches()] == [img2[:1], host]
-    fleet_settings(fleet_max_active=0)
-    assert await security_fleet_assess.due_batches() == []
 
 
 async def test_queue_batch_uses_registered_repository_or_none(database, fleet_settings):

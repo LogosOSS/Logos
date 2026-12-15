@@ -1,0 +1,149 @@
+<section class="audit-log">
+  <div class="audit-header">
+    <div>
+      <h1 class="page-title">Audit log</h1>
+      <p class="page-subtitle">Permission changes and deployments, newest first.</p>
+    </div>
+  </div>
+
+  <form class="audit-filters" (ngSubmit)="applyFilters()">
+    <div class="filter-heading">
+      <h2>Filter history</h2>
+      <span class="read-only"><i class="pi pi-lock" aria-hidden="true"></i> Read-only</span>
+    </div>
+    <div class="type-tabs" role="group" aria-label="Kind of event">
+      @for (option of typeOptions; track option.value) {
+        <button type="button" class="type-chip" [attr.aria-pressed]="draft.type === option.value"
+          (click)="setType(option.value)">{{ option.label }}</button>
+      }
+    </div>
+    <p class="filter-hint">
+      @if (draft.type === 'deployment') {
+        Team, key, model and provider IDs filter permission changes, so they are off for deployments.
+      } @else {
+        Enter an ID or select a name in the log to filter permission changes. Deleted teams and keys remain in the history.
+      }
+    </p>
+    <div class="filter-grid">
+      @for (field of idFields; track field.key) {
+        <label [for]="field.key">{{ field.label }}
+          <input class="field-input" [id]="field.key" [name]="field.key" type="text" inputmode="numeric"
+            [(ngModel)]="draft[field.key]" [disabled]="idFiltersOff()" placeholder="All" />
+        </label>
+      }
+      <label for="audit-from">From (local time)
+        <input class="field-input" id="audit-from" name="from" type="datetime-local" [(ngModel)]="draft.from" />
+      </label>
+      <label for="audit-to">Until (local time, exclusive)
+        <input class="field-input" id="audit-to" name="to" type="datetime-local" [(ngModel)]="draft.to" />
+      </label>
+    </div>
+    @if (validationError()) { <app-error-message variant="banner" [message]="validationError()" /> }
+    <div class="filter-actions">
+      <button class="btn-primary" type="submit">Apply filters</button>
+      <button class="btn-secondary" type="button" (click)="reset()">Clear filters</button>
+    </div>
+  </form>
+
+  @if (error()) {
+    <div class="audit-error">
+      <app-error-message variant="banner" [message]="error()" />
+      <button type="button" class="btn-secondary" (click)="retry()">Try again</button>
+    </div>
+  }
+
+  <div class="history-heading">
+    <h2>Events</h2>
+    <span>Newest first · Times shown in your local timezone</span>
+  </div>
+  <app-data-table role="table" aria-label="Audit log" [attr.aria-busy]="loading()"
+    [columns]="['WHEN / EVENT', 'WHERE', 'WHAT', 'ACTOR', 'CAUSE / OUTCOME']"
+    gridCols="1.1fr 1.3fr 1.3fr 1fr 1.8fr" [loading]="loading()"
+    [empty]="events().length === 0" [emptyMessage]="error() ? 'History is unavailable.' : 'No events match these filters.'">
+    @for (event of events(); track eventKey(event)) {
+      @if (event.type === 'permission') {
+        @let change = event.permission;
+        <div class="table-row" role="row">
+          <div role="cell" data-label="When / event">
+            <span class="action-badge" [class.revoked]="change.action === 'revoke'">
+              <i [class]="change.action === 'grant' ? 'pi pi-plus' : 'pi pi-minus'" aria-hidden="true"></i>
+              {{ change.action === 'grant' ? 'Granted' : 'Revoked' }}
+            </span>
+            <time [attr.datetime]="event.occurred_at">{{ event.occurred_at | date:'mediumDate' }}<br />{{ event.occurred_at | date:'HH:mm:ss' }}</time>
+          </div>
+          <div role="cell" data-label="Where">
+            @if (change.team_id !== null) {
+              <button type="button" class="entity-link" [attr.aria-label]="'Filter by team ' + (change.team_name || change.team_id)"
+                (click)="filterBy('team_id', change.team_id)">{{ change.team_name || 'Unnamed team' }}</button>
+              <span class="meta">Team #{{ change.team_id }}</span>
+            } @else { <span class="meta">No team</span> }
+            @if (change.scope_type === 'api_key') {
+              <button type="button" class="entity-link key-name" [attr.aria-label]="'Filter by API key ' + (change.scope_name || change.scope_id)"
+                (click)="filterBy('api_key_id', change.scope_id)">{{ change.scope_name || 'Unnamed key' }}</button>
+              <span class="meta">API key #{{ change.scope_id }}</span>
+            } @else { <span class="scope-note">Team permission</span> }
+          </div>
+          <div role="cell" data-label="What">
+            @if (change.target_type === 'alias') {
+              <code class="alias-target">{{ change.target_name || 'Unnamed alias' }}</code>
+              <span class="meta">Alias #{{ change.target_id }}</span>
+            } @else {
+              <button type="button" class="entity-link" [attr.aria-label]="'Filter by ' + change.target_type + ' ' + (change.target_name || change.target_id)"
+                (click)="filterBy(change.target_type === 'model' ? 'model_id' : 'provider_id', change.target_id)">{{ change.target_name || 'Unnamed target' }}</button>
+              <span class="meta">{{ change.target_type === 'model' ? 'Model' : 'Provider' }} #{{ change.target_id }}</span>
+            }
+          </div>
+          <div role="cell" data-label="Actor">
+            @if (isSystem(event)) {
+              <span class="actor"><i class="pi pi-cog" aria-hidden="true"></i> System</span>
+            } @else {
+              <span class="actor">{{ actorName(event) }}</span>
+              @if (event.actor.role) { <span class="meta">{{ roles[event.actor.role] || event.actor.role }}</span> }
+            }
+          </div>
+          <div role="cell" data-label="Cause / outcome"><span class="cause">{{ causes[change.cause] }}</span></div>
+        </div>
+      } @else {
+        @let run = event.deployment;
+        <div class="table-row" role="row">
+          <div role="cell" data-label="When / event">
+            <a class="action-badge deployment" [routerLink]="['/deployments', run.id]"
+              [attr.aria-label]="'Open deployment #' + run.number">
+              <i class="pi pi-box" aria-hidden="true"></i> Deployment #{{ run.number }}
+            </a>
+            <time [attr.datetime]="event.occurred_at">{{ event.occurred_at | date:'mediumDate' }}<br />{{ event.occurred_at | date:'HH:mm:ss' }}</time>
+          </div>
+          <div role="cell" data-label="Where"><span class="meta empty-cell">—</span></div>
+          <div role="cell" data-label="What">
+            <span class="tag-chip" [title]="run.tag">{{ shortTag(run.tag) }}</span>
+            @if (buildLabel(run.build); as build) { <span class="meta">{{ build }}</span> }
+          </div>
+          <div role="cell" data-label="Actor">
+            <span class="actor">{{ actorName(event) }}</span>
+          </div>
+          <div role="cell" data-label="Cause / outcome">
+            <div class="outcome">
+              <app-status-pill [tone]="outcomeTone(run.status)" [label]="outcomeLabel[run.status]" />
+              @if (run.abandoned_by) { <span class="outcome-line">Abandoned by {{ run.abandoned_by }}</span> }
+              @if (outcomeLine(run); as line) { <span class="outcome-line">{{ line }}</span> }
+              @if (run.failure_message) {
+                <span class="outcome-message" [title]="run.failure_message">{{ run.failure_message }}</span>
+              }
+            </div>
+          </div>
+        </div>
+      }
+    }
+  </app-data-table>
+  <nav class="pagination" aria-label="Audit log pages">
+    <span aria-live="polite">{{ events().length }} events · Page {{ pageIndex() + 1 }}</span>
+    <div>
+      <button type="button" class="btn-secondary" (click)="previous()" [disabled]="loading() || !!error() || pageIndex() === 0">Newer</button>
+      <button type="button" class="btn-secondary" (click)="next()" [disabled]="loading() || !!error() || !hasMore()">Older</button>
+    </div>
+  </nav>
+  <p class="history-note">
+    Names of teams, keys, models and providers are recorded at the time of each change. A deployment is listed when it
+    changed something. The Deployments page lists every deployment.
+  </p>
+</section>

@@ -116,3 +116,23 @@ def test_no_run_ids_ask_the_database_nothing():
     db = _db()
     assert db.get_benchmark_runs([]) == {}
     db.session.execute.assert_not_called()
+
+
+def test_other_nodes_are_locked_in_provider_order_before_their_rows_are_read():
+    db = _db()
+    db.session.execute.return_value.fetchall.return_value = []
+    db.other_node_entries(["org/a"], 7, lock=True)
+    # The state rows are locked in one statement, then the model rows are read
+    assert db.session.execute.call_count == 2
+    assert db.session.execute.call_args_list[0].args[1] == {"names": ["org/a"], "pid": 7}
+    source = inspect.getsource(DBManager.other_node_entries)
+    lock_at, read_at = source.index("FROM node_config_state"), source.index("SELECT provider_id, model_name")
+    assert lock_at < read_at
+    assert "ORDER BY provider_id\n                    FOR UPDATE" in source
+
+
+def test_rows_are_read_without_a_lock_unless_asked_for():
+    db = _db()
+    db.session.execute.return_value.fetchall.return_value = []
+    db.other_node_entries(["org/a"], 7)
+    assert db.session.execute.call_count == 1

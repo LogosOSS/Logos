@@ -2521,8 +2521,28 @@ class DBManager:
         ).fetchall()
         return {str(row.model_name): str(row.commit_hash) for row in rows}
 
-    def other_node_entries(self, model_names: List[str], exclude_provider_id: int) -> List[Dict[str, Any]]:
-        """The stored configuration rows of the given models on every node but one."""
+    def other_node_entries(
+        self, model_names: List[str], exclude_provider_id: int, lock: bool = False
+    ) -> List[Dict[str, Any]]:
+        """The stored configuration rows of the given models on every node but one.
+
+        With ``lock`` the configuration state of each of those nodes is locked first, in provider order and before
+        its rows, as ``replace_node_config`` takes it. A save of such a node then waits for the caller's commit and
+        finds its revision outdated, and the rows read here cannot be replaced before the caller has written them.
+        """
+        if lock:
+            self.session.execute(
+                text("""
+                    SELECT provider_id FROM node_config_state
+                    WHERE provider_id IN (
+                        SELECT provider_id FROM node_model_config
+                        WHERE model_name = ANY(:names) AND provider_id <> :pid
+                    )
+                    ORDER BY provider_id
+                    FOR UPDATE
+                """),
+                {"names": list(model_names), "pid": exclude_provider_id},
+            )
         rows = self.session.execute(
             text("""
                 SELECT provider_id, model_name, capability, overrides

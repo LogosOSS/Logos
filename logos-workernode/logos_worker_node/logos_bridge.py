@@ -2772,7 +2772,8 @@ class LogosBridgeClient:
             cache_root = sc.resolve_cache_root(models_path)
             if not cache_root:
                 return
-            target = sc.sharded_checkpoint_dir(cache_root, model_name, tp)
+            revision, code_revision = sc.revisions_from_args(plan.get("extra_args"))
+            target = sc.sharded_checkpoint_dir(cache_root, model_name, tp, revision, code_revision)
             if sc.is_sharded_checkpoint_ready(target):
                 return
 
@@ -2816,6 +2817,8 @@ class LogosBridgeClient:
                     dtype=dtype,
                     quantization=quant,
                     trust_remote_code=trust,
+                    revision=revision,
+                    code_revision=code_revision,
                     nccl_p2p_available=vc_engine.nccl_p2p_available,
                     max_file_size_bytes=int(
                         getattr(vc_engine, "sharded_checkpoint_max_file_size_bytes", sc.DEFAULT_MAX_FILE_SIZE_BYTES)

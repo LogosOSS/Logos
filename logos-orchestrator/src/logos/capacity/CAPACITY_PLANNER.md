@@ -593,8 +593,37 @@ demand. Infeasible activations can be skipped so independent work can proceed.
 Workers are considered by provider ID. One activation per worker is planned per
 cycle so a later activation cannot reuse the same stale victim snapshot.
 
-The simple strategy does not create speculative demand replicas, apply demand
-ratio gates, or drain busy lanes to force a model switch. It reclaims idle lanes
+After FIFO placement, Simple can wake or load additional lanes on spare GPUs.
+It estimates contention separately for each eligible worker.
+
+- Each scheduler entry contributes once per eligible worker. Engine waiters
+  contribute only when no compatible ready lane has an empty queue. Live
+  bookings supply the allowed workers and requested context. Without a booking,
+  the engine observation only supports a replica on its own worker.
+- Concurrent decodes can slow down without a queue. Compare median time per
+  output token in new completions with the prior cumulative median on that lane.
+  The estimated number of delayed requests is
+  `(running - 1) × max(0, 1 - prior / recent) × busy / (busy + available)`.
+  Here `busy` counts running or accepted work, whichever is larger per lane,
+  summed over the worker for this model. `available` is the current dispatch
+  budget. A compatible peer with spare capacity suppresses this signal.
+  A single stream, GPU utilization or KV occupancy alone cannot trigger a start.
+- Between fresh engine reports, multiply elapsed seconds by the smaller of
+  the two estimates. Sum these request-seconds while contention persists.
+  Missing load, a stale observation or a change of lanes or worker sessions
+  resets the estimate. A counter update alone earns no time.
+- Compare this estimate with the cost in seconds of one activation. Use learned
+  wake or load times per model and worker, then calibration, then the scheduler
+  estimate. Choose the feasible action with the lowest ratio of startup time to
+  accumulated delay, up to a ratio of one. This is a heuristic for sustained
+  demand. It cannot predict how long the current traffic will last.
+
+Each activation uses separate GPUs and never evicts. The planner waits for
+the model to finish starting and measures contention again before it adds
+another copy. Set `LOGOS_REPLICATE_ON_FREE_VRAM=false` to disable this behavior.
+
+Simple does not apply demand ratio gates or drain busy lanes to force a model
+switch. It reclaims idle lanes
 by LRU, preferring sleep to stop. The final sleep/stop check aborts if work arrived
 since planning. Explicit operator drains remain available. Queue priority inside
 a model is unchanged; FIFO applies to model residency actions. Explicit warmup

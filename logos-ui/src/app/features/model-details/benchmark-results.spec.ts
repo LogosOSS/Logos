@@ -117,7 +117,7 @@ describe('Benchmark result baseline', () => {
     expect(result?.textContent).toContain('Sequences: 4 → 8');
     expect(result?.textContent).toContain('Suggested by the Agent model');
     expect(result?.textContent).toContain('+25.0%');
-    expect(fixture.nativeElement.querySelector('.run-history').open).toBe(false);
+    expect(fixture.nativeElement.querySelector('.run-history button').getAttribute('aria-expanded')).toBe('false');
     expect(fixture.nativeElement.querySelectorAll('tbody tr:not(.dataset-heading)')).toHaveLength(5);
   });
 
@@ -177,20 +177,24 @@ describe('Benchmark result baseline', () => {
     const fixture = TestBed.createComponent(BenchmarkResults);
     fixture.componentRef.setInput('runs', [run(1, 50), run(2, 40)]);
     fixture.detectChanges();
-    const history = fixture.nativeElement.querySelector('.run-history') as HTMLDetailsElement;
-    const toggle = history.querySelector('summary')!;
-    expect(history.open).toBe(false);
+    const history = fixture.nativeElement.querySelector('.run-history') as HTMLElement;
+    const toggle = history.querySelector('button')!;
+    expect(toggle.textContent).toContain('All benchmark runs');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(history.querySelector('.top-configurations h3')?.textContent).toBe('Highest recorded throughput');
     toggle.click();
-    expect(history.open).toBe(true);
+    fixture.detectChanges();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
     (history.querySelectorAll('.sortable button')[3] as HTMLButtonElement).click();
     fixture.detectChanges();
     expect(history.querySelectorAll('th')[4].getAttribute('aria-sort')).toBe('ascending');
     expect(fixture.componentInstance.visibleRows().map(row => row.run.id)).toEqual([2, 1]);
     toggle.click();
-    expect(history.open).toBe(false);
+    fixture.detectChanges();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
     toggle.click();
-    expect(history.open).toBe(true);
+    fixture.detectChanges();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(fixture.componentInstance.visibleRows().map(row => row.run.id)).toEqual([2, 1]);
   });
 
@@ -347,11 +351,12 @@ describe('Benchmark detail navigation', () => {
     const view = harness.routeNativeElement!;
     const dialog = () => document.querySelector('[role="dialog"]');
     const selectedWorker = () => view.querySelector('.nightly-tile[aria-pressed="true"] .nightly-tile__name')?.textContent?.trim();
-    const history = view.querySelector<HTMLDetailsElement>('.run-history')!;
+    const history = view.querySelector<HTMLElement>('.run-history')!;
+    const toggle = history.querySelector('button')!;
     const timeline = view.querySelector<HTMLElement>('.timeline-scroll')!;
     expect(dialog()?.textContent).toContain('Benchmark #4');
     expect(selectedWorker()).toBe('Worker 2');
-    expect(history.open).toBe(false);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
 
     const dialogClose = dialog()!.querySelector('button')!;
     await navigateWith(() => dialogClose.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
@@ -359,7 +364,8 @@ describe('Benchmark detail navigation', () => {
     expect(router.url).toBe(`${resultUrl}#results`);
     expect(selectedWorker()).toBe('Worker 2');
 
-    history.open = true;
+    toggle.click();
+    harness.detectChanges();
     timeline.scrollLeft = 40;
     const historyLink = history.querySelector<HTMLAnchorElement>('a[href*="benchmark=2"]')!;
     historyLink.focus();
@@ -367,14 +373,14 @@ describe('Benchmark detail navigation', () => {
     expect(dialog()?.textContent).toContain('Benchmark #2');
     expect(router.url).toBe(`${resultUrl}&benchmark=2#results`);
     expect(selectedWorker()).toBe('Worker 2');
-    expect(history.open).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(timeline.scrollLeft).toBe(40);
 
     const closeButton = Array.from(dialog()!.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Close')!;
     await navigateWith(() => closeButton.click());
     expect(dialog()).toBeNull();
     expect(router.url).toBe(`${resultUrl}#results`);
-    expect(history.open).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(document.activeElement).toBe(historyLink);
     http.verify();
   });
@@ -507,14 +513,14 @@ describe('Nightly progress', () => {
     fixture.detectChanges();
     expect(links()).toHaveLength(0);
     expect(timeline.textContent).toContain('complete baseline');
-    const checks = timeline.querySelector('.timeline-policy') as HTMLDetailsElement;
-    expect(checks.open).toBe(false);
-    expect(checks.querySelector('summary')?.textContent).toBe('What does Logos check?');
+    const checks = timeline.querySelector('.timeline-policy') as HTMLElement;
+    expect(checks.closest('details')).toBeNull();
+    expect(checks.querySelector('h4')?.textContent).toBe('What does Logos check?');
     expect([...checks.querySelectorAll('.timeline-policy__checks strong')].map(label => label.textContent))
       .toEqual(['Matched baseline', 'Complete responses', 'Faster responses']);
-    expect(checks.textContent).toContain('over 20% triggers a warning');
-    expect(checks.textContent).toContain('every test case passed by the baseline must also pass');
-    expect(checks.textContent).toContain('p95) must stay at or below baseline');
+    expect(checks.textContent).toContain('over 20% trigger a warning');
+    expect(checks.textContent).toContain('passing coding tests stay green');
+    expect(checks.textContent).toContain('p95 stays at or below baseline');
   });
 
   it('opens at the latest run once and can reveal an older deployment among 50 runs', async () => {

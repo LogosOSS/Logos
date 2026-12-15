@@ -160,7 +160,6 @@ export interface AgentControls {
   max_parallel: number;
   /** Null when the ceiling is the maximum the memory budget allows. */
   max_parallel_override: number | null;
-  max_parallel_configured: number;
   /** The most sessions at once with the current memory per session. */
   max_parallel_available: number;
   /** The memory limit of a session started now, in MiB. */

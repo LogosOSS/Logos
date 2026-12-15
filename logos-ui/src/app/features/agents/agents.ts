@@ -10,6 +10,7 @@ import {
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { TumAetUiAccordionComponent, TumAetUiAccordionPanelComponent } from '@tumaet/ui-angular';
 import { AgentService } from '../../core/services/agent.service';
 import { TeamManagementService } from '../../core/services/team-management.service';
 import {
@@ -40,6 +41,9 @@ import { taskPreview } from './agent-task';
 /** How often the list and the open session are refreshed while work is live. */
 const POLL_MS = 4000;
 const STORAGE_POLL_MS = 60_000;
+
+/** ControlUpdate and the agent_controls table allow explicit limits up to 100. */
+const MAX_PARALLEL_OVERRIDE = 100;
 
 /** Cap on rendered slot cells so a misreported ceiling cannot flood the page. */
 const SLOT_CELL_LIMIT = 64;
@@ -101,7 +105,7 @@ export function scaleSlotCounts(parts: number[], limit: number): number[] {
   standalone: true,
   imports: [
     CommonModule, FormsModule, SelectComponent, ErrorMessageComponent, RouterLink,
-    SessionMessagesComponent, AgentWorkspaces,
+    SessionMessagesComponent, AgentWorkspaces, TumAetUiAccordionComponent, TumAetUiAccordionPanelComponent,
   ],
   templateUrl: './agents.html',
   changeDetection: ChangeDetectionStrategy.Eager,
@@ -194,27 +198,20 @@ export class Agents implements OnInit {
 
   newWorkspaceName = signal('');
   pauseReason = signal('');
-  /** What is typed in the limit field, until it is applied. */
-  limitDraft = signal('');
+  limitDraft = signal<number | null>(null);
   /** What is typed in the memory field, until it is applied. */
   memoryDraft = signal('');
 
-  /**
-   * What the slider stands at: the value being dragged if there is one,
-   * otherwise the ceiling in force.
-   */
-  readonly limitShown = computed(() => {
-    const draft = this.limitDraft().trim();
-    if (draft !== '' && Number.isFinite(Number(draft))) return Number(draft);
-    return this.controls()?.max_parallel ?? 0;
-  });
-
-  /**
-   * How far the slider goes: the most sessions the host's memory budget
-   * holds with the current memory per session. The slider lowers the
-   * ceiling from there; it cannot raise it.
-   */
-  readonly limitCeiling = computed(() => this.controls()?.max_parallel_available ?? 0);
+  /** Reserve the last slider position for the full budget, even on large hosts. */
+  readonly limitCeiling = computed(() =>
+    Math.min(this.controls()?.max_parallel_available ?? 0, MAX_PARALLEL_OVERRIDE + 1),
+  );
+  readonly limitPosition = computed(() =>
+    Math.min(this.limitDraft() ?? this.controls()?.max_parallel ?? 0, this.limitCeiling()),
+  );
+  readonly limitShown = computed(() =>
+    this.limitPosition() === this.limitCeiling() ? (this.controls()?.max_parallel_available ?? 0) : this.limitPosition(),
+  );
 
   /** The memory field: what is being typed, otherwise the memory in force. */
   readonly memoryShown = computed(() => {
@@ -507,7 +504,6 @@ export class Agents implements OnInit {
       const state = await this.agentService.getControls();
       this.controls.set(state);
       if (!this.controlBusy()) {
-        this.limitDraft.set('');
         this.pauseReason.set(state.mode_reason);
       }
     } catch {
@@ -577,42 +573,20 @@ export class Agents implements OnInit {
     }
   }
 
-  /**
-   * Change how many sessions may run at once, from now on.
-   *
-   * Called when the field is left or Enter is pressed, never on each
-   * keystroke: submitting per character disables the input mid-number, so
-   * "25" could not be typed at all.
-   */
-  async applyLimit(value: string): Promise<void> {
+  async applyLimit(position: number | null): Promise<void> {
     if (this.controlBusy()) return;
-    const trimmed = value.trim();
-    let body: { max_parallel?: number; clear_max_parallel?: boolean };
-    if (trimmed === '') {
-      body = { clear_max_parallel: true };
-    } else {
-      const parsed = Number(trimmed);
-      if (!Number.isFinite(parsed)) {
-        // Nothing to send: an unparseable field is a typo, not an
-        // instruction, and null would silently mean "no change".
-        this.limitDraft.set('');
-        return;
-      }
-      const available = this.controls()?.max_parallel_available ?? 100;
-      const limit = Math.max(0, Math.min(available, Math.round(parsed)));
-      // The maximum is not an override: at the top of the scale the ceiling
-      // follows the memory budget again.
-      body = limit >= available ? { clear_max_parallel: true } : { max_parallel: limit };
-    }
+    const body = position === null || position >= this.limitCeiling()
+      ? { clear_max_parallel: true }
+      : { max_parallel: position };
     this.controlBusy.set(true);
     try {
       const state = await this.agentService.setControls(body);
       this.controls.set(state);
-      this.limitDraft.set('');
       await this.refresh({ quiet: true });
     } catch (err: unknown) {
       this.error.set(this.messageOf(err, 'Could not change the session limit.'));
     } finally {
+      this.limitDraft.set(null);
       this.controlBusy.set(false);
     }
   }

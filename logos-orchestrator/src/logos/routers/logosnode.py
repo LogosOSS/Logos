@@ -1176,7 +1176,8 @@ async def _spread_remote_code(
     def _rewrite() -> dict[int, list[dict[str, Any]]]:
         with DBManager() as db:
             updates: list[dict[str, Any]] = []
-            for entry in db.other_node_entries(models, provider_id):
+            # Locked until the commit below: a save of another worker meanwhile is refused as outdated.
+            for entry in db.other_node_entries(models, provider_id, lock=True):
                 model = entry["model_name"]
                 current = entry
                 if model in withdrawn:

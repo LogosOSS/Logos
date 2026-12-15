@@ -58,16 +58,16 @@ def _value_of(args: list[str], flag: str) -> str | None:
     return value
 
 
-def _without(args: list[str], flags: tuple[str, ...]) -> list[str]:
-    """The arguments without the given flags and their values."""
+def _without(args: list[str], valued: tuple[str, ...], bare: tuple[str, ...] = ()) -> list[str]:
+    """The arguments without the given flags; only a ``valued`` flag takes the argument after it with it."""
     kept: list[str] = []
     skip = False
     for arg in args:
         if skip:
             skip = False
-        elif arg in flags:
+        elif arg in valued:
             skip = True
-        elif not any(arg.startswith(flag + "=") for flag in flags):
+        elif arg not in bare and not any(arg.startswith(flag + "=") for flag in valued):
             kept.append(arg)
     return kept
 
@@ -116,13 +116,12 @@ def with_remote_code(
             return None
         if entry_allows_remote_code(entry) and current == commit:
             return None
-        for settings in (capability, overrides):
-            if "extra_args" in settings:
-                settings["extra_args"] = _without(
-                    [str(a) for a in settings["extra_args"] or []], (FLAG, REVISION_FLAG, CODE_REVISION_FLAG)
-                )
+        # The worker lets a capability's own ``extra_args`` mask those of the overrides, so the arguments that are in
+        # effect move to the overrides and the masking key goes: the approval must reach calibration and the lane.
+        effective = capability["extra_args"] if "extra_args" in capability else overrides.get("extra_args")
+        capability.pop("extra_args", None)
         overrides["extra_args"] = [
-            *(overrides.get("extra_args") or []),
+            *_without([str(a) for a in effective or []], (REVISION_FLAG, CODE_REVISION_FLAG), (FLAG,)),
             FLAG,
             f"{REVISION_FLAG}={commit}",
             f"{CODE_REVISION_FLAG}={commit}",

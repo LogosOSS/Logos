@@ -2081,7 +2081,8 @@ class VllmProcessHandle:
         cache_root = self._resolve_persistent_cache_root(self._global_config)
         if not cache_root:
             return
-        target = sc.sharded_checkpoint_dir(cache_root, lane_config.model, tp)
+        revision, code_revision = sc.revisions_from_args(vc.extra_args)
+        target = sc.sharded_checkpoint_dir(cache_root, lane_config.model, tp, revision, code_revision)
         if sc.is_sharded_checkpoint_ready(target):
             self._sharded_model_dir = str(target)
             logger.info(
@@ -2139,6 +2140,8 @@ class VllmProcessHandle:
                 dtype=vc.dtype,
                 quantization=vc.quantization,
                 trust_remote_code=("--trust-remote-code" in (vc.extra_args or [])),
+                revision=revision,
+                code_revision=code_revision,
                 nccl_p2p_available=ec.nccl_p2p_available,
                 max_file_size_bytes=int(
                     getattr(ec, "sharded_checkpoint_max_file_size_bytes", sc.DEFAULT_MAX_FILE_SIZE_BYTES)

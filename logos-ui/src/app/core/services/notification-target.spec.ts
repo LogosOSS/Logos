@@ -237,3 +237,24 @@ describe('Newer-commit notifications', () => {
     });
   });
 });
+
+describe('Deployment notification target', () => {
+  const planId = '6f1c1d2e-3b4a-4c5d-8e9f-0a1b2c3d4e5f';
+  const deployment = (type: string, payload: unknown) => ({ type, payload } as AppNotification);
+
+  it('opens the deployment of the plan, for a success and for a failure', () => {
+    for (const type of ['deployment', 'deployment_failed']) {
+      expect(notificationTarget(deployment(type, { plan_id: planId, number: 12 })))
+        .toEqual({ commands: ['/deployments', planId], queryParams: {}, label: 'View details' });
+    }
+  });
+
+  it('still links an older per-step notification that has no deployment number', () => {
+    expect(notificationTarget(deployment('deployment', { plan_id: planId }))?.label).toBe('View details');
+  });
+
+  it('offers no link without a plan id of the expected form', () => {
+    expect(notificationTarget(deployment('deployment', null))).toBeNull();
+    expect(notificationTarget(deployment('deployment', { plan_id: '../settings' }))).toBeNull();
+  });
+});
