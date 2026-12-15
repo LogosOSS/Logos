@@ -593,6 +593,19 @@ async def _queued_job(database, *, automatic=False, priority=50, branch=None):
         ).scalar_one()
 
 
+async def test_the_session_list_keeps_slot_holders_ahead_of_a_longer_newer_queue(database):
+    holders = [await _queued_job(database) for _ in range(2)]
+    async with database.begin() as conn:
+        await conn.execute(text("UPDATE agent_sessions SET status = 'running' WHERE id = :id"), {"id": holders[0]})
+        await conn.execute(text("UPDATE agent_sessions SET status = 'paused' WHERE id = :id"), {"id": holders[1]})
+        await conn.execute(text("UPDATE agent_sessions SET created_at = now() - interval '1 hour'"))
+    waiting = [await _queued_job(database) for _ in range(3)]
+
+    listed = [row["id"] for row in await db.list_sessions(limit=3)]
+    assert listed[0] == waiting[-1] and set(listed[1:]) == set(holders)
+    assert [row["id"] for row in await db.list_sessions(status="queued", limit=2)] == [waiting[2], waiting[1]]
+
+
 @pytest.mark.parametrize("ceiling", [0, 1, 2])
 async def test_automatic_work_can_fill_but_not_exceed_the_shared_ceiling(database, ceiling):
     queued = [await _queued_job(database, automatic=True) for _ in range(3)]

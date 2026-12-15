@@ -1015,7 +1015,7 @@ async def queue_all():
         await security_fleet_assess.queue_batch(batch)
 
 
-async def test_batches_share_one_subject_and_respect_max_active(database, fleet_settings):
+async def test_batches_share_one_subject_and_keep_one_ceiling_waiting(database, fleet_settings, monkeypatch):
     hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG2), ok("c.example.org", packages={"zlib": "1.0"})]
     await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG, IMG2)), "t")
     await report(IMG, *[vuln(f"CVE-2026-{i:04d}", "CRITICAL", package=f"pkg{i:02d}") for i in range(27)])
@@ -1041,21 +1041,48 @@ async def test_batches_share_one_subject_and_respect_max_active(database, fleet_
         ("host", "c.example.org", host),
     ]
 
-    # Active sessions, of the fleet or not, hold no batch back.
-    async with database.begin() as conn:
-        workspace = (
-            await conn.execute(text("INSERT INTO agent_workspaces (name) VALUES ('w') RETURNING id"))
-        ).scalar_one()
-        for kind, status in [
-            ("security-fleet", "running"),
-            ("security-fleet", "succeeded"),
-            ("security-analysis", "running"),
-        ]:
-            await conn.execute(
-                text("INSERT INTO agent_sessions (workspace_id, status, trigger_kind) VALUES (:w, :s, :k)"),
-                {"w": workspace, "s": status, "k": kind},
-            )
-    assert [b["assessment_ids"] for b in await security_fleet_assess.due_batches()] == [img[:25], img[25:], img2, host]
+    async def add_sessions(*sessions):
+        async with database.begin() as conn:
+            workspace = (
+                await conn.execute(
+                    text("INSERT INTO agent_workspaces (name) VALUES (:n) RETURNING id"), {"n": str(sessions)}
+                )
+            ).scalar_one()
+            for kind, status in sessions:
+                await conn.execute(
+                    text("INSERT INTO agent_sessions (workspace_id, status, trigger_kind) VALUES (:w, :s, :k)"),
+                    {"w": workspace, "s": status, "k": kind},
+                )
+
+    async def due():
+        return [b["assessment_ids"] for b in await security_fleet_assess.due_batches()]
+
+    def ceiling(limit):
+        async def current():
+            return security_fleet_assess.controls.Controls(max_parallel_override=limit)
+
+        monkeypatch.setattr(security_fleet_assess.controls, "current", current)
+
+    # Sessions that run or ended, and waiting sessions of other kinds, hold no batch back.
+    ceiling(3)
+    await add_sessions(
+        ("security-fleet", "running"),
+        ("security-fleet", "paused"),
+        ("security-fleet", "succeeded"),
+        ("security-analysis", "queued"),
+    )
+    assert await due() == [img[:25], img[25:], img2]
+
+    # Each waiting fleet session takes one place; the pairs left over stay due.
+    await add_sessions(("security-fleet", "queued"))
+    assert await due() == [img[:25], img[25:]]
+    await add_sessions(("security-fleet", "queued"), ("security-fleet", "queued"))
+    assert await due() == []
+    ceiling(4)
+    assert await due() == [img[:25]]
+    ceiling(0)
+    assert await due() == []
+    ceiling(10)
 
     # Only queued rows and rows that failed more than six hours ago are due.
     async with database.begin() as conn:

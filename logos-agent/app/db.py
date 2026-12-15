@@ -1589,16 +1589,15 @@ async def list_sessions(
         clauses.append("s.workspace_id = :workspace_id")
         params["workspace_id"] = workspace_id
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    # Sessions holding a slot come before the limit applies, so a long queue of
+    # newer work cannot push the running ones out of the list.
+    params["waiting"] = [SessionStatus.QUEUED.value, *sorted(s.value for s in TERMINAL_STATUSES)]
+    window = " ORDER BY (s.status <> ALL(:waiting)) DESC, s.created_at DESC LIMIT :limit"
     async with sessionmaker()() as db:
         rows = (
             (
                 await db.execute(
-                    text(
-                        _session_select_with_pauses(
-                            _SESSION_SELECT + where + " ORDER BY s.created_at DESC LIMIT :limit"
-                        )
-                        + " ORDER BY s.created_at DESC"
-                    ),
+                    text(_session_select_with_pauses(_SESSION_SELECT + where + window) + " ORDER BY s.created_at DESC"),
                     params,
                 )
             )

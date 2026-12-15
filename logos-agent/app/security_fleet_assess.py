@@ -17,7 +17,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from . import db
+from . import controls, db
 from .artifacts import assessment_evidence, fetch_assessment
 from .config import settings
 from .security_fleet import PRESENT_CTE, evidence_fingerprint, pair_evidence, record_events
@@ -135,13 +135,27 @@ DUE = "(a.status = 'queued' OR (a.status = 'failed' AND a.updated_at < now() - i
 
 
 async def due_batches() -> list[dict]:
-    """Every batch that is due. The runner's admission decides how many of their sessions run at once.
+    """The due batches to queue now: as many as keep one parallel ceiling of fleet sessions waiting.
+
+    The runner's admission decides how many sessions run at once. A waiting session already holds a
+    workspace and a snapshot of its evidence, so only the sessions the runner can start next are
+    written down. The rest of the backlog stays on the due pairs and is queued as sessions start.
 
     Each batch is `{"subject_kind", "subject_key", "assessment_ids"}`, up to 25 queued pairs sharing
     their first subject, ordered by subject kind (image first), key, then assessment id. A pair due
     again after a failure is retried alone, so it cannot fail other pairs with it.
     """
+    ceiling = (await controls.current()).max_parallel
     async with db.sessionmaker()() as conn:
+        waiting = (
+            await conn.execute(
+                text("SELECT count(*) FROM agent_sessions WHERE trigger_kind = :kind AND status = 'queued'"),
+                {"kind": TRIGGER_KIND},
+            )
+        ).scalar_one()
+        room = ceiling - waiting
+        if room <= 0:
+            return []
         rows = (await conn.execute(text(f"""WITH {PRESENT_CTE},
                 firsts AS (
                     SELECT DISTINCT ON (a.id) a.id, p.subject_kind, p.subject_key
@@ -164,6 +178,8 @@ async def due_batches() -> list[dict]:
             and len(current["assessment_ids"]) < MAX_BATCH
         ):
             current["assessment_ids"].append(assessment_id)
+            continue
+        if len(batches) == room:
             continue
         batch = {"subject_kind": kind, "subject_key": key, "assessment_ids": [assessment_id]}
         batches.append(batch)
