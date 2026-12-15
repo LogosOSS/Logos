@@ -415,7 +415,7 @@ inference gateway are handled apart, and only when they changed:
 
 1. **Traefik** (`traefik`, `traefik-discovery`). Its restart cuts the requests that run.
 2. **Rate gateway** (nginx). A new copy starts next to the old one. When a request through it reaches the inference
-   gateway, the old copy is taken out: the file `/tmp/logos-retire` makes its health check fail, and Traefik sends it no
+   gateway, the old copy is taken out: the file `/run/logos-retire` makes its health check fail, and Traefik sends it no
    further requests.
 3. **Database.** The inference gateways hold new requests, `compose up` replaces the database, and the gateways let the
    requests go on once they reach the new one and have read the spend limits again. A request waits at most

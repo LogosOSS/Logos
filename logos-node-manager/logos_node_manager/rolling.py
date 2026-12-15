@@ -48,8 +48,9 @@ DATABASE = "logos-db"
 TRAEFIK = ("traefik-discovery", "traefik")
 # The services that are replaced apart from the others: next to their old copies, or while requests are held.
 _SEPARATE = (GATEWAY, RATE_GATEWAY, DATABASE)
-# The file whose presence makes the rate gateway report itself unhealthy (see its nginx.conf).
-RETIRE_FILE = "/tmp/logos-retire"
+# The file whose presence makes the rate gateway report itself unhealthy (see its nginx.conf). Its folder takes new
+# files from root only, so the nginx workers, which handle the requests, cannot take their own gateway out of service.
+RETIRE_FILE = "/run/logos-retire"
 # The inference gateway answers these calls from inside its container only.
 _GATEWAY_CONTROL = "http://127.0.0.1:8081/internal/deploy/"
 # Only the inference gateway refuses an unknown key: any other service of the stack answers this request differently.

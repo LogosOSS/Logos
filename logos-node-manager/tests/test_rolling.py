@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from itertools import count
+from pathlib import Path
 
 import pytest
 from conftest import queued
@@ -13,6 +14,7 @@ from logos_node_manager.config import Settings
 from logos_node_manager.core_target import CoreTarget
 from logos_node_manager.deployer import Deployer
 from logos_node_manager.docker_ops import ROLLING_LABEL, ContainerInfo, ImageInfo, ProjectContainer, ServiceDefinition
+from logos_node_manager.rolling import RETIRE_FILE
 from logos_node_manager.runner import CommandResult
 from logos_node_manager.state import Outcome, Phase, StateStore
 
@@ -477,3 +479,9 @@ def test_after_a_restart_only_the_old_copies_are_left_to_end(deployer, project):
 
     assert ended.outcome is Outcome.SUCCEEDED
     assert old.id not in [copy.id for copy in project.copies]
+
+
+def test_nginx_reports_unhealthy_for_the_file_that_the_deployer_creates():
+    # The path stands in two files. If they differ, the old copy keeps getting requests until it is removed.
+    nginx = Path(__file__).parents[2] / "rate-limit-gateway" / "nginx.conf"
+    assert f"if (-f {RETIRE_FILE}) {{" in nginx.read_text()
