@@ -366,7 +366,10 @@ class BaseScheduler(SchedulerInterface):
         )
 
         if fair and entry and entry.request_id:
-            self._logosnode.book_queued_warm_lane(model_id, provider_id, entry.request_id, entry.context_tokens)
+            eligible = frozenset({provider_id}) if entry.provider_affinity is not None else entry.allowed_provider_ids
+            self._logosnode.book_queued_warm_lane(
+                model_id, provider_id, entry.request_id, entry.context_tokens, eligible or frozenset({provider_id})
+            )
         task.get_loop().call_soon_threadsafe(self._resolve_queued, task, result)
         return True
 

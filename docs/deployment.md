@@ -80,11 +80,28 @@ Missing, empty, and invalid values select `simple`. Invalid values produce a war
 | `demand` | ETTFT routing; demand-based residency, victim selection, and competitive activation gates; automatic drains of busy lanes. |
 | `lru` | ETTFT routing and demand-based residency; LRU victims; no competitive activation gates; automatic drains of busy lanes. |
 
-Simple prefers sleep to stop. It does not create speculative demand replicas or displace busy lanes.
+Simple prefers sleep to stop. It does not displace busy lanes.
 FIFO applies to residency activations. Existing request priorities within each model still apply.
 All policies retain GPU and host-RAM limits, locks, checks for active requests, minimum hold times, and failure cooldowns.
 
-The production and local development Compose files pass this variable to the orchestrator.
+Simple gives priority to models that need their first lane.
+Simple can then add lanes on any worker that the requests can use.
+The planner uses these checks.
+
+1. It counts requests in the scheduler queue once per model.
+   It counts requests in the engine queue if no suitable lane has an empty queue.
+2. If concurrent requests take more time per output token, the planner also estimates the delay.
+   Free dispatch capacity reduces this estimate.
+3. The planner compares the total delay across requests with the time to wake or load a lane on each worker.
+   It uses only free GPUs and keeps active requests on their lanes.
+4. After each start, the planner checks new worker reports before it adds another lane.
+
+A short increase in traffic can end before a new lane is ready.
+If these increases occur frequently, keep an additional lane ready.
+
+Set `LOGOS_REPLICATE_ON_FREE_VRAM=false` to disable this action.
+For Demand and LRU, this setting disables speculative replica loads.
+The production and local development Compose files pass both variables to the orchestrator.
 Check host environment variables and additional Compose files for overrides before a policy change.
 The benchmark topology retains its explicit `E2E_RESIDENCY_POLICY` default of `demand`.
 The simulation workflow selects each policy explicitly.
