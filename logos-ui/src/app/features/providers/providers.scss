@@ -267,6 +267,7 @@
 
 .rotated-key-intro {
   margin: 0 0 4px;
+  overflow-wrap: anywhere;
   color: rgb(var(--color-typography-300));
   font-size: var(--font-size-sm);
   line-height: 1.5;
@@ -276,9 +277,9 @@
 
 .rotated-key-row {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
-  align-items: stretch;
+  align-items: center;
 
   .field-input { font-family: var(--font-family-mono, monospace); font-size: var(--font-size-sm); }
 }
