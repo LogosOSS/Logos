@@ -253,7 +253,7 @@ async def post(path, headers=None, content=b"{}"):
 async def test_oversized_inventory_is_rejected_before_auth():
     response = await post("/security/inventory", {"content-length": str(8 * 1024 * 1024 + 1)})
     assert response.status_code == 413
-    response = await post("/security/scans/trivy", {"content-length": str(16 * 1024 * 1024 + 1)})
+    response = await post("/security/scans/trivy", {"content-length": str(64 * 1024 * 1024 + 1)})
     assert response.status_code == 413
 
 
@@ -396,6 +396,38 @@ def test_unknown_assess_severities_are_logged_and_dropped(monkeypatch, caplog):
         values = config._severities("LOGOS_AGENT_FLEET_ASSESS_SEVERITIES", ("CRITICAL",))
     assert values == ("HIGH", "MEDIUM")
     assert "SEVERE" in caplog.text
+
+
+async def test_a_large_host_detail_is_compressed(monkeypatch):
+    import gzip
+    import json
+
+    import httpx
+    from app import auth, main, security_fleet_views
+
+    findings = [
+        {"advisory_id": f"CVE-2099-{i}", "scanned_at": datetime(2026, 12, 1, tzinfo=timezone.utc)} for i in range(5000)
+    ]
+
+    async def detail(key):
+        return {"host": {"key": key}, "containers": [], "findings": findings if key == "big.example.org" else []}
+
+    monkeypatch.setattr(security_fleet_views, "host_detail", detail)
+    main.app.dependency_overrides[main.require_agent_operator] = lambda: auth.Principal(
+        "u", "u", frozenset({"logos_admin"})
+    )
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            small = await client.get("/security/fleet/hosts/small.example.org")
+            plain = await client.get("/security/fleet/hosts/big.example.org", headers={"accept-encoding": "identity"})
+            async with client.stream("GET", "/security/fleet/hosts/BIG.example.org") as packed:
+                raw = b"".join([chunk async for chunk in packed.aiter_raw()])
+    finally:
+        main.app.dependency_overrides.clear()
+    assert "content-encoding" not in small.headers and small.json()["findings"] == []
+    assert "content-encoding" not in plain.headers and len(plain.json()["findings"]) == 5000
+    assert packed.headers["content-encoding"] == "gzip" and len(raw) < len(plain.content) / 5
+    assert json.loads(gzip.decompress(raw)) == plain.json()
 
 
 @pytest.mark.parametrize("role", ["app_admin", "app_developer"])

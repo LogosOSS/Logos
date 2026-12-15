@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import json
 import logging
@@ -12,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response, StreamingResponse
 
 from . import (
@@ -958,6 +960,9 @@ async def import_security_scan(
         raise HTTPException(422, str(exc)) from exc
 
 
+_COMPRESS_FROM_BYTES = 64 * 1024
+
+
 @app.get("/security/fleet", tags=["security"])
 async def get_fleet(_: Principal = Depends(require_agent_operator)) -> dict:
     return await security_fleet_views.overview()
@@ -969,11 +974,17 @@ async def get_fleet_summary(_: Principal = Depends(require_security_ingest)) -> 
 
 
 @app.get("/security/fleet/hosts/{key}", tags=["security"])
-async def get_fleet_host(key: str, _: Principal = Depends(require_agent_operator)) -> dict:
+async def get_fleet_host(key: str, request: Request, _: Principal = Depends(require_agent_operator)) -> Response:
     detail = await security_fleet_views.host_detail(key.strip().lower())
     if detail is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Host not found")
-    return detail
+    body = json.dumps(jsonable_encoder(detail), separators=(",", ":")).encode()
+    headers = {"Vary": "Accept-Encoding"}
+    # A host can carry tens of thousands of findings: megabytes of repetitive JSON.
+    if len(body) >= _COMPRESS_FROM_BYTES and "gzip" in request.headers.get("accept-encoding", "").lower():
+        body = await asyncio.to_thread(gzip.compress, body, 4)
+        headers["Content-Encoding"] = "gzip"
+    return Response(body, media_type="application/json", headers=headers)
 
 
 @app.post("/security/fleet/assessments/{assessment_id}/answers", tags=["security"])

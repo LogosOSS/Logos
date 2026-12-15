@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, computed, inject, signal, viewChild } from '@angular/core';
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { armedCount, countText, FindingSource, findingSources, hostReport, osName } from './fleet-report';
 import { RouterLink } from '@angular/router';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Observable, firstValueFrom } from 'rxjs';
@@ -10,7 +11,7 @@ export type Rating = typeof RATINGS[number];
 type HostClass = 'critical' | 'relevant' | 'clean' | 'unknown';
 type RatingCounts = Record<Rating | 'pending', number>;
 
-interface Container { name: string; image_id: string; image_ref: string; image_status: string }
+export interface Container { name: string; image_id: string; image_ref: string; image_status: string }
 interface FleetHost {
   key: string; display_name: string; kind: string; groups: Record<string, string>; coverage: string;
   coverage_reason: string | null; class: HostClass; fully_scanned: boolean; packages_scan: string | null;
@@ -38,7 +39,7 @@ export interface Finding {
   assessment_id: number | null; status: string | null; rationale: string | null; recommended_action: string | null;
   questions: { question: string; hosts: string[] }[]; answers: Answer[]; override: Override | null; session_id: number | null;
 }
-interface HostDetail {
+export interface HostDetail {
   host: Omit<FleetHost, 'containers'> & { os: { id?: string; version_id?: string; pretty_name?: string | null } | null; kernel: string | null };
   containers: (Container & { compose_project: string | null; compose_service: string | null })[];
   findings: Finding[];
@@ -58,6 +59,11 @@ export interface FleetNote {
 type NoteDraft = Record<'host' | 'group_name' | 'group_value' | 'compose_project' | 'compose_service' | 'image' | 'fact', string>;
 const EMPTY_NOTE: NoteDraft = { host: '', group_name: '', group_value: '', compose_project: '', compose_service: '', image: '', fact: '' };
 const LISTED_HOSTS = 5;
+/** Findings of one source that are rendered at first, and with each "Show more". */
+const ROW_PAGE = 100;
+/** A host with more findings than this is reloaded by every fourth poll only: its detail is megabytes of JSON. */
+const LARGE_HOST = 2000;
+const LARGE_HOST_POLLS = 4;
 type EventState = FleetEvent[] | 'loading' | { error: string };
 
 const BASE = '/api/agent/security/fleet';
@@ -99,6 +105,10 @@ export class FleetSecurity implements OnInit {
   readonly grouping = signal('none');
   readonly expandedHosts = signal<ReadonlySet<string>>(new Set());
   readonly details = signal<Record<string, DetailState>>({});
+  readonly expandedSources = signal<ReadonlySet<string>>(new Set());
+  readonly copiedReport = signal<string | null>(null);
+  readonly rowLimits = signal<Record<string, number>>({});
+  private polls = 0;
   readonly expandedFinding = signal<string | null>(null);
   readonly events = signal<Record<number, EventState>>({});
   readonly actionError = signal<{ id: number; message: string } | null>(null);
@@ -145,11 +155,17 @@ export class FleetSecurity implements OnInit {
    * and override drafts live outside the host detail, so a reload keeps them.
    */
   async refresh(withHosts = false, quiet = false): Promise<void> {
-    const hosts = withHosts ? [...this.expandedHosts()].map(key => this.loadHost(key, quiet)) : [];
+    if (quiet) this.polls++;
+    const hosts = withHosts ? [...this.expandedHosts()].filter(key => !quiet || this.pollDue(key)).map(key => this.loadHost(key, quiet)) : [];
     try { this.data.set(await firstValueFrom(this.http.get<Overview>(BASE))); this.error.set(''); }
     catch (e) { this.error.set(this.message(e)); }
     finally { this.loading.set(false); }
     await Promise.all(hosts);
+  }
+
+  private pollDue(key: string): boolean {
+    const findings = this.details()[key]?.data?.findings.length ?? 0;
+    return findings <= LARGE_HOST || this.polls % LARGE_HOST_POLLS === 0;
   }
 
   /** The Refresh button: everything on the page, including the standing facts the poll leaves alone. */
@@ -276,6 +292,43 @@ export class FleetSecurity implements OnInit {
     } catch (e) {
       this.details.update(d => ({ ...d, [key]: { loading: false, error: this.message(e), data: previous } }));
     }
+  }
+
+  /** The operating system and the containers of a host, each with its findings. */
+  sources(detail: HostDetail): FindingSource[] {
+    let found = this.sourceCache.get(detail);
+    if (!found) this.sourceCache.set(detail, found = findingSources(detail));
+    return found;
+  }
+  private readonly sourceCache = new WeakMap<HostDetail, FindingSource[]>();
+  isSourceOpen(id: string): boolean { return this.expandedSources().has(id); }
+  toggleSource(id: string): void {
+    const next = new Set(this.expandedSources());
+    if (!next.delete(id)) next.add(id);
+    this.expandedSources.set(next);
+  }
+  /** The findings of a source that are rendered; the rest follow with "Show more". */
+  rows(sourceId: string, findings: Finding[]): Finding[] { return findings.slice(0, this.rowLimits()[sourceId] ?? ROW_PAGE); }
+  hiddenRows(sourceId: string, findings: Finding[]): number { return Math.max(0, findings.length - (this.rowLimits()[sourceId] ?? ROW_PAGE)); }
+  showMoreRows(sourceId: string): void {
+    this.rowLimits.update(limits => ({ ...limits, [sourceId]: (limits[sourceId] ?? ROW_PAGE) + ROW_PAGE }));
+  }
+  readonly rowPage = ROW_PAGE;
+  findingsFiltered(): boolean { return this.ratingFilter() !== 'all' || this.severityFilter() !== 'all'; }
+  sourceCounts(findings: Finding[]): string {
+    if (!findings.length) return this.findingsFiltered() ? 'No findings match the filters' : 'No findings';
+    const total = `${findings.length} ${findings.length === 1 ? 'finding' : 'findings'}`;
+    const rated = countText(findings);
+    return rated ? `${rated} · ${total}` : total;
+  }
+  armed(findings: Finding[]): number { return armedCount(findings); }
+  osName(detail: HostDetail): string { return osName(detail); }
+  copyReport(detail: HostDetail): void {
+    // A refused clipboard write (no permission, insecure context) leaves the button unchanged.
+    navigator.clipboard.writeText(hostReport(detail)).then(() => {
+      this.copiedReport.set(detail.host.key);
+      setTimeout(() => { if (this.copiedReport() === detail.host.key) this.copiedReport.set(null); }, 2000);
+    }, () => undefined);
   }
 
   visibleFindings(findings: Finding[]): Finding[] {

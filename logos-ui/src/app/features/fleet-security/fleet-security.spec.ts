@@ -80,11 +80,17 @@ describe('Fleet security page', () => {
     if (!button) throw new Error(`no toggle for ${key}`);
     return button;
   }
+  /** Expands the operating system and every container of the expanded hosts. */
+  async function openSources(): Promise<void> {
+    el.querySelectorAll<HTMLButtonElement>('button.source-toggle[aria-expanded="false"]').forEach(b => b.click());
+    await settle();
+  }
   async function openFinding(findings: unknown[] = [finding()]): Promise<void> {
     hostToggle('zeta.example.org').click();
     await settle();
     http.expectOne(`${OVERVIEW}/hosts/zeta.example.org`).flush(detail(findings));
     await settle();
+    await openSources();
     el.querySelector<HTMLButtonElement>('button.finding-toggle')!.click();
     await settle();
   }
@@ -171,6 +177,7 @@ describe('Fleet security page', () => {
         pending: true, assessment_id: 9, status: 'failed' }),
     ]));
     await settle();
+    await openSources();
     const rows = [...el.querySelectorAll('tr.finding-row')].map(r => r.textContent!.replace(/\s+/g, ' '));
     expect(rows.length).toBe(4);
     expect(rows[0]).toContain('CVE-2026-1234');
@@ -235,8 +242,83 @@ describe('Fleet security page', () => {
   it('separates the container name, image reference and image ID', async () => {
     await render();
     await openFinding();
-    const line = el.querySelector('ul.containers li')!.textContent!;
+    const line = el.querySelectorAll('.source-main')[1].textContent!.replace(/\s+/g, ' ').trim();
     expect(line).toMatch(/^web-nginx-1 nginx:1\.27 \(sha256:ab12/);
+  });
+
+  it('lists the operating system first, then the containers, with findings shown only on expand', async () => {
+    await render();
+    hostToggle('zeta.example.org').click();
+    await settle();
+    http.expectOne(`${OVERVIEW}/hosts/zeta.example.org`).flush(detail([
+      finding(),
+      finding({ subject_kind: 'host', subject_key: 'zeta.example.org', containers: [], advisory_id: 'CVE-2026-7777',
+        package: 'openssl', severity: 'HIGH', effective_rating: null, rated: false, pending: true, assessment_id: 9 }),
+    ]));
+    await settle();
+    const sources = () => [...el.querySelectorAll<HTMLButtonElement>('button.source-toggle')];
+    expect(sources().map(b => b.querySelector('.source-name')!.textContent)).toEqual(['Host OS', 'web-nginx-1']);
+    expect(sources()[0].textContent).toContain('1 pending · 1 finding');
+    expect(sources()[1].textContent!.replace(/\s+/g, '')).toContain('1critical1unconfirmed·1finding');
+    expect(el.querySelector('tr.finding-row')).toBeNull();
+    sources()[0].click();
+    await settle();
+    expect([...el.querySelectorAll('tr.finding-row .finding-toggle')].map(b => b.textContent!.trim())).toEqual(['CVE-2026-7777']);
+  });
+
+  it('renders the findings of a source in pages of 100', async () => {
+    await render();
+    await openFinding(Array.from({ length: 250 }, (_, i) => finding({ advisory_id: `CVE-2026-${1000 + i}` })));
+    const rows = () => el.querySelectorAll('tr.finding-row').length;
+    expect(rows()).toBe(100);
+    expect(el.querySelector('.more-rows')!.textContent).toContain('150 of 250 not shown');
+    el.querySelector<HTMLButtonElement>('button.rows-more')!.click();
+    await settle();
+    el.querySelector<HTMLButtonElement>('button.rows-more')!.click();
+    await settle();
+    expect(rows()).toBe(250);
+    expect(el.querySelector('.more-rows')).toBeNull();
+  });
+
+  it('reloads a host with thousands of findings on every fourth poll only', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      await render();
+      hostToggle('zeta.example.org').click();
+      await settle();
+      const many = Array.from({ length: 2001 }, (_, i) => finding({ advisory_id: `CVE-2026-${10000 + i}` }));
+      http.expectOne(`${OVERVIEW}/hosts/zeta.example.org`).flush(detail(many));
+      await settle();
+      for (let poll = 1; poll <= 3; poll++) {
+        vi.advanceTimersByTime(15_000);
+        http.expectOne(OVERVIEW).flush(overview());
+        http.expectNone(`${OVERVIEW}/hosts/zeta.example.org`);
+        await settle();
+      }
+      vi.advanceTimersByTime(15_000);
+      http.expectOne(OVERVIEW).flush(overview());
+      http.expectOne(`${OVERVIEW}/hosts/zeta.example.org`).flush(detail(many));
+      await settle();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('copies the host report as Markdown', async () => {
+    const written: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true,
+      value: { writeText: (text: string) => { written.push(text); return Promise.resolve(); } } });
+    await render();
+    await openFinding([finding(), finding({ subject_kind: 'host', subject_key: 'zeta.example.org', containers: [],
+      advisory_id: 'CVE-2026-7777', package: 'openssl', title: 'A | B', effective_rating: null, rated: false, pending: true })]);
+    const button = el.querySelector<HTMLButtonElement>('button.report-copy')!;
+    button.click();
+    await settle();
+    expect(button.textContent).toContain('Copied');
+    expect(written[0]).toContain('# Fleet security report: zeta.example.org');
+    expect(written[0].indexOf('## Host OS')).toBeLessThan(written[0].indexOf('## Container web-nginx-1'));
+    expect(written[0]).toContain('| CVE-2026-7777 | openssl | 1.27.0 | 1.27.3 | CRITICAL | pending |');
+    expect(written[0]).toContain('- Image: `nginx:1.27` (sha256:ab12)');
+    expect(written[0]).toContain('### CVE-2026-1234 in nginx 1.27.0: unconfirmed');
+    expect(written[0]).toContain('- Open question: Is http2 enabled in any nginx listen directive?');
   });
 
   it('grades the severity column by severity', async () => {
@@ -385,6 +467,7 @@ describe('Fleet security page', () => {
       finding({ advisory_id: 'CVE-2026-3333', package: 'zlib', severity: 'MEDIUM', effective_rating: null, pending: false, assessment_id: null }),
     ]));
     await settle();
+    await openSources();
     const advisories = () => [...el.querySelectorAll('tr.finding-row .finding-toggle')].map(b => b.textContent!.trim());
     expect(advisories()).toEqual(['CVE-2026-1234', 'CVE-2026-2222', 'CVE-2026-3333']);
     const severity = el.querySelector<HTMLSelectElement>('select[name="severity"]')!;
@@ -427,6 +510,7 @@ describe('Fleet security page', () => {
       http.expectOne(`${OVERVIEW}/hosts/zeta.example.org`)
         .flush(detail([finding({ rationale: 'Re-rated: the new host web02 also runs this image.' })]));
       await settle();
+      await openSources();
       expect(el.textContent).toContain('Re-rated: the new host web02 also runs this image.');
       expect(el.querySelector<HTMLTextAreaElement>('textarea.answer-input')!.value).toBe('Draft answer that is not sent yet.');
     } finally { vi.useRealTimers(); }

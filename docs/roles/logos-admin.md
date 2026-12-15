@@ -1518,10 +1518,20 @@ rating, as described above. An override from an admin stays in effect until the 
 
 ### Read a host
 
-Select a host. The page shows the operating system, the kernel, the containers with their images, and the
-findings of all severities.
+Select a host. The page shows the operating system and the kernel. Below them is one row for each source of
+findings. **Host OS** is the first row. It holds the findings in the packages of the operating system. Each
+container has its own row with its image. The containers with urgent or unconfirmed findings come first.
 
-![A host with its containers and findings](/img/roles/logos-admin-fleet-host.png)
+![A host with the Host OS row and one row for each container](/img/roles/logos-admin-fleet-host.png)
+
+Each row shows the number of findings for each rating. Select a row to show its findings of all severities.
+The page shows 100 findings at first. Select **Show 100 more** for the next findings, or set the **Rating**
+and **Severity** filters to make the list shorter.
+
+Select **Copy report** to copy all findings of the host as Markdown. The report has one section for the
+operating system and one section for each container. Each section has a table of the findings. For urgent,
+unconfirmed and relevant findings, it also gives the rationale, the recommended action and the open
+questions. Use the report to give the findings to the person or the agent that repairs the host.
 
 Select an advisory ID to read the details. The details show the Trivy severity, the rating, the rationale and
 the recommended action. They also show open questions, earlier answers, the override and the event history.
@@ -1529,7 +1539,8 @@ If an agent session rated the finding, a link opens that session on the **Agents
 
 ### Answer a question
 
-1. Select the host, then select the advisory ID of an **Unconfirmed** finding.
+1. Select the host and the row of the container or of **Host OS**. Then select the advisory ID of an
+   **Unconfirmed** finding.
 2. Read the question and the hosts it applies to.
 3. Check the fact on the hosts. Do not guess.
 4. Enter the answer in **Answer**. Use at least 20 characters and at most 2000 characters.
@@ -1611,7 +1622,7 @@ gets 401. A key of another team gets 403. The key can use only the three routes 
 | `LOGOS_AGENT_FLEET_ASSESS_SEVERITIES` | `CRITICAL,HIGH` | More severities that the model rates: `HIGH`, `MEDIUM` or `LOW`. The model always rates `CRITICAL` findings and known exploited vulnerabilities. Logos ignores an unknown name and writes a warning to the log. |
 
 Each request needs a `Content-Length` header. A request without it gets 411. A request with a body over the
-limit gets 413. The limit is 8 MiB on the inventory route and 16 MiB on the scan route. Set a limit in the
+limit gets 413. The limit is 8 MiB on the inventory route and 64 MiB on the scan route. Set a limit in the
 proxy in front of the agent service too.
 
 ### Link a configuration repository

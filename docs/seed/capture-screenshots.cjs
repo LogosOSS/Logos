@@ -458,13 +458,14 @@ async function fleetOverview(page) {
 // Expands a host and waits for its findings table.
 async function openFleetHost(page, host) {
   await page.locator("button.host-toggle").filter({ hasText: host }).click();
-  await page.locator("table.findings tbody tr").first().waitFor();
+  await page.locator("button.source-toggle").first().waitFor();
 }
 
 // Expands one finding of an expanded host, so the evidence, the question and the override form show.
 async function openFleetFinding(page, host, advisory) {
   await openFleetHost(page, host);
-  await page.locator("button.finding-toggle").filter({ hasText: advisory }).click();
+  for (const source of await page.locator("button.source-toggle").all()) await source.click();
+  await page.locator("button.finding-toggle").filter({ hasText: advisory }).first().click();
   await page.locator(".evidence").waitFor();
 }
 

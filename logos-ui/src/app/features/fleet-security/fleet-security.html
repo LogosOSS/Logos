@@ -128,43 +128,66 @@
               @if (state?.loading) { <p role="status" class="muted">Loading findings of {{ h.key }}…</p> }
               @if (state?.error) { <p role="alert" class="error-text">{{ state?.error }}</p> }
               @if (state?.data; as d) {
-                <p class="muted">{{ d.host.os?.pretty_name || ((d.host.os?.id ?? '') + ' ' + (d.host.os?.version_id ?? '')) }}@if (d.host.kernel) { · kernel {{ d.host.kernel }}}</p>
-                @if (d.containers.length) {
-                  <ul class="containers" aria-label="Containers">
-                    @for (c of d.containers; track c.name) {
-                      <li><strong>{{ c.name }}</strong>{{ ' ' }}<code>{{ c.image_ref }}</code>{{ ' ' }}<span class="muted">({{ shortId(c.image_id) }})@if (c.image_status !== 'scanned') { · {{ words(c.image_status) }}}</span></li>
-                    }
-                  </ul>
-                }
-                <div class="table-wrap">
-                  <table class="findings">
-                    <caption class="sr-only">Findings on {{ h.key }}</caption>
-                    <thead><tr><th scope="col">Advisory</th><th scope="col">Package</th><th scope="col">Installed → fixed</th>
-                      <th scope="col">Severity</th><th scope="col">Rating</th><th scope="col">Source</th></tr></thead>
-                    <tbody>
-                      @for (f of visibleFindings(d.findings); track findingKey(f)) {
-                        @let fid = findingId(h.key, f);
-                        <tr class="finding-row" [class.open]="expandedFinding() === fid">
-                          <td data-label="Advisory"><button type="button" class="text-btn finding-toggle" (click)="toggleFinding(fid)"
-                            [attr.aria-expanded]="expandedFinding() === fid" [attr.aria-label]="f.advisory_id + ' in ' + f.package + ': show details'">{{ f.advisory_id }}</button>
-                            @if (f.known_exploited) { <span class="exploited">Exploited</span> }</td>
-                          <td data-label="Package">{{ f.package }}</td>
-                          <td data-label="Installed → fixed">{{ f.installed_version }} → {{ f.fixed_version || '—' }}</td>
-                          <td data-label="Severity"><span class="severity" [class]="'sev-' + f.severity.toLowerCase()">{{ f.severity }}</span></td>
-                          <td data-label="Rating"><span class="rating" [attr.data-rating]="f.effective_rating ?? (f.assessment_id === null ? 'none' : 'pending')">{{ ratingText(f) }}</span></td>
-                          <td data-label="Source">{{ sourceText(f) }}</td>
-                        </tr>
-                        @if (expandedFinding() === fid) {
-                          <tr class="finding-detail"><td colspan="6">
-                            <ng-container *ngTemplateOutlet="findingDetail; context: { $implicit: f, host: h.key }" />
-                          </td></tr>
-                        }
-                      } @empty {
-                        <tr><td colspan="6" class="muted">No findings match the filters.</td></tr>
-                      }
-                    </tbody>
-                  </table>
+                <div class="detail-head">
+                  <p class="muted">{{ osName(d) }}@if (d.host.kernel) { · kernel {{ d.host.kernel }}}</p>
+                  <button type="button" class="text-btn report-copy" (click)="copyReport(d)"
+                    title="Copy the findings of this host as Markdown">{{ copiedReport() === h.key ? 'Copied' : 'Copy report' }}</button>
                 </div>
+                <ul class="sources" aria-label="Operating system and containers">
+                  @for (s of sources(d); track s.id) {
+                    @let sid = h.key + '|' + s.id;
+                    @let shown = visibleFindings(s.findings);
+                    <li class="source" [class.armed]="armed(shown) > 0">
+                      <button type="button" class="source-toggle" (click)="toggleSource(sid)" [attr.aria-expanded]="isSourceOpen(sid)">
+                        <span class="source-main"><span class="dot" aria-hidden="true"></span><strong class="source-name">{{ s.name }}</strong>{{ ' ' }}
+                          @if (s.container; as c) {
+                            <code>{{ c.image_ref }}</code>{{ ' ' }}
+                            <span class="muted">({{ shortId(c.image_id) }})@if (c.image_status !== 'scanned') { · {{ words(c.image_status) }}}</span>
+                          } @else {
+                            <span class="muted">Packages of the operating system@if (d.host.packages_scan === 'not_reported') { · not reported}</span>
+                          }</span>
+                        <span class="host-counts">
+                          @if (armed(shown) > 0) { <strong class="critical-count">{{ armed(shown) }} critical</strong> }
+                          <span>{{ sourceCounts(shown) }}</span></span>
+                      </button>
+                      @if (isSourceOpen(sid)) {
+                        <div class="table-wrap">
+                          <table class="findings">
+                            <caption class="sr-only">Findings of {{ s.name }} on {{ h.key }}</caption>
+                            <thead><tr><th scope="col">Advisory</th><th scope="col">Package</th><th scope="col">Installed → fixed</th>
+                              <th scope="col">Severity</th><th scope="col">Rating</th><th scope="col">Source</th></tr></thead>
+                            <tbody>
+                              @for (f of rows(sid, shown); track findingKey(f)) {
+                                @let fid = findingId(sid, f);
+                                <tr class="finding-row" [class.open]="expandedFinding() === fid">
+                                  <td data-label="Advisory"><button type="button" class="text-btn finding-toggle" (click)="toggleFinding(fid)"
+                                    [attr.aria-expanded]="expandedFinding() === fid" [attr.aria-label]="f.advisory_id + ' in ' + f.package + ': show details'">{{ f.advisory_id }}</button>
+                                    @if (f.known_exploited) { <span class="exploited">Exploited</span> }</td>
+                                  <td data-label="Package">{{ f.package }}</td>
+                                  <td data-label="Installed → fixed">{{ f.installed_version }} → {{ f.fixed_version || '—' }}</td>
+                                  <td data-label="Severity"><span class="severity" [class]="'sev-' + f.severity.toLowerCase()">{{ f.severity }}</span></td>
+                                  <td data-label="Rating"><span class="rating" [attr.data-rating]="f.effective_rating ?? (f.assessment_id === null ? 'none' : 'pending')">{{ ratingText(f) }}</span></td>
+                                  <td data-label="Source">{{ sourceText(f) }}</td>
+                                </tr>
+                                @if (expandedFinding() === fid) {
+                                  <tr class="finding-detail"><td colspan="6">
+                                    <ng-container *ngTemplateOutlet="findingDetail; context: { $implicit: f, host: h.key }" />
+                                  </td></tr>
+                                }
+                              } @empty {
+                                <tr><td colspan="6" class="muted">{{ findingsFiltered() ? 'No findings match the filters.' : 'No findings.' }}</td></tr>
+                              }
+                            </tbody>
+                          </table>
+                          @if (hiddenRows(sid, shown); as hidden) {
+                            <p class="more-rows"><button type="button" class="text-btn rows-more" (click)="showMoreRows(sid)">Show {{ hidden < rowPage ? hidden : rowPage }} more</button>
+                              <span class="muted">{{ hidden }} of {{ shown.length }} not shown. Narrow the list with the rating and severity filters.</span></p>
+                          }
+                        </div>
+                      }
+                    </li>
+                  }
+                </ul>
               }
             </div>
           }
