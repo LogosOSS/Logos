@@ -28,8 +28,16 @@ func (g *Gateway) serveBatch(w http.ResponseWriter, r *http.Request, k gatewayKe
 	if err != nil {
 		writeBatchError(audit, err)
 	}
-	g.recordBatchControl(audit, k, arrived, err)
+	if auditedBatchCall(r.Method, op) {
+		g.recordBatchControl(audit, k, arrived, err)
+	}
 	return true
+}
+
+// Listing and polling read metadata only, so they leave no request log entry.
+// Uploads, creations, cancellations, deletions and content downloads do.
+func auditedBatchCall(method string, op batchRoute) bool {
+	return method != http.MethodGet || op.sub == "content"
 }
 func (g *Gateway) processBatch(w *batchAudit, r *http.Request, k gatewayKey, policy admissionPolicy, arrived time.Time, op batchRoute, body []byte) error {
 	ctx := r.Context()
