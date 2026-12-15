@@ -63,6 +63,30 @@ func TestBatchInputRejectsReferencesAndAuthorizesTools(t *testing.T) {
 		}
 	}
 }
+func TestBatchMetadataReadsLeaveNoRequestLogEntry(t *testing.T) {
+	for _, tc := range []struct {
+		method, path string
+		audited      bool
+	}{
+		{"GET", "/v1/batches", false},
+		{"GET", "/v1/files", false},
+		{"GET", "/v1/batches/batch-1", false},
+		{"GET", "/jobs/v1/files/file-1", false},
+		{"GET", "/v1/files/file-1/content", true},
+		{"POST", "/v1/files", true},
+		{"POST", "/v1/batches", true},
+		{"POST", "/v1/batches/batch-1/cancel", true},
+		{"DELETE", "/v1/files/file-1", true},
+	} {
+		op, err := parseBatchRoute(tc.path, tc.method)
+		if err != nil {
+			t.Fatalf("%s %s: %v", tc.method, tc.path, err)
+		}
+		if got := auditedBatchCall(tc.method, op); got != tc.audited {
+			t.Errorf("%s %s audited = %v, want %v", tc.method, tc.path, got, tc.audited)
+		}
+	}
+}
 func TestProviderBatchPostgres(t *testing.T) {
 	dsn := os.Getenv("LOGOS_GATEWAY_TEST_DSN")
 	if dsn == "" {
@@ -216,6 +240,20 @@ func TestProviderBatchPostgres(t *testing.T) {
 	}
 	ask(k, "GET", "/v1/files/"+mapped+"/content", nil, "", 200)
 	ask(k, "GET", "/v1/batches/batch-ci-provider", nil, "", 200)
+	controls := func() (n int) {
+		t.Helper()
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM log_entry WHERE api_key_id=$1 AND request_id LIKE 'batch-api-%'", id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	written := controls()
+	for _, path := range []string{"/v1/batches", "/v1/files", "/v1/batches/batch-ci-provider", "/v1/files/" + mapped} {
+		ask(k, "GET", path, nil, "", 200)
+	}
+	if after := controls(); written == 0 || after != written {
+		t.Fatalf("control entries went from %d to %d on metadata reads", written, after)
+	}
 	var cost int64
 	var count, chars int
 	err = db.QueryRowContext(ctx, `SELECT count(*),max(settled_cost_micro_cents),max((SELECT ut.token_count FROM usage_tokens ut JOIN token_types tt ON tt.id=ut.type_id WHERE log_entry_id=le.id AND tt.name='billed_output_characters'))
