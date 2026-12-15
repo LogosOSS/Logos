@@ -424,7 +424,7 @@ def test_fleet_ids_and_severities_are_accepted_and_bounded():
             ScanInput.model_validate(report([vuln(**bad)]))
     many = {"Target": "t", "Vulnerabilities": [vuln(PkgName=f"p{i}") for i in range(5000)]}
     with pytest.raises(ValidationError):
-        ScanInput.model_validate(scan_payload(report={"Results": [many] * 5}))
+        ScanInput.model_validate(scan_payload(report={"Results": [many] * 6}))
 
 
 async def test_ingest_key_may_post_scans_but_not_incidents():

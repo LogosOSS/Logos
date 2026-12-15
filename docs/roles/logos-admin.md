@@ -1754,7 +1754,7 @@ means unknown, but an empty list means none.
   `allow`, `deny`, `reject` or `limit`. `port` is a port, a range such as `8000:8010`, or `null` for all ports.
   For a route rule, the port is the container port, because the rule applies after Docker translates the
   address. `source` is `any` or an address range. `destination` is `any` (the default) or the address range a
-  route rule is limited to, such as one container's address. Send at most 200 rules in both directions
+  route rule is limited to, such as one container's address. Send at most 300 rules in both directions
   together. Omit `rules` if the orchestrator does not know them; an empty list means that the host has no
   rules.
 - Set `filters_published_ports` to `true` only if the firewall filters the ports that containers publish, for

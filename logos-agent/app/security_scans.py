@@ -40,7 +40,7 @@ class TrivyReport(BaseModel):
     results: list[TrivyResult] = Field(alias="Results", default_factory=list, max_length=100)
 
 
-MAX_ROWS = 20000
+MAX_ROWS = 25000
 LEGACY_ID = re.compile(r"^(CVE-[0-9]{4}-[0-9]+|GHSA-[A-Za-z0-9-]+)$")
 
 
