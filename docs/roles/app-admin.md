@@ -82,7 +82,7 @@ In **Members**, expand a developer key to see the same list.
 #### API Key Model Permissions
 
 The model and provider permissions of the team are the default for the API
-keys of the team. Defaults also include synced Azure deployments when a [Logos Admin enables automatic access](logos-admin.md#teams) for the team and provider.
+keys of the team. The defaults include synced cloud models if a [Logos Admin enables automatic access](logos-admin.md#teams) for the team and provider.
 Custom grants may include other catalog entries within the team’s privacy setting.
 
 | **Override Team Permissions** | Models and providers that the key can use |

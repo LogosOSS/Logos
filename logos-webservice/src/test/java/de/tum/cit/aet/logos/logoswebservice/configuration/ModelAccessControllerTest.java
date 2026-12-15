@@ -1,6 +1,8 @@
 package de.tum.cit.aet.logos.logoswebservice.configuration;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -12,6 +14,7 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -73,23 +76,33 @@ class ModelAccessControllerTest {
            .andExpect(status().isForbidden());
     }
 
-    @Test
-    void automaticOnlyAccessIsDisplayedOnTheExactDeploymentAndOnlyForDefaultKeys() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"azure", "anthropic", "openai"})
+    void automaticOnlyAccessIsDisplayedOnTheExactDeploymentAndOnlyForDefaultKeys(String cloudType) throws Exception {
         jdbc.update("UPDATE teams SET privacy_scope = 'EU' WHERE id = 2001");
-        jdbc.update("UPDATE providers SET cloud_provider_type = 'azure', privacy_level = 'CLOUD_IN_EU_BY_US_PROVIDER', eu_processing_verified = true WHERE id = 6001");
         jdbc.update("""
-            UPDATE model_provider SET endpoint = 'azure-deployment', azure_synced_endpoint = 'azure-deployment',
-                azure_synced_provider_url = 'https://api.openai.com' WHERE id = 7001
-            """);
+            UPDATE providers SET cloud_provider_type = ?::cloud_provider_type_enum,
+                privacy_level = 'CLOUD_IN_EU_BY_US_PROVIDER', eu_processing_verified = true WHERE id = 6001
+            """, cloudType);
+        if (cloudType.equals("azure")) {
+            jdbc.update("""
+                UPDATE model_provider SET endpoint = 'example-deployment', azure_synced_endpoint = 'example-deployment',
+                    azure_synced_provider_url = (SELECT base_url FROM providers WHERE id = 6001) WHERE id = 7001
+                """);
+        } else {
+            jdbc.update("""
+                UPDATE model_provider SET cloud_synced_provider_url = (SELECT base_url FROM providers WHERE id = 6001),
+                    cloud_synced_model_name = (SELECT name FROM models WHERE id = 5001) WHERE id = 7001
+                """);
+        }
         jdbc.update("""
             INSERT INTO providers (id, name, provider_type, privacy_level, auth_name, auth_format)
             VALUES (6002, 'local-host', 'logosnode', 'LOCAL', 'Authorization', 'Bearer {}')
             """);
         jdbc.update("INSERT INTO model_provider (provider_id, model_id) VALUES (6002, 5001)");
         grantTeamProvider(2001, "[6001,6002]");
-        mvc.perform(put("/admin/teams/2001/azure-model-auto-access/6001").with(TestJwt.logosAdmin())
-                .contentType("application/json").content("{\"enabled\":true}"))
-            .andExpect(status().isNoContent());
+        String path = cloudType.equals("azure") ? "azure-model-auto-access" : "cloud-model-auto-access";
+        setGrant("/admin/teams/2001/" + path + "/6001", true);
 
         String matrix = "/admin/models/5001/access";
         String team = "$.teams[?(@.team_id==2001)]";
@@ -143,6 +156,38 @@ class ModelAccessControllerTest {
         mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
             .andExpect(status().isOk())
             .andExpect(jsonPath(team + ".effective_access").value(false));
+    }
+
+    @Test
+    void cloudAccessRequiresTheCurrentSyncedRouteAndLeavesManualGrantsAlone() throws Exception {
+        grantTeamProvider(2001, "[6001]");
+        String optIn = "/admin/teams/2001/cloud-model-auto-access/6001";
+        setGrant(optIn, true);
+        var gateway = new GatewayDeploymentRepository(new NamedParameterJdbcTemplate(jdbc));
+        String model = jdbc.queryForObject("SELECT name FROM models WHERE id = 5001", String.class);
+
+        // A cloud link with no endpoint can also be a manual connection.
+        assertThat(gateway.findPermittedDeploymentsForModel(3001, model)).isEmpty();
+        jdbc.update("""
+            UPDATE model_provider SET cloud_synced_provider_url = (SELECT base_url FROM providers WHERE id = 6001),
+                cloud_synced_model_name = ? WHERE id = 7001
+            """, model);
+        assertThat(gateway.findPermittedDeploymentsForModel(3001, model))
+            .extracting(GatewayDeployment::providerId).containsExactly(6001);
+
+        jdbc.update("UPDATE model_provider SET endpoint = 'https://override.example' WHERE id = 7001");
+        assertThat(gateway.findPermittedDeploymentsForModel(3001, model)).isEmpty();
+        jdbc.update("UPDATE model_provider SET endpoint = NULL WHERE id = 7001");
+        jdbc.update("UPDATE models SET name = 'renamed-model' WHERE id = 5001");
+        assertThat(gateway.findPermittedDeploymentsForModel(3001, "renamed-model")).isEmpty();
+        jdbc.update("UPDATE models SET name = ? WHERE id = 5001", model);
+        jdbc.update("UPDATE providers SET base_url = 'https://other.example' WHERE id = 6001");
+        assertThat(gateway.findPermittedDeploymentsForModel(3001, model)).isEmpty();
+
+        grantTeamModel(2001, "[5001]");
+        setGrant(optIn, false);
+        assertThat(gateway.findPermittedDeploymentsForModel(3001, model))
+            .extracting(GatewayDeployment::providerId).containsExactly(6001);
     }
 
     @Test

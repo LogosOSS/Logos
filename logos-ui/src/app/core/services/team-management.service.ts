@@ -283,12 +283,12 @@ export class TeamManagementService {
     return firstValueFrom(this.http.put<void>(`/api/admin/api-keys/${keyId}/${kind}-permissions/${id}`, { enabled }));
   }
 
-  getTeamAzureAutoAccess(teamId: number): Promise<number[]> {
-    return firstValueFrom(this.http.get<number[]>(`/api/admin/teams/${teamId}/azure-model-auto-access`));
+  getTeamCloudAutoAccess(teamId: number): Promise<number[]> {
+    return firstValueFrom(this.http.get<number[]>(`/api/admin/teams/${teamId}/cloud-model-auto-access`));
   }
 
-  setTeamAzureAutoAccess(teamId: number, providerId: number, enabled: boolean): Promise<void> {
-    const path = `/api/admin/teams/${teamId}/azure-model-auto-access/${providerId}`;
+  setTeamCloudAutoAccess(teamId: number, providerId: number, enabled: boolean): Promise<void> {
+    const path = `/api/admin/teams/${teamId}/cloud-model-auto-access/${providerId}`;
     return firstValueFrom(this.http.put<void>(path, { enabled }));
   }
 

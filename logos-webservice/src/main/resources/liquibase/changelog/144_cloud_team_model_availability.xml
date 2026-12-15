@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="144-cloud-team-model-availability" author="LogosOSS">
+        <sql><![CDATA[
+            -- Only a successful catalogue sync can confirm an existing link.
+            -- A manual link can also have a null endpoint.
+            ALTER TABLE model_provider
+                ADD COLUMN cloud_synced_provider_url TEXT,
+                ADD COLUMN cloud_synced_model_name TEXT;
+
+            CREATE OR REPLACE VIEW allowed_team_model_deployments AS
+            SELECT tpp.team_id, mp.model_id, mp.provider_id
+            FROM allowed_team_provider_grants tpp
+            JOIN model_provider mp ON mp.provider_id = tpp.provider_id
+            WHERE EXISTS (
+                SELECT 1 FROM team_model_permissions tmp
+                WHERE tmp.team_id = tpp.team_id AND tmp.model_id = mp.model_id
+            ) OR EXISTS (
+                SELECT 1 FROM team_alias_permissions tap
+                JOIN model_aliases alias ON alias.id = tap.alias_id
+                WHERE tap.team_id = tpp.team_id AND alias.model_id = mp.model_id
+            ) OR EXISTS (
+                SELECT 1 FROM team_azure_model_auto_access preference
+                JOIN providers p ON p.id = preference.provider_id
+                WHERE preference.team_id = tpp.team_id AND preference.provider_id = mp.provider_id
+                  AND p.provider_type = 'cloud'
+                  AND (
+                      (p.cloud_provider_type = 'azure'
+                       AND p.base_url = mp.azure_synced_provider_url
+                       AND mp.endpoint = mp.azure_synced_endpoint)
+                      OR
+                      (p.cloud_provider_type IS DISTINCT FROM 'azure'
+                       AND p.base_url = mp.cloud_synced_provider_url
+                       AND mp.endpoint IS NULL
+                       AND EXISTS (
+                           SELECT 1 FROM models m
+                           WHERE m.id = mp.model_id AND m.name = mp.cloud_synced_model_name
+                       ))
+                  )
+            );
+        ]]></sql>
+        <rollback>
+            <sql><![CDATA[
+                CREATE OR REPLACE VIEW allowed_team_model_deployments AS
+                SELECT tpp.team_id, mp.model_id, mp.provider_id
+                FROM allowed_team_provider_grants tpp
+                JOIN model_provider mp ON mp.provider_id = tpp.provider_id
+                WHERE EXISTS (
+                    SELECT 1 FROM team_model_permissions tmp
+                    WHERE tmp.team_id = tpp.team_id AND tmp.model_id = mp.model_id
+                ) OR EXISTS (
+                    SELECT 1 FROM team_alias_permissions tap
+                    JOIN model_aliases alias ON alias.id = tap.alias_id
+                    WHERE tap.team_id = tpp.team_id AND alias.model_id = mp.model_id
+                ) OR (
+                    mp.endpoint = mp.azure_synced_endpoint
+                    AND EXISTS (
+                        SELECT 1 FROM team_azure_model_auto_access preference
+                        JOIN providers p ON p.id = preference.provider_id
+                        WHERE preference.team_id = tpp.team_id AND preference.provider_id = mp.provider_id
+                          AND p.provider_type = 'cloud' AND p.cloud_provider_type = 'azure'
+                          AND p.base_url = mp.azure_synced_provider_url
+                    )
+                );
+                ALTER TABLE model_provider DROP COLUMN cloud_synced_provider_url, DROP COLUMN cloud_synced_model_name;
+            ]]></sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

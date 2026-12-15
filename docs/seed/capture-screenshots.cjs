@@ -618,7 +618,7 @@ const SHOTS = [
     full: true,
     go: async (p, ids) => {
       await p.goto(`${BASE}/models/${ids.azureModel}/details?tab=access`);
-      await p.getByText("Azure auto", { exact: true }).waitFor();
+      await p.getByText("Auto-allowed", { exact: true }).first().waitFor();
     },
   },
   {

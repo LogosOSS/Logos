@@ -58,8 +58,8 @@ class PermissionControllerTest {
     @MockitoBean JwtDecoder jwtDecoder;
 
     @Test
-    void azureAutoAccessIsAdminOnlyAndRequiresAnEligibleGrantedAzureProvider() throws Exception {
-        String list = "/admin/teams/2001/azure-model-auto-access";
+    void cloudAutoAccessIsAdminOnlyAndRequiresAnEligibleGrantedCloudProvider() throws Exception {
+        String list = "/admin/teams/2001/cloud-model-auto-access";
         String preference = list + "/6001";
         mvc.perform(get(list).with(TestJwt.adminUser())).andExpect(status().isForbidden());
         mvc.perform(put(preference).with(TestJwt.adminUser())
@@ -75,10 +75,15 @@ class PermissionControllerTest {
 
         mvc.perform(post("/admin/teams/2001/provider-permissions/6001").with(TestJwt.logosAdmin()))
             .andExpect(status().isOk());
-        mvc.perform(put(preference).with(TestJwt.logosAdmin())
+        jdbc.update("""
+            INSERT INTO providers (id, name, provider_type, privacy_level, auth_name, auth_format)
+            VALUES (6002, 'Local worker', 'logosnode', 'LOCAL', 'Authorization', 'Bearer {}')
+            """);
+        mvc.perform(post("/admin/teams/2001/provider-permissions/6002").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk());
+        mvc.perform(put(list + "/6002").with(TestJwt.logosAdmin())
                 .contentType("application/json").content("{\"enabled\":true}"))
             .andExpect(status().isBadRequest());
-        jdbc.update("UPDATE providers SET cloud_provider_type = 'azure' WHERE id = 6001");
         mvc.perform(get(list).with(TestJwt.logosAdmin()))
             .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
         mvc.perform(put(preference).with(TestJwt.logosAdmin())

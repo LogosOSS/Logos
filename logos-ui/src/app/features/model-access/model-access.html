@@ -49,8 +49,8 @@
         Team access <span class="section-count">{{ a.teams.length }}</span>
       </h2>
       <p class="section-hint">
-        All local providers covers shared institution-operated workers. Grant reserved workers individually; third-party hardware is not included.
-        Grant this model separately, or grant an alias that points at it. Cloud providers are selected individually; Azure auto retains its existing rules.
+        All local providers covers shared institution-operated workers. Grant reserved workers and third-party hardware individually.
+        Grant this model separately, or grant an alias that points at it. To allow all synced models from a cloud provider, open the team’s Providers tab.
       </p>
       <app-data-table
         [columns]="teamColumns()"
@@ -101,7 +101,7 @@
                   }
                 }
                 @if (t.automatic_provider_ids.includes(g.provider_id)) {
-                  <span class="status-badge status-badge--ok">Azure auto</span>
+                  <span class="status-badge status-badge--ok">Auto-allowed</span>
                 }
               </div>
             }

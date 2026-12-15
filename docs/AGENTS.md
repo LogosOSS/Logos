@@ -296,6 +296,13 @@ the alias `local-default`, application-key requests sent with an alias, plus one
 
 4. Soft-refresh the UI (or re-login) after seeding so caches pick up the data.
 
+### Team access to cloud models
+
+Use the disposable database. Apply `seed/team-cloud-access.sql` after the role seed for
+`team-detail-providers.png` and `logos-admin-model-details-access.png`.
+The example adds 2 cloud providers for the same model. Only 1 of these providers gives automatic access.
+The custom key and the second team use the local worker.
+
 ### Nightly benchmark example
 
 Use the isolated screenshots stack for these images. After the seed, start
@@ -463,7 +470,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `team-detail-cloud-usage.png` | owner or `logos_admin` | `/teams/<id>` — **Cloud Usage** | same |
 | `team-detail-settings.png` | owner or `logos_admin` | `/teams/<id>` — **Settings** | same |
 | `team-detail-providers.png` | `tobias.wasner` (`logos_admin` only) | `/teams/<id>` — **Providers** | `roles/logos-admin.md#teams` |
-| `logos-admin-model-details-access.png` | `tobias.wasner` (`logos_admin` only) | `/models/<id>/details?tab=access` — **Access**, with the Azure auto provider label | `roles/logos-admin.md#access` |
+| `logos-admin-model-details-access.png` | `tobias.wasner` (`logos_admin` only) | `/models/<id>/details?tab=access` — **Access**, with the Auto-allowed provider label | `roles/logos-admin.md#access` |
 | `app-admin-my-workspace.png` | `alexandra.szuminska` | `/my-workspace` | `roles/app-admin.md` |
 | `batches.png` | `alexandra.szuminska` | `/batches` — sample file loaded, cost estimates and warning visible | `roles/app-admin.md#batches` (Logos Admin links) |
 | `app-developer-models.png` | `henriette.huhn` | `/models` | `roles/app-developer.md` |

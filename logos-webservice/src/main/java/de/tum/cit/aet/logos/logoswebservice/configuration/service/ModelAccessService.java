@@ -36,7 +36,7 @@ import de.tum.cit.aet.logos.logoswebservice.identity.repository.KeyProviderGrant
  * Builds the read-only access matrix for a single model: its hosting
  * providers, the team-level model/provider grants, and the custom-permission
  * API keys with grants touching the model. Effective access comes from the
- * same deployment pairs as inference, including automatic Azure grants.
+ * same deployment pairs as inference, including automatic cloud grants.
  */
 @Service
 public class ModelAccessService {

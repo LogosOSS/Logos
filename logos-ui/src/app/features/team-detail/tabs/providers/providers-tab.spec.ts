@@ -4,22 +4,24 @@ import { describe, expect, it, vi } from 'vitest';
 import { TeamManagementService } from '../../../../core/services/team-management.service';
 import { ProvidersTabComponent } from './providers-tab';
 
-async function createFixture(enabled: number[] = []) {
+async function createFixture(enabled: number[] = [], assigned = [4, 5]) {
   const service = {
-    getTeamPermissionCatalog: vi.fn().mockResolvedValue([{ id: 4 }, { id: 5 }, { id: 6 }, { id: 7 }, { id: 8 }, { id: 9 }]),
+    getTeamPermissionCatalog: vi.fn().mockResolvedValue([4, 5, 6, 7, 8, 9, 10, 11].map((id) => ({ id }))),
     getAllProviders: vi.fn().mockResolvedValue([
       { id: 4, name: 'Azure Example', provider_type: 'cloud', cloud_provider_type: 'azure' },
-      { id: 5, name: 'Other Cloud', provider_type: 'cloud', cloud_provider_type: 'openai' },
+      { id: 5, name: 'OpenAI Example', provider_type: 'cloud', cloud_provider_type: 'openai' },
       { id: 6, name: 'Unassigned Azure', provider_type: 'cloud', cloud_provider_type: 'azure' },
       { id: 7, name: 'Campus worker', provider_type: 'logosnode', privacy_level: 'LOCAL' },
       { id: 8, name: 'Partner worker', provider_type: 'logosnode', privacy_level: 'THIRD_PARTY_HARDWARE' },
       { id: 9, name: 'Reserved worker', provider_type: 'logosnode', privacy_level: 'LOCAL', reserved: true },
+      { id: 10, name: 'Anthropic Example', provider_type: 'cloud', cloud_provider_type: 'anthropic' },
+      { id: 11, name: 'Generic Example', provider_type: 'cloud', cloud_provider_type: null },
     ]),
-    getTeamProviderPermissions: vi.fn().mockResolvedValue([4, 5]),
+    getTeamProviderPermissions: vi.fn().mockResolvedValue(assigned),
     getTeamAllLocalProviders: vi.fn().mockResolvedValue({ enabled: false }),
-    getTeamAzureAutoAccess: vi.fn().mockResolvedValue(enabled),
+    getTeamCloudAutoAccess: vi.fn().mockResolvedValue(enabled),
     setTeamAllLocalProviders: vi.fn().mockResolvedValue(undefined),
-    setTeamAzureAutoAccess: vi.fn().mockResolvedValue(undefined),
+    setTeamCloudAutoAccess: vi.fn().mockResolvedValue(undefined),
     setTeamProviderPermissions: vi.fn().mockResolvedValue(undefined),
   };
   await TestBed.configureTestingModule({
@@ -34,39 +36,52 @@ async function createFixture(enabled: number[] = []) {
   fixture.detectChanges();
   await vi.waitFor(() => expect(fixture.componentInstance.loading()).toBe(false));
   fixture.detectChanges();
-  const controls = () => [...(fixture.nativeElement as HTMLElement).querySelectorAll<HTMLInputElement>('input[aria-label^="Auto-allow synced Azure"]')];
+  const controls = () => [...(fixture.nativeElement as HTMLElement).querySelectorAll<HTMLInputElement>('input[aria-label^="Allow all synced models"]')];
   return { fixture, controls, service };
 }
 
-describe('Providers tab Azure model access', () => {
-  it('shows a default-off toggle only on assigned Azure providers and saves and clears the preference', async () => {
-    const { fixture, controls, service } = await createFixture();
-    expect(controls()).toHaveLength(1);
-    const control = controls()[0];
-    expect(control.getAttribute('aria-label')).toContain('Azure Example');
-    expect(control.checked).toBe(false);
+describe('Providers tab cloud model access', () => {
+  it('shows independent controls only for assigned cloud providers', async () => {
+    const { fixture, controls, service } = await createFixture([4], [4, 5, 7, 9, 10, 11]);
+    expect(controls().map((input) => input.getAttribute('aria-label'))).toEqual([
+      'Allow all synced models for Azure Example',
+      'Allow all synced models for OpenAI Example',
+      'Allow all synced models for Anthropic Example',
+      'Allow all synced models for Generic Example',
+    ]);
+    expect(controls().map((input) => input.checked)).toEqual([true, false, false, false]);
+    const control = controls()[2];
     control.click();
     await vi.waitFor(() => expect(fixture.componentInstance.updatingAutoAccess().size).toBe(0));
     fixture.detectChanges();
-    expect(service.setTeamAzureAutoAccess).toHaveBeenNthCalledWith(1, 7, 4, true);
-    expect(control.checked).toBe(true);
+    expect(service.setTeamCloudAutoAccess).toHaveBeenNthCalledWith(1, 7, 10, true);
+    expect(controls().map((input) => input.checked)).toEqual([true, false, true, false]);
     control.click();
     await vi.waitFor(() => expect(fixture.componentInstance.updatingAutoAccess().size).toBe(0));
     fixture.detectChanges();
-    expect(service.setTeamAzureAutoAccess).toHaveBeenNthCalledWith(2, 7, 4, false);
+    expect(service.setTeamCloudAutoAccess).toHaveBeenNthCalledWith(2, 7, 10, false);
     expect(control.checked).toBe(false);
   });
 
   it('retains the last confirmed preference and shows an error if saving fails', async () => {
-    const { fixture, controls, service } = await createFixture([4]);
-    const control = controls()[0];
-    service.setTeamAzureAutoAccess.mockRejectedValueOnce(new Error('Save failed'));
+    const { fixture, controls, service } = await createFixture([5]);
+    const control = controls()[1];
+    service.setTeamCloudAutoAccess.mockRejectedValueOnce(new Error('Save failed'));
     expect(control.checked).toBe(true);
     control.click();
     await vi.waitFor(() => expect(fixture.componentInstance.autoAccessError()).not.toBe(""));
     fixture.detectChanges();
     expect(control.checked).toBe(true);
     expect(fixture.nativeElement.textContent).toContain('Could not update automatic model access');
+  });
+
+  it('disables every cloud switch when the viewer cannot edit', async () => {
+    const { fixture, controls, service } = await createFixture([4]);
+    fixture.componentRef.setInput('canEdit', false);
+    fixture.detectChanges();
+    expect(controls().map((input) => input.disabled)).toEqual([true, true]);
+    controls()[1].click();
+    expect(service.setTeamCloudAutoAccess).not.toHaveBeenCalled();
   });
 });
 
