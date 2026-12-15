@@ -420,12 +420,19 @@ async def test_a_large_host_detail_is_compressed(monkeypatch):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
             small = await client.get("/security/fleet/hosts/small.example.org")
             plain = await client.get("/security/fleet/hosts/big.example.org", headers={"accept-encoding": "identity"})
-            async with client.stream("GET", "/security/fleet/hosts/BIG.example.org") as packed:
+            refused = await client.get(
+                "/security/fleet/hosts/big.example.org", headers={"accept-encoding": "br, gzip;q=0"}
+            )
+            async with client.stream(
+                "GET", "/security/fleet/hosts/BIG.example.org", headers={"accept-encoding": "GZip; q=0.5"}
+            ) as packed:
                 raw = b"".join([chunk async for chunk in packed.aiter_raw()])
     finally:
         main.app.dependency_overrides.clear()
     assert "content-encoding" not in small.headers and small.json()["findings"] == []
     assert "content-encoding" not in plain.headers and len(plain.json()["findings"]) == 5000
+    assert "content-encoding" not in refused.headers and refused.content == plain.content
+    assert plain.headers["vary"] == packed.headers["vary"] == "Accept-Encoding"
     assert packed.headers["content-encoding"] == "gzip" and len(raw) < len(plain.content) / 5
     assert json.loads(gzip.decompress(raw)) == plain.json()
 

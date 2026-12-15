@@ -114,10 +114,6 @@
   align-items: center;
   gap: 8px;
   margin-top: 8px;
-
-  .btn-copy {
-    gap: 6px;
-  }
 }
 
 .hint__commit {
@@ -129,16 +125,6 @@
   // One click selects the whole commit, which also lets it be copied by hand
   // where the clipboard button cannot write.
   user-select: all;
-}
-
-.hint__sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
 }
 
 // On a phone the card spans the row's header instead of hanging off the icon, so
@@ -178,8 +164,8 @@
     height: 40px;
   }
 
-  .hint__bubble .btn-copy {
-    height: 40px;
+  .hint__bubble app-copy-button {
+    --btn-copy-height: 40px;
   }
 }
 

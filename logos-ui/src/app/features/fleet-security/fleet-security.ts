@@ -1,10 +1,12 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, computed, inject, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, Signal, computed, inject, signal, viewChild } from '@angular/core';
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { armedCount, countText, FindingSource, findingSources, hostReport, osName } from './fleet-report';
 import { RouterLink } from '@angular/router';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Observable, firstValueFrom } from 'rxjs';
+import { CopyButton } from '../../shared/components/copy-button/copy-button';
+import { FindingSource, findingSources, hostReport, osName, summarize } from './fleet-report';
+import { WhenVisible } from './when-visible';
 
 export const RATINGS = ['urgent', 'unconfirmed', 'relevant', 'low', 'not_relevant'] as const;
 export type Rating = typeof RATINGS[number];
@@ -44,6 +46,7 @@ export interface HostDetail {
   containers: (Container & { compose_project: string | null; compose_service: string | null })[];
   findings: Finding[];
 }
+interface SourceView extends FindingSource { critical: number; counts: string }
 interface DetailState { loading: boolean; error: string; data: HostDetail | null }
 interface FleetEvent {
   id: number; status: string; created_by: string; created_at: string;
@@ -59,7 +62,7 @@ export interface FleetNote {
 type NoteDraft = Record<'host' | 'group_name' | 'group_value' | 'compose_project' | 'compose_service' | 'image' | 'fact', string>;
 const EMPTY_NOTE: NoteDraft = { host: '', group_name: '', group_value: '', compose_project: '', compose_service: '', image: '', fact: '' };
 const LISTED_HOSTS = 5;
-/** Findings of one source that are rendered at first, and with each "Show more". */
+/** Findings of one source that are rendered at first; each further page follows when the reader scrolls to the end. */
 const ROW_PAGE = 100;
 /** A host with more findings than this is reloaded by every fourth poll only: its detail is megabytes of JSON. */
 const LARGE_HOST = 2000;
@@ -83,7 +86,7 @@ function without<T>(map: Record<number, T>, id: number): Record<number, T> {
 }
 
 @Component({
-  selector: 'app-fleet-security', imports: [DatePipe, FormsModule, NgTemplateOutlet, RouterLink],
+  selector: 'app-fleet-security', imports: [CopyButton, DatePipe, FormsModule, NgTemplateOutlet, RouterLink, WhenVisible],
   templateUrl: './fleet-security.html',
   // The incidents stylesheet carries the shared security vocabulary; this page adds only its own rules.
   styleUrls: ['../security-incidents/security-incidents.scss', './fleet-security.scss'],
@@ -106,7 +109,6 @@ export class FleetSecurity implements OnInit {
   readonly expandedHosts = signal<ReadonlySet<string>>(new Set());
   readonly details = signal<Record<string, DetailState>>({});
   readonly expandedSources = signal<ReadonlySet<string>>(new Set());
-  readonly copiedReport = signal<string | null>(null);
   readonly rowLimits = signal<Record<string, number>>({});
   private polls = 0;
   readonly expandedFinding = signal<string | null>(null);
@@ -294,44 +296,54 @@ export class FleetSecurity implements OnInit {
     }
   }
 
-  /** The operating system and the containers of a host, each with its findings. */
-  sources(detail: HostDetail): FindingSource[] {
-    let found = this.sourceCache.get(detail);
-    if (!found) this.sourceCache.set(detail, found = findingSources(detail));
-    return found;
+  // Scrolling and editing a draft must not scan every finding again.
+  private readonly sourceCache = new WeakMap<HostDetail, Signal<SourceView[]>>();
+  sources(detail: HostDetail): SourceView[] {
+    let view = this.sourceCache.get(detail);
+    if (!view) {
+      const sources = findingSources(detail);
+      view = computed(() => sources.map(source => {
+        const findings = this.visibleFindings(source.findings);
+        const { critical, ratings } = summarize(findings);
+        const total = findings.length === 1 ? '1 finding' : `${findings.length} findings`;
+        const empty = this.findingsFiltered() ? 'No findings match the filters' : 'No findings';
+        const counts = findings.length ? [ratings, total].filter(Boolean).join(' · ') : empty;
+        return { ...source, findings, critical, counts };
+      }));
+      this.sourceCache.set(detail, view);
+    }
+    return view();
   }
-  private readonly sourceCache = new WeakMap<HostDetail, FindingSource[]>();
   isSourceOpen(id: string): boolean { return this.expandedSources().has(id); }
   toggleSource(id: string): void {
     const next = new Set(this.expandedSources());
-    if (!next.delete(id)) next.add(id);
+    if (next.delete(id)) {
+      this.rowLimits.update(limits => ({ ...limits, [id]: ROW_PAGE }));
+    } else {
+      next.add(id);
+    }
     this.expandedSources.set(next);
   }
-  /** The findings of a source that are rendered; the rest follow with "Show more". */
+  /** The findings of a source that are rendered; the rest follow page by page as the reader scrolls. */
   rows(sourceId: string, findings: Finding[]): Finding[] { return findings.slice(0, this.rowLimits()[sourceId] ?? ROW_PAGE); }
   hiddenRows(sourceId: string, findings: Finding[]): number { return Math.max(0, findings.length - (this.rowLimits()[sourceId] ?? ROW_PAGE)); }
   showMoreRows(sourceId: string): void {
     this.rowLimits.update(limits => ({ ...limits, [sourceId]: (limits[sourceId] ?? ROW_PAGE) + ROW_PAGE }));
   }
+  readonly autoLoad = typeof IntersectionObserver !== 'undefined';
   readonly rowPage = ROW_PAGE;
   findingsFiltered(): boolean { return this.ratingFilter() !== 'all' || this.severityFilter() !== 'all'; }
-  sourceCounts(findings: Finding[]): string {
-    if (!findings.length) return this.findingsFiltered() ? 'No findings match the filters' : 'No findings';
-    const total = `${findings.length} ${findings.length === 1 ? 'finding' : 'findings'}`;
-    const rated = countText(findings);
-    return rated ? `${rated} · ${total}` : total;
-  }
-  armed(findings: Finding[]): number { return armedCount(findings); }
   osName(detail: HostDetail): string { return osName(detail); }
-  copyReport(detail: HostDetail): void {
-    // A refused clipboard write (no permission, insecure context) leaves the button unchanged.
-    navigator.clipboard.writeText(hostReport(detail)).then(() => {
-      this.copiedReport.set(detail.host.key);
-      setTimeout(() => { if (this.copiedReport() === detail.host.key) this.copiedReport.set(null); }, 2000);
-    }, () => undefined);
+  /** The Markdown report of a host, built when the copy button is selected. */
+  reportOf(detail: HostDetail): () => string {
+    let build = this.reportCache.get(detail);
+    if (!build) this.reportCache.set(detail, build = () => hostReport(detail));
+    return build;
   }
+  private readonly reportCache = new WeakMap<HostDetail, () => string>();
 
-  visibleFindings(findings: Finding[]): Finding[] {
+  private visibleFindings(findings: Finding[]): Finding[] {
+    if (!this.findingsFiltered()) return findings;
     const rating = this.ratingFilter(), severity = this.severityFilter();
     return findings.filter(f => (severity === 'all' || f.severity === severity) &&
       (rating === 'all' || (rating === 'pending' ? f.pending : f.effective_rating === rating)));

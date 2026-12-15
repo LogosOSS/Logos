@@ -30,6 +30,7 @@ import { errorDetail } from '../../shared/utils/error-detail';
 import { ModalConfirmComponent } from '../../shared/components/modal/modal-confirm/modal-confirm';
 import { PhaseBar } from './phase-bar';
 import { StatusPill } from './status-pill';
+import { CopyButton } from '../../shared/components/copy-button/copy-button';
 
 /** A deployment takes minutes: the page reads it again every few seconds while it runs. */
 const POLL_MS = 5000;
@@ -37,7 +38,7 @@ const POLL_MS = 5000;
 @Component({
   selector: 'app-deployment-detail',
   standalone: true,
-  imports: [CommonModule, RouterLink, ModalConfirmComponent, PhaseBar, StatusPill],
+  imports: [CopyButton, CommonModule, RouterLink, ModalConfirmComponent, PhaseBar, StatusPill],
   templateUrl: './deployment-detail.html',
   changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: ['./deployments-shared.scss', './deployment-detail.scss'],
@@ -62,7 +63,6 @@ export class DeploymentDetail implements OnInit {
   plan = signal<DeploymentPlan | null>(null);
   loading = signal(true);
   loadError = signal<string | null>(null);
-  copied = signal(false);
   /** The clock of the running time: it ticks every second while the deployment runs. */
   private now = signal(Date.now());
   /** The first load failed for a reason that passes (Logos restarts): the timer asks again. */
@@ -158,14 +158,4 @@ export class DeploymentDetail implements OnInit {
     }
   }
 
-  async copyLog(): Promise<void> {
-    const text = this.logStep()?.failure_logs;
-    if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      this.copied.set(true);
-    } catch {
-      this.copied.set(false);
-    }
-  }
 }

@@ -17,7 +17,7 @@ depending on what is wrong:
   next pass and nothing resumes until the switch is released. Paused, not
   cancelled: the work survives and picks up mid-task.
 
-Alongside it, a ceiling for now, overriding the configured one.
+An operator can lower the ceiling derived from the memory budget.
 
 All of it is persisted, because a runner that forgets it was stopped is not
 stopped, and read through a short-lived cache so the scheduler can consult it
@@ -52,7 +52,7 @@ class Controls:
 
     mode: str = RUNNING
     mode_reason: str = ""
-    # None means "whatever the environment configured".
+    # None uses the full memory budget.
     max_parallel_override: int | None = None
     # The memory of one session; None means LOGOS_AGENT_SESSION_MEMORY_MB.
     session_memory_override: int | None = None

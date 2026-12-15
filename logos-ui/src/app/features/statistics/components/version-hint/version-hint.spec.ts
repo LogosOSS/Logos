@@ -176,7 +176,7 @@ describe('VersionHint', () => {
     settle();
     expect(writeText).toHaveBeenCalledWith(COMMIT);
     expect(copyButton()!.textContent!.trim()).toBe('Copied');
-    expect(host.querySelector('.hint__sr-only')!.textContent).toContain('copied');
+    expect(copyButton()!.querySelector('[aria-live="polite"]')!.textContent).toContain('Copied');
 
     await vi.advanceTimersByTimeAsync(2000);
     settle();
@@ -194,7 +194,7 @@ describe('VersionHint', () => {
     await Promise.resolve();
     settle();
     expect(window.getSelection()!.toString()).toBe(COMMIT);
-    expect(copyButton()!.textContent!.trim()).toBe('Copy');
+    expect(copyButton()!.textContent!.trim()).toBe('Copy failed');
   });
 
   it('shows the commit on a line of its own, apart from the sentence', () => {

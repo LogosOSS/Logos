@@ -13,8 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
-from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response, StreamingResponse
+from pydantic import TypeAdapter
 
 from . import (
     analysis_triggers,
@@ -961,6 +961,30 @@ async def import_security_scan(
 
 
 _COMPRESS_FROM_BYTES = 64 * 1024
+_HOST_DETAIL = TypeAdapter(dict)
+
+
+def _accepts_gzip(encodings: str) -> bool:
+    for item in encodings.lower().split(","):
+        coding, _, weight = item.partition(";")
+        if coding.strip() == "gzip":
+            if not weight:
+                return True
+            try:
+                return 0 < float(weight.strip().removeprefix("q=")) <= 1
+            except ValueError:
+                return False
+    return False
+
+
+def _host_response(detail: dict, accept_encoding: str) -> Response:
+    # Serialize directly to bytes. A host can have tens of thousands of findings.
+    body = _HOST_DETAIL.dump_json(detail)
+    headers = {"Vary": "Accept-Encoding"}
+    if len(body) >= _COMPRESS_FROM_BYTES and _accepts_gzip(accept_encoding):
+        body = gzip.compress(body, compresslevel=4)
+        headers["Content-Encoding"] = "gzip"
+    return Response(body, media_type="application/json", headers=headers)
 
 
 @app.get("/security/fleet", tags=["security"])
@@ -973,18 +997,12 @@ async def get_fleet_summary(_: Principal = Depends(require_security_ingest)) -> 
     return await security_fleet_views.summary()
 
 
-@app.get("/security/fleet/hosts/{key}", tags=["security"])
+@app.get("/security/fleet/hosts/{key}", tags=["security"], response_model=dict)
 async def get_fleet_host(key: str, request: Request, _: Principal = Depends(require_agent_operator)) -> Response:
     detail = await security_fleet_views.host_detail(key.strip().lower())
     if detail is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Host not found")
-    body = json.dumps(jsonable_encoder(detail), separators=(",", ":")).encode()
-    headers = {"Vary": "Accept-Encoding"}
-    # A host can carry tens of thousands of findings: megabytes of repetitive JSON.
-    if len(body) >= _COMPRESS_FROM_BYTES and "gzip" in request.headers.get("accept-encoding", "").lower():
-        body = await asyncio.to_thread(gzip.compress, body, 4)
-        headers["Content-Encoding"] = "gzip"
-    return Response(body, media_type="application/json", headers=headers)
+    return await asyncio.to_thread(_host_response, detail, request.headers.get("accept-encoding", ""))
 
 
 @app.post("/security/fleet/assessments/{assessment_id}/answers", tags=["security"])

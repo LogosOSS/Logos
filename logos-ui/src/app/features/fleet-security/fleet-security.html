@@ -130,14 +130,13 @@
               @if (state?.data; as d) {
                 <div class="detail-head">
                   <p class="muted">{{ osName(d) }}@if (d.host.kernel) { · kernel {{ d.host.kernel }}}</p>
-                  <button type="button" class="text-btn report-copy" (click)="copyReport(d)"
-                    title="Copy the findings of this host as Markdown">{{ copiedReport() === h.key ? 'Copied' : 'Copy report' }}</button>
+                  <app-copy-button label="Copy report" [text]="reportOf(d)" title="Copy the findings of this host as Markdown" />
                 </div>
                 <ul class="sources" aria-label="Operating system and containers">
                   @for (s of sources(d); track s.id) {
                     @let sid = h.key + '|' + s.id;
-                    @let shown = visibleFindings(s.findings);
-                    <li class="source" [class.armed]="armed(shown) > 0">
+                    @let shown = s.findings;
+                    <li class="source" [class.armed]="s.critical > 0">
                       <button type="button" class="source-toggle" (click)="toggleSource(sid)" [attr.aria-expanded]="isSourceOpen(sid)">
                         <span class="source-main"><span class="dot" aria-hidden="true"></span><strong class="source-name">{{ s.name }}</strong>{{ ' ' }}
                           @if (s.container; as c) {
@@ -147,8 +146,8 @@
                             <span class="muted">Packages of the operating system@if (d.host.packages_scan === 'not_reported') { · not reported}</span>
                           }</span>
                         <span class="host-counts">
-                          @if (armed(shown) > 0) { <strong class="critical-count">{{ armed(shown) }} critical</strong> }
-                          <span>{{ sourceCounts(shown) }}</span></span>
+                          @if (s.critical > 0) { <strong class="critical-count">{{ s.critical }} critical</strong> }
+                          <span>{{ s.counts }}</span></span>
                       </button>
                       @if (isSourceOpen(sid)) {
                         <div class="table-wrap">
@@ -180,8 +179,12 @@
                             </tbody>
                           </table>
                           @if (hiddenRows(sid, shown); as hidden) {
-                            <p class="more-rows"><button type="button" class="text-btn rows-more" (click)="showMoreRows(sid)">Show {{ hidden < rowPage ? hidden : rowPage }} more</button>
-                              <span class="muted">{{ hidden }} of {{ shown.length }} not shown. Narrow the list with the rating and severity filters.</span></p>
+                            <p class="more-rows muted" (appWhenVisible)="showMoreRows(sid)">
+                              {{ shown.length - hidden }} of {{ shown.length }} findings
+                              @if (!autoLoad) {
+                                <button type="button" class="text-btn rows-more" (click)="showMoreRows(sid)">Show {{ hidden < rowPage ? hidden : rowPage }} more</button>
+                              }
+                            </p>
                           }
                         </div>
                       }

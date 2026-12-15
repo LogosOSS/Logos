@@ -1525,11 +1525,12 @@ container has its own row with its image. The containers with urgent or unconfir
 ![A host with the Host OS row and one row for each container](/img/roles/logos-admin-fleet-host.png)
 
 Each row shows the number of findings for each rating. Select a row to show its findings of all severities.
-The page shows 100 findings at first. Select **Show 100 more** for the next findings, or set the **Rating**
-and **Severity** filters to make the list shorter.
+The page shows 100 findings at first. It adds the next findings when you scroll to the end of the list. Set
+the **Rating** and **Severity** filters to make the list shorter.
 
-Select **Copy report** to copy all findings of the host as Markdown. The report has one section for the
-operating system and one section for each container. Each section has a table of the findings. For urgent,
+Select **Copy report** to copy all findings of the host as Markdown. Filters and closed rows do not limit the report.
+The report has one section for the operating system and one section for each container.
+Each section has a table of the findings. For urgent,
 unconfirmed and relevant findings, it also gives the rationale, the recommended action and the open
 questions. Use the report to give the findings to the person or the agent that repairs the host.
 

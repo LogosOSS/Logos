@@ -283,10 +283,7 @@
           <div class="terminal-block">
             <span class="terminal-prefix" aria-hidden="true">$</span>
             <code class="terminal-cmd">{{ claudeCodeInstallCommands.mac }}</code>
-            <button class="btn-copy-cmd" [class.btn-copy-cmd--done]="copiedCmd() === claudeCodeInstallCommands.mac"
-              (click)="copyCmd(claudeCodeInstallCommands.mac)" aria-label="Copy command">
-              <i [class]="copiedCmd() === claudeCodeInstallCommands.mac ? 'pi pi-check' : 'pi pi-copy'" aria-hidden="true"></i>
-            </button>
+            <app-copy-button label="Copy command" [iconOnly]="true" [text]="claudeCodeInstallCommands.mac" />
           </div>
           <p class="tab-note">
             Homebrew installs do not auto-update. Prefer the self-updating native installer?
@@ -296,10 +293,7 @@
           <div class="terminal-block">
             <span class="terminal-prefix" aria-hidden="true">$</span>
             <code class="terminal-cmd">{{ claudeCodeInstallCommands.nativeUnix }}</code>
-            <button class="btn-copy-cmd" [class.btn-copy-cmd--done]="copiedCmd() === claudeCodeInstallCommands.nativeUnix"
-              (click)="copyCmd(claudeCodeInstallCommands.nativeUnix)" aria-label="Copy command">
-              <i [class]="copiedCmd() === claudeCodeInstallCommands.nativeUnix ? 'pi pi-check' : 'pi pi-copy'" aria-hidden="true"></i>
-            </button>
+            <app-copy-button label="Copy command" [iconOnly]="true" [text]="claudeCodeInstallCommands.nativeUnix" />
           </div>
           <p class="tab-note">
             Works on WSL too. Debian, Fedora, RHEL and Alpine can also install via
@@ -311,10 +305,7 @@
           <div class="terminal-block">
             <span class="terminal-prefix" aria-hidden="true">&gt;</span>
             <code class="terminal-cmd">{{ claudeCodeInstallCommands.windows }}</code>
-            <button class="btn-copy-cmd" [class.btn-copy-cmd--done]="copiedCmd() === claudeCodeInstallCommands.windows"
-              (click)="copyCmd(claudeCodeInstallCommands.windows)" aria-label="Copy command">
-              <i [class]="copiedCmd() === claudeCodeInstallCommands.windows ? 'pi pi-check' : 'pi pi-copy'" aria-hidden="true"></i>
-            </button>
+            <app-copy-button label="Copy command" [iconOnly]="true" [text]="claudeCodeInstallCommands.windows" />
           </div>
           <p class="tab-note">
             Run in PowerShell, not CMD. WinGet works as well
@@ -326,10 +317,7 @@
           <div class="terminal-block">
             <span class="terminal-prefix" aria-hidden="true">$</span>
             <code class="terminal-cmd">{{ openCodeInstallCommands.mac }}</code>
-            <button class="btn-copy-cmd" [class.btn-copy-cmd--done]="copiedCmd() === openCodeInstallCommands.mac"
-              (click)="copyCmd(openCodeInstallCommands.mac)" aria-label="Copy command">
-              <i [class]="copiedCmd() === openCodeInstallCommands.mac ? 'pi pi-check' : 'pi pi-copy'" aria-hidden="true"></i>
-            </button>
+            <app-copy-button label="Copy command" [iconOnly]="true" [text]="openCodeInstallCommands.mac" />
           </div>
           <p class="tab-note">
             Installs the OpenCode desktop app. Prefer the terminal-only version? Use
@@ -437,12 +425,7 @@
         </p>
         <div class="code-header">
           <span class="file-tab">{{ installTab() === 'windows' ? 'PowerShell' : 'Terminal' }}</span>
-          <button class="btn-copy-config"
-            [class.btn-copy-cmd--done]="copiedCmd() === claudeCodeInstallCommand()"
-            (click)="copyCmd(claudeCodeInstallCommand())">
-            <i [class]="copiedCmd() === claudeCodeInstallCommand() ? 'pi pi-check' : 'pi pi-copy'" aria-hidden="true"></i>
-            Copy command
-          </button>
+          <app-copy-button label="Copy command" [text]="claudeCodeInstallCommand()" />
         </div>
         <div class="code-block" role="region" aria-label="Install command">
           <pre class="code-content">{{ claudeCodeInstallCommand() }}</pre>
@@ -458,10 +441,7 @@
         <div class="terminal-block">
           <span class="terminal-prefix" aria-hidden="true">{{ shellPrompt() }}</span>
           <code class="terminal-cmd">claude-logos</code>
-          <button class="btn-copy-cmd" [class.btn-copy-cmd--done]="copiedCmd() === 'claude-logos'"
-            (click)="copyCmd('claude-logos')" aria-label="Copy command">
-            <i [class]="copiedCmd() === 'claude-logos' ? 'pi pi-check' : 'pi pi-copy'" aria-hidden="true"></i>
-          </button>
+          <app-copy-button label="Copy command" [iconOnly]="true" [text]="'claude-logos'" />
         </div>
         <p class="tab-note">
           Anything after it goes to Claude Code:
@@ -506,10 +486,7 @@
           <div class="terminal-block">
             <span class="terminal-prefix" aria-hidden="true">{{ shellPrompt() }}</span>
             <code class="terminal-cmd">{{ openCodeMergeCommand() }}</code>
-            <button class="btn-copy-cmd" [class.btn-copy-cmd--done]="copiedCmd() === openCodeMergeCommand()"
-              (click)="copyCmd(openCodeMergeCommand())" aria-label="Copy command">
-              <i [class]="copiedCmd() === openCodeMergeCommand() ? 'pi pi-check' : 'pi pi-copy'" aria-hidden="true"></i>
-            </button>
+            <app-copy-button label="Copy command" [iconOnly]="true" [text]="openCodeMergeCommand()" />
           </div>
           @if (installTab() === 'windows') {
             <p class="tab-note">Run in PowerShell; uses only built-in cmdlets.</p>
@@ -584,10 +561,7 @@
         <div class="terminal-block">
           <span class="terminal-prefix" aria-hidden="true">{{ shellPrompt() }}</span>
           <code class="terminal-cmd">{{ claudeCodeVerifyCommand() }}</code>
-          <button class="btn-copy-cmd" [class.btn-copy-cmd--done]="copiedCmd() === claudeCodeVerifyCommand()"
-            (click)="copyCmd(claudeCodeVerifyCommand())" aria-label="Copy command">
-            <i [class]="copiedCmd() === claudeCodeVerifyCommand() ? 'pi pi-check' : 'pi pi-copy'" aria-hidden="true"></i>
-          </button>
+          <app-copy-button label="Copy command" [iconOnly]="true" [text]="claudeCodeVerifyCommand()" />
         </div>
         <p class="tab-note">
           Every normal start prints the same context line, so you can always see how much room
@@ -612,10 +586,7 @@
         <div class="terminal-block">
           <span class="terminal-prefix" aria-hidden="true">{{ shellPrompt() }}</span>
           <code class="terminal-cmd">{{ claudeCodeUninstallCommand() }}</code>
-          <button class="btn-copy-cmd" [class.btn-copy-cmd--done]="copiedCmd() === claudeCodeUninstallCommand()"
-            (click)="copyCmd(claudeCodeUninstallCommand())" aria-label="Copy command">
-            <i [class]="copiedCmd() === claudeCodeUninstallCommand() ? 'pi pi-check' : 'pi pi-copy'" aria-hidden="true"></i>
-          </button>
+          <app-copy-button label="Copy command" [iconOnly]="true" [text]="claudeCodeUninstallCommand()" />
         </div>
       } @else {
         <p class="substep-label">Check the connection</p>

@@ -100,7 +100,12 @@ describe('Fleet security page', () => {
     await settle();
   }
 
-  afterEach(() => { http?.verify(); fixture?.destroy(); TestBed.resetTestingModule(); });
+  afterEach(() => {
+    http?.verify();
+    fixture?.destroy();
+    TestBed.resetTestingModule();
+    Reflect.deleteProperty(navigator, 'clipboard');
+  });
 
   it('names the configuration repository fleet sessions read', async () => {
     await render({ ...overview(), configuration_repository: { repo_slug: 'example-org/fleet-config', branch: 'main' },
@@ -271,13 +276,40 @@ describe('Fleet security page', () => {
     await openFinding(Array.from({ length: 250 }, (_, i) => finding({ advisory_id: `CVE-2026-${1000 + i}` })));
     const rows = () => el.querySelectorAll('tr.finding-row').length;
     expect(rows()).toBe(100);
-    expect(el.querySelector('.more-rows')!.textContent).toContain('150 of 250 not shown');
+    expect(el.querySelector('.more-rows')!.textContent).toContain('100 of 250 findings');
     el.querySelector<HTMLButtonElement>('button.rows-more')!.click();
     await settle();
     el.querySelector<HTMLButtonElement>('button.rows-more')!.click();
     await settle();
     expect(rows()).toBe(250);
     expect(el.querySelector('.more-rows')).toBeNull();
+  });
+
+  it('loads the next findings when the end of the list scrolls into view', async () => {
+    const observers: { callback: IntersectionObserverCallback; observed: Element[] }[] = [];
+    vi.stubGlobal('IntersectionObserver', class {
+      private readonly entry: { callback: IntersectionObserverCallback; observed: Element[] };
+      constructor(callback: IntersectionObserverCallback) { observers.push(this.entry = { callback, observed: [] }); }
+      observe(target: Element) { this.entry.observed.push(target); }
+      unobserve() { /* not needed */ }
+      disconnect() { this.entry.observed = []; }
+    });
+    try {
+      await render();
+      await openFinding(Array.from({ length: 250 }, (_, i) => finding({ advisory_id: `CVE-2026-${1000 + i}` })));
+      const reach = async () => {
+        const live = observers.find(o => o.observed.length)!;
+        live.callback([{ isIntersecting: true } as IntersectionObserverEntry], live as unknown as IntersectionObserver);
+        await settle();
+      };
+      expect(el.querySelectorAll('tr.finding-row').length).toBe(100);
+      expect(el.querySelector('button.rows-more')).toBeNull();
+      await reach();
+      expect(el.querySelectorAll('tr.finding-row').length).toBe(200);
+      await reach();
+      expect(el.querySelectorAll('tr.finding-row').length).toBe(250);
+      expect(el.querySelector('.more-rows')).toBeNull();
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('reloads a host with thousands of findings on every fourth poll only', async () => {
@@ -309,7 +341,7 @@ describe('Fleet security page', () => {
     await render();
     await openFinding([finding(), finding({ subject_kind: 'host', subject_key: 'zeta.example.org', containers: [],
       advisory_id: 'CVE-2026-7777', package: 'openssl', title: 'A | B', effective_rating: null, rated: false, pending: true })]);
-    const button = el.querySelector<HTMLButtonElement>('button.report-copy')!;
+    const button = el.querySelector<HTMLButtonElement>('.detail-head button.btn-copy')!;
     button.click();
     await settle();
     expect(button.textContent).toContain('Copied');
@@ -319,6 +351,26 @@ describe('Fleet security page', () => {
     expect(written[0]).toContain('- Image: `nginx:1.27` (sha256:ab12)');
     expect(written[0]).toContain('### CVE-2026-1234 in nginx 1.27.0: unconfirmed');
     expect(written[0]).toContain('- Open question: Is http2 enabled in any nginx listen directive?');
+  });
+
+  it('copies all 21000 findings, including unloaded rows and filtered or collapsed sources', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    await render();
+    const many = Array.from({ length: 21000 }, (_, i) =>
+      finding({ advisory_id: `CVE-2099-${10000 + i}`, severity: i === 20999 ? 'LOW' : 'HIGH', effective_rating: 'low' }));
+    await openFinding(many);
+    fixture.componentInstance.severityFilter.set('HIGH');
+    await settle();
+    expect(el.querySelectorAll('tr.finding-row')).toHaveLength(100);
+    el.querySelectorAll<HTMLButtonElement>('button.source-toggle[aria-expanded="true"]').forEach(button => button.click());
+    await settle();
+    expect(el.querySelector('.finding-row')).toBeNull();
+    el.querySelector<HTMLButtonElement>('.detail-head button.btn-copy')!.click();
+    await settle();
+    const report = writeText.mock.calls[0][0] as string;
+    expect(report.match(/^\| CVE-/gm)).toHaveLength(21000);
+    expect(report).toContain('| CVE-2099-30999 | nginx | 1.27.0 | 1.27.3 | LOW | low |');
   });
 
   it('grades the severity column by severity', async () => {

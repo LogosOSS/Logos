@@ -6,7 +6,7 @@
 .host-class { margin-top: 28px; } .host-class h2, .count { margin: 0 0 12px; }
 .count { color: rgb(var(--color-typography-700)); font-weight: 400; }
 .group-label { font-size: .9rem; margin: 18px 0 8px; }
-.hosts, .plain, .containers { list-style: none; margin: 0; padding: 0; }
+.hosts, .plain { list-style: none; margin: 0; padding: 0; }
 .plain li { padding: 8px 0; } .plain li p { margin: 2px 0; }
 .host { border: 1px solid rgb(var(--color-background-300)); background: rgb(var(--color-background-50)); border-radius: 14px; margin: 0 0 12px; overflow: hidden; }
 .host.critical { border-left: 3px solid #d1794f; }
@@ -60,6 +60,7 @@ h5 { margin: 14px 0 6px; font-size: .82rem; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (max-width: 767px) {
   .metrics { grid-template-columns: 1fr 1fr; }
+  .metric:last-child, .filters label:last-child { grid-column: 1 / -1; }
   .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); } .filters .search { grid-column: 1 / -1; }
   .note-fields { grid-template-columns: minmax(0, 1fr); }
   .host-toggle { padding: 14px 16px; } .coverage { padding: 0 16px 12px; } .host-detail { padding: 4px 12px 14px; }

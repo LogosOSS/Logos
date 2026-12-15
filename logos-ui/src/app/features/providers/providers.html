@@ -502,13 +502,7 @@
             autocomplete="off"
             spellcheck="false"
           />
-          <button class="btn-secondary" type="button" (click)="copyRotatedKey()">
-            @if (rotatedKeyCopied()) {
-              <i class="pi pi-check" aria-hidden="true"></i> Copied!
-            } @else {
-              <i class="pi pi-copy" aria-hidden="true"></i> Copy
-            }
-          </button>
+          <app-copy-button [text]="key.value" />
         </div>
       </div>
     </div>

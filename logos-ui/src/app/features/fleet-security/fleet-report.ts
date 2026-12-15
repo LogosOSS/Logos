@@ -18,26 +18,49 @@ export function osName(detail: HostDetail): string {
   return (os?.pretty_name || `${os?.id ?? ''} ${os?.version_id ?? ''}`).trim();
 }
 
-export function armedCount(findings: Finding[]): number {
-  return findings.filter(f => f.effective_rating === 'urgent' || f.effective_rating === 'unconfirmed').length;
+/** Count each rating once. A pending finding can already have a default rating. */
+export function summarize(findings: Finding[]) {
+  const counts = { urgent: 0, unconfirmed: 0, relevant: 0, low: 0, not_relevant: 0, pending: 0 };
+  for (const finding of findings) {
+    if (finding.effective_rating) counts[finding.effective_rating]++;
+    if (finding.pending) counts.pending++;
+  }
+  return {
+    critical: counts.urgent + counts.unconfirmed,
+    ratings: ORDER.filter(key => counts[key]).map(key => `${counts[key]} ${NAMES[key]}`).join(' · '),
+  };
 }
 
-/** "1 urgent · 2 pending" for the findings, in rating order; empty without a rated or pending finding. */
-export function countText(findings: Finding[]): string {
-  return ORDER
-    .map(key => [key, findings.filter(f => (key === 'pending' ? f.pending : f.effective_rating === key)).length] as const)
-    .filter(([, n]) => n > 0).map(([key, n]) => `${n} ${NAMES[key]}`).join(' · ');
+function findingsLine(findings: Finding[]): string {
+  const { ratings } = summarize(findings);
+  return `- Findings: ${findings.length}${ratings ? ` (${ratings})` : ''}`;
 }
 
-/** The host's operating system first, then its containers: those with armed findings first, then by name. */
+/** Index each image once. Containers with the same image share the same list. */
 export function findingSources(detail: HostDetail): FindingSource[] {
-  const containers = detail.containers.map((container): FindingSource => ({
-    id: `container:${container.name}`, kind: 'container', name: container.name, container,
-    findings: detail.findings.filter(f => f.subject_kind === 'image' && f.subject_key === container.image_id),
-  })).sort((a, b) => armedCount(b.findings) - armedCount(a.findings) || a.name.localeCompare(b.name));
+  const host: Finding[] = [];
+  const images = new Map<string, { findings: Finding[]; critical: number }>();
+  for (const f of detail.findings) {
+    if (f.subject_kind === 'host') {
+      host.push(f);
+    } else if (f.subject_kind === 'image') {
+      let image = images.get(f.subject_key);
+      if (!image) {
+        image = { findings: [], critical: 0 };
+        images.set(f.subject_key, image);
+      }
+      image.findings.push(f);
+      if (f.effective_rating === 'urgent' || f.effective_rating === 'unconfirmed') image.critical++;
+    }
+  }
+  const critical = (c: HostDetail['containers'][number]) => images.get(c.image_id)?.critical ?? 0;
+  const containers = [...detail.containers].sort((a, b) => critical(b) - critical(a) || a.name.localeCompare(b.name));
   return [
-    { id: 'host', kind: 'host', name: 'Host OS', container: null, findings: detail.findings.filter(f => f.subject_kind === 'host') },
-    ...containers,
+    { id: 'host', kind: 'host', name: 'Host OS', container: null, findings: host },
+    ...containers.map((container): FindingSource => ({
+      id: `container:${container.name}`, kind: 'container', name: container.name, container,
+      findings: images.get(container.image_id)?.findings ?? [],
+    })),
   ];
 }
 
@@ -61,7 +84,7 @@ function section(source: FindingSource, detail: HostDetail): string[] {
     if (detail.host.packages_scan === 'not_reported') out.push('- Scan: host packages not reported');
   }
   const findings = source.findings;
-  out.push(`- Findings: ${findings.length}${countText(findings) ? ` (${countText(findings)})` : ''}`, '');
+  out.push(findingsLine(findings), '');
   if (!findings.length) return out;
   out.push('| Advisory | Package | Installed | Fixed | Severity | Rating |', '|---|---|---|---|---|---|');
   for (const f of findings) {
@@ -89,7 +112,7 @@ export function hostReport(detail: HostDetail): string {
     `# Fleet security report: ${host.key}`, '',
     `- Host: ${[host.kind, ...groups].join(', ')}`,
     `- Class: ${host.class ?? 'removed'}`,
-    `- Findings: ${detail.findings.length}${countText(detail.findings) ? ` (${countText(detail.findings)})` : ''}`,
+    findingsLine(detail.findings),
   ];
   if (host.coverage !== 'ok') head.push(`- Coverage: ${host.coverage.replaceAll('_', ' ')}${host.coverage_reason ? `: ${host.coverage_reason}` : ''}`);
   head.push('- Ratings: urgent and unconfirmed need action; details follow each table for urgent, unconfirmed and relevant findings.', '');

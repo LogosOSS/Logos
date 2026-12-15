@@ -19,18 +19,7 @@
             }
           </div>
           @if (key.key_value) {
-          <button
-            class="btn-copy"
-            type="button"
-            [class.btn-copy--ok]="copied()"
-            (click)="copyKey()"
-          >
-            @if (copied()) {
-              <i class="pi pi-check"></i> Copied!
-            } @else {
-              <i class="pi pi-copy"></i> Copy
-            }
-          </button>
+          <app-copy-button [text]="effectiveKeyValue() ?? ''" />
           }
           <button
             class="btn-rotate"

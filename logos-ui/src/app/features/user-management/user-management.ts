@@ -20,6 +20,7 @@ import { DataTableComponent } from '../../shared/components/data-table/data-tabl
 import { ModalFormComponent } from '../../shared/components/modal/modal-form/modal-form';
 import { ModalConfirmComponent } from '../../shared/components/modal/modal-confirm/modal-confirm';
 import { ErrorMessageComponent } from '../../shared/components/error-message/error-message';
+import { CopyButton } from '../../shared/components/copy-button/copy-button';
 
 const EMPTY_CREATE = { prename: '', name: '', email: '', role: 'app_developer' as UserRole };
 const EMPTY_EDIT = { prename: '', name: '', email: '' };
@@ -28,6 +29,7 @@ const EMPTY_EDIT = { prename: '', name: '', email: '' };
   selector: 'app-user-management',
   standalone: true,
   imports: [
+    CopyButton,
     FormsModule,
     RoleBadgeComponent,
     IconTileComponent,
@@ -152,7 +154,6 @@ export class UserManagement implements OnInit {
   createLoading = signal(false);
   createError = signal('');
   createResult = signal<CreateUserResult | null>(null);
-  copiedKeys = signal(false);
 
   createValid = computed(() => {
     const f = this.createForm();
@@ -164,7 +165,6 @@ export class UserManagement implements OnInit {
     this.createTeamIds.set([]);
     this.createError.set('');
     this.createResult.set(null);
-    this.copiedKeys.set(false);
     this.teamSearch.set('');
     this.createOpen.set(true);
     void this.loadTeams();
@@ -212,14 +212,6 @@ export class UserManagement implements OnInit {
     }
   }
 
-  copyApiKeys(): void {
-    const keys = this.createResult()?.logos_keys ?? [];
-    // A refused clipboard write (no permission, insecure context) leaves the button unchanged.
-    navigator.clipboard.writeText(keys.join('\n')).then(() => {
-      this.copiedKeys.set(true);
-      setTimeout(() => this.copiedKeys.set(false), 2000);
-    }, () => undefined);
-  }
 
   // ── Edit user ────────────────────────────────────────────────────────────
   editTarget = signal<PlatformUser | null>(null);
