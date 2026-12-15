@@ -15,8 +15,8 @@ the Docker host reports, because the runner usually shares its host with the
 database and the services of Logos.
 
 An operator sets the memory of one session; the parallel ceiling follows
-from it (the budget divided by that memory, never above
-``LOGOS_AGENT_MAX_PARALLEL_SESSIONS``) and can only be lowered from there.
+from it (the budget divided by that memory) and can only be lowered from
+there. Without a budget, ``UNBUDGETED_PARALLEL`` sessions run at once.
 Each session keeps the memory it was started with, so admission also counts
 what the live sessions actually reserve: a change of the per-session memory
 never lets the sessions together exceed the budget.
@@ -34,6 +34,11 @@ from .config import settings
 logger = logging.getLogger(__name__)
 
 _MB = 1024 * 1024
+
+# Sessions at once when no memory budget is known to divide.
+UNBUDGETED_PARALLEL = 10
+# The smallest memory a session can be given.
+MIN_SESSION_MB = 512
 
 
 @dataclass(frozen=True)
@@ -114,7 +119,8 @@ async def establish() -> Budget | None:
     if _current is None:
         logger.warning(
             "no memory budget: the host's memory is unknown and LOGOS_AGENT_MEMORY_BUDGET_MB is not set; "
-            "only LOGOS_AGENT_MAX_PARALLEL_SESSIONS limits sessions"
+            "at most %d sessions run at once",
+            UNBUDGETED_PARALLEL,
         )
     else:
         logger.info("memory budget %s", _current.describe(settings.session_memory_mb))
@@ -125,9 +131,9 @@ def current() -> Budget | None:
     return _current
 
 
-def ceiling(session_mb: int) -> int | None:
-    """How many sessions of ``session_mb`` the budget allows, or None when there is no budget."""
-    return None if _current is None else _current.ceiling(session_mb)
+def parallel_ceiling(session_mb: int) -> int:
+    """How many sessions of ``session_mb`` may run at once on this host."""
+    return UNBUDGETED_PARALLEL if _current is None else _current.ceiling(session_mb)
 
 
 def set_for_tests(budget: Budget | None) -> None:

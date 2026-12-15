@@ -217,13 +217,6 @@ export class Agents implements OnInit {
    */
   readonly limitCeiling = computed(() => this.controls()?.max_parallel_available ?? 0);
 
-  /** How many sessions of the memory in force the memory budget holds, before the worker's ceiling. */
-  readonly budgetSessions = computed(() => {
-    const ctl = this.controls();
-    if (!ctl || ctl.memory_budget_mb === null || ctl.session_memory_mb <= 0) return 0;
-    return Math.floor(ctl.memory_budget_mb / ctl.session_memory_mb);
-  });
-
   /** The memory field: what is being typed, otherwise the memory in force. */
   readonly memoryShown = computed(() => {
     const draft = this.memoryDraft().trim();

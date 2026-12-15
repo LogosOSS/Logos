@@ -51,7 +51,7 @@ async def next_command(owner):
 
 
 def heartbeat(ready=True):
-    return {"ready": ready, "resources": {"max_parallel": 2, "session_memory_mb": 512, "budget_mb": 1024}}
+    return {"ready": ready, "resources": {"session_memory_mb": 512, "budget_mb": 1024}}
 
 
 @pytest.mark.parametrize("registered, legacy", [(None, False), (datetime.now(timezone.utc), True)])

@@ -61,7 +61,7 @@ async def test_remote_artifact_uses_the_assigned_worker_only(monkeypatch, tmp_pa
         owner,
         datetime.now(timezone.utc),
         True,
-        worker_control.Resources(max_parallel=2, session_memory_mb=2048, budget_mb=4096),
+        worker_control.Resources(session_memory_mb=2048, budget_mb=4096),
     )
     monkeypatch.setattr(worker_control, "status", AsyncMock(return_value=worker))
     monkeypatch.setattr(main.db, "get_session", AsyncMock(return_value={"id": 7, "worker_id": owner}))

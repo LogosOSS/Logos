@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
-from app import capacity
+from app import capacity, memory_budget
 from app.config import settings
 
 
@@ -187,7 +187,7 @@ class TestStartDecision:
 
     def test_refuses_at_the_parallel_ceiling(self):
         reading = capacity.parse_scheduler_state(scheduler_state([loaded(0, 8)]))
-        may_start, reason = capacity.start_decision(reading, running=settings.max_parallel_sessions, paused=0)
+        may_start, reason = capacity.start_decision(reading, running=memory_budget.UNBUDGETED_PARALLEL, paused=0)
         assert not may_start
         assert "ceiling" in reason
 
@@ -195,7 +195,7 @@ class TestStartDecision:
         # A paused session still holds a container and a workspace, so it must
         # occupy a slot; otherwise pausing would let the runner over-admit.
         reading = capacity.parse_scheduler_state(scheduler_state([loaded(0, 8)]))
-        may_start, _ = capacity.start_decision(reading, running=0, paused=settings.max_parallel_sessions)
+        may_start, _ = capacity.start_decision(reading, running=0, paused=memory_budget.UNBUDGETED_PARALLEL)
         assert not may_start
 
     def test_unknown_capacity_refuses_to_start(self):

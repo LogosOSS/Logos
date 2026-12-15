@@ -313,14 +313,13 @@ class ControlState(BaseModel):
     mode_reason: str = ""
     paused: bool = False
     admits_new_sessions: bool = True
-    # The ceiling in force. `max_parallel_override` is null when the
-    # environment's configured value stands.
+    # The ceiling in force. `max_parallel_override` is null when no operator
+    # lowered it.
     max_parallel: int
     max_parallel_override: int | None = None
-    max_parallel_configured: int
     # The most sessions that may run at once with the current memory per
-    # session: what the host's memory budget holds, within the configured
-    # cap. The ceiling in force never exceeds it; an operator can lower it.
+    # session: what the host's memory budget holds. The ceiling in force
+    # never exceeds it; an operator can lower it.
     max_parallel_available: int = 0
     # The memory limit of a session started now, and the deployment's default.
     session_memory_mb: int = 0

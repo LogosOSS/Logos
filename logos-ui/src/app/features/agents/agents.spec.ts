@@ -186,7 +186,6 @@ class FakeAgentService {
       admits_new_sessions: true,
       max_parallel: 2,
       max_parallel_override: null,
-      max_parallel_configured: 10,
       max_parallel_available: 2,
       session_memory_mb: 4096,
       session_memory_override: null,
@@ -1125,23 +1124,6 @@ describe('Agents', () => {
 
       expect(component.limitShown()).toBe(1);
       expect(component.limitCeiling()).toBe(1);
-    });
-
-    it('names the worker ceiling when the memory budget would hold more sessions', async () => {
-      agentService.getControls = async () => ({
-        ...(await new FakeAgentService().getControls()),
-        max_parallel: 1,
-        max_parallel_configured: 1,
-        max_parallel_available: 1,
-        session_memory_mb: 512,
-        memory_budget_mb: 3072,
-      });
-      await component.refresh();
-      fixture.detectChanges();
-
-      expect(component.budgetSessions()).toBe(6);
-      const hint = fixture.nativeElement.textContent.replace(/\s+/g, ' ');
-      expect(hint).toContain('That holds 6 sessions of 512 MiB, but the worker runs at most 1 at once');
     });
 
     it('lowers the ceiling below the maximum and clears it at the maximum', async () => {

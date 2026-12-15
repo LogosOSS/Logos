@@ -1223,8 +1223,7 @@ The page has these parts, from top to bottom:
   running session keeps its memory limit.
 - **Sessions at once** sets the maximum number of sessions that run at the
   same time. The maximum is the number of sessions that the memory budget
-  holds, but never more than `LOGOS_AGENT_MAX_PARALLEL_SESSIONS` of the worker.
-  You can only set a lower value. The value 0 starts no new session.
+  holds. You can only set a lower value. The value 0 starts no new session.
 - **Model inference** sets where new sessions send model requests. Only Logos Admins can change this setting.
 - **Session lists.** **Active**, **Queue** and **Finished** show the
   sessions. Select a session to show its details and messages. Use the
@@ -1610,7 +1609,6 @@ gets 401. A key of another team gets 403. The key can use only the three routes 
 |---|---|---|
 | `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` | not set | The team whose API keys can send intake data. |
 | `LOGOS_AGENT_FLEET_ASSESS_SEVERITIES` | `CRITICAL,HIGH` | More severities that the model rates: `HIGH`, `MEDIUM` or `LOW`. The model always rates `CRITICAL` findings and known exploited vulnerabilities. Logos ignores an unknown name and writes a warning to the log. |
-| `LOGOS_AGENT_FLEET_MAX_ACTIVE` | `2` | The maximum number of fleet rating sessions that run at the same time. |
 
 Each request needs a `Content-Length` header. A request without it gets 411. A request with a body over the
 limit gets 413. The limit is 8 MiB on the inventory route and 16 MiB on the scan route. Set a limit in the

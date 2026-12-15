@@ -223,7 +223,7 @@ def _runner_controls(state: controls.Controls, worker: Status | None) -> control
     resources = worker.resources if worker else None
     return controls.replace(
         state,
-        configured_parallel=resources.max_parallel if resources else 0,
+        remote=True,
         configured_memory_mb=resources.session_memory_mb if resources else None,
         reported_budget=(
             memory_budget.Budget(resources.budget_mb, resources.host_mb, "worker heartbeat") if resources else None
@@ -329,7 +329,6 @@ async def _control_state(state: controls.Controls) -> ControlState:
         admits_new_sessions=bool(worker and worker.healthy and not state.admission_block()),
         max_parallel=state.max_parallel,
         max_parallel_override=state.max_parallel_override,
-        max_parallel_configured=state.parallel_limit,
         max_parallel_available=state.max_parallel_available,
         session_memory_mb=state.session_memory_mb,
         session_memory_override=state.session_memory_override,
