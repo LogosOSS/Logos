@@ -1223,7 +1223,8 @@ The page has these parts, from top to bottom:
   running session keeps its memory limit.
 - **Sessions at once** sets the maximum number of sessions that run at the
   same time. The maximum is the number of sessions that the memory budget
-  holds. You can only set a lower value. The value 0 starts no new session.
+  holds, but never more than `LOGOS_AGENT_MAX_PARALLEL_SESSIONS` of the worker.
+  You can only set a lower value. The value 0 starts no new session.
 - **Model inference** sets where new sessions send model requests. Only Logos Admins can change this setting.
 - **Session lists.** **Active**, **Queue** and **Finished** show the
   sessions. Select a session to show its details and messages. Use the
@@ -1371,7 +1372,7 @@ the progress and download the results. See [App Admin → Batches](app-admin.md#
 
 ## Security incidents
 
-Open **Agents**, then select **Security incidents**. Only Logos Admins can open
+Open **Agents**, select **Fleet security**, then select **Security incidents →**. Only Logos Admins can open
 this page or use its API. The examples below are illustrative. They do not show
 the security state of a production system.
 
@@ -1449,7 +1450,7 @@ for the request format and other source options.
 
 ## Fleet security
 
-Open **Security incidents**, then select **Fleet security →**. Only Logos Admins can open this page. The
+Open **Agents**, then select **Fleet security**. Only Logos Admins can open this page. The
 examples below are illustrative. They use `example.org` names and do not show a real fleet.
 
 The page answers one question: which hosts are critically vulnerable now? The fleet orchestrator sends the

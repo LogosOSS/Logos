@@ -442,7 +442,7 @@ async function deploymentPage(page, number) {
 
 // The Security incidents page with the status filter set to `filter`.
 async function securityIncidents(page, filter) {
-  await page.goto(BASE + "/agents/security");
+  await page.goto(BASE + "/agents/security/incidents");
   await page.locator("article.incident").first().waitFor();
   await page.locator(".toolbar select").selectOption(filter);
   await page.locator("article.incident").first().waitFor();
@@ -450,7 +450,7 @@ async function securityIncidents(page, filter) {
 
 // The Fleet security page with its seeded hosts. Classes below Critical stay collapsed.
 async function fleetOverview(page) {
-  await page.goto(BASE + "/agents/security/fleet");
+  await page.goto(BASE + "/agents/security");
   await page.getByRole("heading", { name: "Critical hosts" }).waitFor();
   await page.locator(".host-key").first().waitFor();
 }

@@ -14,7 +14,7 @@
         <i class="pi pi-refresh" aria-hidden="true"></i> Refresh
       </button>
       <a class="btn-secondary" routerLink="/agents/security">
-        <i class="pi pi-shield" aria-hidden="true"></i> Security incidents
+        <i class="pi pi-shield" aria-hidden="true"></i> Fleet security
       </a>
     </div>
   </header>
@@ -460,10 +460,16 @@
               @if (ctl.host_memory_mb !== null) {
                 of {{ ctl.host_memory_mb | number }} MiB on the host
               }
-              ({{ ctl.memory_reserved_mb | number }} MiB reserved), so up to
-              {{ ctl.max_parallel_available }}
-              {{ ctl.max_parallel_available === 1 ? 'session' : 'sessions' }} of
-              {{ ctl.session_memory_mb | number }} MiB.
+              ({{ ctl.memory_reserved_mb | number }} MiB reserved).
+              @if (budgetSessions() > ctl.max_parallel_configured) {
+                That holds {{ budgetSessions() }} sessions of {{ ctl.session_memory_mb | number }} MiB,
+                but the worker runs at most {{ ctl.max_parallel_configured }} at once
+                (<code>LOGOS_AGENT_MAX_PARALLEL_SESSIONS</code>).
+              } @else {
+                That holds up to {{ ctl.max_parallel_available }}
+                {{ ctl.max_parallel_available === 1 ? 'session' : 'sessions' }} of
+                {{ ctl.session_memory_mb | number }} MiB.
+              }
             } @else {
               The host's memory is unknown; only the configured ceiling of
               {{ ctl.max_parallel_configured }} applies.
@@ -505,7 +511,7 @@
             }
           </div>
           <span class="field__hint">
-            Follows from the memory per session; lower it here. Zero drains without pausing:
+            The maximum follows from the memory per session and the worker's own ceiling; lower it here. Zero drains without pausing:
             nothing new starts, what runs finishes.
           </span>
         </div>

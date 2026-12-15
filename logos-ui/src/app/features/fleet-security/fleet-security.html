@@ -1,9 +1,10 @@
 <div class="security-page">
-  <a routerLink="/agents/security" class="back">← Security incidents</a>
+  <a routerLink="/agents" class="back">← Agent Sessions</a>
   <header class="page-header">
     <div><p class="eyebrow">LOGOS ADMIN · SECURITY OPERATIONS</p><h1>Fleet security</h1>
       <p class="subtitle">Which hosts are critically vulnerable right now, and which facts would disarm a finding.</p></div>
-    <button class="btn" (click)="reload()" [disabled]="loading()">Refresh</button>
+    <div class="actions"><a routerLink="/agents/security/incidents">Security incidents →</a>
+      <button class="btn" (click)="reload()" [disabled]="loading()">Refresh</button></div>
   </header>
   @if (error()) { <p role="alert" class="notice danger">{{ error() }}</p> }
   @if (loading()) { <p role="status">Loading fleet security…</p> }

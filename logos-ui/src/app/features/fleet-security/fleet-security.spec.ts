@@ -116,7 +116,7 @@ describe('Fleet security page', () => {
   }
 
   it('restricts direct navigation to Logos Admin', () => {
-    const route = routes.flatMap(r => r.children ?? []).find(r => r.path === 'agents/security/fleet');
+    const route = routes.flatMap(r => r.children ?? []).find(r => r.path === 'agents/security');
     expect(route?.title).toBe('Fleet security · Logos');
     expect(route?.data?.['roles']).toEqual(['logos_admin']);
     expect(route?.canActivate).toContain(roleGuard);
