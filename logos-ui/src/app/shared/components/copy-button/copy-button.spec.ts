@@ -21,9 +21,9 @@ describe('CopyButton', () => {
     const fixture = TestBed.createComponent(CopyButton);
     fixture.componentRef.setInput('text', text);
     if (label) fixture.componentRef.setInput('label', label);
-    await fixture.whenStable();
+    fixture.detectChanges();
     const button = fixture.nativeElement.querySelector('button') as HTMLButtonElement;
-    const click = async () => { button.click(); await Promise.resolve(); await Promise.resolve(); await fixture.whenStable(); };
+    const click = async () => { button.click(); await Promise.resolve(); await Promise.resolve(); fixture.detectChanges(); };
     return { fixture, button, click };
   }
 
@@ -36,7 +36,7 @@ describe('CopyButton', () => {
     expect(button.textContent!.trim()).toBe('Copied');
     expect(button.classList).toContain('btn-copy--ok');
     vi.advanceTimersByTime(2000);
-    await fixture.whenStable();
+    fixture.detectChanges();
     expect(button.textContent!.trim()).toBe('Copy key');
   });
 
@@ -66,10 +66,10 @@ describe('CopyButton', () => {
     vi.spyOn(navigator.clipboard, 'writeText').mockReturnValueOnce(pending);
     button.click();
     fixture.componentRef.setInput('text', 'second');
-    await fixture.whenStable();
+    fixture.detectChanges();
     finish();
     await pending;
-    await fixture.whenStable();
+    fixture.detectChanges();
     expect(button.textContent!.trim()).toBe('Copy');
   });
 
