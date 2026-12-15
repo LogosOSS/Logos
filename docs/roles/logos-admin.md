@@ -1221,9 +1221,10 @@ The page has these parts, from top to bottom:
   change.
 - **Memory per session (MiB)** sets the memory limit of each new session. A
   running session keeps its memory limit.
-- **Sessions at once** sets the maximum number of sessions that run at the
-  same time. The maximum is the number of sessions that the memory budget
-  holds. You can only set a lower value. The value 0 starts no new session.
+- **Sessions at once** limits how many sessions run at the same time.
+  Move the slider all the way to the right to use the full memory budget,
+  even when it holds more than 100 sessions. You can set a lower limit
+  from 0 to 100. At 0, running sessions finish and no new sessions start.
 - **Model inference** sets where new sessions send model requests. Only Logos Admins can change this setting.
 - **Session lists.** **Active**, **Queue** and **Finished** show the
   sessions. Select a session to show its details and messages. Use the

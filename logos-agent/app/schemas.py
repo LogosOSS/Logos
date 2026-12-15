@@ -342,7 +342,7 @@ class ControlUpdate(BaseModel):
     # Why it was stopped, for the people who find it stopped.
     reason: str = Field(default="", max_length=200)
     # 0 drains without pausing: nothing new starts, what runs keeps running.
-    # Null clears the override and the configured ceiling applies again.
+    # clear_max_parallel restores the ceiling derived from the memory budget.
     max_parallel: int | None = Field(default=None, ge=0, le=100)
     clear_max_parallel: bool = False
     # The memory limit of each session started from now on, in MiB. Null

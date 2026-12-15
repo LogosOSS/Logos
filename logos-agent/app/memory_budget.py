@@ -16,7 +16,8 @@ database and the services of Logos.
 
 An operator sets the memory of one session; the parallel ceiling follows
 from it (the budget divided by that memory) and can only be lowered from
-there. Without a budget, ``UNBUDGETED_PARALLEL`` sessions run at once.
+there. The dedicated worker requires a budget. Local calculations without
+a budget use ``UNBUDGETED_PARALLEL``.
 Each session keeps the memory it was started with, so admission also counts
 what the live sessions actually reserve: a change of the per-session memory
 never lets the sessions together exceed the budget.

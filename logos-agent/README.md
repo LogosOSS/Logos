@@ -153,19 +153,22 @@ against a **memory budget**: the memory all sessions together may claim,
 `LOGOS_AGENT_MEMORY_BUDGET_MB`, or by default `LOGOS_AGENT_HOST_MEMORY_SHARE`
 (50 %) of the memory the Docker host reports. An operator sets the **memory
 per session** on the Agents page (default `LOGOS_AGENT_SESSION_MEMORY_MB`).
-The parallel ceiling follows from it, the budget divided by the memory per
-session, and the slider can only lower it. Without a known budget, at most
-10 sessions run at once. Each session keeps the memory it was started with, and its helper
-containers get the same limit; a new session starts only while the memory
-that starting, running, paused and finalizing sessions reserved, plus its
-own, fits in the budget (`app/memory_budget.py`).
+The dedicated worker requires a known budget to start. Core admits no
+sessions until the worker reports its budget. The maximum is the budget
+divided by the memory per session. The slider can lower it or restore the
+full budget. Local scheduling calculations without a budget use a fallback
+of 10 sessions.
+
+Each session keeps the memory it started with and its helper containers
+get the same limit. A new session starts only if its memory and the memory
+reserved by starting, running, paused and finalizing sessions fit in the
+budget (`app/memory_budget.py`).
 
 A manually queued session can request its own limit in MiB in **New session**.
 A blank field uses the runner default. A custom limit must fit within the
-known host and runner memory budget on its own; it can wait until the
-necessary memory is free. Custom limits use the actual reserved total rather
-than the count derived from the default, while still respecting the configured
-parallel cap and operator controls. Explicit retries keep the override. The runner
+known host and runner memory budget on its own. It can wait until the
+necessary memory is free. For custom limits, the runner checks the actual
+reserved memory and any limit set by the operator. Explicit retries keep the override. The runner
 default and automated session limits are unchanged.
 
 If Docker cleanup fails, a container keeps its reservation until Docker
