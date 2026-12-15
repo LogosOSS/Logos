@@ -1569,17 +1569,13 @@ async def _delete_lane(provider_id: int, lane_id: str):
         # live lane would stay out of the restore records.
         if planner is not None and attempt is not None:
             await asyncio.shield(
-                planner.settle_unload_attempt(
-                    provider_id, lane_id, attempt, dispatched[0] if dispatched else None
-                )
+                planner.settle_unload_attempt(provider_id, lane_id, attempt, dispatched[0] if dispatched else None)
             )
         raise
     # Not unloaded, or not known yet: one never sent records the lane again,
     # a sent one is decided by its answer, also a late one.
     if planner is not None and attempt is not None and getattr(result, "status_code", 200) >= 400:
-        await planner.settle_unload_attempt(
-            provider_id, lane_id, attempt, dispatched[0] if dispatched else None
-        )
+        await planner.settle_unload_attempt(provider_id, lane_id, attempt, dispatched[0] if dispatched else None)
     return result
 
 
