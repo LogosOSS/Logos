@@ -209,24 +209,24 @@ def top_level():
     s.wire("M 990 675 H 1100")
     s.wire(f"M 1395 565 V 805 H {1265 + S}")
     s.wire(f"M 1265 {805 + B} V 870")
-    s.comp(0, 865, 230, 110, "«subsystem»", "Identity Provider", "Keycloak")
-    s.comp(685, 40, 340, 175, "«subsystem»", "Cloud AI Provider", "Azure · OpenAI")
+    s.comp(0, 865, 230, 110, "«subsystem»", "Identity Provider", "OpenID Connect")
+    s.comp(685, 40, 340, 175, "«subsystem»", "Cloud AI Provider", "Provider API")
     stack(1220, 20, 290, 265)
     s.comp(1220, 20, 290, 265, "«subsystem»", "GPU Node", top=True)
     s.badge(1232, 32, "× N")
     s.comp(1250, 100, 230, 75, None, "Worker Node", "Go", name_size=f + 2, icon=False)
-    s.comp(1250, 195, 230, 75, None, "Inference Process", "vLLM", name_size=f + 2, icon=False)
+    s.comp(1250, 195, 230, 75, None, "Inference Process", "vLLM · Python", name_size=f + 2, icon=False)
     s.wire("M 1365 175 V 193", dashed=True, arrow=True)
     s.comp(0, 440, 200, 100, "«subsystem»", "Application", "OpenAI SDK")
-    s.comp(0, 625, 200, 100, "«subsystem»", "Logos UI", "Angular")
+    s.comp(0, 625, 200, 100, "«subsystem»", "Logos UI", "Angular 22")
     s.comp(410, 440, 200, 285, "«component»", "Edge proxies", "nginx · Traefik")
     stack(720, 430, 270, 125)
     s.comp(720, 430, 270, 125, "«component»", "Inference Gateway", "Go")
     s.badge(728, 434, "× N")
-    s.comp(720, 615, 270, 120, "«component»", "Webservice", "Spring Boot")
+    s.comp(720, 615, 270, 120, "«component»", "Webservice", "Java · Spring Boot")
     s.comp(1270, 430, 250, 135, "«component»", "Orchestrator", "Go", name_size=f + 3)
     s.comp(905, 870, 230, 90, "«component»", "Shared State", "Valkey")
-    s.comp(1150, 870, 230, 90, "«component»", "Database", "PostgreSQL")
+    s.comp(1150, 870, 230, 90, "«component»", "Database", "PostgreSQL 17")
     s.iface(275, 490, ["OpenAI", "API"], 282, 434)
     s.iface(275, 675, ["Management", "API"], 282, 619)
     s.iface(115, 790, ["OpenID Connect"], 145, 830, anchor="start", sockets=("up", "right"))
@@ -255,13 +255,13 @@ def deployment():
         ("logos-rate-gateway", None, False),
         ("traefik", None, False),
         ("logos-gateway", "Go · × N replicas", False),
-        ("logos-orchestrator", "× 1", False),
+        ("logos-orchestrator", "Go · × 1", False),
         ("logos-webservice", "management API", False),
-        ("logos-redis", None, False),
+        ("logos-redis", "Valkey", False),
         ("logos-db", "PostgreSQL 17", False),
         ("logos-ui", None, False),
         ("keycloak", "development only", False),
-        ("logos-agent", "optional profile", True),
+        ("logos-agent", "Go · optional", True),
         ("logos-agent-gateway", "optional profile", True),
         ("logos-agent-remote-gateway", "optional profile", True),
     ]
@@ -271,15 +271,15 @@ def deployment():
             x, y, 270, 76, None, name, sub or (), dashed=dashed, name_size=f if len(name) > 22 else f + 2, icon=False
         )
     s.node(0, 495, 270, 185, "«device»", "Agent worker VM")
-    s.comp(25, 584, 220, 76, None, "agent-worker", "session containers", dashed=True, icon=False)
+    s.comp(25, 584, 220, 76, None, "agent-worker", "Go · Docker", dashed=True, icon=False)
     s.wire("M 270 605 H 420")
     s.text(345, 570, "HTTPS 443", f + 1, 600)
     s.text(345, 593, "outbound", f, 400, MUTED)
     # GPU worker node
     s.node(1190, 40, 290, 330, "«device»", "GPU worker node")
     s.text(1335, 400, "0 … N per core node", f, 400, MUTED)
-    s.comp(1212, 125, 246, 76, None, "logos-workernode", "vLLM lanes", name_size=f + 2, icon=False)
-    s.comp(1212, 230, 246, 76, None, "logos-node-manager", "optional profile", dashed=True, name_size=f + 2, icon=False)
+    s.comp(1212, 125, 246, 76, None, "logos-workernode", "Go · vLLM lanes", name_size=f + 2, icon=False)
+    s.comp(1212, 230, 246, 76, None, "logos-node-manager", "Go · optional", dashed=True, name_size=f + 2, icon=False)
     # External systems
     s.node(1190, 470, 290, 90, "«external system»", "Cloud AI provider")
     s.node(1190, 600, 290, 80, "«external system»", "Organisation IdP")
@@ -420,38 +420,53 @@ def request_flow():
 
 # --- 5. Request routing and replication (architecture page) --------------------------
 def routing():
-    s = Svg(1450, 690, "Logos request routing and replication", "Public inference and management routes")
+    s = Svg(1450, 758, "Logos request routes", "Inference, management and optional agent connections")
     f = s.f
-    s.comp(0, 120, 230, 110, "«subsystem»", "Application", "SDK · tool · agent")
-    s.comp(0, 465, 230, 110, "«subsystem»", "Logos UI", "browser")
-    s.comp(300, 90, 235, 500, "«component»", "Edge proxies", ["logos-rate-gateway", "traefik"])
-    s.wire("M 230 175 H 300", arrow=True)
-    s.wire("M 230 520 H 300", arrow=True)
-    s.wire("M 535 175 H 675", arrow=True)
-    s.text(605, 148, "inference", f, 600)
-    # A stack represents the independent gateway replicas.
+    for x, label in [(112, "Clients"), (413, "Edge"), (831, "Core services"), (1300, "Models and workers")]:
+        s.text(x, 26, label, f + 3, 700, SIGNAL)
+
+    def route(path, x, y, label):
+        s.wire(path, arrow=True)
+        s.text(x, y, label, f, 600)
+
+    s.comp(0, 85, 224, 120, "«client»", "Application", "API key", icon=False)
+    s.comp(0, 471, 224, 114, "«component»", "logos-ui", "OpenID Connect")
+    s.comp(0, 632, 224, 114, "«component»", "agent-worker", "Optional", dashed=True)
+    s.comp(286, 85, 254, 661, "«subsystem»", "Edge proxies", top=True, fill=TINT)
+    s.comp(301, 210, 224, 112, None, "traefik", "TLS and routes", icon=False)
+    s.comp(301, 388, 224, 112, None, "logos-rate-gateway", "Per-IP limits", name_size=f + 1, icon=False)
+    s.wire("M 397 322 V 388", arrow=True)
+    s.wire("M 429 388 V 322", arrow=True)
+    for y in (145, 528, 689):
+        s.wire(f"M 224 {y} H 286", arrow=True)
+
     for offset in (20, 10):
         s.add(
-            f'<rect x="{675 + offset}" y="{105 - offset}" width="280" height="140" '
+            f'<rect x="{686 + offset}" y="{85 - offset}" width="290" height="120" '
             f'fill="#fff" stroke="{INK}" stroke-width="2"/>'
         )
-    s.comp(675, 105, 280, 140, "«component»", "logos-gateway", "Go · × N replicas")
-    s.wire("M 535 520 H 675", arrow=True)
-    s.text(605, 500, "admin API", f, 600)
-    s.comp(675, 465, 280, 110, "«component»", "logos-webservice", "Spring Boot")
-    s.wire("M 975 150 H 1155", arrow=True)
-    s.text(1065, 130, "direct cloud", f, 600)
-    s.comp(1155, 90, 295, 120, "«external system»", "Cloud AI provider", icon=False)
-    s.wire("M 955 200 H 1000 V 330 H 1155", arrow=True)
-    s.text(1077, 305, "local GPU or", f, 600)
-    s.text(1077, 326, "auto model", f, 600)
-    s.comp(1155, 270, 295, 120, "«component»", "logos-orchestrator", "Go · × 1")
-    s.wire("M 775 245 V 318", arrow=True)
-    s.comp(655, 318, 240, 90, None, "logos-redis", "shared rate limits", name_size=f + 2)
-    s.comp(1155, 500, 295, 110, "«subsystem»", "GPU worker nodes", "0 … N")
-    s.wire("M 1303 500 V 390", arrow=True)
-    s.text(1320, 443, "WebSocket", f, 600, INK, "start")
-    s.text(1320, 466, "outbound", f, 400, MUTED, "start")
+    s.comp(686, 85, 290, 120, "«component»", "logos-gateway", "× N replicas", fill=TINT)
+    route("M 540 145 H 686", 613, 128, "Inference")
+    s.comp(686, 294, 290, 110, "«component»", "logos-redis", "Valkey")
+    route("M 831 205 V 294", 899, 257, "Rate limits")
+    s.comp(686, 471, 290, 114, "«component»", "logos-webservice", "Management API")
+    route("M 540 528 H 686", 613, 510, "Admin")
+    s.comp(686, 632, 290, 114, "«component»", "logos-agent", "Optional agent API", dashed=True)
+    route("M 540 689 H 686", 613, 671, "Agent jobs")
+
+    s.comp(1150, 85, 300, 120, "«external system»", "Cloud provider", "Provider API", icon=False)
+    route("M 996 132 H 1150", 1073, 113, "Cloud model")
+    s.comp(1150, 294, 300, 128, "«component»", "logos-orchestrator", "Model and GPU selection", fill=TINT)
+    s.wire("M 976 182 H 1010 V 320 H 1150", arrow=True)
+    s.text(1080, 268, "Local or", f, 600)
+    s.text(1080, 293, "automatic", f, 600)
+    s.wire("M 1150 385 H 1070 V 451 H 655 V 178 H 686", dashed=True, arrow=True)
+    s.text(855, 440, "Selected cloud model", f, 600)
+    s.comp(1150, 552, 300, 194, "«device»", "GPU host × N", top=True)
+    s.comp(1166, 636, 268, 96, None, "logos-workernode", "Go controller · vLLM lanes", icon=False)
+    s.wire("M 1300 552 V 422", arrow=True)
+    s.text(1316, 476, "WebSocket", f, 600, INK, "start")
+    s.text(1316, 501, "Outbound", f, 400, MUTED, "start")
     s.save("architecture.svg")
 
 

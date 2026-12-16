@@ -20,14 +20,15 @@ page. To change a diagram, edit the script and run it again (see
 The **core node** serves two types of clients. Users access the **Logos UI** in a browser.
 Applications send inference requests through OpenAI-compatible SDKs or scripts.
 
-Three services run on the core node:
+Three core services handle inference and management requests.
 
 - The Go **Inference Gateway** checks API keys and forwards requests for named cloud models to their providers.
 - The Go **Orchestrator** registers workers, selects models for automatic routing and schedules work on GPU nodes.
-- The Spring Boot **Webservice** provides the management API for identity, access, billing and statistics. It also manages the database schema.
+- The Java **Webservice** uses Spring Boot. It provides the management API for identity, access, billing and statistics. It also manages the database schema.
 
-The UI uses an external identity provider for login. Inference clients use API keys.
-Worker nodes run self-hosted models. Cloud providers run cloud models.
+The Angular web application uses OpenID Connect for login. Inference clients use API keys.
+On Linux, the Go worker controller manages vLLM processes. Each process runs a local model and uses Python.
+The orchestrator uses GuideLLM for dataset benchmarks. It replays saved requests directly in Go.
 
 <img
   src={useBaseUrl('/img/system-design/top-level.svg')}
@@ -58,7 +59,7 @@ Traefik then selects the service from the request path.
 Inference requests go to a gateway replica. Management requests go to the Webservice.
 The gateway replicas share the cloud rate limits in Valkey.
 
-The dedicated agent worker sends model requests over HTTPS to Core. The Core model gateways forward them to `logos-gateway`.
+The optional Go agent worker runs each session in a Docker container. It sends model requests over HTTPS to the core node. The Core model gateways forward them to `logos-gateway`.
 
 ## Deployment
 
@@ -121,7 +122,7 @@ Read the diagram from left to right:
 
 ## Inference Request Flow
 
-The public paths `/v1`, `/openai` and `/jobs` enter the Go inference gateway.
+The public paths `/v1`, `/v2`, `/openai` and `/jobs` enter the Go inference gateway.
 The gateway authenticates the API key and selects the route.
 
 | Route | Request | Service |
