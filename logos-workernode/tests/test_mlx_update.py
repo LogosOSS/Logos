@@ -96,6 +96,8 @@ def test_updater_gets_no_secrets_or_remote_arguments_and_kickstart_never_interru
             assert job["WorkingDirectory"] == str(root)
             assert job["ProgramArguments"] == [str(root / ".venv/bin/python"), "-m", "logos_worker_node.mlx_update"]
             assert "test-key" not in str(job)
+            assert Path(args[-1]) == Path.home() / "Library/LaunchAgents/de.tum.logos.workernode.update.plist"
+            assert job["QueueDirectories"] == [str(root / "data/mlx-reports")]
             assert not job.get("KeepAlive") and not job.get("RunAtLoad")
         return subprocess.CompletedProcess(args, 1 if len(calls) == 1 else 0)
 
@@ -148,7 +150,7 @@ class Logos:
             json={
                 "status": "granted" if action == "cordon" else "leased",
                 "online": True,
-                "session_id": "old" if before_swap else "new",
+                "session_id": self.session(action, before_swap),
                 "first_status_received": True,
                 "version_checksum": self.version,
                 "drained": True,
@@ -156,6 +158,11 @@ class Logos:
                 "sole_replica_models": [],
             },
         )
+
+    def session(self, action, before_swap):
+        if self.reports[-1]["phase"] == "rolling_back" and action == "status":
+            return "restored"
+        return "old" if before_swap else "new"
 
     def run(self, **overrides):
         with httpx.Client(transport=httpx.MockTransport(self.handle), base_url=CONFIG.logos_url) as client:
@@ -320,3 +327,109 @@ def test_a_busy_node_waits_for_its_turn_and_finishes_requests_before_the_swap(ro
     assert deployment.drain() == "old"
     assert deployment.item["drained_requests"] == 3
     assert maintenance.call_count == 3
+
+
+def test_rollback_waits_for_a_new_lease_and_the_replacement_to_drain(root, monkeypatch):
+    deployment = update.Deployment(MagicMock(), CONFIG.shared_key, ORDER)
+    deployment.old_session = "original"
+    monkeypatch.setattr(deployment, "report", MagicMock())
+    monkeypatch.setattr(update.time, "sleep", lambda delay: None)
+    ready = {
+        "status": "granted",
+        "drained": True,
+        "online": True,
+        "first_status_received": True,
+        "session_id": "replacement",
+        "in_flight": {"orchestrator": 0, "worker": 0},
+    }
+    maintenance = MagicMock(
+        side_effect=[
+            {**ready, "drained": False, "in_flight": {"worker": 1}},
+            {**ready, "first_status_received": False},
+            ready,
+        ]
+    )
+    monkeypatch.setattr(deployment, "maintenance", maintenance)
+    restored = MagicMock()
+    monkeypatch.setattr(deployment.backup, "restore", lambda: restored(maintenance.call_count))
+    verified = MagicMock()
+    monkeypatch.setattr(deployment, "verify", verified)
+    assert deployment.rollback("verify_failed")[0] == "rolled_back"
+    assert [call.args for call in maintenance.call_args_list] == [("cordon",)] * 3
+    restored.assert_called_once_with(3)
+    verified.assert_called_once_with("replacement", OLD)
+
+
+@pytest.mark.parametrize("reason", ["denied", "unreachable", "timeout"])
+def test_failed_rollback_drain_keeps_the_backup_and_does_not_stop_the_replacement(root, monkeypatch, reason):
+    deployment = update.Deployment(MagicMock(), CONFIG.shared_key, ORDER)
+    deployment.client.post.return_value.json.return_value = {"acked": [STEP]}
+    deployment.backup.directory.mkdir()
+
+    def install():
+        deployment.old_session = "original"
+        deployment.item["phase"] = "verifying"
+        raise RuntimeError("verification failed")
+
+    def maintenance(action):
+        if action == "release":
+            return {}
+        assert action == "cordon"
+        if reason == "unreachable":
+            raise httpx.ConnectError("unavailable")
+        if reason == "timeout":
+            return {"status": "granted", "drained": False}
+        return {"status": "denied", "reason": "lease_revoked"}
+
+    if reason == "timeout":
+        clock = SimpleNamespace(monotonic=MagicMock(side_effect=range(0, 10000, 500)), sleep=lambda _: None)
+        monkeypatch.setattr(update, "time", clock)
+    monkeypatch.setattr(deployment, "install", install)
+    monkeypatch.setattr(deployment, "maintenance", maintenance)
+    restore = MagicMock()
+    monkeypatch.setattr(deployment.backup, "restore", restore)
+    deployment.run()
+    restore.assert_not_called()
+    assert deployment.backup.directory.exists()
+    assert deployment.item["failure"] == "rollback_failed"
+
+
+def test_rollback_can_recover_when_bootstrap_left_no_worker_session(root, monkeypatch):
+    deployment = update.Deployment(MagicMock(), CONFIG.shared_key, ORDER)
+    deployment.old_session = "original"
+    offline = {"status": "granted", "drained": True, "online": False, "session_id": None, "in_flight": {"worker": 0}}
+    monkeypatch.setattr(deployment, "maintenance", MagicMock(return_value=offline))
+    assert deployment.drain_for_rollback() == "original"
+
+
+@pytest.mark.parametrize("outcome", ["succeeded", "rolled_back", "failed"])
+def test_runner_restarts_replay_the_same_terminal_report_until_acknowledged(root, monkeypatch, outcome):
+    deliveries = []
+    replies = [503, 503, 503, 200, 200]
+
+    def handle(request):
+        assert request.url.path == "/api/deployments/deployer/report"
+        assert request.headers["authorization"] == "Bearer test-key"
+        pending = update.report_queue() / f"{STEP}.json"
+        assert "test-key" not in pending.read_text()
+        assert json.loads(pending.read_text()) == json.loads(request.content)
+        deliveries.append(json.loads(request.content))
+        status = replies.pop(0)
+        return httpx.Response(status, json={"acked": ["other"] if replies else [STEP]})
+
+    client = httpx.Client
+    monkeypatch.setattr(update, "load_config", lambda: SimpleNamespace(logos=CONFIG))
+    monkeypatch.setattr(update.httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(handle), **kw))
+    monkeypatch.setattr(update.time, "sleep", lambda delay: None)
+    with update.httpx.Client(base_url=CONFIG.logos_url) as session:
+        deployment = update.Deployment(session, CONFIG.shared_key, ORDER)
+        deployment.report("done", "Terminal result", outcome=outcome, finished_at=update._now())
+    assert len(deliveries) == 3
+    (root / "BUILD_COMMIT").write_text(NEW)
+    with pytest.raises(RuntimeError, match="acknowledge"):
+        update.main()
+    update.main()
+    assert deliveries == [deliveries[0]] * 5
+    assert deliveries[0]["version"] == OLD
+    assert deliveries[0]["deployments"][0]["outcome"] == outcome
+    assert not list(update.report_queue().iterdir())

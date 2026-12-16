@@ -210,6 +210,7 @@ fi
 
 # Unload the on-demand deployment helper before removing its Python interpreter.
 launchctl bootout "gui/$(id -u)/$LAUNCH_AGENT_LABEL.update" 2>/dev/null || true
+rm -f "$HOME/Library/LaunchAgents/$LAUNCH_AGENT_LABEL.update.plist"
 
 # ── 1. Stop the agent ────────────────────────────────────────────────────────
 # Before deleting files: a live worker forks `vllm serve` children, and pulling

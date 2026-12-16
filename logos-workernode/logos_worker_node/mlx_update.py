@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 import plistlib
@@ -48,8 +49,12 @@ def supported(cfg: LogosConfig) -> bool:
     )
 
 
+def report_queue() -> Path:
+    return ROOT / "data" / "mlx-reports"
+
+
 def wake_updater(cfg: LogosConfig) -> None:
-    """Register one on-demand job per login. A kickstart without -k leaves an active update alone."""
+    """Register one on-demand job. A kickstart without -k leaves an active update alone."""
     # A worker with access to the orchestrator alone cannot send deployment reports.
     # Refuse over the live socket so Logos can close the step without waiting for a timeout.
     with httpx.Client(base_url=cfg.logos_url, timeout=5) as client:
@@ -60,7 +65,11 @@ def wake_updater(cfg: LogosConfig) -> None:
     target = f"{domain}/{label}"
     if subprocess.run(["/bin/launchctl", "print", target], capture_output=True, timeout=5).returncode:
         # Keep the credentials in .env. The job must survive bootout of the worker itself.
+        report_queue().mkdir(mode=0o700, parents=True, exist_ok=True)
         job = {
+            # Running orders are never polled again. Relaunch while an acknowledgement is missing.
+            "QueueDirectories": [str(report_queue())],
+            "ThrottleInterval": 30,
             "Label": label,
             "WorkingDirectory": str(ROOT),
             "ProgramArguments": [str(ROOT / ".venv/bin/python"), "-m", "logos_worker_node.mlx_update"],
@@ -72,10 +81,13 @@ def wake_updater(cfg: LogosConfig) -> None:
             "StandardOutPath": str(ROOT / "logs/update.log"),
             "StandardErrorPath": str(ROOT / "logs/update.log"),
         }
-        with tempfile.TemporaryDirectory() as directory:
-            plist = Path(directory) / "update.plist"
-            plist.write_bytes(plistlib.dumps(job))
-            subprocess.run(["/bin/launchctl", "bootstrap", domain, str(plist)], check=True, timeout=5)
+        # Register again on login even if the worker has no new deployment orders.
+        plist = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
+        plist.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=plist.parent, delete=False) as pending:
+            plistlib.dump(job, pending)
+        Path(pending.name).replace(plist)
+        subprocess.run(["/bin/launchctl", "bootstrap", domain, str(plist)], check=True, timeout=5)
     subprocess.run(["/bin/launchctl", "kickstart", target], check=True, timeout=5)
 
 
@@ -136,6 +148,32 @@ class Backup:
         shutil.rmtree(self.directory, ignore_errors=True)
 
 
+def save_result(version: str, item: dict) -> Path:
+    """Publish a complete report to launchd's queue before the first delivery attempt."""
+    queue = report_queue()
+    queue.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = queue / f"{item['id']}.json"
+    with tempfile.NamedTemporaryFile(mode="w", dir=queue.parent, delete=False) as pending:
+        json.dump({"kind": "worker", "version": version, "deployments": [item]}, pending)
+        pending.flush()
+        os.fsync(pending.fileno())
+    Path(pending.name).replace(path)
+    return path
+
+
+def send_report(client: httpx.Client, key: str, body: dict) -> None:
+    response = client.post(f"{DEPLOYER}/report", headers={"Authorization": f"Bearer {key}"}, json=body)
+    response.raise_for_status()
+    acked = response.json().get("acked")
+    if not isinstance(acked, list) or body["deployments"][0]["id"] not in acked:
+        raise RuntimeError("Logos did not acknowledge the deployment")
+
+
+def deliver_result(client: httpx.Client, key: str, path: Path) -> None:
+    send_report(client, key, json.loads(path.read_text()))
+    path.unlink()
+
+
 class Deployment:
     """The deployer API owns the order. The orchestrator owns the drain and observes the replacement."""
 
@@ -157,27 +195,24 @@ class Deployment:
     def report(self, phase: str, message: str, **fields) -> None:
         self.item.update(phase=phase, message=message, **fields)
         self.item["events"].append({"at": _now(), "phase": phase, "note": message})
+        pending = save_result(self.version, self.item) if phase == "done" or fields.get("rejected") else None
         # A late progress report must not prevent a recovery or roll back a healthy worker.
         for delay in (0, 2, 5):
             if delay:
                 time.sleep(delay)
             try:
-                self.send()
+                if pending:
+                    deliver_result(self.client, self.key, pending)
+                else:
+                    self.send()
                 return
             except (httpx.HTTPError, ValueError, KeyError, RuntimeError) as exc:
                 print(f"MLX report failed during {phase}: {exc}", file=sys.stderr)
-        if phase not in {"rolling_back", "verifying"}:
+        if not pending and phase not in {"rolling_back", "verifying"}:
             raise RuntimeError(f"Could not report {phase} to Logos")
 
     def send(self) -> None:
-        response = self.client.post(
-            f"{DEPLOYER}/report",
-            headers={"Authorization": f"Bearer {self.key}"},
-            json={"kind": "worker", "version": self.version, "deployments": [self.item]},
-        )
-        response.raise_for_status()
-        if self.item["id"] not in response.json()["acked"]:
-            raise RuntimeError("Logos did not acknowledge the deployment")
+        send_report(self.client, self.key, {"kind": "worker", "version": self.version, "deployments": [self.item]})
         self.last_report = time.monotonic()
 
     def maintenance(self, action: str) -> dict:
@@ -298,11 +333,28 @@ class Deployment:
         self.report("verifying", "Waiting for the new session and its first runtime status.")
         self.verify(self.old_session, expected)
 
+    def drain_for_rollback(self) -> str:
+        """A restarted orchestrator can route work to the replacement during verification."""
+        deadline = time.monotonic() + 900
+        while time.monotonic() < deadline:
+            status = self.maintenance("cordon")
+            if status["status"] != "granted":
+                raise RuntimeError("No maintenance lease for rollback")
+            if status["drained"] and not any(status["in_flight"].values()):
+                if status["online"] and status["session_id"] and status["first_status_received"]:
+                    return status["session_id"]
+                # A failed bootstrap may have stopped the worker without starting another.
+                if not status["online"] and status["session_id"] is None:
+                    return self.old_session
+            time.sleep(5)
+        raise RuntimeError("Could not confirm a fresh drain for rollback")
+
     def rollback(self, failure: str) -> tuple[str, str, str]:
         self.report("rolling_back", "Restoring the previous installation from the Mac.")
         try:
+            previous = self.drain_for_rollback()
             self.backup.restore()
-            self.verify(self.old_session, self.version)
+            self.verify(previous, self.version)
             return "rolled_back", failure, "MLX update failed. The previous build is running again."
         except Exception as exc:
             print(f"MLX recovery failed: {exc}", file=sys.stderr)
@@ -316,8 +368,8 @@ class Deployment:
         if pinned and pinned[1] == self.version:
             self.report("done", "This build is already running.", outcome="unchanged", finished_at=_now())
             return
-        self.report("pulling", "Downloading and checking the MLX image.")
         try:
+            self.report("pulling", "Downloading and checking the MLX image.")
             self.install()
             outcome, failure, message = "succeeded", None, "The new MLX worker connected and reported its build."
         except Exception as exc:
@@ -364,9 +416,16 @@ def open_order(client: httpx.Client, key: str) -> dict | None:
 def main() -> None:
     """Fetch an outstanding order directly from the configured Logos. Ignore prefetch announcements."""
     cfg = load_config().logos
-    if not supported(cfg):
+    if not cfg.logos_url.startswith("https://") or not cfg.shared_key:
         return
     with httpx.Client(base_url=cfg.logos_url, timeout=10) as client:
+        pending = sorted(report_queue().glob("*.json"))
+        if pending:
+            for path in pending:
+                deliver_result(client, cfg.shared_key, path)
+            return
+        if not supported(cfg):
+            return
         order = open_order(client, cfg.shared_key)
         if order:
             Deployment(client, cfg.shared_key, order).run()

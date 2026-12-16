@@ -947,7 +947,11 @@ The worker continues to serve requests.
 
 The Mac waits for active requests to end before it replaces the worker.
 Logos checks the commit of the new worker after it connects.
-If installation or verification fails, the Mac tries to restore the previous version from a local copy.
+
+If installation or verification fails, the Mac checks the maintenance lease and the active requests again.
+If the check succeeds, the Mac restores the previous version.
+If the check fails, the Mac keeps the backup for manual recovery.
+The Mac retries the saved result until Logos acknowledges it, including after a restart.
 Check `logs/update.log` for details.
 
 The orchestrator treats these nodes as ordinary vLLM workers. Sleep/wake is not available, because it needs CUDA virtual memory.

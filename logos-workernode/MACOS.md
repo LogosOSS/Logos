@@ -172,7 +172,13 @@ fails before the drain. In both cases the worker stays online and the deployment
 
 After a local backup, the Mac waits for the maintenance lease and for active requests to finish.
 The updater checks the new session and its reported commit. If installation or verification
-fails, it tries to restore the previous worker and managed environments from the local backup.
+fails, it requests a fresh maintenance lease and waits for the replacement to drain before restoring
+the previous worker and managed environments. If it cannot confirm the drain, it leaves the installation
+and backup in place.
+
+The updater saves the final report under `data/mlx-reports/` before sending it. The launch agent
+retries pending reports after an outage, including at the next login. It removes each report only
+when Logos acknowledges its deployment ID. The report contains no worker key.
 See `logs/update.log` for details. For a failed recovery, inspect `data/mlx-backup-*` before a manual repair.
 
 ### Overrides
