@@ -5,7 +5,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from logos_worker_node import sharded_checkpoint as sc
 from logos_worker_node.models import (
     LaneConfig,
@@ -230,6 +229,17 @@ def test_a_revision_name_cannot_leave_its_directory(tmp_path: Path) -> None:
 )
 def test_revisions_are_read_from_the_extra_arguments(extra_args, expected) -> None:
     assert sc.revisions_from_args(extra_args) == expected
+
+
+def test_the_underscore_spelling_counts_like_the_dash_spelling() -> None:
+    assert sc.allows_remote_code(["--trust-remote-code"])
+    assert sc.allows_remote_code(["--max-num-seqs", "4", "--trust_remote_code"])
+    assert not sc.allows_remote_code(["--trust-remote-code-not", "--max-num-seqs"])
+    assert not sc.allows_remote_code(None)
+    assert sc.revisions_from_args(["--trust_remote_code", f"--revision={COMMIT_A}", "--code_revision", COMMIT_B]) == (
+        COMMIT_A,
+        COMMIT_B,
+    )
 
 
 def test_conversion_receives_the_reviewed_commits(tmp_path: Path, monkeypatch) -> None:

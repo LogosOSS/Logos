@@ -85,18 +85,33 @@ def _path_part(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "_", value)
 
 
+def _option(arg: str) -> str:
+    """An option as vLLM's parser reads it: ``--trust_remote_code`` and ``--trust-remote-code`` are the same."""
+    if not arg.startswith("--"):
+        return arg
+    name, equals, value = arg.partition("=")
+    return name.replace("_", "-") + equals + value
+
+
+def allows_remote_code(extra_args: list[str] | None) -> bool:
+    """True when the extra arguments carry ``--trust-remote-code``, in either spelling."""
+    return any(_option(str(arg)) == "--trust-remote-code" for arg in extra_args or [])
+
+
 def revisions_from_args(extra_args: list[str] | None) -> tuple[str | None, str | None]:
     """The ``--revision`` and ``--code-revision`` a lane is pinned to, from its extra arguments.
 
-    Both spellings, ``--flag value`` and ``--flag=value``, are read; the last one wins, as in argparse.
+    Both spellings, ``--flag value`` and ``--flag=value``, are read, with dashes or underscores in the name; the
+    last one wins, as in argparse.
     """
     found: dict[str, str | None] = {"--revision": None, "--code-revision": None}
     args = [str(a) for a in extra_args or []]
     for index, arg in enumerate(args):
+        name = _option(arg)
         for flag in found:
-            if arg == flag and index + 1 < len(args):
+            if name == flag and index + 1 < len(args):
                 found[flag] = args[index + 1] or None
-            elif arg.startswith(flag + "="):
+            elif name.startswith(flag + "="):
                 found[flag] = arg.split("=", 1)[1] or None
     return found["--revision"], found["--code-revision"]
 

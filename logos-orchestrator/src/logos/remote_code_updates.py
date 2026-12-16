@@ -30,12 +30,18 @@ _HUB_TIMEOUT_S = 15
 
 
 def seconds_until_next_check(now: datetime) -> float:
-    """Seconds from ``now`` (timezone-aware) until the next 06:00 in the maintenance window's timezone."""
-    local = now.astimezone(ZoneInfo(MaintenanceWindow.from_env().timezone))
-    due = local.replace(hour=CHECK_TIME.hour, minute=CHECK_TIME.minute, second=0, microsecond=0)
-    if due <= local:
-        due += timedelta(days=1)
-    return (due - local).total_seconds()
+    """Seconds from ``now`` (timezone-aware) until the next 06:00 in the maintenance window's timezone.
+
+    The difference is taken between instants: two times of one zone subtract by their clock readings, which is
+    an hour off when a change between summer and winter time lies between them.
+    """
+    zone = ZoneInfo(MaintenanceWindow.from_env().timezone)
+    now_utc = now.astimezone(timezone.utc)
+    day = now.astimezone(zone).date()
+    due = datetime.combine(day, CHECK_TIME, tzinfo=zone)
+    if due.astimezone(timezone.utc) <= now_utc:
+        due = datetime.combine(day + timedelta(days=1), CHECK_TIME, tzinfo=zone)
+    return (due.astimezone(timezone.utc) - now_utc).total_seconds()
 
 
 async def fetch_latest_commit(client: httpx.AsyncClient, model: str) -> Optional[str]:

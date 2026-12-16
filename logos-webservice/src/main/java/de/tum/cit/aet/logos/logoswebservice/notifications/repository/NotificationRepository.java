@@ -110,7 +110,7 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
         SELECT n.* FROM notifications n
         WHERE n.type = 'trust_remote_code_required'
           AND lower(n.payload->>'model') = lower(:model)
-          AND (n.payload->>'provider_id')::int = :providerId
+          AND n.payload->>'provider_id' = CAST(:providerId AS text)
           AND n.resolved = false
         """, nativeQuery = true)
     List<Notification> findOpenRemoteCodeApprovals(@Param("model") String model, @Param("providerId") Integer providerId);

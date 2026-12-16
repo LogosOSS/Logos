@@ -37,7 +37,6 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, ClassVar
 
 import httpx
-
 from logos_worker_node.model_profiles import ModelProfileRegistry, reconfigured_vram_mb
 from logos_worker_node.models import (
     _DEFAULT_LANE_CONTEXT_LENGTH,
@@ -2139,7 +2138,7 @@ class VllmProcessHandle:
                 gpu_devices=gpu_devices,
                 dtype=vc.dtype,
                 quantization=vc.quantization,
-                trust_remote_code=("--trust-remote-code" in (vc.extra_args or [])),
+                trust_remote_code=sc.allows_remote_code(vc.extra_args),
                 revision=revision,
                 code_revision=code_revision,
                 nccl_p2p_available=ec.nccl_p2p_available,

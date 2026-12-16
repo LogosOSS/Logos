@@ -108,6 +108,7 @@ from logos.model_profile_store import effective_profile
 from logos.model_profile_sync import ProfileDeliveryError, profile_sync
 from logos.node_config import SYNC_NODE_CONFIG_ACTION, VALIDATE_NODE_CONFIG_ACTION
 from logos.node_config_insights import benchmark_view, build_insights
+from logos.notifications import resolve_notifications
 from logos.request_content import sanitized_payload_for_logging
 from logos.routers.logosnode import _load_node_config, _load_node_settings
 from logos.routers.logosnode import _push_node_config as push_node_config
@@ -264,6 +265,10 @@ async def internal_model_deleted(data: ModelDeletedRequest, request: Request):
             await profile_sync.push_profiles(provider_id, models)
     for provider_id in configured:
         await push_node_config(provider_id)
+    # Nobody can approve a model that is gone: its open notices are done for every admin.
+    for provider_id in sorted(set(configured) | set(reset)):
+        await resolve_notifications("trust_remote_code_required", {"model": name, "provider_id": provider_id})
+    await resolve_notifications("trust_remote_code_update", {"model": name})
     stopped = await _stop_model_lanes(name)
     logger.info(
         "Model %s left the catalog: configuration of %d node(s) updated, %d lane(s) stopped",
@@ -294,7 +299,7 @@ async def _stop_model_lanes(model_name: str) -> int:
             if not lane_id:
                 continue
             try:
-                result = await _delete_lane(provider_id, lane_id)
+                result = await _delete_lane(provider_id, lane_id, expected_model=model_name)
             except Exception:  # noqa: BLE001 - the deletion is committed; one lane must not stop the others
                 logger.warning(
                     "Lane %s of deleted model %s on worker %s was not stopped",
@@ -1546,8 +1551,12 @@ async def internal_logosnode_delete_lane(data: InternalDeleteLaneRequest, reques
     return await _delete_lane(data.provider_id, data.lane_id)
 
 
-async def _delete_lane(provider_id: int, lane_id: str):
-    """Unload a lane on purpose: it leaves the restore records, and a locked lane does not come back."""
+async def _delete_lane(provider_id: int, lane_id: str, expected_model: str | None = None):
+    """Unload a lane on purpose: it leaves the restore records, and a locked lane does not come back.
+
+    With ``expected_model`` the worker unloads the lane only while it still serves that model: a lane reconfigured
+    to another model after the caller looked is left alone.
+    """
     attempt = None
     if _main._capacity_planner is not None:
         # An operator unloads on purpose: a locked lane must not come back.
@@ -1561,7 +1570,7 @@ async def _delete_lane(provider_id: int, lane_id: str):
         result = await _dispatch_logosnode_command(
             provider_id=provider_id,
             action="delete_lane",
-            params={"lane_id": lane_id},
+            params={"lane_id": lane_id, **({"expected_model": expected_model} if expected_model else {})},
             on_dispatched=dispatched.append,
         )
     except BaseException:

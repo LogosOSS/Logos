@@ -932,10 +932,14 @@ export class NodeModel implements OnInit {
         return;
       }
       if (typeof sha === 'string' && COMMIT_HASH.test(sha)) {
-        this.latestCommit.set(sha);
         if (this.approvedCommit()) {
+          // The decision first: the newer commit is offered only once it is known not to be declined.
           await this.loadRejection(model);
+          if (signal.aborted) {
+            return;
+          }
         }
+        this.latestCommit.set(sha);
       } else {
         this.commitLookupFailed.set(true);
       }

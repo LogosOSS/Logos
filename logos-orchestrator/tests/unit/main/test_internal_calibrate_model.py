@@ -276,8 +276,14 @@ async def test_a_deleted_model_is_forgotten_by_every_node_and_the_workers_are_to
     async def push_config(provider_id):
         pushed_configs.append(provider_id)
 
+    resolved = []
+
+    async def resolve(notification_type, match):
+        resolved.append((notification_type, match))
+
     monkeypatch.setattr(internal_mod.profile_sync, "push_profiles", push_profiles)
     monkeypatch.setattr(internal_mod, "push_node_config", push_config)
+    monkeypatch.setattr(internal_mod, "resolve_notifications", resolve)
 
     result = await internal_mod.internal_model_deleted(ModelDeletedRequest(model_name=" org/gone "), _request())
 
@@ -286,6 +292,13 @@ async def test_a_deleted_model_is_forgotten_by_every_node_and_the_workers_are_to
     assert pushed_profiles == [(9, ["org/gone"])]
     assert pushed_configs == [3, 7]
     assert result == {"status": "ok", "nodes": [3, 7]}
+    # The open notices of the model are done for every admin, for each worker that knew the model.
+    assert resolved == [
+        ("trust_remote_code_required", {"model": "org/gone", "provider_id": 3}),
+        ("trust_remote_code_required", {"model": "org/gone", "provider_id": 7}),
+        ("trust_remote_code_required", {"model": "org/gone", "provider_id": 9}),
+        ("trust_remote_code_update", {"model": "org/gone"}),
+    ]
 
 
 @pytest.mark.asyncio
@@ -318,7 +331,9 @@ async def test_a_deleted_model_stops_its_lanes_on_every_connected_worker(monkeyp
     monkeypatch.setattr(internal_mod._main, "_logosnode_registry", registry)
     deleted = []
 
-    async def delete_lane(provider_id, lane_id):
+    async def delete_lane(provider_id, lane_id, expected_model=None):
+        # The worker unloads a lane only while it still serves the deleted model.
+        assert expected_model == "org/gone"
         deleted.append((provider_id, lane_id))
         if lane_id == "c":
             raise RuntimeError("worker went away")
@@ -335,3 +350,19 @@ async def test_a_deleted_model_stops_its_lanes_on_every_connected_worker(monkeyp
 async def test_a_deleted_model_without_a_worker_registry_stops_nothing(monkeypatch):
     monkeypatch.setattr(internal_mod._main, "_logosnode_registry", None)
     assert await internal_mod._stop_model_lanes("org/gone") == 0
+
+
+@pytest.mark.asyncio
+async def test_a_lane_is_unloaded_only_while_it_still_serves_the_deleted_model(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    dispatched = AsyncMock(return_value={"ok": True})
+    monkeypatch.setattr(internal_mod, "_dispatch_logosnode_command", dispatched)
+    monkeypatch.setattr(internal_mod._main, "_capacity_planner", None)
+
+    await internal_mod._delete_lane(3, "lane-a", expected_model="org/gone")
+    assert dispatched.await_args.kwargs["params"] == {"lane_id": "lane-a", "expected_model": "org/gone"}
+
+    # An operator's unload of a lane names no model.
+    await internal_mod._delete_lane(3, "lane-a")
+    assert dispatched.await_args.kwargs["params"] == {"lane_id": "lane-a"}

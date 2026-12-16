@@ -85,6 +85,14 @@ def test_the_next_check_is_at_six_in_the_morning_of_the_maintenance_timezone(mon
     assert updates.seconds_until_next_check(datetime(2026, 12, 12, 5, 1, tzinfo=timezone.utc)) == 24 * 3600 - 60
 
 
+def test_the_wait_across_a_change_of_summer_time_is_measured_in_real_hours(monkeypatch):
+    monkeypatch.setenv("LOGOS_MAINTENANCE_TIMEZONE", "Europe/Berlin")
+    # 06:00 on 28 March is the last time before the clocks go forward: the next 06:00 is 23 hours away.
+    assert updates.seconds_until_next_check(datetime(2026, 3, 28, 5, 0, tzinfo=timezone.utc)) == 23 * 3600
+    # And back in October it is 25.
+    assert updates.seconds_until_next_check(datetime(2026, 10, 24, 4, 0, tzinfo=timezone.utc)) == 25 * 3600
+
+
 def test_only_flagged_and_pinned_rows_are_checked(monkeypatch):
     class _DB:
         def __enter__(self):

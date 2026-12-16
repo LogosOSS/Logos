@@ -118,20 +118,18 @@ def test_no_run_ids_ask_the_database_nothing():
     db.session.execute.assert_not_called()
 
 
-def test_other_nodes_are_locked_in_provider_order_before_their_rows_are_read():
+def test_the_nodes_that_share_the_models_are_locked_in_provider_order_in_one_statement():
     db = _db()
-    db.session.execute.return_value.fetchall.return_value = []
-    db.other_node_entries(["org/a"], 7, lock=True)
-    # The state rows are locked in one statement, then the model rows are read
-    assert db.session.execute.call_count == 2
-    assert db.session.execute.call_args_list[0].args[1] == {"names": ["org/a"], "pid": 7}
-    source = inspect.getsource(DBManager.other_node_entries)
-    lock_at, read_at = source.index("FROM node_config_state"), source.index("SELECT provider_id, model_name")
-    assert lock_at < read_at
-    assert "ORDER BY provider_id\n                    FOR UPDATE" in source
+    db.lock_node_config_states(7, ["org/a", "org/b"])
+    ensure, lock = db.session.execute.call_args_list
+    assert ensure.args[1] == {"pid": 7}
+    assert lock.args[1] == {"pid": 7, "names": ["org/a", "org/b"]}
+    source = inspect.getsource(DBManager.lock_node_config_states)
+    assert "ORDER BY provider_id" in source and "FOR UPDATE" in source
+    assert "provider_id = :pid" in source and "model_name = ANY(:names)" in source
 
 
-def test_rows_are_read_without_a_lock_unless_asked_for():
+def test_rows_of_other_nodes_are_read_without_locking_anything():
     db = _db()
     db.session.execute.return_value.fetchall.return_value = []
     db.other_node_entries(["org/a"], 7)

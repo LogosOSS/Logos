@@ -2473,11 +2473,24 @@ class DBManager:
         Returns the nodes whose configuration changed, and the models whose profile was emptied per node.
         The caller commits.
         """
+        # The state rows first, in provider order, like every save of a configuration: a save that holds one
+        # of them and waits for a model row would otherwise deadlock with this deletion.
+        self.session.execute(
+            text("""
+                SELECT provider_id FROM node_config_state
+                WHERE provider_id IN (SELECT provider_id FROM node_model_config WHERE model_name = :name)
+                ORDER BY provider_id
+                FOR UPDATE
+            """),
+            {"name": model_name},
+        )
         rows = self.session.execute(
             text("DELETE FROM node_model_config WHERE model_name = :name RETURNING provider_id"),
             {"name": model_name},
         ).fetchall()
         configured = sorted({int(row.provider_id) for row in rows})
+        # An admin's decision about a commit of a model that is gone must not suppress a later model of that name.
+        self.session.execute(text("DELETE FROM remote_code_rejection WHERE model_name = :name"), {"name": model_name})
         if configured:
             self.session.execute(
                 text(
@@ -2521,28 +2534,31 @@ class DBManager:
         ).fetchall()
         return {str(row.model_name): str(row.commit_hash) for row in rows}
 
-    def other_node_entries(
-        self, model_names: List[str], exclude_provider_id: int, lock: bool = False
-    ) -> List[Dict[str, Any]]:
-        """The stored configuration rows of the given models on every node but one.
+    def lock_node_config_states(self, provider_id: int, model_names: List[str]) -> None:
+        """Lock the configuration state of a node and of every other node that lists one of the models.
 
-        With ``lock`` the configuration state of each of those nodes is locked first, in provider order and before
-        its rows, as ``replace_node_config`` takes it. A save of such a node then waits for the caller's commit and
-        finds its revision outdated, and the rows read here cannot be replaced before the caller has written them.
+        The locks are taken in provider order, in one statement and before any model row is touched, the order
+        ``replace_node_config`` relies on too: two saves, or a save and a model deletion, that need the same nodes
+        wait for each other and cannot deadlock. A save of a locked node finds its revision outdated once the
+        holder has committed. The caller commits.
         """
-        if lock:
-            self.session.execute(
-                text("""
-                    SELECT provider_id FROM node_config_state
-                    WHERE provider_id IN (
-                        SELECT provider_id FROM node_model_config
-                        WHERE model_name = ANY(:names) AND provider_id <> :pid
-                    )
-                    ORDER BY provider_id
-                    FOR UPDATE
-                """),
-                {"names": list(model_names), "pid": exclude_provider_id},
-            )
+        self.session.execute(
+            text("INSERT INTO node_config_state (provider_id) VALUES (:pid) ON CONFLICT (provider_id) DO NOTHING"),
+            {"pid": provider_id},
+        )
+        self.session.execute(
+            text("""
+                SELECT provider_id FROM node_config_state
+                WHERE provider_id = :pid
+                   OR provider_id IN (SELECT provider_id FROM node_model_config WHERE model_name = ANY(:names))
+                ORDER BY provider_id
+                FOR UPDATE
+            """),
+            {"pid": provider_id, "names": list(model_names)},
+        )
+
+    def other_node_entries(self, model_names: List[str], exclude_provider_id: int) -> List[Dict[str, Any]]:
+        """The stored configuration rows of the given models on every node but one."""
         rows = self.session.execute(
             text("""
                 SELECT provider_id, model_name, capability, overrides

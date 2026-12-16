@@ -2153,11 +2153,12 @@ class LogosBridgeClient:
         Worker-wide arguments do not count: the admin enables it per model.
         """
         from logos_worker_node.node_config import plans_from_entries  # noqa: PLC0415
+        from logos_worker_node.sharded_checkpoint import allows_remote_code  # noqa: PLC0415
 
         logos = self._app.state.config.logos
         entries = [e for e in (logos.node_entries or []) if e["model_name"] == model_name]
         plans = plans_from_entries(entries, [])
-        return any("--trust-remote-code" in (plan.get("extra_args") or []) for plan in plans)
+        return any(allows_remote_code(plan.get("extra_args")) for plan in plans)
 
     def _list_uncalibrated_models(self, log_skips: bool = True) -> list[str]:
         """Pick configured models that still need calibration.
@@ -2800,7 +2801,7 @@ class LogosBridgeClient:
             gpu_devices = str(getattr(result, "gpu_devices", "") or plan.get("gpu_devices") or "")
             dtype = str(plan.get("dtype", "auto") or "auto")
             quant = str(plan.get("quantization") or "")
-            trust = "--trust-remote-code" in (plan.get("extra_args") or [])
+            trust = sc.allows_remote_code(plan.get("extra_args"))
 
             self._record_calibration_event("sharded_conversion_started", model=model_name, details=f"tp={tp}")
             logger.info("[Calibration] Converting %s to sharded checkpoint (tp=%d)", model_name, tp)

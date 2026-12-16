@@ -1,3 +1,4 @@
+import asyncio
 import sys
 
 import pytest
@@ -44,6 +45,7 @@ def test_the_notification_goes_to_the_logos_admins_with_the_model_and_node():
 def test_the_worker_wide_arguments_refuse_the_flag():
     assert settings_errors({"global_extra_args": ["--trust-remote-code"]})
     assert settings_errors({"global_extra_args": ["--trust-remote-code=true"]})
+    assert settings_errors({"global_extra_args": ["--trust_remote_code"]})
     assert settings_errors({"global_extra_args": ["--max-num-seqs", "8"]}) == []
 
 
@@ -64,17 +66,24 @@ def _sample(profile):
     return {"runtime_payload": {"model_profiles": {"acme/custom": profile}}}
 
 
+async def _announce(service, sample):
+    """The announcement goes out in the background: let it finish."""
+    await service._announce_remote_code_verdicts(7, sample)
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+
 async def test_a_verdict_is_announced_once_and_again_after_it_was_lifted(emitted):
     service = ModelProfileSyncService()
     verdict = {"calibration_unsupported": True, "calibration_unsupported_reason": REASON, "sync_revision": 4}
 
-    await service._announce_remote_code_verdicts(7, _sample(verdict))
-    await service._announce_remote_code_verdicts(7, _sample(verdict))
+    await _announce(service, _sample(verdict))
+    await _announce(service, _sample(verdict))
     assert len(emitted) == 1
     assert emitted[0]["event_key"] == "trust-remote-code:7:acme/custom:4"
 
-    await service._announce_remote_code_verdicts(7, _sample({"sync_revision": 5}))
-    await service._announce_remote_code_verdicts(7, _sample({**verdict, "sync_revision": 6}))
+    await _announce(service, _sample({"sync_revision": 5}))
+    await _announce(service, _sample({**verdict, "sync_revision": 6}))
     assert [call["event_key"] for call in emitted] == [
         "trust-remote-code:7:acme/custom:4",
         "trust-remote-code:7:acme/custom:6",
@@ -94,11 +103,38 @@ async def test_a_lost_delivery_is_tried_again_with_the_next_status(monkeypatch):
     service = ModelProfileSyncService()
     verdict = {"calibration_unsupported": True, "calibration_unsupported_reason": REASON, "sync_revision": 1}
 
-    await service._announce_remote_code_verdicts(7, _sample(verdict))
-    await service._announce_remote_code_verdicts(7, _sample(verdict))
-    await service._announce_remote_code_verdicts(7, _sample(verdict))
+    await _announce(service, _sample(verdict))
+    await _announce(service, _sample(verdict))
+    await _announce(service, _sample(verdict))
 
     assert len(calls) == 2
+
+
+async def test_a_slow_application_server_does_not_hold_back_the_writer_of_the_status_samples(monkeypatch):
+    release = asyncio.Event()
+    calls = []
+
+    async def slow(**kwargs):
+        calls.append(kwargs)
+        await release.wait()
+        return True
+
+    monkeypatch.setattr(sync_mod, "emit_notification", slow)
+    monkeypatch.setattr(sync_mod, "_resolve_provider_name", lambda provider_id: "node-a")
+    service = ModelProfileSyncService()
+    verdict = {"calibration_unsupported": True, "calibration_unsupported_reason": REASON, "sync_revision": 1}
+
+    # Returns while the request is still open, and a second sample does not send a second request.
+    await asyncio.wait_for(service._announce_remote_code_verdicts(7, _sample(verdict)), timeout=1)
+    await asyncio.wait_for(service._announce_remote_code_verdicts(7, _sample(verdict)), timeout=1)
+    await asyncio.sleep(0)
+    assert len(calls) == 1 and (7, "acme/custom") in service.remote_code_announcing
+
+    release.set()
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert (7, "acme/custom") in service.remote_code_announced
+    assert not service.remote_code_announcing
 
 
 SHA = "c" * 40
@@ -176,6 +212,41 @@ def test_the_flag_needs_a_full_commit_hash_that_the_code_revision_repeats():
     assert remote_code.pin_errors({"capability": {}, "overrides": {"extra_args": []}}) == []
     for revision in ([], ["--revision=main"], ["--revision", SHA[:12]]):
         assert remote_code.pin_errors({"capability": {}, "overrides": {"extra_args": [flag, *revision]}})
-    assert remote_code.pin_errors({"capability": {}, "overrides": {"extra_args": [flag, "--revision", SHA]}}) == []
+    both = [flag, "--revision", SHA, f"--code-revision={SHA}"]
+    assert remote_code.pin_errors({"capability": {}, "overrides": {"extra_args": both}}) == []
     mismatch = {"capability": {}, "overrides": {"extra_args": [flag, f"--revision={SHA}", "--code-revision=main"]}}
     assert remote_code.pin_errors(mismatch)
+
+
+def test_a_code_revision_of_the_model_itself_is_required_whatever_the_worker_wide_arguments_say():
+    # The worker puts its worker-wide arguments first, so only the model's own --code-revision can pin the code.
+    only_revision = {"capability": {}, "overrides": {"extra_args": ["--trust-remote-code", f"--revision={SHA}"]}}
+    assert remote_code.pin_errors(only_revision) == [
+        "--trust-remote-code needs --code-revision with the same commit hash as --revision"
+    ]
+
+
+def test_the_underscore_spelling_of_the_flag_is_the_flag():
+    entry = {"capability": {}, "overrides": {"extra_args": ["--trust_remote_code", "--revision=main"]}}
+    assert remote_code.entry_allows_remote_code(entry)
+    assert remote_code.pin_errors(entry)
+    pinned = {
+        "capability": {},
+        "overrides": {"extra_args": ["--trust_remote_code", f"--revision={SHA}", f"--code_revision={SHA}"]},
+    }
+    assert remote_code.pin_errors(pinned) == []
+    assert remote_code.pinned_commit(pinned) == SHA
+    withdrawn = remote_code.with_remote_code(pinned, False, SHA)
+    assert not remote_code.entry_allows_remote_code(withdrawn)
+
+
+def test_every_part_that_carries_the_flag_pins_the_commit_itself():
+    pin = [f"--revision={SHA}", f"--code-revision={SHA}"]
+    # A capability's arguments replace those of the overrides, so a pin in the overrides does not cover its flag.
+    capability_flag = {"capability": {"extra_args": ["--trust-remote-code"]}, "overrides": {"extra_args": pin}}
+    assert remote_code.pin_errors(capability_flag)
+    both = {
+        "capability": {"extra_args": ["--trust-remote-code", *pin]},
+        "overrides": {"extra_args": ["--trust-remote-code", *pin]},
+    }
+    assert remote_code.pin_errors(both) == []

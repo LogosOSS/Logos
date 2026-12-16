@@ -8,7 +8,7 @@
 
     <!-- The newest commit an admin declined to approve for a model that runs custom code.
          The page of the model stops offering that commit and the daily check stops announcing it; a later
-         commit is a new question. The orchestrator only reads this table. -->
+         commit is a new question. The orchestrator reads this table and removes the row of a model that is deleted. -->
     <changeSet id="144-remote-code-rejection" author="logos">
         <preConditions onFail="MARK_RAN">
             <not><tableExists tableName="remote_code_rejection"/></not>

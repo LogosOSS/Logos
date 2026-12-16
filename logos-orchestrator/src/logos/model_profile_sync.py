@@ -97,6 +97,8 @@ class ModelProfileSyncService:
         self.last_snapshot_at: dict[int, float] = {}
         # (provider_id, model) pairs whose remote-code approval the admins were told about
         self.remote_code_announced: set[tuple[int, str]] = set()
+        # Announcements on their way: one request per model at a time, however many status samples come meanwhile.
+        self.remote_code_announcing: set[tuple[int, str]] = set()
         if "LOGOS_SHARED_PROFILE_MAX_AGE_DAYS" in os.environ:
             logger.warning("LOGOS_SHARED_PROFILE_MAX_AGE_DAYS is no longer used: shared calibrations have no age limit")
 
@@ -189,8 +191,19 @@ class ModelProfileSyncService:
             if not remote_code.verdict_is_remote_code(profile):
                 self.remote_code_announced.discard(key)
                 continue
-            if key in self.remote_code_announced:
+            if key in self.remote_code_announced or key in self.remote_code_announcing:
                 continue
+            # Not awaited here: this runs in the writer of the status samples, and an application server that
+            # is slow or down would hold back the profiles of the worker for the length of its timeout.
+            self.remote_code_announcing.add(key)
+            task = asyncio.create_task(self._announce_remote_code(provider_id, model_name, profile))
+            _main._background_tasks.add(task)
+            task.add_done_callback(_main._background_tasks.discard)
+
+    async def _announce_remote_code(self, provider_id: int, model_name: str, profile: Dict[str, Any]) -> None:
+        """Send the notification of one model; a failed one is sent again with a later status sample."""
+        key = (provider_id, model_name)
+        try:
             notification = remote_code.remote_code_notification(
                 provider_id, _resolve_provider_name(provider_id), model_name
             )
@@ -199,6 +212,8 @@ class ModelProfileSyncService:
                 **notification, event_key=remote_code.event_key(provider_id, model_name, revision)
             ):
                 self.remote_code_announced.add(key)
+        finally:
+            self.remote_code_announcing.discard(key)
 
     async def handle_calibration_rejected(self, provider_id: int, event: Dict[str, Any]) -> None:
         """Drop a shared calibration a node could not start its lane with."""
