@@ -256,6 +256,16 @@ public class NotificationService {
             .ifPresent(n -> markResolved(List.of(n)));
     }
 
+    /** Keep the original event and every recipient's read state when its destination changes. */
+    @Transactional
+    void retargetRemoteCodeUpdate(long id, String body, Map<String, Object> payload) {
+        notifications.lockOpenRemoteCodeUpdate(id).ifPresent(n -> {
+            n.setBody(body);
+            n.setPayload(writeJson(payload));
+            notifications.flush();
+        });
+    }
+
     /** A rejection applies only to the commit the admin reviewed. */
     @Transactional
     public void resolveRemoteCodeUpdates(String modelName, String commit) {

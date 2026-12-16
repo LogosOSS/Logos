@@ -72,13 +72,13 @@ public class RemoteCodeNotices {
     private List<Review> openReviews() {
         return jdbc.query("""
             SELECT n.id, type, payload->>'provider_id' AS provider, payload->>'model' AS model,
-                   event_key, payload->>'pinned' AS pinned, r.commit_hash IS NOT NULL AS declined
+                   event_key, payload->>'pinned' AS pinned, payload->>'latest' AS latest, r.commit_hash IS NOT NULL AS declined
             FROM notifications n LEFT JOIN remote_code_rejection r
               ON r.model_name = n.payload->>'model' AND r.commit_hash = n.payload->>'latest'
             WHERE type IN ('trust_remote_code_required', 'trust_remote_code_update') AND NOT resolved
             """, (rs, i) -> new Review(rs.getLong("id"),
                 new Model(rs.getInt("provider"), rs.getString("model")),
-                rs.getString("type"), rs.getString("event_key"), rs.getString("pinned"), rs.getBoolean("declined")));
+                rs.getString("type"), rs.getString("event_key"), rs.getString("pinned"), rs.getString("latest"), rs.getBoolean("declined")));
     }
 
     private void publishVerdicts(Map<Model, Verdict> pending, List<Review> open) {
@@ -86,9 +86,16 @@ public class RemoteCodeNotices {
         for (var review : open) {
             var model = review.model();
             if (review.update()) {
-                if (review.declined() || pins.stream().noneMatch(p -> p.model().equals(model)
-                        && p.commit().equals(review.pinned()))) {
+                // One update is shared by every worker still running the reviewed pin.
+                var remaining = pins.stream().filter(p -> p.model().name().equals(model.name())
+                    && p.commit().equals(review.pinned())).toList();
+                if (review.declined() || remaining.isEmpty()) {
                     notifications.resolveRemoteCodeReview(review.id());
+                } else if (remaining.stream().noneMatch(p -> p.model().equals(model))
+                        && review.latest() != null && COMMIT.matcher(review.latest()).matches()) {
+                    var pin = remaining.getFirst();
+                    notifications.retargetRemoteCodeUpdate(review.id(), updateBody(pin, review.latest()),
+                        updatePayload(pin, review.latest()));
                 }
             } else if (pending.containsKey(model) && ("orchestrator:" + key(pending.get(model))).equals(review.key())) {
                 pending.remove(model);
@@ -105,7 +112,7 @@ public class RemoteCodeNotices {
         }
     }
 
-    private record Review(long id, Model model, String type, String key, String pinned, boolean declined) {
+    private record Review(long id, Model model, String type, String key, String pinned, String latest, boolean declined) {
         boolean update() {
             return NotificationType.trust_remote_code_update.name().equals(type);
         }
@@ -128,10 +135,17 @@ public class RemoteCodeNotices {
         pins(model).stream().filter(p -> !latest.equals(p.commit())).findFirst().ifPresent(pin ->
             publish(bounded("trust-remote-code-update:" + model + ":" + latest), NotificationType.trust_remote_code_update,
                 model + " has a newer commit",
-                pin.node() + " runs commit " + pin.commit().substring(0, 12) + ", the newest is " + latest.substring(0, 12)
-                    + ". Review the changes and approve the new commit, or leave the pinned one.",
-                Map.of("model", model, "provider_id", pin.model().provider(), "node", pin.node(),
-                    "pinned", pin.commit(), "latest", latest)));
+                updateBody(pin, latest), updatePayload(pin, latest)));
+    }
+
+    private static String updateBody(Pin pin, String latest) {
+        return pin.node() + " runs commit " + pin.commit().substring(0, 12) + ", the newest is " + latest.substring(0, 12)
+            + ". Review the changes and approve the new commit, or leave the pinned one.";
+    }
+
+    private static Map<String, Object> updatePayload(Pin pin, String latest) {
+        return Map.of("model", pin.model().name(), "provider_id", pin.model().provider(), "node", pin.node(),
+            "pinned", pin.commit(), "latest", latest);
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

@@ -137,6 +137,31 @@ class RemoteCodeNoticesTest {
     }
 
     @Test
+    void removingTheNamedWorkerRetargetsTheSharedUpdateUntilTheLastPinIsGone() {
+        pin(71, OLD);
+        pin(72, OLD);
+        latest(NEW);
+        latest(NEW);
+        notices.checkUpdates();
+        var original = inbox(11, true).getFirst();
+        assertThat(original.body()).contains("node-a");
+        jdbc.update("DELETE FROM node_model_config WHERE provider_id = 71");
+        notices.reconcile();
+        notices.checkUpdates();
+        notices.reconcile();
+        hub.verify();
+        assertThat(items.count()).isEqualTo(1);
+        var remaining = inbox(12, true).getFirst();
+        assertThat(remaining.id()).isEqualTo(original.id());
+        assertThat(remaining.body()).contains("node-b").doesNotContain("node-a");
+        assertThat(((java.util.Map<?, ?>) remaining.payload()).get("provider_id")).isEqualTo(72);
+        pin(72, NEW);
+        notices.reconcile();
+        assertThat(inbox(11, true)).isEmpty();
+        assertThat(inbox(12, true)).isEmpty();
+    }
+
+    @Test
     void changingThePinDoesNotResolveAnOverlappingNewerReview() {
         pin(71, OLD);
         String next = "c".repeat(40);

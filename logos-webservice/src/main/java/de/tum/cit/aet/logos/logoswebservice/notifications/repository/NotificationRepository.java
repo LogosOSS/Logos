@@ -25,6 +25,12 @@ import de.tum.cit.aet.logos.logoswebservice.notifications.entity.RecipientKind;
  */
 public interface NotificationRepository extends JpaRepository<Notification, Long> {
 
+    @Query(value = """
+        SELECT * FROM notifications
+        WHERE id = :id AND type = 'trust_remote_code_update' AND NOT resolved FOR UPDATE
+        """, nativeQuery = true)
+    Optional<Notification> lockOpenRemoteCodeUpdate(@Param("id") long id);
+
     Optional<Notification> findByEventKey(String eventKey);
 
     @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(:eventKey, 0))", nativeQuery = true)
