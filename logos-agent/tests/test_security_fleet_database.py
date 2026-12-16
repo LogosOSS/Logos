@@ -6,9 +6,10 @@ Run with SECURITY_TEST_DATABASE_URL=postgresql+asyncpg://... against a test DB.
 import asyncio
 import json
 import os
+from unittest.mock import AsyncMock
 
 import pytest
-from app import db
+from app import controls, db, worker_control
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from tests.fleet_database import fleet_database
@@ -20,6 +21,12 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture
 async def database(monkeypatch, tmp_path):
+    # The fleet schema omits the dedicated worker registry and the operator controls.
+    resources = worker_control.Resources(session_memory_mb=2048, budget_mb=24576)
+    worker = worker_control.Status("worker", datetime.now(timezone.utc), True, resources)
+    monkeypatch.setattr(worker_control, "status", AsyncMock(return_value=worker))
+    monkeypatch.setattr(controls, "current", AsyncMock(return_value=controls.DEFAULT))
+
     async for engine in fleet_database(monkeypatch, tmp_path):
         yield engine
 
@@ -1041,21 +1048,56 @@ async def test_batches_share_one_subject_and_respect_max_active(database, fleet_
         ("host", "c.example.org", host),
     ]
 
-    # Active sessions, of the fleet or not, hold no batch back.
-    async with database.begin() as conn:
-        workspace = (
-            await conn.execute(text("INSERT INTO agent_workspaces (name) VALUES ('w') RETURNING id"))
-        ).scalar_one()
-        for kind, status in [
-            ("security-fleet", "running"),
-            ("security-fleet", "succeeded"),
-            ("security-analysis", "running"),
-        ]:
-            await conn.execute(
-                text("INSERT INTO agent_sessions (workspace_id, status, trigger_kind) VALUES (:w, :s, :k)"),
-                {"w": workspace, "s": status, "k": kind},
-            )
-    assert [b["assessment_ids"] for b in await security_fleet_assess.due_batches()] == [img[:25], img[25:], img2, host]
+    async def add_sessions(*sessions):
+        async with database.begin() as conn:
+            workspace = (
+                await conn.execute(
+                    text("INSERT INTO agent_workspaces (name) VALUES (:n) RETURNING id"), {"n": str(sessions)}
+                )
+            ).scalar_one()
+            for kind, status in sessions:
+                await conn.execute(
+                    text("INSERT INTO agent_sessions (workspace_id, status, trigger_kind) VALUES (:w, :s, :k)"),
+                    {"w": workspace, "s": status, "k": kind},
+                )
+
+    async def due():
+        return [b["assessment_ids"] for b in await security_fleet_assess.due_batches()]
+
+    def ceiling(limit):
+        controls.current.return_value = controls.Controls(max_parallel_override=limit)
+
+    # The core has no local budget. Use the same heartbeat and overrides as the controls page.
+    worker = worker_control.status.return_value
+    worker_control.status.return_value = None
+    assert await due() == []
+    resources = worker_control.Resources(session_memory_mb=3072, budget_mb=6144)
+    worker_control.status.return_value = replace(worker, resources=resources)
+    assert await due() == [img[:25], img[25:]]
+    controls.current.return_value = controls.Controls(max_parallel_override=3, session_memory_override=1536)
+    assert await due() == [img[:25], img[25:], img2]
+    worker_control.status.return_value = worker
+
+    # Sessions that run or ended, and waiting sessions of other kinds, hold no batch back.
+    ceiling(3)
+    await add_sessions(
+        ("security-fleet", "running"),
+        ("security-fleet", "paused"),
+        ("security-fleet", "succeeded"),
+        ("security-analysis", "queued"),
+    )
+    assert await due() == [img[:25], img[25:], img2]
+
+    # Each waiting fleet session takes one place; the pairs left over stay due.
+    await add_sessions(("security-fleet", "queued"))
+    assert await due() == [img[:25], img[25:]]
+    await add_sessions(("security-fleet", "queued"), ("security-fleet", "queued"))
+    assert await due() == []
+    ceiling(4)
+    assert await due() == [img[:25]]
+    ceiling(0)
+    assert await due() == []
+    ceiling(10)
 
     # Only queued rows and rows that failed more than six hours ago are due.
     async with database.begin() as conn:
