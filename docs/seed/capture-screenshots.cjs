@@ -379,7 +379,7 @@ async function aiTools(page, target, model) {
   await settle(page, 600);
 }
 
-// The Deployments page. seed/deployments.sql makes two deployers and the finished deployments #139 to #142.
+// The Deployments page. seed/deployments.sql makes three deployers and the finished deployments #139 to #142.
 // Logos counts a deployer as online for 90 s after its last request, so every shot marks the example deployers as
 // seen first. The running deployment (#143) exists for one shot only: it switches the button Deploy off.
 const RUNNING_DEPLOYMENT = fs.readFileSync(path.join(__dirname, "deployments-running.sql"), "utf8");
@@ -391,7 +391,7 @@ function psql(input) {
 function prepareDeployments() {
   sql("DELETE FROM deployment_plans WHERE number = 143");
   sql("DELETE FROM deployers WHERE name = 'Docs standby host'");
-  sql("UPDATE deployers SET last_seen_at = now() WHERE name IN ('Docs core host', 'Docs Local Worker')");
+  sql("UPDATE deployers SET last_seen_at = now() WHERE name IN ('Docs core host', 'Docs Local Worker', 'Docs Mac')");
 }
 
 // The list of builds comes from GitHub and the container registry, and so does the check of a tag. The documentation
@@ -866,13 +866,14 @@ const SHOTS = [
   },
   {
     file: "roles/logos-admin-deployments-running.png",
+    full: true,
     user: ADMIN,
     go: async (p) => {
       prepareDeployments();
       psql(RUNNING_DEPLOYMENT);
       await mockBuilds(p);
       await p.goto(BASE + "/deployments");
-      await p.locator(".node").nth(1).waitFor();
+      await p.locator(".node").filter({ hasText: "MLX worker" }).waitFor();
     },
     after: () => sql("DELETE FROM deployment_plans WHERE number = 143"),
   },
@@ -889,6 +890,7 @@ const SHOTS = [
   },
   {
     file: "roles/logos-admin-deployments-confirm.png",
+    full: true,
     user: ADMIN,
     go: async (p) => {
       await deploymentsPage(p);

@@ -374,8 +374,15 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `account-settings-add-passkey.png` | same | `/settings` — **Add passkey** dialog | same |
 | `account-settings-remove-passkey.png` | same | `/settings` — **Remove passkey?** confirmation | same |
 | `logos-admin-maintenance-window.png` | `tobias.wasner` | `/statistics?tab=maintenance` — daily window and **Typical hourly request load** | `roles/logos-admin.md#maintenance-status` |
+| `logos-admin-deployments.png` | `tobias.wasner` | **Deployments**, with the MLX worker in **Deployers** after `seed/deployments.sql` | `roles/logos-admin.md#deployments` |
+| `logos-admin-deployments-picker.png` | `tobias.wasner` | **New deployment** with the build list open | `roles/logos-admin.md#start-a-deployment` |
+| `logos-admin-deployments-confirm.png` | `tobias.wasner` | Protected deployment confirmation with MLX worker count | `roles/logos-admin.md#start-a-deployment` |
+| `logos-admin-deployments-refused.png` | `tobias.wasner` | Protected deployment refusing an older build | `roles/logos-admin.md#start-a-deployment` |
+| `logos-admin-deployments-running.png` | `tobias.wasner` | Current deployment with GPU worker draining and MLX worker downloading | `roles/logos-admin.md#follow-a-deployment` |
+| `logos-admin-deployment-rolled-back.png` | `tobias.wasner` | **View details** after rollback on a GPU worker and a Mac | `roles/logos-admin.md#read-the-result` |
+| `logos-admin-deployer-key.png` | `tobias.wasner` | One-time key for a disposable core deployer | `roles/logos-admin.md#add-a-core-or-agent-worker-deployer` |
 | `logos-admin-deployer-agent-worker.png` | `tobias.wasner` | **Deployments → Add a deployer** with **Agent worker** selected | `roles/logos-admin.md#add-a-core-or-agent-worker-deployer` |
-| `logos-admin-deployment-detail.png` | `tobias.wasner` | **Deployments → View details**, with completed core and agent worker verification | `roles/logos-admin.md#read-the-result` |
+| `logos-admin-deployment-detail.png` | `tobias.wasner` | **Deployments → View details**, with completed core, agent and MLX worker verification | `roles/logos-admin.md#read-the-result` |
 | `logos-admin-deployment-notification.png` | `tobias.wasner` | `/deployments` — open **Notifications** after applying `seed/deployment-notices.sql` | `roles/logos-admin.md#read-the-notification-of-a-deployment` |
 | `logos-admin-node-maintenance.png` | `tobias.wasner` | `/statistics?tab=maintenance` — example node deployment lease | `roles/logos-admin.md#release-a-node-deployment-lease` |
 | `logos-admin-node-maintenance-release.png` | `tobias.wasner` | `/statistics?tab=maintenance` — **Release node lease** confirmation | `roles/logos-admin.md#release-a-node-deployment-lease` |

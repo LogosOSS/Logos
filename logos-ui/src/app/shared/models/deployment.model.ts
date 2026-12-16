@@ -48,6 +48,7 @@ export interface DeploymentStep {
   position: number;
   kind: DeployerKind;
   deployer_name: string;
+  native_mlx?: boolean;
   status: StepStatus;
   phase: string | null;
   failure: string | null;
@@ -82,6 +83,7 @@ export interface Deployer {
   id: string;
   name: string;
   kind: DeployerKind;
+  native_mlx?: boolean;
   /** Seen recently. The button to deploy is off while the core deployer is not online. */
   online: boolean;
   last_seen_at: string | null;
@@ -203,6 +205,7 @@ const PHASE_INDEX: Record<string, number> = {
 /** The segment in which a failure happened, by the kind of failure that the deployer reports. */
 const FAILURE_INDEX: Record<string, number> = {
   pull_failed: 0,
+  drain_failed: 1,
   drain_timeout: 1,
   drain_blocked: 1,
   drain_unknown: 1,
@@ -246,13 +249,15 @@ export function phaseStates(step: PhaseInput): PhaseState[] {
 }
 
 /** The kind of a node as the page says it. */
-export function nodeKindLabel(kind: DeployerKind): string {
+export function nodeKindLabel(kind: DeployerKind, nativeMlx = false): string {
+  if (kind === 'worker' && nativeMlx) return 'MLX worker';
   return { core: 'Core node', worker: 'GPU worker', agent_worker: 'Agent worker' }[kind];
 }
 
 /** What each kind of failure says, as a phrase for a status line. Logos sets `timed_out` itself, for a silent deployer. */
 const FAILURE_LABEL: Record<string, string> = {
   pull_failed: 'Image pull failed',
+  drain_failed: 'Drain failed',
   drain_timeout: 'Drain timed out',
   drain_blocked: 'Drain blocked',
   drain_unknown: 'Drain state unknown',
@@ -319,6 +324,7 @@ export function stepStatusText(step: DeploymentStep, tag: string): string {
 
 /** What a node says while it waits, with how its early download stands. */
 function waitingText(step: DeploymentStep): string {
+  if (step.native_mlx) return step.status === 'waiting' ? 'Waiting for the core' : 'Waiting for the Mac to start the update';
   const label = STEP_STATUS_LABEL[step.status];
   const state = step.details?.early_download?.state;
   return state ? `${label}\n${EARLY_DOWNLOAD_LINE[state]}` : label;
@@ -358,7 +364,7 @@ export function clockTime(iso: string): string {
 }
 
 /** The title of an event in the timeline of a node. */
-export function eventTitle(phase: string, status: StepStatus): string {
+export function eventTitle(phase: string, status: StepStatus, nativeMlx = false): string {
   switch (phase) {
     case 'queued':
       return 'Queued';
@@ -367,7 +373,7 @@ export function eventTitle(phase: string, status: StepStatus): string {
     case 'draining':
       return 'Drain';
     case 'swapping':
-      return 'Swap';
+      return nativeMlx ? 'Install' : 'Swap';
     case 'verifying':
       return 'Verify';
     case 'rolling_back':

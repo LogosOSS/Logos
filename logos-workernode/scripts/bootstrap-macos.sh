@@ -140,14 +140,18 @@ registry_ref() {
 }
 registry_ref "$IMAGE"
 
+CURL=(curl --proto =https -fsSL)
+if [[ -n "${LOGOS_MLX_UPDATE_READY:-}" ]]; then
+    CURL=(curl -q --proto =https --connect-timeout 10 --max-time 120 -fsSL)
+fi
 log "Fetching $IMAGE"
-TOKEN="$(curl --proto =https -fsSL "https://${REGISTRY}/token?scope=repository:${REPO}:pull&service=${REGISTRY}" \
+TOKEN="$("${CURL[@]}" "https://${REGISTRY}/token?scope=repository:${REPO}:pull&service=${REGISTRY}" \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])' 2>/dev/null)" \
     || die "Could not obtain a pull token for ${REPO} from ${REGISTRY}."
 
 ACCEPT="application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json"
 
-curl --proto =https -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" \
+"${CURL[@]}" -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" \
     "https://${REGISTRY}/v2/${REPO}/manifests/${REFERENCE}" -o "$UNPACK/manifest.json" \
     || die "Could not fetch the manifest for ${IMAGE}."
 
@@ -164,7 +168,7 @@ for entry in m.get("manifests", []):
 PY
 )"
 if [[ -n "$SUB_DIGEST" ]]; then
-    curl --proto =https -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" \
+    "${CURL[@]}" -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" \
         "https://${REGISTRY}/v2/${REPO}/manifests/${SUB_DIGEST}" -o "$UNPACK/manifest.json" \
         || die "Could not fetch the arm64 manifest for ${IMAGE}."
 fi
@@ -188,7 +192,7 @@ while IFS= read -r layer; do
     # one yields an incomplete tree that the --delete sync below would then
     # publish over a working installation.
     blob="$UNPACK/layer.tar.gz"
-    curl --proto =https -fsSL -H "Authorization: Bearer $TOKEN" \
+    "${CURL[@]}" -H "Authorization: Bearer $TOKEN" \
         "https://${REGISTRY}/v2/${REPO}/blobs/${layer}" -o "$blob" \
         || die "Failed to download layer ${layer%%:*}:${layer#*:} — aborting rather than deploying a partial payload."
 
@@ -261,7 +265,7 @@ WHITEOUTS
         # Overlay the layer's own contents; later layers win, as a runtime
         # composes them.
         mkdir -p "$LOWER"
-        rsync -a "$LAYER_DIR/" "$LOWER/" \
+        rsync -ac "$LAYER_DIR/" "$LOWER/" \
             || die "Failed to merge layer ${layer#*:} into the staging tree."
     fi
     rm -f "$blob"
@@ -274,11 +278,22 @@ EOF
 mv "$LOWER/payload/." "$STAGING/" 2>/dev/null || cp -R "$LOWER/payload/." "$STAGING/"
 log "Payload staged in $STAGING"
 
+# For a remote update the separate launchd job holds the write end of stdin.
+# EOF, a failed download or a refused drain leaves the running agent untouched.
+if [[ -n "${LOGOS_MLX_UPDATE_READY:-}" ]]; then
+    cp "$STAGING/BUILD_COMMIT" "$LOGOS_MLX_UPDATE_READY.tmp"
+    mv "$LOGOS_MLX_UPDATE_READY.tmp" "$LOGOS_MLX_UPDATE_READY"
+    IFS= read -r decision && [[ "$decision" = install ]] || die "MLX update cancelled before the swap."
+fi
+
 # Stop the agent before swapping code underneath it, so a half-copied
 # logos_worker_node/ can never be imported by a live process.
 if launchctl list "$LAUNCH_AGENT_LABEL" >/dev/null 2>&1; then
     log "Stopping running worker"
-    launchctl bootout "gui/$(id -u)/$LAUNCH_AGENT_LABEL" 2>/dev/null || true
+    launchctl bootout "gui/$(id -u)/$LAUNCH_AGENT_LABEL" 2>/dev/null \
+        || die "Could not stop the running worker. Leaving the installation unchanged."
+elif [[ -n "${LOGOS_MLX_UPDATE_READY:-}" ]]; then
+    die "Cannot find the worker launch agent. Leaving the installation unchanged."
 fi
 
 mkdir -p "$INSTALL_ROOT"
@@ -289,7 +304,9 @@ mkdir -p "$INSTALL_ROOT"
 # <install root>/cache, so leaving it out of this list silently discards every
 # downloaded model (tens of GB) on each upgrade.
 log "Syncing code into $INSTALL_ROOT"
-rsync -a --delete \
+# A build can preserve file sizes and timestamps across revisions. In particular,
+# BUILD_COMMIT is always 40 bytes. Compare contents before skipping a file.
+rsync -ac --delete \
     --exclude 'data/' \
     --exclude 'logs/' \
     --exclude 'config.yml' \

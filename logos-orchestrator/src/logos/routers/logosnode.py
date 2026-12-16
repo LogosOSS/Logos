@@ -54,6 +54,7 @@ from logos.main import (
     _normalize_provider_type,
     _resolve_provider_name,
 )
+from logos.mlx_deployments import UPDATE_MLX_ACTION, relay_mlx_orders
 from logos.model_profile_store import shared_profiles_enabled
 from logos.model_profile_sync import profile_sync
 from logos.node_config import (
@@ -517,6 +518,7 @@ async def logosnode_session(websocket: WebSocket, token: str):
         await websocket.close(code=1008, reason=str(exc))
         return
     _cancel_benchmarks_for_changed_session(ticket.provider_id, session.session_id)
+    mlx_orders: asyncio.Task | None = None
 
     try:
         while True:
@@ -558,6 +560,8 @@ async def logosnode_session(websocket: WebSocket, token: str):
                 )
                 _schedule_node_config_push(ticket.provider_id)
                 _schedule_node_settings_push(ticket.provider_id)
+                if mlx_orders is None and UPDATE_MLX_ACTION in session.actions:
+                    mlx_orders = asyncio.create_task(relay_mlx_orders(_main._logosnode_registry, ticket.provider_id))
             elif msg_type == "status":
                 runtime = payload.get("runtime") if isinstance(payload.get("runtime"), dict) else {}
                 await _main._logosnode_registry.update_runtime(
@@ -617,6 +621,9 @@ async def logosnode_session(websocket: WebSocket, token: str):
     except WebSocketDisconnect:
         pass
     finally:
+        if mlx_orders is not None:
+            mlx_orders.cancel()
+            await asyncio.gather(mlx_orders, return_exceptions=True)
         await _main._logosnode_registry.detach_session(ticket.provider_id, websocket)
         current = _main._logosnode_registry.peek_runtime_snapshot(ticket.provider_id)
         _cancel_benchmarks_for_changed_session(
