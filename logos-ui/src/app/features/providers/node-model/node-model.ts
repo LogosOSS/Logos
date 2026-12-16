@@ -71,6 +71,9 @@ import {
 
 /** How often the page reads the state again while a calibration runs. It ends without an event for this page. */
 export const CALIBRATION_POLL_MS = 10000;
+/** How often the page looks whether a restarted lane has loaded, and how long it waits for that. */
+export const LANE_RELOAD_POLL_MS = 3000;
+export const LANE_RELOAD_TIMEOUT_MS = 5 * 60 * 1000;
 /** The page reads again at these delays after a save (ms). */
 export const SETTLE_REREAD_MS = [3000, 8000];
 const CONTEXT_MIN = 1024;
@@ -343,6 +346,10 @@ export class NodeModel implements OnInit {
   readonly calibrateAsk = signal(false);
   /** The question "Stop the calibration?" is open. */
   readonly stopAsk = signal(false);
+  /** The lane the question "Restart this lane with the configuration?" is about. */
+  readonly reloadAsk = signal<string | null>(null);
+  /** The lane that is being stopped and started again. */
+  readonly reloadingLane = signal<string | null>(null);
   /** The question "Retry the calibration?" is open. */
   readonly retryAsk = signal(false);
   readonly calibrationStopping = signal(false);
@@ -587,6 +594,9 @@ export class NodeModel implements OnInit {
           this.rejectedCommit.set('');
           this.rejecting.set(false);
           this.rejectError.set(null);
+          // A restart of the model left finishes without touching this page, so its flags are cleared here.
+          this.reloadAsk.set(null);
+          this.reloadingLane.set(null);
         }
         this.providerId.set(id);
         this.modelName.set(model);
@@ -1088,6 +1098,81 @@ export class NodeModel implements OnInit {
         text: `${name} has no new measurement. The calibration was stopped or failed; the log of the worker has the reason.`,
       });
     }
+  }
+
+  /** Restarts a running lane in place from the stored configuration. The admin confirmed first. */
+  async reloadLane(): Promise<void> {
+    const laneId = this.reloadAsk();
+    this.reloadAsk.set(null);
+    const id = this.providerId();
+    if (laneId === null || id === null || this.reloadingLane() !== null) {
+      return;
+    }
+    const page = this.pageKey();
+    this.reloadingLane.set(laneId);
+    this.notice.set(null);
+    let loaded = false;
+    try {
+      await this.service.restartLane(id, laneId);
+      if (page === this.pageKey()) {
+        // The button stays disabled with its loading state until the lane reports the saved values.
+        this.notice.set({
+          title: 'Lane restarting',
+          text: 'The lane starts again with the saved configuration. The page reloads once the lane has loaded.',
+        });
+        loaded = await this.waitForLane(laneId, page);
+        if (page === this.pageKey()) {
+          this.notice.set(
+            loaded
+              ? { title: 'Lane restarted', text: 'The lane runs with the saved configuration now.' }
+              : {
+                  title: 'Lane still starting',
+                  text: 'The lane has not reported the saved configuration yet. Reload the page once it has started.',
+                },
+          );
+        }
+      }
+    } catch (e) {
+      if (page === this.pageKey()) {
+        const reason = saveFailure(e).message.replace('The configuration could not be saved.', 'The request failed.');
+        this.notice.set({ title: 'Lane not restarted', text: reason });
+      }
+    } finally {
+      if (page === this.pageKey()) {
+        this.reloadingLane.set(null);
+        if (loaded) {
+          await this.load();
+        } else {
+          await this.tryRefresh();
+        }
+      }
+    }
+  }
+
+  /** Waits until the lane serves again with the saved values; false when the page moved on or it took too long. */
+  private async waitForLane(laneId: string, page: string): Promise<boolean> {
+    const deadline = Date.now() + LANE_RELOAD_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      await this.pause(LANE_RELOAD_POLL_MS);
+      if (page !== this.pageKey()) {
+        return false;
+      }
+      // What the admin types or saves must not meet a configuration that moved under it.
+      if (this.editing() || this.saving() || !(await this.tryRefresh())) {
+        continue;
+      }
+      if (page !== this.pageKey()) {
+        return false;
+      }
+      if (this.laneReports().some((lane) => lane.view.id === laneId && !lane.view.differs)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  protected pause(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   /** Stops the calibration of the node. The admin confirmed first. */

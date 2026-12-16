@@ -440,6 +440,34 @@ async def test_a_status_sampled_before_the_command_does_not_release_the_lane(wor
     assert await worker.selected() == IDLE_LANE
 
 
+async def test_a_command_answered_before_its_status_keeps_the_lane_out_until_the_status_shows_the_outcome(worker):
+    planner = _planner(worker)
+    planner._hold_lane_cold(PROVIDER_ID, IDLE_LANE)
+    answer: asyncio.Future = asyncio.get_running_loop().create_future()
+
+    settling = planner.release_lane_after_command(PROVIDER_ID, IDLE_LANE, answer)
+    assert settling is not None and worker.cold()
+
+    # The worker removed the lane and answered; its status has not arrived yet.
+    worker.lanes.pop(IDLE_LANE)
+    worker.revision += 1
+    answer.set_result({"success": True, "lifecycle_revision": worker.revision})
+    await _settled()
+    assert worker.cold() and not settling.done()
+
+    await worker.publish()
+    await asyncio.wait_for(settling, timeout=1)
+    assert not worker.cold()
+
+
+async def test_a_command_that_was_never_sent_releases_the_lane_at_once(worker):
+    planner = _planner(worker)
+    planner._hold_lane_cold(PROVIDER_ID, IDLE_LANE)
+
+    assert planner.release_lane_after_command(PROVIDER_ID, IDLE_LANE, None) is None
+    assert not worker.cold()
+
+
 async def test_a_sleep_cancelled_while_its_command_is_being_sent_keeps_the_lane_cold(worker):
     planner = _planner(worker)
     worker.answering = False

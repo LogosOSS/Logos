@@ -816,6 +816,13 @@
   color: rgb(var(--color-typography-700));
 }
 .lane .missing-values { margin: 0 14px 14px; }
+.lane-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 14px 14px;
+  padding: 8px 16px;
+}
 .missing-label { font-weight: var(--font-weight-semibold); }
 .missing-values {
   display: flex;
