@@ -22,6 +22,7 @@ import de.tum.cit.aet.logos.logoswebservice.common.NotFoundException;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.SetModelPermissionsRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.SetProviderPermissionsRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.service.PermissionService;
+import de.tum.cit.aet.logos.logoswebservice.configuration.service.PermissionService.CustomKeyPermissions;
 import de.tum.cit.aet.logos.logoswebservice.identity.entity.Role;
 import de.tum.cit.aet.logos.logoswebservice.identity.service.ApiKeyAdminService;
 
@@ -80,6 +81,24 @@ public class PermissionController {
         enforceKeyAccess(keyId, auth);
         permissionService.setApiKeyModelPermissions(keyId, body.modelIds());
         return ResponseEntity.ok(Map.of("result", "API Key model permissions updated"));
+    }
+
+    @GetMapping("/api-keys/{keyId}/custom-permissions")
+    @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
+    public CustomKeyPermissions getCustomKeyPermissions(
+            @PathVariable Integer keyId, @RequestAttribute("authContext") AuthContext auth) {
+        enforceKeyAccess(keyId, auth);
+        return permissionService.getCustomKeyPermissions(keyId);
+    }
+
+    @PutMapping("/api-keys/{keyId}/custom-permissions")
+    @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
+    public ResponseEntity<Void> setCustomKeyPermissions(
+            @PathVariable Integer keyId, @RequestBody CustomKeyPermissions body,
+            @RequestAttribute("authContext") AuthContext auth) {
+        enforceKeyAccess(keyId, auth);
+        permissionService.setCustomKeyPermissions(keyId, body);
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/api-keys/{keyId}/provider-permissions")

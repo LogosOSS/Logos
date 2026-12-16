@@ -195,9 +195,15 @@
                   </span>
                 } @else {
                   <input type="checkbox" class="grant-checkbox" [checked]="g.granted"
-                    [disabled]="toggling() || !k.is_active"
+                    [disabled]="toggling() || !k.is_active || g.inherited_local"
                     [attr.aria-label]="(a.providers[gi]?.name ?? 'Provider') + ' for ' + k.key_name"
                     (change)="toggleKeyProvider(k, g, $event)" />
+                  @if (g.inherited_local) {
+                    <span class="grant-note">All local</span>
+                  }
+                  @if (k.automatic_provider_ids?.includes(g.provider_id)) {
+                    <span class="status-badge status-badge--ok">Auto-allowed</span>
+                  }
                 }
               </div>
             }

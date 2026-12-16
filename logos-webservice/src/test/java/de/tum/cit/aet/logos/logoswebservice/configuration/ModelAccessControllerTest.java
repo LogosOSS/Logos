@@ -78,7 +78,7 @@ class ModelAccessControllerTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"azure", "anthropic", "openai"})
-    void automaticOnlyAccessIsDisplayedOnTheExactDeploymentAndOnlyForDefaultKeys(String cloudType) throws Exception {
+    void teamAndKeyOptInsApplyIndependentlyToTheExactDeployment(String cloudType) throws Exception {
         jdbc.update("UPDATE teams SET privacy_scope = 'EU' WHERE id = 2001");
         jdbc.update("""
             UPDATE providers SET cloud_provider_type = ?::cloud_provider_type_enum,
@@ -143,6 +143,33 @@ class ModelAccessControllerTest {
         jdbc.update("UPDATE api_keys SET use_custom_permissions = true WHERE id = 3001");
         mvc.perform(get(key).with(TestJwt.adminUser()))
             .andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
+        String custom = "/admin/api-keys/3001/custom-permissions";
+        String request = """
+            {"provider_ids":[6001],"model_ids":[],"all_local_providers":true,"all_synced_model_provider_ids":[6001]}
+            """;
+        mvc.perform(put(custom).with(TestJwt.adminUser()).contentType("application/json").content(request))
+            .andExpect(status().isNoContent());
+        mvc.perform(get(key).with(TestJwt.adminUser()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].provider_id").value(6001));
+        mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.api_keys[0].model_grant").value(false))
+            .andExpect(jsonPath("$.api_keys[0].effective_access").value(true))
+            .andExpect(jsonPath("$.api_keys[0].automatic_provider_ids[0]").value(6001))
+            .andExpect(jsonPath("$.api_keys[0].provider_grants[?(@.provider_id==6002)].inherited_local").value(true));
+        jdbc.update("UPDATE teams SET privacy_scope = 'LOCAL' WHERE id = 2001");
+        mvc.perform(get(key).with(TestJwt.adminUser()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
+        mvc.perform(put(custom).with(TestJwt.adminUser()).contentType("application/json").content(request))
+            .andExpect(status().isForbidden());
+        mvc.perform(put(custom).with(TestJwt.adminUser()).contentType("application/json")
+                .content(request.replace("[6001]", "[]"))).andExpect(status().isNoContent());
+        jdbc.update("UPDATE teams SET privacy_scope = 'EU' WHERE id = 2001");
+        mvc.perform(get(key).with(TestJwt.adminUser()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$[0].provider_id").value(6001));
+        mvc.perform(put(custom).with(TestJwt.adminUser()).contentType("application/json")
+                .content(request.replace("[6001]", "[]").replace("true", "false"))).andExpect(status().isNoContent());
         jdbc.update("INSERT INTO api_key_model_permissions (api_key_id, model_id) VALUES (3001, 5001)");
         jdbc.update("INSERT INTO api_key_provider_permissions (api_key_id, provider_id) VALUES (3001, 6002)");
         mvc.perform(get(key).with(TestJwt.adminUser()))

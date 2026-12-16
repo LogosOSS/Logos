@@ -28,20 +28,22 @@ SELECT t.id, p.id FROM teams t CROSS JOIN providers p
 WHERE t.name = 'Logos' AND p.base_url = 'https://alpha.example.invalid'
 ON CONFLICT DO NOTHING;
 
--- Show the same model through a local worker for a custom key and a local-only team.
-INSERT INTO api_keys (key_value, name, key_type, team_id, environment, is_active, log, settings, use_custom_permissions)
-SELECT 'lg-docs-custom-example', 'Research key', 'application', id, 'docs-role-screenshots', true, 'BILLING', '{}', true
-FROM teams WHERE name = 'Logos' AND NOT EXISTS (SELECT FROM api_keys WHERE key_value = 'lg-docs-custom-example');
+-- The key includes local workers but only auto-allows the example model on one cloud provider.
+INSERT INTO api_keys (key_value, name, key_type, team_id, environment, is_active, log, settings,
+                      use_custom_permissions, all_local_providers)
+SELECT 'lg-docs-custom-example', 'Research key', 'application', id, 'docs-role-screenshots',
+       true, 'BILLING', '{}', true, true
+FROM teams WHERE name = 'Logos'
+ON CONFLICT (key_value) DO UPDATE SET use_custom_permissions = true, all_local_providers = true;
 
-INSERT INTO api_key_provider_permissions (api_key_id, provider_id)
-SELECT k.id, p.id FROM api_keys k CROSS JOIN providers p
-WHERE k.key_value = 'lg-docs-custom-example' AND p.name = 'Docs Local Worker'
-ON CONFLICT DO NOTHING;
+DELETE FROM api_key_model_permissions
+WHERE api_key_id IN (SELECT id FROM api_keys WHERE key_value = 'lg-docs-custom-example')
+  AND model_id IN (SELECT id FROM models WHERE name = 'docs-azure-model');
 
-INSERT INTO api_key_model_permissions (api_key_id, model_id)
-SELECT k.id, m.id FROM api_keys k CROSS JOIN models m
-WHERE k.key_value = 'lg-docs-custom-example' AND m.name = 'docs-azure-model'
-ON CONFLICT DO NOTHING;
+INSERT INTO api_key_provider_permissions (api_key_id, provider_id, all_synced_models)
+SELECT k.id, p.id, true FROM api_keys k CROSS JOIN providers p
+WHERE k.key_value = 'lg-docs-custom-example' AND p.base_url = 'https://beta.example.invalid/v1'
+ON CONFLICT (api_key_id, provider_id) DO UPDATE SET all_synced_models = true;
 
 INSERT INTO teams (name, privacy_scope, all_local_providers)
 SELECT 'Campus Research', 'LOCAL', true WHERE NOT EXISTS (SELECT FROM teams WHERE name = 'Campus Research');

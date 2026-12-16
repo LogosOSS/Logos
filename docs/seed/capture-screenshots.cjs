@@ -202,6 +202,10 @@ async function unlock(page) {
   });
   await page.evaluate(() => {
     for (const dialog of document.querySelectorAll(".tumaet-ui-dialog")) {
+      for (const list of dialog.querySelectorAll(".kd-body, .kd-body .perm-list")) {
+        list.style.setProperty("max-height", "none", "important");
+        list.style.setProperty("overflow-y", "visible", "important");
+      }
       const preview = dialog.querySelector(".import-preview-scroll");
       if (preview) {
         preview.style.setProperty("max-height", "none", "important");
@@ -619,6 +623,7 @@ const SHOTS = [
     go: async (p, ids) => {
       await p.goto(`${BASE}/models/${ids.azureModel}/details?tab=access`);
       await p.getByText("Auto-allowed", { exact: true }).first().waitFor();
+      await p.getByText("Access", { exact: true }).first().scrollIntoViewIfNeeded();
     },
   },
   {
@@ -1344,6 +1349,24 @@ const SHOTS = [
       await p.locator(".table-row").filter({ hasText: "docs-role-logos-app-key" })
         .getByRole("button", { name: "Show permissions" }).click();
       await p.getByText("docs-azure-model", { exact: true }).waitFor();
+    },
+  },
+  {
+    file: "roles/team-detail-key-permissions.png",
+    user: APP_ADMIN,
+    full: true,
+    go: async (p, ids) => {
+      await teamTab(p, ids, "Application Keys");
+      await p.locator(".table-row").filter({ hasText: "docs-role-logos-app-key" })
+        .getByRole("button", { name: "Edit key" }).click();
+      const dialog = p.getByRole("dialog");
+      const toggle = dialog.getByRole("switch", { name: "Override Team Permissions" });
+      if ((await toggle.getAttribute("aria-checked")) !== "true") await toggle.click();
+      await dialog.getByLabel(/All local providers/).check();
+      await dialog.getByLabel("Docs Cloud (EU)", { exact: true }).check();
+      await dialog.getByLabel("Allow all synced models from Docs Cloud (EU)").check();
+      await dialog.getByLabel("llama-3.1-8b-instruct", { exact: true }).check();
+      await p.evaluate(() => document.activeElement?.blur());
     },
   },
   { file: "roles/team-detail-models.png", user: APP_ADMIN, full: true, go: async (p, ids) => {

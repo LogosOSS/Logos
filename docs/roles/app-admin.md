@@ -97,6 +97,25 @@ the team permissions, then the custom permissions of the keys do not change.
 If you remove a provider from a key, then the key also loses the models of
 that provider.
 
+In **Application Keys**, select **Edit key**. For a member’s developer key,
+select **Edit dev key** in **Members**. Turn on **Override Team Permissions**
+and choose the grants for this key.
+
+- **All local providers** includes current and future shared local workers. Select
+  models or aliases for those workers. Third-party hardware needs a separate
+  grant. A reserved worker also requires an explicit grant for the team.
+- Select a cloud provider and enable **Allow all synced models** to include its
+  current and future synced models. A model served elsewhere still needs a
+  grant there. A manually added deployment needs its own grant until a sync
+  confirms it.
+- **Individual models** applies to all selected providers that serve each
+  checked model. Turning off automatic access keeps your individual selections.
+
+Select **Save Changes**. Use **Show permissions** to verify the resulting models
+and providers.
+
+![Key override with all local providers, one cloud provider’s synced models and an individual model](/img/roles/team-detail-key-permissions.png)
+
 The key settings also show an **Aliases** list. An alias grant on a key works
 like an alias grant on the team (see [Alias Grants](#alias-grants)). The key can use the
 model that has the alias now, through the providers of the key. If you remove

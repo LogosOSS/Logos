@@ -132,6 +132,8 @@ public class PermissionService {
                 p.put("id", id);
                 p.put("name", row.getProviderName());
                 p.put("reserved", row.getReserved());
+                p.put("cloud", row.getCloud());
+                p.put("shared_local", row.getSharedLocal());
                 p.put("models", new ArrayList<Map<String, Object>>());
                 return p;
             });
@@ -299,6 +301,79 @@ public class PermissionService {
         } else if (!enabled && exists) {
             repository.deleteById(id);
             repository.flush();
+        }
+    }
+
+    public record CustomKeyPermissions(List<Integer> providerIds, List<Integer> modelIds,
+                                       Boolean allLocalProviders, List<Integer> allSyncedModelProviderIds) {
+        public CustomKeyPermissions {
+            if (providerIds == null || modelIds == null || allLocalProviders == null || allSyncedModelProviderIds == null) {
+                throw new IllegalArgumentException("The complete set of custom permissions is required.");
+            }
+        }
+    }
+
+    private boolean keyAllLocalProviders(int keyId) {
+        return apiKeyProviderRepo.findAllLocalProviders(keyId)
+            .orElseThrow(() -> new NotFoundException("API key not found."));
+    }
+
+    @Transactional(readOnly = true)
+    public CustomKeyPermissions getCustomKeyPermissions(int keyId) {
+        boolean locals = keyAllLocalProviders(keyId);
+        Set<Integer> eligible = providerRepo.keyEligibleProviders(teamForKey(keyId));
+        var grants = apiKeyProviderRepo.findById_ApiKeyId(keyId).stream()
+            .filter(g -> eligible.contains(g.getId().getProviderId())).toList();
+        return new CustomKeyPermissions(grants.stream().map(g -> g.getId().getProviderId()).toList(),
+            getApiKeyModelPermissions(keyId), locals, syncedProviderIds(grants));
+    }
+
+    private static List<Integer> syncedProviderIds(List<ApiKeyProviderPermission> grants) {
+        return grants.stream().filter(ApiKeyProviderPermission::isAllSyncedModels)
+            .map(g -> g.getId().getProviderId()).sorted().toList();
+    }
+
+    /** Save the provider and model selections together so a cascade cannot race a model write. */
+    @Transactional
+    public void setCustomKeyPermissions(int keyId, CustomKeyPermissions request) {
+        apiKeyProviderRepo.lockApiKeyPermissions(apiKeyPermsLockKey(keyId));
+        boolean previousLocal = keyAllLocalProviders(keyId);
+        Integer teamId = teamForKey(keyId);
+        Set<Integer> eligible = checkKeyProviderScope(teamId, request.providerIds());
+        Set<Integer> selected = Set.copyOf(request.providerIds());
+        Set<Integer> synced = Set.copyOf(request.allSyncedModelProviderIds());
+        if (!selected.containsAll(synced) || providerRepo.findAllById(synced).stream()
+                .anyMatch(p -> p.getProviderType() != ProviderType.cloud)) {
+            throw new IllegalArgumentException("Choose a granted cloud provider for automatic model access.");
+        }
+
+        var current = apiKeyProviderRepo.findById_ApiKeyId(keyId);
+        var previousSynced = syncedProviderIds(current);
+        if (previousLocal != request.allLocalProviders()) {
+            apiKeyProviderRepo.setAllLocalProviders(keyId, request.allLocalProviders());
+            settingsAudit.record("api_key.all_local_providers_changed", "api_key", keyId, teamId,
+                Map.of("all_local_providers", previousLocal), Map.of("all_local_providers", request.allLocalProviders()));
+        }
+        boolean revoked = current.stream().map(g -> g.getId().getProviderId())
+            .anyMatch(id -> eligible.contains(id) && !selected.contains(id));
+        audit.withCause("direct", () -> {
+            replaceGrants(apiKeyProviderRepo, current, request.providerIds(), eligible,
+                g -> g.getId().getProviderId(), id -> new ApiKeyProviderPermission(keyId, id));
+            apiKeyProviderRepo.flush();
+        });
+        var grants = apiKeyProviderRepo.findById_ApiKeyId(keyId);
+        for (var grant : grants) {
+            int id = grant.getId().getProviderId();
+            if (eligible.contains(id)) grant.setAllSyncedModels(synced.contains(id));
+        }
+        var updatedSynced = syncedProviderIds(grants);
+        if (!previousSynced.equals(updatedSynced)) {
+            settingsAudit.record("api_key.cloud_model_auto_access_changed", "api_key", keyId, teamId,
+                Map.of("provider_ids", previousSynced), Map.of("provider_ids", updatedSynced));
+        }
+        setApiKeyModelPermissions(keyId, request.modelIds());
+        if (revoked) {
+            audit.withCause("cascade", () -> apiKeyModelRepo.deleteCascadeForApiKey(keyId));
         }
     }
 

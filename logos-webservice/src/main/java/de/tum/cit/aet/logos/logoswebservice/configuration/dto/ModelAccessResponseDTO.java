@@ -59,6 +59,7 @@ public record ModelAccessResponseDTO(
             boolean modelGrant,
             List<String> aliasGrants,
             List<ProviderGrantDTO> providerGrants,
+            List<Integer> automaticProviderIds,
             boolean effectiveAccess) {}
 
     /** Grant state of one key/team for a single hosting provider of the model. */

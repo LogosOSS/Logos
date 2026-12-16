@@ -142,6 +142,7 @@ class ApiKey(Base):
     default_priority = Column(Integer, nullable=False, default=1)
     is_active = Column(Boolean, nullable=False, default=True)
 
+    all_local_providers = Column(Boolean, nullable=False, server_default="false")
     use_custom_permissions = Column(Boolean, nullable=False, default=False)
     internal_service = Column(Text, unique=True)
 
@@ -366,6 +367,7 @@ class ApiKeyProviderPermission(Base):
     __tablename__ = "api_key_provider_permissions"
     api_key_id = Column(Integer, ForeignKey("api_keys.id", ondelete="CASCADE"), primary_key=True)
     provider_id = Column(Integer, ForeignKey("providers.id", ondelete="CASCADE"), primary_key=True)
+    all_synced_models = Column(Boolean, nullable=False, server_default="false")
 
 
 class JobStatus(enum.Enum):

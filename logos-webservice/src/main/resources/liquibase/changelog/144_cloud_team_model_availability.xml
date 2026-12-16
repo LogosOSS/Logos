@@ -11,6 +11,25 @@
                 ADD COLUMN cloud_synced_provider_url TEXT,
                 ADD COLUMN cloud_synced_model_name TEXT;
 
+            -- Team defaults and custom keys use the same evidence of a current sync.
+            CREATE VIEW synced_cloud_model_deployments AS
+            SELECT mp.provider_id, mp.model_id
+            FROM model_provider mp JOIN providers p ON p.id = mp.provider_id
+            WHERE p.provider_type = 'cloud'
+              AND (
+                  (p.cloud_provider_type = 'azure'
+                   AND p.base_url = mp.azure_synced_provider_url
+                   AND mp.endpoint = mp.azure_synced_endpoint)
+                  OR
+                  (p.cloud_provider_type IS DISTINCT FROM 'azure'
+                   AND p.base_url = mp.cloud_synced_provider_url
+                   AND mp.endpoint IS NULL
+                   AND EXISTS (
+                       SELECT 1 FROM models m
+                       WHERE m.id = mp.model_id AND m.name = mp.cloud_synced_model_name
+                   ))
+              );
+
             CREATE OR REPLACE VIEW allowed_team_model_deployments AS
             SELECT tpp.team_id, mp.model_id, mp.provider_id
             FROM allowed_team_provider_grants tpp
@@ -24,22 +43,9 @@
                 WHERE tap.team_id = tpp.team_id AND alias.model_id = mp.model_id
             ) OR EXISTS (
                 SELECT 1 FROM team_azure_model_auto_access preference
-                JOIN providers p ON p.id = preference.provider_id
+                JOIN synced_cloud_model_deployments sync ON sync.provider_id = preference.provider_id
                 WHERE preference.team_id = tpp.team_id AND preference.provider_id = mp.provider_id
-                  AND p.provider_type = 'cloud'
-                  AND (
-                      (p.cloud_provider_type = 'azure'
-                       AND p.base_url = mp.azure_synced_provider_url
-                       AND mp.endpoint = mp.azure_synced_endpoint)
-                      OR
-                      (p.cloud_provider_type IS DISTINCT FROM 'azure'
-                       AND p.base_url = mp.cloud_synced_provider_url
-                       AND mp.endpoint IS NULL
-                       AND EXISTS (
-                           SELECT 1 FROM models m
-                           WHERE m.id = mp.model_id AND m.name = mp.cloud_synced_model_name
-                       ))
-                  )
+                  AND sync.model_id = mp.model_id
             );
         ]]></sql>
         <rollback>
@@ -65,6 +71,7 @@
                           AND p.base_url = mp.azure_synced_provider_url
                     )
                 );
+                DROP VIEW synced_cloud_model_deployments;
                 ALTER TABLE model_provider DROP COLUMN cloud_synced_provider_url, DROP COLUMN cloud_synced_model_name;
             ]]></sql>
         </rollback>

@@ -281,11 +281,15 @@ Select it to open **Gated model**. Select **Go to Hugging Face** to request acce
 #### Access
 
 Open **Model Details → Access** to see which teams and custom keys can use the model.
-The **Model** column shows manual grants. **via alias** in this column names an alias grant of the team or key that gives access to the model now. **Auto-allowed** identifies the cloud provider that gives the team automatic access to this model.
+The **Model** column shows manual grants. **via alias** in this column names an alias grant of the team or key that gives access to the model now. **Auto-allowed** identifies the cloud provider that gives the team or key automatic access to this model. **All local** marks workers included by the corresponding team or [key setting](app-admin.md#api-key-model-permissions).
 Select **Model** to grant the model separately from its providers.
 Use a provider checkbox to grant or revoke that provider.
 A lock in a provider cell identifies the team privacy rule that prevents the grant.
 Use the same controls for keys with custom permissions. A custom key can use a **Reserved** worker only after its team has an explicit grant for it. An error appears in the row that you change.
+
+In this example, **Research key** gets the model from a different cloud provider
+than its team. It includes local workers, but the model has no individual grant
+on that key.
 
 ![Model Details Access with local coverage, privacy restrictions and editable custom keys](/img/roles/logos-admin-model-details-access.png)
 
