@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha1"
+	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -233,35 +234,41 @@ func TestRateStoreAuthenticatesNewConnections(t *testing.T) {
 func TestWarmBudgetPolicyMatrix(t *testing.T) {
 	now := time.Now().UTC()
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	amount := func(n int64) budgetValue {
+		return budgetValue{present: true, amount: sql.NullInt64{Int64: n, Valid: true}}
+	}
+	unlimited := budgetValue{present: true}
+	noOverride := budgetValue{}
 	for _, c := range []struct {
-		name, kind             string
-		hasOverride, sponsored bool
-		keyUsed, teamUsed      int64
-		status                 int
+		name, kind               string
+		teamLimit, providerLimit budgetValue
+		keyUsed, teamUsed        int64
+		status                   int
 	}{
-		{"application below cap", "application", false, false, 99, 1000, 0},
-		{"application at cap", "application", false, false, 100, 0, 402},
-		{"developer inherits team cap", "developer", false, false, 0, 100, 402},
-		{"developer uses provider bucket", "developer", true, false, 0, 99, 0},
-		{"developer meets provider cap", "developer", true, false, 0, 100, 402},
-		{"sponsored provider, personal cap", "developer", true, true, 100, 999, 402},
-		{"sponsored provider, scoped exemption", "developer", true, true, 0, 999, 0},
+		{"application below cap", "application", amount(0), noOverride, 99, 1000, 0},
+		{"application at cap", "application", unlimited, noOverride, 100, 0, 402},
+		{"zero team cap blocks first request", "developer", amount(0), noOverride, 0, 0, 402},
+		{"unlimited team budget", "developer", unlimited, noOverride, 0, 1000, 0},
+		{"developer below team cap", "developer", amount(100), noOverride, 0, 99, 0},
+		{"developer at team cap", "developer", amount(100), noOverride, 0, 100, 402},
+		{"developer uses provider bucket", "developer", amount(0), amount(100), 0, 99, 0},
+		{"developer meets provider cap", "developer", unlimited, amount(100), 0, 100, 402},
+		{"zero provider cap blocks first request", "developer", unlimited, amount(0), 0, 0, 402},
+		{"sponsored provider, personal cap", "developer", amount(0), unlimited, 100, 999, 402},
+		{"sponsored provider, scoped exemption", "developer", amount(0), unlimited, 0, 999, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			a := newAdmission(nil, "")
 			a.caps.blocked.Store(&providerLease{expires: time.Now().Add(time.Minute)})
-			add := func(k budgetKey, value int64, valid, present bool) {
-				v := budgetValue{present: present}
-				v.amount.Valid = valid
-				v.amount.Int64 = value
+			add := func(k budgetKey, v budgetValue) {
 				a.snapshots.entries[k] = &budgetEntry{value: v, loaded: time.Now()}
 			}
-			add(budgetKey{scope: "limit-key", id: 501}, 100, true, true)
-			add(budgetKey{scope: "limit-team", id: 551}, 100, true, true)
-			add(budgetKey{scope: "limit-provider", id: 551, provider: 502}, 100, c.hasOverride && !c.sponsored, c.hasOverride)
-			add(budgetKey{scope: "usage-key", id: 501, month: month}, c.keyUsed, true, true)
-			add(budgetKey{scope: "usage-default", id: 551, month: month}, c.teamUsed, true, true)
-			add(budgetKey{scope: "usage-provider", id: 551, provider: 502, month: month}, c.teamUsed, true, true)
+			add(budgetKey{scope: "limit-key", id: 501}, amount(100))
+			add(budgetKey{scope: "limit-team", id: 551}, c.teamLimit)
+			add(budgetKey{scope: "limit-provider", id: 551, provider: 502}, c.providerLimit)
+			add(budgetKey{scope: "usage-key", id: 501, month: month}, amount(c.keyUsed))
+			add(budgetKey{scope: "usage-default", id: 551, month: month}, amount(c.teamUsed))
+			add(budgetKey{scope: "usage-provider", id: 551, provider: 502, month: month}, amount(c.teamUsed))
 			_, failure := a.check(t.Context(), gatewayKey{id: 501, team: 551}, admissionPolicy{kind: c.kind}, deployment{provider: 502}, 100)
 			code := 0
 			if failure != nil {

@@ -255,9 +255,32 @@ describe('AppKeysTabComponent key creation', () => {
     );
   });
 
-  it('leaves blank, negative, zero and non-numeric values to the team default', async () => {
+  it('shows the inherited amount even when the team default changes to zero', () => {
     const tab = component();
-    tab.cBudget.set('-1');
+    expect(tab.defaultBudgetPlaceholder()).toContain('Unlimited');
+    tab.team = { ...tab.team!, default_monthly_budget_micro_cents: 0 };
+    expect(tab.defaultBudgetPlaceholder()).toBe('Team default: $0.00');
+  });
+
+  it('keeps an explicit zero budget when opening the newly created key', async () => {
+    const tab = component();
+    tab.cBudget.set('0');
+    await tab.submitCreate();
+    expect(createApiKey.mock.calls[0][1].settings.budget_limit_micro_cents).toBe(0);
+    expect(tab.selectedKey()?.settings?.budget_limit_micro_cents).toBe(0);
+  });
+
+  it.each(['-1', '12ab', '0.000000001'])('rejects invalid budgets (%s) before creating the key', async (value) => {
+    const tab = component();
+    tab.cBudget.set(value);
+    await tab.submitCreate();
+    expect(createApiKey).not.toHaveBeenCalled();
+    expect(tab.createError()).toContain('monthly budget');
+  });
+
+  it('inherits the team defaults for a blank budget and unset or invalid rate limits', async () => {
+    const tab = component();
+    tab.cBudget.set(' ');
     tab.cCloudRpm.set('');
     tab.cCloudTpm.set('0');
     tab.cLocalRpm.set('abc');

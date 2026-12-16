@@ -32,18 +32,7 @@ import {
   sloOfPriority,
 } from '../tabs/key-slo';
 import { CopyButton } from '../../../shared/components/copy-button/copy-button';
-
-const MICRO = 100_000_000;
-
-function mcToDollars(mc: number | null | undefined): string {
-  if (mc == null || mc < 0) return '';
-  return (mc / MICRO).toFixed(2);
-}
-
-function dollarsToMc(s: string): number | null {
-  const v = Number.parseFloat(s.trim().replace(',', '.'));
-  return Number.isNaN(v) || v < 0 ? null : Math.round(v * MICRO);
-}
+import { budgetAmount, formatBudget, parseBudgetAmount } from '../tabs/budget';
 
 function intOrMinus1(s: string): number {
   const v = Number.parseInt(s.trim(), 10);
@@ -171,7 +160,8 @@ export class ApiKeyModalComponent implements OnChanges {
 
   private initForm(key: TeamApiKey): void {
     const s = key.settings ?? {};
-    this.fBudget.set(mcToDollars(s.budget_limit_micro_cents));
+    const limit = s.budget_limit_micro_cents;
+    this.fBudget.set(limit != null && limit >= 0 ? budgetAmount(limit) : '');
     this.fCloudRpm.set(s.cloud_rpm_limit && s.cloud_rpm_limit > 0 ? String(s.cloud_rpm_limit) : '');
     this.fCloudTpm.set(s.cloud_tpm_limit && s.cloud_tpm_limit > 0 ? String(s.cloud_tpm_limit) : '');
     this.fLocalRpm.set(s.local_rpm_limit && s.local_rpm_limit > 0 ? String(s.local_rpm_limit) : '');
@@ -380,12 +370,13 @@ export class ApiKeyModalComponent implements OnChanges {
     }
   }
 
-  formatDollars(mc: number | null | undefined): string {
-    if (mc == null) return '-';
-    if (mc < 0) return 'Unlimited';
-    return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(
-      mc / MICRO,
-    );
+  budgetLabel(): string {
+    if (!this.fBudget().trim()) {
+      const limit = this.team?.default_monthly_budget_micro_cents;
+      return limit == null ? 'Unlimited' : formatBudget(limit);
+    }
+    const limit = parseBudgetAmount(this.fBudget());
+    return limit == null ? '—' : formatBudget(limit);
   }
 
   formatLimit(v: number | null | undefined): string {
@@ -395,10 +386,7 @@ export class ApiKeyModalComponent implements OnChanges {
   }
 
   formatUsed(mc: number | undefined): string {
-    if (!mc) return '$0.00';
-    return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(
-      mc / MICRO,
-    );
+    return formatBudget(mc ?? 0);
   }
 
   readonly sloOptions = SLO_OPTIONS;
@@ -425,8 +413,6 @@ export class ApiKeyModalComponent implements OnChanges {
     this.fSlo.set('');
   }
 
-  dollarsToMc = dollarsToMc;
-
   get dialogHeader(): string {
     return this.key?.key_type === 'developer' ? 'Developer Key Settings' : 'Service Key Settings';
   }
@@ -442,6 +428,11 @@ export class ApiKeyModalComponent implements OnChanges {
   async save(): Promise<void> {
     const key = this.key;
     if (!key || this.saveDisabled()) return;
+    const budget = this.fBudget().trim() ? parseBudgetAmount(this.fBudget()) : -1;
+    if (budget === undefined) {
+      this.saveError.set('Enter a non-negative dollar amount or leave the budget blank to use the team default.');
+      return;
+    }
 
     this.saveLoading.set(true);
     this.saveError.set('');
@@ -450,7 +441,7 @@ export class ApiKeyModalComponent implements OnChanges {
       environment: key.key_type === 'developer' ? '' : this.fEnv().trim(),
       log: this.fLog(),
       use_custom_permissions: this.fCustom(),
-      budget_limit_micro_cents: this.fBudget().trim() ? (dollarsToMc(this.fBudget()) ?? -1) : -1,
+      budget_limit_micro_cents: budget,
       cloud_rpm_limit: intOrMinus1(this.fCloudRpm()),
       cloud_tpm_limit: intOrMinus1(this.fCloudTpm()),
       local_rpm_limit: intOrMinus1(this.fLocalRpm()),
