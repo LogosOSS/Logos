@@ -61,7 +61,6 @@ Core stores the assignment before the worker starts the session container. The w
    LOGOS_AGENT_CORE_URL=https://logos-dev.example.org/api/agent
    LOGOS_AGENT_ENVIRONMENT=dev
    LOGOS_AGENT_WORKER_ID=dev-agent
-   LOGOS_AGENT_MAX_PARALLEL_SESSIONS=2
    LOGOS_AGENT_SESSION_CPUS=2
    LOGOS_AGENT_SESSION_MEMORY_MB=4096
    LOGOS_AGENT_MEMORY_BUDGET_MB=8192

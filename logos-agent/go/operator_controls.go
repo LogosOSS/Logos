@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"logos.local/agent/capacity"
 )
 
 type runnerStatus struct {
@@ -110,7 +112,6 @@ type controlView struct {
 	Admits           bool   `json:"admits_new_sessions"`
 	Parallel         int64  `json:"max_parallel"`
 	Override         *int64 `json:"max_parallel_override"`
-	Configured       int64  `json:"max_parallel_configured"`
 	Available        int64  `json:"max_parallel_available"`
 	Memory           int64  `json:"session_memory_mb"`
 	MemoryOverride   *int64 `json:"session_memory_override"`
@@ -129,7 +130,7 @@ func (a *agentAPI) runnerControls(ctx context.Context, state persistedControls, 
 	if worker != nil {
 		limits := worker.Limits
 		view.Budget, view.Host = limits.Budget, limits.Host
-		view.Configured, view.MemoryConfigured = int64(*limits.MaxParallel), int64(*limits.SessionMemory)
+		view.MemoryConfigured = int64(*limits.SessionMemory)
 		data, err := a.store.workerRead(ctx, "", "reserved_memory_mb", map[string]any{"default_mb": strconv.Itoa(*limits.SessionMemory)})
 		if err != nil {
 			return view, err
@@ -143,9 +144,8 @@ func (a *agentAPI) runnerControls(ctx context.Context, state persistedControls, 
 	if state.Memory != nil {
 		view.Memory = *state.Memory
 	}
-	view.Available = view.Configured
 	if view.Budget != nil && view.Memory > 0 {
-		view.Available = min(view.Available, int64(*view.Budget)/view.Memory)
+		view.Available = int64(*view.Budget) / view.Memory
 	}
 	view.Parallel = view.Available
 	if view.Override != nil {
@@ -183,7 +183,7 @@ func decodeControls(body io.Reader) (controlsUpdate, bool) {
 		low, high int64
 		dest      **int64
 		set       *bool
-	}{{"max_parallel", 0, 100, &u.Parallel, &u.SetParallel}, {"session_memory_mb", 512, 1048576, &u.Memory, &u.SetMemory}} {
+	}{{"max_parallel", 0, 100, &u.Parallel, &u.SetParallel}, {"session_memory_mb", capacity.MinSessionMB, 1048576, &u.Memory, &u.SetMemory}} {
 		if raw := fields[field.name]; raw != nil {
 			n, ok := intArg(raw)
 			if !ok || n < field.low || n > field.high {

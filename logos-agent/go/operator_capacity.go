@@ -71,10 +71,14 @@ func (v controlView) parallelFor(override *int64) int64 {
 	if override == nil {
 		return v.Parallel
 	}
-	if v.Override == nil {
-		return v.Configured
+	if v.Budget == nil {
+		return 0
 	}
-	return min(v.Configured, *v.Override)
+	limit := int64(*v.Budget) / capacity.MinSessionMB
+	if v.Override != nil {
+		limit = min(limit, *v.Override)
+	}
+	return limit
 }
 func (v controlView) admissionReason(worker *runnerStatus, override *int64) string {
 	if worker == nil || !worker.Healthy {

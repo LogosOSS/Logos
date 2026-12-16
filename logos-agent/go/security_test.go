@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http/httptest"
@@ -24,7 +27,7 @@ func TestSecurityHTTPBoundaries(t *testing.T) {
 		path   string
 		length int64
 		want   int
-	}{{"/security/inventory", -1, 411}, {"/security/inventory", 8<<20 + 1, 413}, {"/security/scans/trivy", 16<<20 + 1, 413}, {"/security/inventory", 2, 401}, {"/security/scans/trivy", 2, 401}} {
+	}{{"/security/inventory", -1, 411}, {"/security/inventory", 8<<20 + 1, 413}, {"/security/scans/trivy", 64<<20 + 1, 413}, {"/security/scans/trivy", 64 << 20, 401}, {"/security/inventory", 2, 401}, {"/security/scans/trivy", 2, 401}} {
 		r := httptest.NewRequest("POST", row.path, strings.NewReader("{}"))
 		r.ContentLength = row.length
 		w := httptest.NewRecorder()
@@ -111,5 +114,74 @@ func TestSecurityReportRejectsUnprovenClaims(t *testing.T) {
 		if _, e := validateIncidentReport(secMap{"document": candidate, "checkout_sha": sha}); e == nil {
 			t.Fatalf("unproven result accepted: %v", candidate)
 		}
+	}
+}
+
+func TestFleetHostEncoding(t *testing.T) {
+	detail := secMap{"findings": strings.Repeat("finding", 12000)}
+	raw, _ := json.Marshal(detail)
+	for _, enc := range []string{"identity", "br, gzip;q=0", "gzip;q=NaN", "GZip; q=0.5", "gzip"} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Accept-Encoding", enc)
+		writeHostDetail(w, r, detail)
+		body := w.Body.Bytes()
+		if w.Header().Get("Vary") != "Accept-Encoding" {
+			t.Fatal(w.Header())
+		}
+		if enc == "gzip" || enc == "GZip; q=0.5" {
+			if w.Header().Get("Content-Encoding") != "gzip" || len(body) >= len(raw) {
+				t.Fatal(w.Header())
+			}
+			z, err := gzip.NewReader(bytes.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err = io.ReadAll(z)
+			z.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !bytes.Equal(raw, body) {
+			t.Fatal(enc)
+		}
+		small := httptest.NewRecorder()
+		writeHostDetail(small, r, secMap{})
+		if small.Header().Get("Content-Encoding") != "" {
+			t.Fatal("compressed small response")
+		}
+	}
+}
+
+func TestFleetFirewallRuleLimit(t *testing.T) {
+	rules := make([]any, 301)
+	for i := range rules {
+		rules[i] = map[string]any{"action": "deny"}
+	}
+	for _, n := range []int{300, 301} {
+		_, err := secFirewall(map[string]any{"active": true, "rules": rules[:n]})
+		if (err == nil) != (n == 300) {
+			t.Fatal(n, err)
+		}
+	}
+}
+
+func TestScanAggregateFindingLimit(t *testing.T) {
+	findings := make([]any, 5000)
+	for i := range findings {
+		findings[i] = secMap{"VulnerabilityID": "CVE-2000-1234", "PkgName": "example", "InstalledVersion": "1", "Severity": "low"}
+	}
+	var results []any
+	for range 5 {
+		results = append(results, secMap{"Target": "fixture", "Vulnerabilities": findings})
+	}
+	body := secMap{"host": "example.test", "scanned_at": time.Now().UTC().Format(time.RFC3339), "report": secMap{"Results": results}}
+	if _, err := secValidate("scan", body); err != nil {
+		t.Fatal(err)
+	}
+	body["report"] = secMap{"Results": append(results, secMap{"Target": "overflow", "Vulnerabilities": findings[:1]})}
+	if _, err := secValidate("scan", body); err == nil || !strings.Contains(err.Error(), "25000") {
+		t.Fatal(err)
 	}
 }

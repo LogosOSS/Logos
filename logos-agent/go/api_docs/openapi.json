@@ -311,10 +311,6 @@
             "title": "Max Parallel Available",
             "type": "integer"
           },
-          "max_parallel_configured": {
-            "title": "Max Parallel Configured",
-            "type": "integer"
-          },
           "max_parallel_override": {
             "anyOf": [
               {
@@ -385,8 +381,7 @@
           }
         },
         "required": [
-          "max_parallel",
-          "max_parallel_configured"
+          "max_parallel"
         ],
         "title": "ControlState",
         "type": "object"
@@ -650,7 +645,7 @@
                 "items": {
                   "$ref": "#/components/schemas/FleetFirewallRule"
                 },
-                "maxItems": 200,
+                "maxItems": 300,
                 "type": "array"
               },
               {

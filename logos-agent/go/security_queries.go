@@ -391,8 +391,6 @@ const sqlFinishAssessment = `UPDATE security_assessments SET status=:status, rep
 WHERE id=:id AND status=:previous AND session_id IS NOT DISTINCT FROM :session
 RETURNING id`
 
-const sqlCountFleetSessions = `SELECT count(*) FROM agent_sessions WHERE trigger_kind = :kind AND status = ANY(:active)`
-
 const sqlDueFleetBatches = `WITH ` + secPresent + `,
                 firsts AS (
                     SELECT DISTINCT ON (a.id) a.id, p.subject_kind, p.subject_key

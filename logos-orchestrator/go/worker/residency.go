@@ -205,6 +205,11 @@ func (r *Registry) residencyCycle(s *session, now time.Time) {
 		return cmp.Or(ta.Compare(tb), cmp.Compare(a, b))
 	})
 	for _, model := range models {
+		if r.planner.mode == "simple" && !slices.ContainsFunc(r.warmQueue[model], func(w *warmWaiter) bool {
+			return w.ctx.Err() == nil && slices.Contains(w.providers, s.Provider) && !r.hasReadyCopy(w, model)
+		}) {
+			continue
+		}
 		if s.coldPlan(model) != nil {
 			r.wakeScheduler()
 			return

@@ -183,7 +183,11 @@ func reserveTriggerWorkspace(ctx context.Context, tx *sql.Tx, r codingRepository
 	if err != nil {
 		return 0, err
 	}
-	parallel := configuredInt("LOGOS_AGENT_MAX_PARALLEL_SESSIONS", 10)
+	worker, err := loadRunner(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	parallel := triggerCeiling(persistedControls{}, worker)
 	queue := configuredInt("LOGOS_AGENT_MAX_QUEUE_WORKSPACES", 0)
 	if queue <= 0 {
 		queue = parallel * 5
@@ -324,8 +328,17 @@ func (d database) queueTrigger(ctx context.Context, r codingRepository, c trigge
 	return session, tx.Commit()
 }
 
-func triggerCeiling(state persistedControls) int {
-	ceiling := configuredInt("LOGOS_AGENT_MAX_PARALLEL_SESSIONS", 10)
+// The fallback sizes the local trigger queue before the first heartbeat.
+// Actual admission always requires the worker's memory budget.
+func triggerCeiling(state persistedControls, worker *runnerStatus) int {
+	ceiling := 10
+	if worker != nil {
+		memory := *worker.Limits.SessionMemory
+		if state.Memory != nil {
+			memory = int(*state.Memory)
+		}
+		ceiling = *worker.Limits.Budget / memory
+	}
 	if state.Parallel != nil {
 		ceiling = min(ceiling, int(*state.Parallel))
 	}
@@ -362,7 +375,11 @@ func (a *agentAPI) pollRepository(ctx context.Context, d database, repo codingRe
 	if err != nil {
 		return 0, err
 	}
-	quota := triggerCeiling(control)
+	worker, err := d.runner(ctx)
+	if err != nil {
+		return 0, err
+	}
+	quota := triggerCeiling(control, worker)
 	room := int(^uint(0) >> 1)
 	if control.Mode != "paused" && control.Mode != "draining" && quota > 0 {
 		active, err := d.activeTriggers(ctx)

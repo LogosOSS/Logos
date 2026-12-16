@@ -99,7 +99,12 @@ func (a *agentAPI) triggerStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal Server Error", 500)
 		return
 	}
-	parallel := triggerCeiling(control)
+	worker, err := a.store.runner(r.Context())
+	if err != nil {
+		http.Error(w, "Internal Server Error", 500)
+		return
+	}
+	parallel := triggerCeiling(control, worker)
 	a.triggers.mu.Lock()
 	view := map[string]any{"enabled": triggersEnabled(), "polling": a.triggers.polling, "account": setting("LOGOS_AGENT_GITHUB_LOGIN", "LogosOSSAgent"), "poll_interval_s": 120, "max_active_sessions": max(0, parallel), "last_pass": a.triggers.lastPass, "queued_total": a.triggers.queued, "last_error": a.triggers.lastError, "active_sessions": count}
 	a.triggers.mu.Unlock()

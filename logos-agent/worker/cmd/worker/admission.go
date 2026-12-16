@@ -153,16 +153,18 @@ func (s *sessionManager) stable(r capacity.Reading) bool {
 }
 func (s *sessionManager) parallel(control, row record) (int, int) {
 	mb := int(idAt(row, "memory_override_mb"))
-	ceiling := s.w.cfg.maxParallel
-	if control["max_parallel"] != nil {
-		ceiling = min(ceiling, int(idAt(control, "max_parallel")))
-	}
+	// A custom limit shares the budget with sessions of other sizes.
+	// The claim checks their actual reservations in the same transaction.
+	ceiling := s.w.budgetMB / capacity.MinSessionMB
 	if mb <= 0 {
 		mb = int(idAt(control, "session_memory_mb"))
 		if mb <= 0 {
 			mb = s.w.cfg.defaultMB
 		}
-		ceiling = min(ceiling, s.w.budgetMB/mb)
+		ceiling = s.w.budgetMB / mb
+	}
+	if control["max_parallel"] != nil {
+		ceiling = min(ceiling, int(idAt(control, "max_parallel")))
 	}
 	return ceiling, mb
 }

@@ -31,11 +31,13 @@ import { ErrorMessageComponent } from '../../shared/components/error-message/err
 import { SelectComponent, AppSelectOption } from '../../shared/components/select/select';
 import { NodeModels } from './node-models/node-models';
 import { ProviderSpendCap } from './provider-spend-cap/provider-spend-cap';
+import { CopyButton } from '../../shared/components/copy-button/copy-button';
 
 @Component({
   selector: 'app-providers',
   standalone: true,
   imports: [
+    CopyButton,
     NgTemplateOutlet,
     ModalFormComponent,
     ModalConfirmComponent,
@@ -320,7 +322,6 @@ export class Providers implements OnInit, OnDestroy {
   rotationLoading = signal(false);
   rotationError = signal('');
   rotatedKey = signal<{ name: string; value: string } | null>(null);
-  rotatedKeyCopied = signal(false);
 
   // ── Edit modal ────────────────────────────────────────────────────────────
   editTarget = signal<Provider | null>(null);
@@ -710,7 +711,6 @@ export class Providers implements OnInit, OnDestroy {
         const response = await this.providerService.rotateWorkerKey(provider.id);
         if (this.keyChange() !== target) return;
         this.editTarget.set(null);
-        this.rotatedKeyCopied.set(false);
         this.rotatedKey.set({ name: provider.name, value: response.api_key });
       } else {
         const { api_key_hint } = await this.providerService.replaceCloudKey(provider.id, target.remove ? null : replacement, connection?.model_id);
@@ -734,22 +734,11 @@ export class Providers implements OnInit, OnDestroy {
     }
   }
 
-  async copyRotatedKey(): Promise<void> {
-    const key = this.rotatedKey();
-    if (!key) return;
-    try {
-      await navigator.clipboard.writeText(key.value);
-      if (this.rotatedKey() === key) this.rotatedKeyCopied.set(true);
-    } catch {
-      // The readonly field also supports manual copying.
-    }
-  }
 
   discardWorkerKey(): void {
     this.keyChange.set(null);
     this.replacementKey.set('');
     this.rotatedKey.set(null);
-    this.rotatedKeyCopied.set(false);
     this.editTarget.set(null);
   }
 

@@ -282,7 +282,6 @@ func testFullRepositoryPoll(t *testing.T, d database) {
 	t.Setenv("LOGOS_AGENT_REPO_SLUG", "example/project")
 	t.Setenv("LOGOS_INTERNAL_SECRET", "test")
 	t.Setenv("LOGOS_AGENT_TRIGGERS_ENABLED", "true")
-	t.Setenv("LOGOS_AGENT_MAX_PARALLEL_SESSIONS", "20")
 	t.Setenv("LOGOS_AGENT_ANALYSIS_NIGHTLY_HOUR_UTC", "-1")
 	if _, err := d.Exec("UPDATE team_repositories SET agent_enabled=false; UPDATE agent_controls SET mode='paused',max_parallel=0; DELETE FROM agent_inference_settings"); err != nil {
 		t.Fatal(err)

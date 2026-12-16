@@ -8,7 +8,6 @@ import (
 	"maps"
 	"slices"
 	"sort"
-	"strconv"
 
 	"github.com/lib/pq"
 	"logos.local/agent/prompts"
@@ -149,16 +148,7 @@ func shownEvidence(checkout secMap, claim secClaim) secMap {
 	return keeping(n)
 }
 func (s *secTransaction) dueBatches() []secBatch {
-	n, err := strconv.Atoi(setting("LOGOS_AGENT_FLEET_MAX_ACTIVE", "2"))
-	if err != nil {
-		n = 2
-	}
-	count, _ := s.one(sqlCountFleetSessions, secMap{"kind": "security-fleet", "active": pq.Array(secActive)})["count"].(int64)
-	room := n - int(count)
 	var result []secBatch
-	if room <= 0 {
-		return result
-	}
 	current := -1
 	for _, row := range s.rows(sqlDueFleetBatches, nil) {
 		kind, key := secString(row["subject_kind"]), secString(row["subject_key"])
@@ -170,9 +160,6 @@ func (s *secTransaction) dueBatches() []secBatch {
 				last.ids = append(last.ids, id)
 				continue
 			}
-		}
-		if len(result) == room {
-			continue
 		}
 		result = append(result, secBatch{kind, key, []int64{id}})
 		if queued {

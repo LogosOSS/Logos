@@ -2,6 +2,9 @@ package capacity
 
 import "fmt"
 
+// MinSessionMB bounds the number of mixed-size sessions that can share a budget.
+const MinSessionMB = 512
+
 func (r Reading) Saturated() bool { return r.QueueTotal > 0 || !r.Dynamic && r.Load >= 1 }
 
 func (r Reading) knownCapacity() (bool, string) {

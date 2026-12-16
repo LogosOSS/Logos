@@ -31,8 +31,8 @@ func (f *controlsFixture) workerRead(_ context.Context, _, op string, _ map[stri
 }
 func (f *controlsFixture) runner(context.Context) (*runnerStatus, error) { return f.worker, nil }
 func testWorkerResources() resources {
-	slots, mem, budget, host := 10, 1024, 4096, 8192
-	return resources{MaxParallel: &slots, SessionMemory: &mem, Budget: &budget, Host: &host, Held: 12}
+	mem, budget, host := 1024, 4096, 8192
+	return resources{SessionMemory: &mem, Budget: &budget, Host: &host, Held: 12}
 }
 func TestControlsHoldPauseAndExposeWorkerLimits(t *testing.T) {
 	f := &controlsFixture{state: json.RawMessage(`{"mode":"running","session_memory_mb":2048,"max_parallel":7}`), worker: &runnerStatus{Healthy: true, Owner: "worker", Limits: testWorkerResources()}}
@@ -58,7 +58,7 @@ func TestControlsHoldPauseAndExposeWorkerLimits(t *testing.T) {
 	}
 	f.check = nil
 	v := request("GET", "", 200)
-	if v.Parallel != 2 || v.Available != 2 || v.Configured != 10 || v.Reserved != 62 || !v.Admits {
+	if v.Parallel != 2 || v.Available != 2 || v.Reserved != 62 || !v.Admits {
 		t.Fatal(v)
 	}
 	request("GET", "", 200)
@@ -136,7 +136,7 @@ func testControlsSQL(t *testing.T, d database) {
 		t.Fatal(err)
 	}
 	worker, err := d.runner(ctx)
-	if err != nil || worker == nil || !worker.Healthy || !worker.Limits.CloudRelay || *worker.Limits.MaxParallel != 8 {
+	if err != nil || worker == nil || !worker.Healthy || !worker.Limits.CloudRelay || *worker.Limits.Budget != 4096 {
 		t.Fatal(worker, err)
 	}
 	if _, err := d.Exec("UPDATE agent_worker_registry SET last_contact=now()-interval '31 seconds'"); err != nil {
@@ -162,5 +162,33 @@ func testControlsSQL(t *testing.T, d database) {
 	var state persistedControls
 	if err != nil || json.Unmarshal(raw, &state) != nil || state.Mode != "draining" || state.Reason != "maintenance" || state.Parallel != nil || state.By != "second" {
 		t.Fatal(string(raw), err)
+	}
+}
+
+func TestMemoryBudgetControlsSessionAndWorkspaceCeilings(t *testing.T) {
+	f := &controlsFixture{worker: &runnerStatus{Healthy: true, Limits: testWorkerResources()}}
+	api := setup(t, f, "/unused")
+	state := persistedControls{Mode: "running"}
+	if triggerCeiling(state, nil) != 10 {
+		t.Fatal("unbudgeted workspace queue")
+	}
+	*f.worker.Limits.Budget = 24576
+	view, err := api.runnerControls(t.Context(), state, f.worker)
+	if err != nil || !view.Admits || view.Available != 24 || view.Parallel != 24 || triggerCeiling(state, f.worker) != 24 {
+		t.Fatal(view, err)
+	}
+	override := int64(4096)
+	if view.parallelFor(&override) != 48 {
+		t.Fatal("mixed sessions use actual reservations")
+	}
+	cap := int64(3)
+	state.Memory, state.Parallel = &override, &cap
+	view, err = api.runnerControls(t.Context(), state, f.worker)
+	if err != nil || view.Available != 6 || view.Parallel != 3 || view.parallelFor(&override) != 3 || triggerCeiling(state, f.worker) != 3 {
+		t.Fatal(view, err)
+	}
+	view, err = api.runnerControls(t.Context(), state, nil)
+	if err != nil || view.Admits || view.parallelFor(&override) != 0 {
+		t.Fatal(view, err)
 	}
 }

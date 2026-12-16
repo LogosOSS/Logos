@@ -61,7 +61,7 @@ func TestOperatorCapacityFollowsTheLocalAndRemoteBudgets(t *testing.T) {
 		t.Fatal(result)
 	}
 	f.queued[false] = json.RawMessage(`{"memory_override_mb":5000}`)
-	if result = run(); result["may_start"] != false || !strings.HasPrefix(result["reason"].(string), "The requested 5000 MiB exceeds") || result["max_parallel"] != 10.0 {
+	if result = run(); result["may_start"] != false || !strings.HasPrefix(result["reason"].(string), "The requested 5000 MiB exceeds") || result["max_parallel"] != 8.0 {
 		t.Fatal(result)
 	}
 	f.queued[false] = json.RawMessage("null")
@@ -101,7 +101,6 @@ func TestCapacityExplainsRunnerLimits(t *testing.T) {
 		t.Fatal(v)
 	}
 	v.Override = nil
-	v.Configured = 5
 	v.Parallel = 5
 	v.Memory = 512
 	v.Reserved = 800

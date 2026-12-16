@@ -31,7 +31,6 @@ func newAdmission(t *testing.T) *admissionFixture {
 	t.Helper()
 	t.Setenv("LOGOS_AGENT_DEFAULT_MODEL", "")
 	s := followupFixture(t, record{}).s
-	s.w.cfg.maxParallel = 4
 	s.w.cfg.defaultMB = 128
 	s.w.cfg.startLoad = .5
 	s.w.cfg.pauseLoad = .8
@@ -225,5 +224,20 @@ func TestRemoteResumeRequiresPinAndRollsBackOnFailure(t *testing.T) {
 	expected := []string{"clear_agent_inference_client_tag", "networks/cloud/connect", "running", "containers/box/unpause", "paused", "networks/cloud/disconnect"}
 	if row["status"] != "paused" || !slices.Equal(a.actions, expected) {
 		t.Fatal(row, a.actions)
+	}
+}
+
+func TestParallelUsesBudgetAndOperatorLimit(t *testing.T) {
+	s := newAdmission(t).manager
+	s.w.cfg.defaultMB = 1024
+	s.w.budgetMB = 24576
+	if n, mb := s.parallel(record{}, record{}); n != 24 || mb != 1024 {
+		t.Fatal(n, mb)
+	}
+	if n, mb := s.parallel(record{}, record{"memory_override_mb": 4096}); n != 48 || mb != 4096 {
+		t.Fatal(n, mb)
+	}
+	if n, mb := s.parallel(record{"max_parallel": 3, "session_memory_mb": 2048}, record{}); n != 3 || mb != 2048 {
+		t.Fatal(n, mb)
 	}
 }

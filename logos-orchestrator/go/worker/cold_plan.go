@@ -15,6 +15,8 @@ type coldProposal struct {
 }
 
 type coldProfile struct {
+	ColdSeconds  float64  `json:"cold_load_time_s"`
+	WakeSeconds  float64  `json:"wake_from_sleep_time_s"`
 	SleepL1      *float64 `json:"sleep_l1_transient_host_ram_mb"`
 	SleepL2      *float64 `json:"sleep_l2_transient_host_ram_mb"`
 	HostResidual float64  `json:"host_ram_residual_mb"`
@@ -76,6 +78,21 @@ type coldDevices struct {
 func planCold(s *session, model string) *coldProposal { return planPlacement(s, model, false) }
 
 func planPlacement(s *session, model string, replica bool) *coldProposal {
+	p := placementFor(s, model)
+	if p == nil {
+		return nil
+	}
+	return availablePlacement(s.Runtime, p.summary, p.rows, model, p.profile, p.mem, replica)
+}
+
+type placement struct {
+	summary coldDevices
+	rows    []coldLane
+	profile coldProfile
+	mem     float64
+}
+
+func placementFor(s *session, model string) *placement {
 	if !s.HasStatus || s.calibrating || !slices.Contains(s.Capabilities, model) {
 		return nil
 	}
@@ -109,7 +126,7 @@ func planPlacement(s *session, model string, replica bool) *coldProposal {
 	if json.Unmarshal(s.Runtime["devices"], &summary) != nil || summary.Mode != "nvidia" || summary.Telemetry != nil && !*summary.Telemetry || len(summary.Devices) == 0 {
 		return nil
 	}
-	return availablePlacement(s.Runtime, summary, rows, model, profile, mem, replica)
+	return &placement{summary, rows, profile, mem}
 }
 
 func availablePlacement(runtime map[string]json.RawMessage, summary coldDevices, rows []coldLane, model string, profile coldProfile, mem float64, replica bool) *coldProposal {
@@ -140,15 +157,8 @@ func availablePlacement(runtime map[string]json.RawMessage, summary coldDevices,
 	}
 	p := summary.loadPlan(runtime, model, profile, mem)
 	if p != nil && replica && same {
-		base := p.lane
-		for i := 2; ; i++ {
-			id := base + "-" + strconv.Itoa(i)
-			if !slices.ContainsFunc(rows, func(l coldLane) bool { return l.ID == id }) {
-				p.lane = id
-				p.params["lane_id"] = id
-				return p
-			}
-		}
+		assignReplicaID(p, rows)
+		return p
 	}
 	if p != nil && slices.ContainsFunc(rows, func(l coldLane) bool { return l.ID == p.lane }) {
 		return nil
@@ -390,4 +400,15 @@ func (p coldProfile) kvConfig(available, pin float64) (map[string]any, bool) {
 
 func laneIDSuffix(model string) string {
 	return strings.NewReplacer("/", "_", ":", "_", " ", "_").Replace(model)
+}
+
+func assignReplicaID(p *coldProposal, rows []coldLane) {
+	for i := 2; ; i++ {
+		id := p.lane + "-" + strconv.Itoa(i)
+		if !slices.ContainsFunc(rows, func(l coldLane) bool { return l.ID == id }) {
+			p.lane = id
+			p.params["lane_id"] = id
+			return
+		}
+	}
 }

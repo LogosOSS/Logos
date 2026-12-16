@@ -78,11 +78,7 @@ func (r *Registry) startColdLocked(model string, w *warmWaiter) {
 		if p == nil || !r.benchmarkAllows(s, model, p.lane, benchmarkPermit(w.ctx)) {
 			continue
 		}
-		action := p.action
-		if action == "add_lane" && r.coldApply {
-			action = "apply_lanes"
-		}
-		if !s.actions[action] {
+		if !s.actions[r.replicaCommand(p)] {
 			continue
 		}
 		if best == nil || best.action != p.action && p.action == "wake_lane" || best.action == p.action && id < chosen.Provider {
@@ -126,6 +122,7 @@ func (r *Registry) runCold(s *session, p *coldProposal) {
 		s.cold = nil
 		if s.extra == p {
 			s.extra = nil
+			s.extraWindow = nil
 		}
 		if fail && r.sessions[s.Provider] == s {
 			cool := r.coldLoadDelay

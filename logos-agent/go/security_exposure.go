@@ -64,7 +64,7 @@ func secRange(v any) (any, error) {
 
 var secPort = secObject(true, reqField("container_port", secPortNumber), optField("protocol", secText(1, 4, "tcp", "udp", "sctp"), "tcp"), optField("host_ip", secAddress, nil), reqField("host_port", secPortNumber))
 var secFirewallRule = secObject(true, optField("direction", secText(1, 5, "in", "route"), "in"), optField("destination", secCIDR, "any"), reqField("action", secText(1, 6, "allow", "deny", "reject", "limit")), optField("protocol", secText(1, 3, "tcp", "udp", "any"), "any"), optField("port", secRange, nil), optField("source", secCIDR, "any"))
-var secFirewall = secObject(true, reqField("active", secBool), optField("default_routed", secText(1, 6, "allow", "deny", "reject"), nil), optField("default_incoming", secText(1, 6, "allow", "deny", "reject"), nil), optField("filters_published_ports", secBool, nil), optField("rules", secArray(secFirewallRule, 0, 200), nil))
+var secFirewall = secObject(true, reqField("active", secBool), optField("default_routed", secText(1, 6, "allow", "deny", "reject"), nil), optField("default_incoming", secText(1, 6, "allow", "deny", "reject"), nil), optField("filters_published_ports", secBool, nil), optField("rules", secArray(secFirewallRule, 0, 300), nil))
 
 func secPortList(v any) (any, error) {
 	raw, e := secArray(secPort, 0, 100)(v)

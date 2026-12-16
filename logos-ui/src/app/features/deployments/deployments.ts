@@ -37,6 +37,7 @@ import { ModalConfirmComponent } from '../../shared/components/modal/modal-confi
 import { BuildPicker } from './build-picker';
 import { PhaseBar } from './phase-bar';
 import { StatusPill } from './status-pill';
+import { CopyButton } from '../../shared/components/copy-button/copy-button';
 
 /** How often the page reads the state again. A deployment takes minutes, so a few seconds is soon enough. */
 const POLL_MS = 5000;
@@ -45,6 +46,7 @@ const POLL_MS = 5000;
   selector: 'app-deployments',
   standalone: true,
   imports: [
+    CopyButton,
     CommonModule,
     FormsModule,
     RouterLink,
@@ -127,7 +129,6 @@ export class Deployments implements OnInit {
   createError = signal<string | null>(null);
   /** The key of a deployer that was just made or given a new key. It is shown once. */
   createdKey = signal<DeployerCreated | null>(null);
-  keyCopied = signal(false);
   removeTarget = signal<Deployer | null>(null);
   replaceTarget = signal<Deployer | null>(null);
   deployerBusy = signal(false);
@@ -303,7 +304,6 @@ export class Deployments implements OnInit {
     try {
       const created = await this.service.createDeployer(name, this.newKind());
       this.createdKey.set(created);
-      this.keyCopied.set(false);
       this.addOpen.set(false);
       this.newName.set('');
       await this.load(false);
@@ -321,7 +321,6 @@ export class Deployments implements OnInit {
     this.deployerError.set(null);
     try {
       this.createdKey.set(await this.service.replaceDeployerKey(deployer.id));
-      this.keyCopied.set(false);
       this.replaceTarget.set(null);
       await this.load(false);
     } catch (e) {
@@ -351,14 +350,4 @@ export class Deployments implements OnInit {
     this.createdKey.set(null);
   }
 
-  async copyKey(): Promise<void> {
-    const key = this.createdKey()?.key;
-    if (!key) return;
-    try {
-      await navigator.clipboard.writeText(key);
-      this.keyCopied.set(true);
-    } catch {
-      this.keyCopied.set(false);
-    }
-  }
 }

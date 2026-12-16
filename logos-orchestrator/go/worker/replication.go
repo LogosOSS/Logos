@@ -54,7 +54,14 @@ func (r *Registry) replicaPlan(s *session, model string, now time.Time) *coldPro
 }
 func (r *Registry) maybeReplicate(s *session, now time.Time) bool {
 	if r.planner.mode == "simple" {
-		return false
+		best := r.chooseSimpleReplica(now)
+		if best.plan == nil {
+			return false
+		}
+		best.target.extraWindow = r.pressure[best.plan.model]
+		delete(r.pressure, best.plan.model)
+		r.startReplica(best.target, best.plan)
+		return true
 	}
 	models := slices.Collect(maps.Keys(r.demand))
 	slices.SortFunc(models, func(a, b string) int {
@@ -65,20 +72,28 @@ func (r *Registry) maybeReplicate(s *session, now time.Time) bool {
 		if p == nil {
 			continue
 		}
-		action := p.action
-		if action == "add_lane" && r.coldApply {
-			action = "apply_lanes"
-		}
-		if !s.actions[action] {
+		if !s.actions[r.replicaCommand(p)] {
 			continue
 		}
-		s.extra = p
-		s.cold = p
-		go r.runCold(s, p)
+		r.startReplica(s, p)
 		return true
 	}
 	return false
 }
+func (r *Registry) replicaCommand(p *coldProposal) string {
+	if p.action == "add_lane" && r.coldApply {
+		return "apply_lanes"
+	}
+	return p.action
+}
+func (r *Registry) startReplica(s *session, p *coldProposal) {
+	s.extra = p
+	s.cold = p
+	go r.runCold(s, p)
+}
 func (r *Registry) stillWantsReplica(s *session, p *coldProposal) bool {
+	if r.planner.mode == "simple" {
+		return s.extra == p && r.stillWantsSimple(s, p)
+	}
 	return s.extra == p && reflect.DeepEqual(r.replicaPlan(s, p.model, time.Now()), p)
 }

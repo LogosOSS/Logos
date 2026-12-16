@@ -15,6 +15,7 @@ import (
 // warmState belongs to a single socket session. A reconnect drops its bookings,
 // and a late release from the old session cannot affect the new worker.
 type warmState struct {
+	bookings             map[*WarmLease]replicaWork
 	lanes                []warmLane
 	active, fresh, turns map[string]int
 	healthy              bool
@@ -36,6 +37,7 @@ type laneTelemetry struct {
 	Parallel   json.RawMessage `json:"num_parallel"`
 	Backend    struct {
 		Length      json.RawMessage `json:"max_model_len"`
+		TPOT        json.RawMessage `json:"tpot_histogram"`
 		Service     json.RawMessage `json:"e2e_latency_p50_seconds"`
 		Running     json.RawMessage `json:"requests_running"`
 		Waiting     json.RawMessage `json:"queue_waiting"`
@@ -185,7 +187,14 @@ func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int
 	chosen.warm.active[best.lane]++
 	chosen.warm.fresh[best.lane]++
 	r.recordUseLocked(chosen, best.lane, model, time.Now())
-	return &WarmLease{model: model, Provider: chosen.Provider, Lane: best.lane, session: chosen, registry: r, epoch: chosen.statuses}
+	lease := &WarmLease{model: model, Provider: chosen.Provider, Lane: best.lane, session: chosen, registry: r, epoch: chosen.statuses}
+	if r.planner.mode == "simple" && r.planner.replicate && permit == nil {
+		if chosen.warm.bookings == nil {
+			chosen.warm.bookings = map[*WarmLease]replicaWork{}
+		}
+		chosen.warm.bookings[lease] = replicaWork{slices.Clone(providers), tokens}
+	}
+	return lease
 }
 
 func (l *WarmLease) Release() {
@@ -194,6 +203,7 @@ func (l *WarmLease) Release() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		s := l.session
+		delete(s.warm.bookings, l)
 		if s.bookedModels[l.model] <= 1 {
 			delete(s.bookedModels, l.model)
 		} else {

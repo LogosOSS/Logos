@@ -46,6 +46,7 @@ type Snapshot struct {
 }
 
 type Registry struct {
+	pressure                     map[string]*pressureWindow
 	latencyDB                    *sql.DB
 	latency                      map[latencyKey]latencyValue
 	metrics                      *SchedulerMetrics
@@ -84,6 +85,7 @@ type Registry struct {
 }
 
 type session struct {
+	extraWindow          *pressureWindow
 	laneHistory          map[laneProcess]laneHistory
 	residencyMetricModel string
 	lastModelSwitch      time.Time

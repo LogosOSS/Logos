@@ -100,7 +100,7 @@ func TestHeartbeatRequiresCompleteResources(t *testing.T) {
 	api := setup(t, fixtureStore{}, "/unused")
 	for _, input := range []string{
 		`{}`, `{"ready":true,"resources":{}}`,
-		`{"ready":true,"resources":{"max_parallel":-1,"session_memory_mb":1,"budget_mb":32}}`,
+		`{"ready":true,"resources":{"session_memory_mb":1,"budget_mb":-1}}`,
 		`{"ready":true,"resources":{"max_parallel":1,"session_memory_mb":0,"budget_mb":32}}`,
 		`{"ready":true,"resources":{"max_parallel":1,"session_memory_mb":1,"budget_mb":32,"host_mb":0}}`,
 	} {
@@ -113,7 +113,7 @@ func TestHeartbeatRequiresCompleteResources(t *testing.T) {
 	for _, failure := range []error{errDifferentWorker, errLocalJobs, errors.New("db down")} {
 		api.store = fixtureStore{failure}
 		w := httptest.NewRecorder()
-		api.ServeHTTP(w, request("/worker/v1/heartbeat", `{"ready":true,"resources":{"max_parallel":0,"session_memory_mb":1,"budget_mb":0}}`))
+		api.ServeHTTP(w, request("/worker/v1/heartbeat", `{"ready":true,"resources":{"session_memory_mb":1,"budget_mb":0}}`))
 		expected := 409
 		if failure != errDifferentWorker && failure != errLocalJobs {
 			expected = 500

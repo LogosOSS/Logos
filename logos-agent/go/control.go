@@ -18,7 +18,6 @@ import (
 )
 
 type resources struct {
-	MaxParallel   *int            `json:"max_parallel"`
 	SessionMemory *int            `json:"session_memory_mb"`
 	Budget        *int            `json:"budget_mb"`
 	Host          *int            `json:"host_mb"`
@@ -34,7 +33,7 @@ type heartbeat struct {
 
 func (h heartbeat) valid() bool {
 	r := h.Resources
-	return h.Ready != nil && r.MaxParallel != nil && *r.MaxParallel >= 0 && r.SessionMemory != nil && *r.SessionMemory > 0 &&
+	return h.Ready != nil && r.SessionMemory != nil && *r.SessionMemory > 0 &&
 		r.Budget != nil && *r.Budget >= 0 && (r.Host == nil || *r.Host > 0) && r.Held >= 0 && r.Memory != nil && len(r.Memory) <= 1024
 }
 

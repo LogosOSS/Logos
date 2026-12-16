@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,7 +31,7 @@ var securityRoutes = []secRoute{
 	{"/security/incidents", "POST", "incident", 201, false, 0},
 	{"/security/assessments/{id}/events", "GET", "history", 200, false, 0},
 	{"/security/assessments/{id}/actions", "POST", "act", 200, false, 0},
-	{"/security/scans/trivy", "POST", "scan", 200, true, 16 << 20},
+	{"/security/scans/trivy", "POST", "scan", 200, true, 64 << 20},
 	{"/security/inventory", "POST", "inventory", 200, true, 8 << 20},
 	{"/security/fleet", "GET", "fleet", 200, false, 0},
 	{"/security/fleet/summary", "GET", "summary", 200, true, 0},
@@ -176,6 +177,10 @@ func (a *agentAPI) securityRoutes(w http.ResponseWriter, r *http.Request) {
 				m["poll_error"] = msg
 			}
 		}
+		if route.action == "host" {
+			writeHostDetail(w, r, answer)
+			return
+		}
 		respond(w, route.status, answer)
 		return
 	}
@@ -238,4 +243,37 @@ func (d database) securityRequest(ctx context.Context, r securityInput) (any, er
 		}
 	}
 	return result, err
+}
+
+func acceptsGzip(encodings string) bool {
+	for _, option := range strings.Split(strings.ToLower(encodings), ",") {
+		coding, weight, given := strings.Cut(option, ";")
+		if strings.TrimSpace(coding) != "gzip" {
+			continue
+		}
+		if !given {
+			return true
+		}
+		q, err := strconv.ParseFloat(strings.TrimPrefix(strings.TrimSpace(weight), "q="), 64)
+		return err == nil && q > 0 && q <= 1
+	}
+	return false
+}
+
+func writeHostDetail(w http.ResponseWriter, r *http.Request, detail any) {
+	body, err := json.Marshal(detail)
+	if err != nil {
+		reject(w, 500, "Invalid host detail")
+		return
+	}
+	w.Header().Add("Vary", "Accept-Encoding")
+	w.Header().Set("Content-Type", "application/json")
+	if len(body) >= 64<<10 && acceptsGzip(strings.Join(r.Header.Values("Accept-Encoding"), ",")) {
+		w.Header().Set("Content-Encoding", "gzip")
+		out, _ := gzip.NewWriterLevel(w, 4)
+		defer out.Close()
+		_, _ = out.Write(body)
+		return
+	}
+	_, _ = w.Write(body)
 }

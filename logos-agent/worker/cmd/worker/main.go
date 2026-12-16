@@ -24,7 +24,7 @@ const healthFile = "/run/logos-agent-worker/heartbeat"
 
 type config struct {
 	identity, artifacts, state, workspace, localNet, cloudNet, egressNet, artVolume, stateVolume string
-	defaultMB, budgetMB, maxParallel                                                             int
+	defaultMB, budgetMB                                                                          int
 	screenshotLimit                                                                              int64
 	hostShare, startLoad, pauseLoad                                                              float64
 	scheduler                                                                                    time.Duration
@@ -45,8 +45,8 @@ func envFloat(k string, n float64) float64 {
 	return v
 }
 func configuration() (config, error) {
-	c := config{identity: env("LOGOS_AGENT_IDENTITY_DIR", "/var/lib/logos-agent/identity"), artifacts: env("LOGOS_AGENT_ARTIFACT_ROOT", "/var/lib/logos-agent/artifacts"), state: env("LOGOS_AGENT_STATE_ROOT", "/var/lib/logos-agent/state"), workspace: env("LOGOS_AGENT_WORKSPACE_IMAGE", "ghcr.io/logososs/logos-agent-workspace:latest"), localNet: env("LOGOS_AGENT_SESSION_NETWORK", "logos-agent-net"), cloudNet: env("LOGOS_AGENT_REMOTE_NETWORK", "logos-agent-remote-net"), egressNet: env("LOGOS_AGENT_SESSION_EGRESS_NETWORK", "logos-agent-egress-net"), artVolume: env("LOGOS_AGENT_ARTIFACT_VOLUME", "logos_agent_artifacts"), stateVolume: env("LOGOS_AGENT_STATE_VOLUME", "logos_agent_state"), defaultMB: envInt("LOGOS_AGENT_SESSION_MEMORY_MB", 4096), budgetMB: envInt("LOGOS_AGENT_MEMORY_BUDGET_MB", 0), maxParallel: envInt("LOGOS_AGENT_MAX_PARALLEL_SESSIONS", 10), screenshotLimit: int64(envInt("LOGOS_AGENT_SCREENSHOT_MAX_BYTES", 25<<20)), hostShare: envFloat("LOGOS_AGENT_HOST_MEMORY_SHARE", 0.5), startLoad: envFloat("LOGOS_AGENT_START_BELOW_LOAD", 0.6), pauseLoad: envFloat("LOGOS_AGENT_PAUSE_ABOVE_LOAD", 0.85), scheduler: time.Duration(max(0.1, envFloat("LOGOS_AGENT_SCHEDULER_INTERVAL_S", 2)) * float64(time.Second))}
-	if c.defaultMB <= 0 || c.maxParallel < 0 || c.pauseLoad <= c.startLoad {
+	c := config{identity: env("LOGOS_AGENT_IDENTITY_DIR", "/var/lib/logos-agent/identity"), artifacts: env("LOGOS_AGENT_ARTIFACT_ROOT", "/var/lib/logos-agent/artifacts"), state: env("LOGOS_AGENT_STATE_ROOT", "/var/lib/logos-agent/state"), workspace: env("LOGOS_AGENT_WORKSPACE_IMAGE", "ghcr.io/logososs/logos-agent-workspace:latest"), localNet: env("LOGOS_AGENT_SESSION_NETWORK", "logos-agent-net"), cloudNet: env("LOGOS_AGENT_REMOTE_NETWORK", "logos-agent-remote-net"), egressNet: env("LOGOS_AGENT_SESSION_EGRESS_NETWORK", "logos-agent-egress-net"), artVolume: env("LOGOS_AGENT_ARTIFACT_VOLUME", "logos_agent_artifacts"), stateVolume: env("LOGOS_AGENT_STATE_VOLUME", "logos_agent_state"), defaultMB: envInt("LOGOS_AGENT_SESSION_MEMORY_MB", 4096), budgetMB: envInt("LOGOS_AGENT_MEMORY_BUDGET_MB", 0), screenshotLimit: int64(envInt("LOGOS_AGENT_SCREENSHOT_MAX_BYTES", 25<<20)), hostShare: envFloat("LOGOS_AGENT_HOST_MEMORY_SHARE", 0.5), startLoad: envFloat("LOGOS_AGENT_START_BELOW_LOAD", 0.6), pauseLoad: envFloat("LOGOS_AGENT_PAUSE_ABOVE_LOAD", 0.85), scheduler: time.Duration(max(0.1, envFloat("LOGOS_AGENT_SCHEDULER_INTERVAL_S", 2)) * float64(time.Second))}
+	if c.defaultMB <= 0 || c.pauseLoad <= c.startLoad {
 		return c, errors.New("invalid worker resource settings")
 	}
 	return c, nil
@@ -79,7 +79,7 @@ func (w *worker) report(ctx context.Context, ready bool) ([]operatorCommand, err
 		memory = map[int64]int64{}
 	}
 	w.memoryMu.Unlock()
-	resources := record{"max_parallel": w.cfg.maxParallel, "session_memory_mb": w.cfg.defaultMB, "budget_mb": w.budgetMB, "host_mb": w.hostMB, "cloud_relay": w.cfg.cloudRelay(), "held_mb": w.sessions.held(), "memory": memory}
+	resources := record{"session_memory_mb": w.cfg.defaultMB, "budget_mb": w.budgetMB, "host_mb": w.hostMB, "cloud_relay": w.cfg.cloudRelay(), "held_mb": w.sessions.held(), "memory": memory}
 	var report struct {
 		LastContact string            `json:"last_contact"`
 		Commands    []operatorCommand `json:"commands"`

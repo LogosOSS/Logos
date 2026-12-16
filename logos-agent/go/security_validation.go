@@ -283,8 +283,8 @@ func secValidate(action string, body any) (secMap, error) {
 				n++
 			}
 		}
-		if n > 20000 {
-			return nil, fmt.Errorf("Send at most 20000 vulnerability rows per request")
+		if n > 25000 {
+			return nil, fmt.Errorf("Send at most 25000 vulnerability rows per request")
 		}
 	case "inventory":
 		hosts := secDocs(m["hosts"])

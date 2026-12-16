@@ -53,6 +53,7 @@ import {
   benchmarkConfigurationRows,
   servingCommand,
 } from './benchmark-configuration';
+import { CopyButton } from '../../shared/components/copy-button/copy-button';
 
 
 // ==========================================================================
@@ -683,6 +684,7 @@ const GENERIC_CALIBRATION_ERROR_DETAIL_MAX_LINES = 80;
   standalone: true,
 
   imports: [
+    CopyButton,
     RouterLink,
     NgClass,
     NgTemplateOutlet,
@@ -743,19 +745,6 @@ export class ModelDetails implements OnInit, OnDestroy {
 
   readonly selectedLogProviderId = signal<number | null>(null);
 
-  private readonly logCopyResult =
-    signal<{ providerId: number; ok: boolean } | null>(null);
-  private logCopiedResetTimer: ReturnType<typeof setTimeout> | null = null;
-
-  readonly logCopied = computed(() => {
-    const result = this.logCopyResult();
-    return result !== null && result.ok && result.providerId === this.selectedLogProviderId();
-  });
-
-  readonly logCopyFailed = computed(() => {
-    const result = this.logCopyResult();
-    return result !== null && !result.ok && result.providerId === this.selectedLogProviderId();
-  });
 
   readonly downloadingLog = signal(false);
   readonly downloadLogError = signal<string | null>(null);
@@ -1317,9 +1306,6 @@ export class ModelDetails implements OnInit, OnDestroy {
     this.navigation?.unsubscribe();
     this.destroyed = true;
     this.clearPerformancePoll();
-    if (this.logCopiedResetTimer !== null) {
-      clearTimeout(this.logCopiedResetTimer);
-    }
   }
 
 
@@ -1768,31 +1754,6 @@ export class ModelDetails implements OnInit, OnDestroy {
     }
   }
 
-  async copyLog(): Promise<void> {
-    const providerId = this.selectedLogProviderId();
-    const text = this.completeLog();
-    if (!text || providerId == null) return;
-
-    if (this.logCopiedResetTimer !== null) {
-      clearTimeout(this.logCopiedResetTimer);
-    }
-
-    let ok = true;
-    try {
-      if (!navigator.clipboard) {
-        throw new Error('Clipboard API unavailable');
-      }
-      await navigator.clipboard.writeText(text);
-    } catch {
-      ok = false;
-    }
-
-    this.logCopyResult.set({ providerId, ok });
-    this.logCopiedResetTimer = setTimeout(() => {
-      this.logCopyResult.set(null);
-      this.logCopiedResetTimer = null;
-    }, 2000);
-  }
 
   async downloadFullLog(): Promise<void> {
     const modelId = this.modelId();

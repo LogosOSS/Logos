@@ -14,6 +14,33 @@ the notification. If a notification is missed, the one-second limit still
 applies to the key. Set `LOGOS_REF_CACHE_TTL_S` to a shorter interval or use
 `0` to read on every request. Signed agent and batch credentials are validated on each use.
 
+## Simple scheduling and spare GPUs
+
+The `simple` planner gives the first lane for each queued model FIFO priority.
+It can then start a replica on separate, idle GPUs without evicting any model.
+Set `LOGOS_REPLICATE_ON_FREE_VRAM=false` to disable replication.
+
+Each scheduler entry counts once per eligible worker. Engine waiters count
+only when no compatible ready lane has an empty queue. A live booking supplies
+the allowed workers and requested context. Without a booking, an engine report
+can justify a replica only on that same worker.
+
+Concurrent streams can also slow down with an empty queue. The planner compares
+median time per output token for recent completions with the previous cumulative
+median. It estimates delayed requests as
+`(running - 1) × max(0, 1 - prior / recent) × busy / (busy + available)`.
+For each lane, the larger of running and accepted requests contributes to
+`busy`. The available dispatch budget discounts the estimate. A compatible
+peer with spare capacity suppresses it. A single stream cannot trigger it.
+
+Between fresh reports, the planner multiplies elapsed seconds by the smaller
+estimate and accumulates the result in request-seconds. Missing load, stale
+reports and changes in lanes or worker sessions reset the estimate. Counter
+updates alone earn no time. The planner picks the lowest ratio of activation
+time to accumulated delay up to a ratio of one, using learned times per worker
+and model, then calibration, then the scheduler estimate. After a wake or load
+it measures contention again before adding another copy.
+
 ## Model-provider benchmarks
 
 The orchestrator reserves the selected worker/model pair, including lanes created
