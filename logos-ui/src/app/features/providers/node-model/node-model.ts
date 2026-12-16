@@ -63,6 +63,9 @@ import {
 
 /** How often the page reads the state again while a calibration runs. It ends without an event for this page. */
 export const CALIBRATION_POLL_MS = 10000;
+/** How often the page looks whether a restarted lane has loaded, and how long it waits for that. */
+export const LANE_RELOAD_POLL_MS = 3000;
+export const LANE_RELOAD_TIMEOUT_MS = 5 * 60 * 1000;
 const CONTEXT_MIN = 1024;
 
 /** One model on one logosnode: its configuration and what Logos measured. */
@@ -870,17 +873,26 @@ export class NodeModel implements OnInit {
     const page = this.pageKey();
     this.reloadingLane.set(laneId);
     this.notice.set(null);
+    let loaded = false;
     try {
-      const result = await this.service.restartLane(id, laneId);
+      await this.service.restartLane(id, laneId);
       if (page === this.pageKey()) {
-        this.notice.set(
-          result.restarting
-            ? {
-                title: 'Lane restarting',
-                text: 'The lane starts again with the saved configuration. Reload the page once it has started to see its values.',
-              }
-            : { title: 'Lane restarted', text: 'The lane runs with the saved configuration now.' },
-        );
+        // The button stays disabled with its loading state until the lane reports the saved values.
+        this.notice.set({
+          title: 'Lane restarting',
+          text: 'The lane starts again with the saved configuration. The page reloads once the lane has loaded.',
+        });
+        loaded = await this.waitForLane(laneId, page);
+        if (page === this.pageKey()) {
+          this.notice.set(
+            loaded
+              ? { title: 'Lane restarted', text: 'The lane runs with the saved configuration now.' }
+              : {
+                  title: 'Lane still starting',
+                  text: 'The lane has not reported the saved configuration yet. Reload the page once it has started.',
+                },
+          );
+        }
       }
     } catch (e) {
       if (page === this.pageKey()) {
@@ -890,9 +902,39 @@ export class NodeModel implements OnInit {
     } finally {
       if (page === this.pageKey()) {
         this.reloadingLane.set(null);
-        await this.tryRefresh();
+        if (loaded) {
+          await this.load();
+        } else {
+          await this.tryRefresh();
+        }
       }
     }
+  }
+
+  /** Waits until the lane serves again with the saved values; false when the page moved on or it took too long. */
+  private async waitForLane(laneId: string, page: string): Promise<boolean> {
+    const deadline = Date.now() + LANE_RELOAD_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      await this.pause(LANE_RELOAD_POLL_MS);
+      if (page !== this.pageKey()) {
+        return false;
+      }
+      // What the admin types or saves must not meet a configuration that moved under it.
+      if (this.editing() || this.saving() || !(await this.tryRefresh())) {
+        continue;
+      }
+      if (page !== this.pageKey()) {
+        return false;
+      }
+      if (this.laneReports().some((lane) => lane.view.id === laneId && !lane.view.differs)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  protected pause(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   /** Stops the calibration of the node. The admin confirmed first. */

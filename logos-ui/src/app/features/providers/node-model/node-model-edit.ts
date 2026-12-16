@@ -101,9 +101,21 @@ export function withSettings(entries: NodeConfigEntry[], model: string, advanced
 }
 
 /** What a failed save means for the editor, from the HTTP answer of Logos. */
+/**
+ * The text of an error body: a plain string, or the message of an OpenAI-style error object, which is what the
+ * orchestrator answers for an exception raised inside an endpoint or for a route it does not have.
+ */
+function failureText(error: unknown): string | null {
+  if (typeof error === 'string') {
+    return error.trim() ? error : null;
+  }
+  const message = (error as { message?: unknown } | null)?.message;
+  return typeof message === 'string' && message.trim() ? message : null;
+}
+
 export function saveFailure(e: unknown): SaveFailure {
-  const response = (e as { status?: number; error?: { error?: string; errors?: ErrorItem[] }; message?: string }) ?? {};
-  const text = response.error?.error || response.message || 'The configuration could not be saved.';
+  const response = (e as { status?: number; error?: { error?: unknown; errors?: ErrorItem[] }; message?: string }) ?? {};
+  const text = failureText(response.error?.error) || response.message || 'The configuration could not be saved.';
   switch (response.status) {
     case 409:
       return { kind: 'conflict', message: text, items: [] };
