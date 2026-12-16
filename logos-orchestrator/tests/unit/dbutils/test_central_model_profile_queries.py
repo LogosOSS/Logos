@@ -363,3 +363,41 @@ def test_a_choice_in_overrides_beyond_the_measured_range_skips_the_snapshot():
     db.session.execute.side_effect = _results([small], selection, [])
 
     assert db._pick_shared_snapshot(7, "org/m", _hint()) is None
+
+
+def test_the_daily_check_selects_both_spellings_of_the_flag_in_either_source():
+    source = inspect.getsource(DBManager.remote_code_entries)
+    assert "[-_]" in source and "overrides->'extra_args'" in source and "capability->'extra_args'" in source
+    db = _db()
+    db.session.execute.return_value.fetchall.return_value = [
+        SimpleNamespace(
+            provider_id=1, model_name="org/a", capability={}, overrides={"extra_args": ["--trust_remote_code"]}
+        )
+    ]
+    assert db.remote_code_entries()[0]["model_name"] == "org/a"
+
+
+def test_a_deleted_model_leaves_the_restore_records_of_every_lock():
+    def lane(model):
+        return {"lane_config": {"model": model}}
+
+    db = _db()
+    db.session.execute.side_effect = [
+        SimpleNamespace(
+            all=lambda: [
+                (3, "worker", {"a": lane("org/gone"), "b": lane("org/kept")}),
+                (4, "lane-x", {"c": lane("org/kept")}),
+                (5, "lane-y", {"d": lane("org/gone")}),
+            ]
+        ),
+        SimpleNamespace(),
+        SimpleNamespace(),
+    ]
+
+    changed = db.forget_model_restore_records("org/gone")
+
+    assert changed == {(3, "worker"): {"b": lane("org/kept")}, (5, "lane-y"): {}}
+    updates = db.session.execute.call_args_list[1:]
+    assert [call.args[1]["provider_id"] for call in updates] == [3, 5]
+    assert "FOR UPDATE" in inspect.getsource(DBManager.forget_model_restore_records)
+    db.session.commit.assert_not_called()

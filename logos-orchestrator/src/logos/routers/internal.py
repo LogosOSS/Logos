@@ -250,13 +250,19 @@ async def internal_model_deleted(data: ModelDeletedRequest, request: Request):
     if not name:
         raise HTTPException(status_code=400, detail="model_name is required")
 
-    def _forget() -> tuple[list[int], dict[int, list[str]]]:
+    def _forget() -> tuple[list[int], dict[int, list[str]], dict[tuple[int, str], dict]]:
         with DBManager() as db:
-            result = db.forget_deleted_model(name)
+            configured, reset = db.forget_deleted_model(name)
+            restore = db.forget_model_restore_records(name)
             db.session.commit()
-            return result
+            return configured, reset, restore
 
-    configured, reset = await asyncio.to_thread(_forget)
+    configured, reset, restore = await asyncio.to_thread(_forget)
+    # Saved lanes and the intended lane set must not bring the model back, also on a worker with no live lane.
+    if _main._capacity_planner is not None:
+        _main._capacity_planner.forget_restore_records(restore)
+    if _main._logosnode_registry is not None:
+        _main._logosnode_registry.forget_desired_lanes_of_model(name)
     for provider_id, models in reset.items():
         for model in models:
             profile_sync.write_cache.forget(provider_id, model)

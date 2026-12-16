@@ -2508,12 +2508,28 @@ class DBManager:
         return configured, reset
 
     def remote_code_entries(self) -> List[Dict[str, Any]]:
-        """Every stored configuration row whose own arguments carry --trust-remote-code."""
+        """Every stored configuration row whose own arguments carry --trust-remote-code, in either spelling.
+
+        vLLM reads ``--trust_remote_code`` like ``--trust-remote-code``, and so do the pin check and the worker.
+        """
         rows = self.session.execute(text("""
                 SELECT provider_id, model_name, capability, overrides
                 FROM node_model_config
-                WHERE jsonb_exists(COALESCE(overrides->'extra_args', '[]'::jsonb), '--trust-remote-code')
-                   OR jsonb_exists(COALESCE(capability->'extra_args', '[]'::jsonb), '--trust-remote-code')
+                WHERE EXISTS (
+                    SELECT 1
+                    FROM jsonb_array_elements_text(
+                        CASE WHEN jsonb_typeof(overrides->'extra_args') = 'array'
+                             THEN overrides->'extra_args' ELSE '[]'::jsonb END
+                    ) AS arg
+                    WHERE arg ~ '^--trust[-_]remote[-_]code$'
+                ) OR EXISTS (
+                    SELECT 1
+                    FROM jsonb_array_elements_text(
+                        CASE WHEN jsonb_typeof(capability->'extra_args') = 'array'
+                             THEN capability->'extra_args' ELSE '[]'::jsonb END
+                    ) AS arg
+                    WHERE arg ~ '^--trust[-_]remote[-_]code$'
+                )
                 ORDER BY provider_id, model_name
             """)).fetchall()
         return [
@@ -4587,6 +4603,46 @@ class DBManager:
                 logger.warning("Reading lane locks failed: %s", exc)
                 return None
         return [(int(row[0]), str(row[1]), bool(row[2]), int(row[3]), _json_object(row[4])) for row in rows]
+
+    def forget_model_restore_records(self, model_name: str) -> Dict[Tuple[int, str], dict]:
+        """Take a deleted model out of the restore records of every lock, also those of workers that are offline.
+
+        A lock's record keeps the configuration of its lanes to put them back after a worker restart; without
+        this, the planner would load the deleted model again. Returns the new record per changed lock. The
+        caller commits.
+        """
+        try:
+            rows = self.session.execute(
+                text(
+                    "SELECT provider_id, lane_id, restore_lanes FROM lane_locks "
+                    "WHERE restore_lanes IS NOT NULL ORDER BY provider_id, lane_id FOR UPDATE"
+                )
+            ).all()
+        except Exception:  # noqa: BLE001 - an older schema has no restore_lanes: nothing to clean
+            self.session.rollback()
+            return {}
+        changed: Dict[Tuple[int, str], dict] = {}
+        for provider_id, lane_id, raw in rows:
+            record = _json_object(raw) or {}
+            kept = {
+                key: entry
+                for key, entry in record.items()
+                if not (
+                    isinstance(entry, dict)
+                    and str(((entry.get("lane_config") or {}).get("model")) or "").strip() == model_name
+                )
+            }
+            if kept == record:
+                continue
+            self.session.execute(
+                text(
+                    "UPDATE lane_locks SET restore_lanes = CAST(:record AS JSONB) "
+                    "WHERE provider_id = :provider_id AND lane_id = :lane_id"
+                ),
+                {"record": _json_for_jsonb(kept), "provider_id": provider_id, "lane_id": lane_id},
+            )
+            changed[(int(provider_id), str(lane_id))] = kept
+        return changed
 
     def set_lane_restore_records(self, changes: list[tuple[int, str, int, dict]]) -> bool:
         """Store what locks put back after a worker restart, all or none.

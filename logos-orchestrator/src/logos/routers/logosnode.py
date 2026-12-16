@@ -1,6 +1,7 @@
 """Worker (LogosWorkerNode) provider endpoints under /logosdb/providers/logosnode."""
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -1247,8 +1248,12 @@ async def save_node_config(
         messages = [f"{model}: extra_args: {error}" for model, error in pin_problems]
         return admin_error_response(400, "; ".join(messages), error_items(messages, [m for m, _ in pin_problems]))
     withdrawn: dict[str, str | None] = {}
+    submitted: list[dict[str, Any]] = []
     if rows:
         rows = keep_stored_number_forms(rows, previous)
+        # Kept before the inheritance: under the locks it is recomputed from what the admin sent, not from rows
+        # that already hold an approval copied from another worker.
+        submitted = copy.deepcopy(rows)
         withdrawn = await asyncio.to_thread(_carry_remote_code, provider_id, rows, previous)
         refusal = await _worker_refusal(provider_id, rows)
         if refusal is not None:
@@ -1267,7 +1272,7 @@ async def save_node_config(
             return revision
         # What the other workers hold may have changed while the save was prepared: then it is not the save
         # that was checked, and the admin looks at the current state again.
-        carried = [dict(row) for row in rows]
+        carried = copy.deepcopy(submitted)
         if _carry_remote_code(provider_id, carried, previous, db) != withdrawn or carried != rows:
             return None
         spread.update(_remote_code_spread(db, provider_id, rows, withdrawn, updated_by))

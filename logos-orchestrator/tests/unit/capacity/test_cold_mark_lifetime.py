@@ -599,3 +599,31 @@ async def test_demand_drain_does_not_sleep_victim_when_target_queue_disappears(w
     assert not await planner._execute_action_with_confirmation(action)
     assert worker.lanes[IDLE_LANE]["sleep_state"] == "awake"
     assert not worker.cold()
+
+
+def test_a_deleted_model_leaves_the_planners_held_restore_records():
+    planner = CapacityPlanner.__new__(CapacityPlanner)
+    cache = MagicMock()
+    planner._lane_locks = cache
+
+    planner.forget_restore_records({})
+    cache.update.assert_not_called()
+
+    planner.forget_restore_records({(PROVIDER_ID, "worker"): {"b": {"lane_config": {"model": "org/kept"}}}})
+    apply = cache.update.call_args.args[0]
+    held = {(PROVIDER_ID, "worker"): (True, 4, {"a": {}, "b": {}}), (PROVIDER_ID, "other"): (True, 1, {"z": {}})}
+    assert apply(held) == {
+        (PROVIDER_ID, "worker"): (True, 4, {"b": {"lane_config": {"model": "org/kept"}}}),
+        (PROVIDER_ID, "other"): (True, 1, {"z": {}}),
+    }
+
+
+async def test_a_deleted_model_leaves_the_intended_lanes_of_every_worker(worker):
+    registry = worker.registry
+    registry.update_desired_lane_add(PROVIDER_ID, {"lane_id": "a", "model": "org/gone"})
+    registry.update_desired_lane_add(PROVIDER_ID, {"lane_id": "b", "model": "org/kept"})
+
+    assert registry.forget_desired_lanes_of_model("org/gone") == 1
+    ids = {lane["lane_id"] for lane in registry.get_desired_lane_set(PROVIDER_ID)}
+    assert "b" in ids and "a" not in ids
+    assert registry.forget_desired_lanes_of_model("org/gone") == 0

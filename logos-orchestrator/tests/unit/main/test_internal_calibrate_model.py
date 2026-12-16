@@ -265,6 +265,11 @@ async def test_a_deleted_model_is_forgotten_by_every_node_and_the_workers_are_to
     monkeypatch.setattr(internal_mod, "_INTERNAL_SECRET", "secret")
     db = MagicMock()
     db.forget_deleted_model.return_value = ([3, 7], {9: ["org/gone"]})
+    db.forget_model_restore_records.return_value = {(4, "worker"): {}}
+    planner, registry = MagicMock(), MagicMock()
+    registry.active_provider_ids.return_value = []
+    monkeypatch.setattr(internal_mod._main, "_capacity_planner", planner)
+    monkeypatch.setattr(internal_mod._main, "_logosnode_registry", registry)
     db_cls = MagicMock()
     db_cls.return_value.__enter__.return_value = db
     monkeypatch.setattr(internal_mod, "DBManager", db_cls)
@@ -289,6 +294,10 @@ async def test_a_deleted_model_is_forgotten_by_every_node_and_the_workers_are_to
 
     db.forget_deleted_model.assert_called_once_with("org/gone")
     db.session.commit.assert_called_once()
+    # Saved lanes of offline workers and the intended lane sets must not bring the model back.
+    db.forget_model_restore_records.assert_called_once_with("org/gone")
+    planner.forget_restore_records.assert_called_once_with({(4, "worker"): {}})
+    registry.forget_desired_lanes_of_model.assert_called_once_with("org/gone")
     assert pushed_profiles == [(9, ["org/gone"])]
     assert pushed_configs == [3, 7]
     assert result == {"status": "ok", "nodes": [3, 7]}
