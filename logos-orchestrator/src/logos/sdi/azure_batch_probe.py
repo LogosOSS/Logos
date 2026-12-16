@@ -11,7 +11,9 @@ not hold — so the answer is taken from the Batch API itself:
 * a one-line batch is created against the deployment;
 * a Standard deployment is refused right away (``invalid_deployment_type``,
   naming its SKU), before anything runs;
-* an accepted creation is cancelled at once, so the probe line is not run.
+* image probes check pending validation once before cancellation. They
+  omit the required prompt to avoid generating a billable image even if
+  cancellation fails. Other probes request cancellation immediately.
 
 The upload is deleted afterwards either way. A deployment is probed again only
 when it changed since the last probe or the probe is older than
@@ -35,17 +37,20 @@ logger = logging.getLogger(__name__)
 PROBE_ENABLED = os.getenv("LOGOS_AZURE_BATCH_PROBE_ENABLED", "true").lower() == "true"
 PROBE_TTL = datetime.timedelta(days=int(os.getenv("LOGOS_AZURE_BATCH_PROBE_TTL_DAYS", "7")))
 PROBE_CUSTOM_ID = "logos-batch-probe"
+_IMAGE_OPERATION = "images/generations"
 
-# Operations the Batch API runs, and the smallest request line for each.
+# Probe only operations for which Logos can submit a batch.
 _PROBE_BODIES: Dict[str, Dict[str, Any]] = {
     "chat/completions": {"messages": [{"role": "user", "content": "ping"}], "max_completion_tokens": 16},
     "responses": {"input": "ping", "max_output_tokens": 16},
     "embeddings": {"input": "ping"},
+    # Never submit a billable image prompt during discovery.
+    _IMAGE_OPERATION: {},
 }
 
 
 def probe_line(deployment_id: str, operation: str) -> Optional[bytes]:
-    """The one-line batch input a probe uploads, or ``None`` for an operation Batch does not run."""
+    """Build the one-line probe file for a supported operation."""
     body = _PROBE_BODIES.get(operation)
     if body is None:
         return None
@@ -63,9 +68,8 @@ async def probe_deployment(
 ) -> Tuple[Optional[bool], str]:
     """Ask the provider's Batch API whether it batches on this deployment.
 
-    Returns ``(True, detail)`` when a batch creation was accepted (and
-    cancelled), ``(False, detail)`` when the provider refused it because of the
-    deployment, and ``(None, detail)`` when the probe could not tell.
+    Return true for a confirmed deployment, false for a refusal of the
+    deployment or operation, and None when the probe could not tell.
     """
     from logos.batch_api import BatchOperation, batch_operation_url, batch_provider_headers
 
@@ -90,8 +94,10 @@ async def probe_deployment(
     except httpx.HTTPError as exc:
         return None, f"probe upload failed: {type(exc).__name__}: {exc}"
     if uploaded.status_code >= 400:
+        if operation == _IMAGE_OPERATION:
+            return _image_probe_result(uploaded.status_code, _response_body(uploaded))
         return None, f"probe upload refused: HTTP {uploaded.status_code}"
-    file_id = (uploaded.json() or {}).get("id")
+    file_id = _response_body(uploaded).get("id")
     if not file_id:
         return None, "probe upload returned no file id"
 
@@ -113,6 +119,51 @@ async def _probe_admission_failure(provider: Dict[str, Any]) -> Optional[str]:
     except HTTPException as exc:
         return f"probe skipped by provider spend admission (HTTP {exc.status_code}): {exc.detail}"
     return None
+
+
+def _response_body(response: httpx.Response) -> Dict[str, Any]:
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _image_probe_result(status_code: int, body: Dict[str, Any]) -> Tuple[Optional[bool], str]:
+    """Distinguish image endpoint support from validation of the prompt-free probe."""
+    from logos.batch_api import _looks_like_batch_model_error, _provider_error_text
+
+    status = body.get("status")
+    message = _provider_error_text(body)
+    errors = body.get("errors") or []
+    if isinstance(errors, dict):
+        errors = errors.get("data") or []
+    if 200 <= status_code < 300 and body.get("id") and status in ("in_progress", "finalizing", "completed"):
+        counts = body.get("request_counts") or {}
+        if not errors and not body.get("error") and isinstance(counts, dict) and not counts.get("failed"):
+            return True, "The Batch API accepted the image deployment."
+    if status_code in (400, 422) or status == "failed":
+        entries = [body.get("error"), *errors] if isinstance(errors, list) else [body.get("error")]
+        codes = {str(err.get("code")).lower() for err in entries if isinstance(err, dict)}
+        rejected = {"invalid_deployment_type", "unsupported_batch_endpoint", "unsupported_endpoint"}
+        unsupported = _IMAGE_OPERATION in message.lower() and "not supported" in message.lower()
+        if codes & rejected or unsupported or _looks_like_batch_model_error(message):
+            return False, message[:400] or "The Batch API refused the image deployment or endpoint."
+    return None, (message or f"Image Batch support unconfirmed (HTTP {status_code}, status {status}).")[:400]
+
+
+async def _check_image_validation(
+    provider: Dict[str, Any], batch_id: str, headers: Dict[str, str], client: httpx.AsyncClient
+) -> Tuple[Optional[bool], str]:
+    """Check once before cancellation. A later sync can retry a pending validation."""
+    from logos.batch_api import BatchOperation, batch_operation_url
+
+    poll = BatchOperation(resource="batches", method="GET", path=f"v1/batches/{batch_id}", resource_id=batch_id)
+    try:
+        result = await client.get(batch_operation_url(provider, poll), headers=headers, timeout=10.0)
+    except httpx.HTTPError as exc:
+        return None, f"image probe status unavailable: {type(exc).__name__}"
+    return _image_probe_result(result.status_code, _response_body(result))
 
 
 async def _create_and_cancel(
@@ -145,32 +196,43 @@ async def _create_and_cancel(
         )
     except httpx.HTTPError as exc:
         return None, f"probe creation failed: {type(exc).__name__}: {exc}"
+    body = _response_body(created)
+    error_text = _provider_error_text(body)
+    batch_id = body.get("id")
+    accepted = created.is_success and batch_id and not error_text
     try:
-        body = created.json() or {}
-    except ValueError:
-        body = {}
-    error_text = _provider_error_text(body) if isinstance(body, dict) else ""
-    batch_id = body.get("id") if isinstance(body, dict) else None
+        if operation == _IMAGE_OPERATION:
+            if accepted and body.get("status") == "validating":
+                return await _check_image_validation(provider, batch_id, headers, client)
+            return _image_probe_result(created.status_code, body)
+        if accepted:
+            return True, "The Batch API accepted this deployment."
+        if _looks_like_batch_model_error(error_text):
+            return False, error_text[:400]
+        return None, (error_text or f"HTTP {created.status_code}")[:400]
+    finally:
+        if accepted:
+            await _cancel_probe(provider, batch_id, headers, client)
 
-    if created.status_code < 400 and batch_id and not error_text:
-        cancel = BatchOperation(
-            resource="batches",
-            method="POST",
-            path=f"v1/batches/{batch_id}/cancel",
-            resource_id=batch_id,
-            suboperation="cancel",
-        )
-        try:
-            # Cancellation only stops work; never gate it on another charge.
-            cancelled = await client.post(batch_operation_url(provider, cancel), headers=headers, timeout=30.0)
-            cancelled.raise_for_status()
-        except httpx.HTTPError:
-            logger.warning("Could not cancel batch probe %s on provider %s", batch_id, provider.get("name"))
-        return True, "The Batch API accepted this deployment."
 
-    if _looks_like_batch_model_error(error_text):
-        return False, error_text[:400]
-    return None, (error_text or f"HTTP {created.status_code}")[:400]
+async def _cancel_probe(
+    provider: Dict[str, Any], batch_id: str, headers: Dict[str, str], client: httpx.AsyncClient
+) -> None:
+    from logos.batch_api import BatchOperation, batch_operation_url
+
+    cancel = BatchOperation(
+        resource="batches",
+        method="POST",
+        path=f"v1/batches/{batch_id}/cancel",
+        resource_id=batch_id,
+        suboperation="cancel",
+    )
+    try:
+        # Cancellation only stops work; never gate it on another charge.
+        cancelled = await client.post(batch_operation_url(provider, cancel), headers=headers, timeout=30.0)
+        cancelled.raise_for_status()
+    except httpx.HTTPError:
+        logger.warning("Could not cancel batch probe %s on provider %s", batch_id, provider.get("name"))
 
 
 def _deployment_changed_at(deployment: Dict[str, Any]) -> Optional[datetime.datetime]:
@@ -188,6 +250,9 @@ def needs_probe(known: Optional[Dict[str, Any]], deployments: List[Dict[str, Any
     deleted deployment until the TTL runs out.
     """
     if not known or known.get("source") != "probe":
+        return True
+    if f"The Batch API does not run {_IMAGE_OPERATION} requests." in (known.get("detail") or ""):
+        # This local exclusion contains no evidence from the provider.
         return True
     current = {str(dep.get("id")) for dep in deployments}
     if known.get("eligible"):

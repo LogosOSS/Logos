@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -24,14 +26,36 @@ func TestManagedBatchCloudBilling(t *testing.T) {
 	}
 	const hold = 807000
 	var providerID, imageID int
+	imageData := strings.Repeat("A", jsonCaptureLimit+4)
+	imageResponse := `{"data":[{"b64_json":"` + imageData + `"}],"usage":{"input_tokens":3,"output_tokens":5,"output_tokens_details":{"image_tokens":5}}}`
 	held := make(chan sql.NullInt64, 1)
+	var inputAvailable atomic.Bool
 	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			switch r.URL.Path {
+			case "/openai/v1/files/input/content":
+				if !inputAvailable.Load() {
+					http.Error(w, "try later", http.StatusServiceUnavailable)
+					return
+				}
+				fmt.Fprintln(w, `{"custom_id":"img","url":"/images/generations","body":{"model":"fixture-image-batch","size":"64x32","prompt":"a lighthouse"}}`)
+			case "/openai/v1/files/output/content":
+				fmt.Fprintln(w, `{"custom_id":"img","response":{"status_code":200,"body":`+imageResponse+`}}`)
+			default:
+				http.NotFound(w, r)
+			}
+			return
+		}
 		var balance sql.NullInt64
 		if err := db.QueryRow(`SELECT settled_cost_micro_cents FROM log_entry WHERE provider_id=$1 AND result_status IS NULL`, providerID).Scan(&balance); err != nil {
 			t.Error(err)
 		}
 		held <- balance
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/images/generations" {
+			io.WriteString(w, imageResponse)
+			return
+		}
 		var request struct{ Input string }
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
@@ -232,5 +256,55 @@ func TestManagedBatchCloudBilling(t *testing.T) {
 			t.Fatalf("status=%s, err=%v", status, err)
 		}
 		assertLedger(t, id, expected{cost: known(0)})
+	})
+	t.Run("direct image uses the tariff of its execution mode", func(t *testing.T) {
+		exec(t, `INSERT INTO token_types(name) VALUES('billed_output_image_tokens') ON CONFLICT(name) DO NOTHING`)
+		exec(t, `INSERT INTO token_prices(type_id,model_id,provider_id,unit,service_tier,valid_from,price_per_k_unit)
+			SELECT id,$1,$2,'token',tier,'2025-01-01',CASE name WHEN 'billed_input_uncached' THEN 0 ELSE rate END
+			FROM token_types CROSS JOIN (VALUES ('default',100000),('batch',50000)) rates(tier,rate)
+			WHERE name IN ('billed_input_uncached','billed_output_image_tokens')`, imageID, providerID)
+		ctx := t.Context()
+		body := []byte(fmt.Sprintf(`{"model":%q,"prompt":"a lighthouse","size":"64x32"}`, imageName))
+		status, out, _ := g.executeQueued(ctx, 501, "/v1/images/generations", nil, body)
+		if status != 200 || !bytes.Contains(out, []byte(imageData)) {
+			t.Fatalf("managed image returned HTTP %d and %d bytes", status, len(out))
+		}
+		if hold := <-held; hold.Valid {
+			t.Fatalf("managed image held %v", hold)
+		}
+		var localID int
+		if err := db.QueryRow(`SELECT id FROM log_entry WHERE provider_id=$1 AND model_id=$2 AND request_id LIKE 'gw-batch-%'`, providerID, imageID).Scan(&localID); err != nil {
+			t.Fatal(err)
+		}
+		assertLedger(t, localID, expected{cost: known(500)})
+
+		exec(t, `INSERT INTO provider_model_batch_eligibility(model_id,provider_id,eligible,batch_deployment)
+			VALUES ($1,$2,true,'fixture-image-batch')`, imageID, providerID)
+		t.Setenv("LOGOS_AZURE_BATCH_API_VERSION", "")
+		t.Setenv("LOGOS_MAX_BATCH_FILE_BYTES", "1024")
+		p := batchProvider{id: providerID, kind: "azure", base: provider.URL, secret: "fixture-cloud-key"}
+		owner := batchOwner{id: providerID, provider: providerID, key: 501, team: 501, inputFile: "input"}
+		if err := g.readBatchOutput(ctx, p, owner, nil, "output"); err == nil {
+			t.Fatal("settlement must retry if the image input file is unavailable")
+		}
+		inputAvailable.Store(true)
+		for range 2 {
+			if err := g.readBatchOutput(ctx, p, owner, nil, "output"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var importedID int
+		if err := db.QueryRow(`SELECT min(id) FROM log_entry WHERE provider_id=$1 AND model_id=$2 AND service_tier='batch'
+			HAVING count(*)=1`, providerID, imageID).Scan(&importedID); err != nil {
+			t.Fatal(err)
+		}
+		assertLedger(t, importedID, expected{cost: known(250)})
+		for _, id := range []int{localID, importedID} {
+			var pixels int
+			if err := db.QueryRow(`SELECT token_count FROM usage_tokens ut JOIN token_types tt ON tt.id=ut.type_id
+				WHERE ut.log_entry_id=$1 AND tt.name='billed_output_pixels'`, id).Scan(&pixels); err != nil || pixels != 2048 {
+				t.Fatalf("log %d: delivered pixels=%d, err=%v", id, pixels, err)
+			}
+		}
 	})
 }

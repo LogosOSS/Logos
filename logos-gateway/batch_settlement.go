@@ -77,12 +77,13 @@ func (g *Gateway) reconcileBatch(ctx context.Context, b batchOwner) error {
 }
 
 type batchModels struct {
-	primary map[string]int // Deployment names are accepted on provider result lines.
-	image   map[string]int // Image tool pricing requires an unambiguous model name or alias on the serving provider.
+	primary   map[string]int // Deployment names are accepted on provider result lines.
+	canonical map[int]string // Image billing uses the served model family even when the file names a deployment.
+	image     map[string]int // Image tool pricing requires an unambiguous model name or alias on the serving provider.
 }
 
 func (g *Gateway) batchModelIndex(ctx context.Context, provider int) (batchModels, error) {
-	index := batchModels{primary: map[string]int{}, image: map[string]int{}}
+	index := batchModels{primary: map[string]int{}, canonical: map[int]string{}, image: map[string]int{}}
 	rows, err := g.db.QueryContext(ctx, `SELECT m.id,m.name,coalesce(substring(mp.endpoint FROM '/deployments/([^/?]+)'),''),
  coalesce(be.batch_deployment,''),coalesce(a.alias,'') FROM model_provider mp
  JOIN models m ON m.id=mp.model_id LEFT JOIN provider_model_batch_eligibility be ON be.model_id=m.id AND be.provider_id=mp.provider_id AND be.eligible
@@ -97,6 +98,7 @@ func (g *Gateway) batchModelIndex(ctx context.Context, provider int) (batchModel
 		if err := rows.Scan(&id, &name, &endpoint, &azureName, &alias); err != nil {
 			return index, err
 		}
+		index.canonical[id] = name
 		for _, v := range []string{name, endpoint, azureName} {
 			if v != "" {
 				index.primary[strings.ToLower(v)] = id
@@ -216,7 +218,8 @@ type batchRequestUsage struct {
 
 func batchRequestMetadata(row object) batchRequestUsage {
 	body := objectOf(row["body"])
-	op := cloudOperation(textOf(row["url"]), "POST")
+	// Azure batch input omits the /v1 prefix.
+	op := batchPath(textOf(row["url"]))
 	size := imageToolSize(body)
 	if isImageOperation(op) {
 		size = textOf(body["size"])
@@ -234,21 +237,36 @@ type batchUsageLine struct {
 	Counts     usage  `json:"counts"`
 }
 
+// Project only the response so even a long custom_id still matches the input.
+func batchResponseMetadata(raw json.RawMessage, op string) object {
+	if isImageOperation(op) && len(raw) > jsonCaptureLimit {
+		var projected imageProjection
+		for _, b := range raw {
+			projected.put(b)
+		}
+		if !projected.overflow {
+			raw = projected.data
+		}
+	}
+	return parseObject(raw)
+}
+
 func batchOutputLine(raw []byte, line int, owner int, models batchModels, input map[string]batchRequestUsage) (batchUsageLine, bool) {
 	rec := parseObject(raw)
 	if rec == nil {
 		return batchUsageLine{}, false
 	}
-	resp := parseObject(rec["response"])
-	body := parseObject(resp["body"])
 	custom := batchText(rec["custom_id"])
+	meta := input[custom]
+	resp := batchResponseMetadata(rec["response"], meta.op)
+	body := parseObject(resp["body"])
 	rid := custom
 	if custom == "" {
 		rid = "line-" + strconv.Itoa(line)
 	}
 	model := batchModelID(models.primary, batchText(body["model"]))
 	if model == 0 {
-		model = batchModelID(models.primary, input[custom].model)
+		model = batchModelID(models.primary, meta.model)
 	}
 	status := "success"
 	message := ""
@@ -260,9 +278,8 @@ func batchOutputLine(raw []byte, line int, owner int, models batchModels, input 
 		}
 	}
 	row := batchUsageLine{Request: fmt.Sprintf("batch-%d-%s", owner, rid), Model: model, Status: status, Error: message, Counts: batchUsage(body)}
-	meta := input[custom]
 	if isImageOperation(meta.op) && body["data"] != nil {
-		request := imageBilling{direct: true, modelName: firstText(meta.model, textOf(body["model"])), size: meta.size}
+		request := imageBilling{direct: true, modelName: firstText(models.canonical[model], meta.model, textOf(body["model"])), size: meta.size}
 		for name, n := range request.observe(body).main {
 			row.Counts[name] = n
 		}
@@ -322,7 +339,8 @@ func (g *Gateway) writeBatchUsage(ctx context.Context, b batchOwner, lines []bat
  ON CONFLICT(request_id) WHERE request_id IS NOT NULL DO NOTHING RETURNING id,request_id)
  INSERT INTO usage_tokens(log_entry_id,type_id,token_count)
  SELECT a.id,t.id,v.value::integer FROM added a JOIN quantities q ON q.rid=a.request_id
- CROSS JOIN LATERAL jsonb_each_text(q.counts) v JOIN token_types t ON t.name=v.key`, string(payload), b.key, b.team, b.user, b.level, b.provider)
+ CROSS JOIN LATERAL jsonb_each_text(q.counts) v JOIN token_types t ON t.name=v.key
+ WHERE v.value::bigint <= 2147483647`, string(payload), b.key, b.team, b.user, b.level, b.provider)
 	if err != nil {
 		return err
 	}
@@ -372,12 +390,15 @@ func (g *Gateway) readBatchOutput(ctx context.Context, p batchProvider, b batchO
 	}
 	if file != "" {
 		raw, err := g.batchContent(ctx, p, file)
-		if err == nil {
-			for line := range bytes.SplitSeq(raw, []byte{'\n'}) {
-				row := parseObject(line)
-				if id := batchText(row["custom_id"]); id != "" {
-					input[id] = batchRequestMetadata(row)
-				}
+		if err != nil {
+			// Image responses can omit both model and size. Retry settlement
+			// instead of permanently booking a line without its input metadata.
+			return err
+		}
+		for line := range bytes.SplitSeq(raw, []byte{'\n'}) {
+			row := parseObject(line)
+			if id := batchText(row["custom_id"]); id != "" {
+				input[id] = batchRequestMetadata(row)
 			}
 		}
 	}
@@ -390,7 +411,8 @@ func (g *Gateway) readBatchOutput(ctx context.Context, p batchProvider, b batchO
 		return errors.New("could not download batch output")
 	}
 	scan := bufio.NewScanner(resp.Body)
-	scan.Buffer(make([]byte, 64<<10), batchSetting("LOGOS_MAX_BATCH_FILE_BYTES", 50<<20)+1)
+	// A short prompt can generate a result far larger than the upload limit.
+	scan.Buffer(make([]byte, 64<<10), max(limit, batchSetting("LOGOS_MAX_BATCH_FILE_BYTES", 50<<20))+1)
 	chunk := make([]batchUsageLine, 0, 500)
 	lineNo := 0
 	for scan.Scan() {

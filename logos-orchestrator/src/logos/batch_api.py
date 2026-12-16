@@ -36,6 +36,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -115,6 +116,7 @@ _BATCH_REQUEST_ENDPOINTS = {
     "chat/completions",
     "responses",
     "embeddings",
+    "images/generations",
 }
 
 # Batch states the provider will not move away from on its own.
@@ -573,6 +575,11 @@ def _request_endpoint(url: str) -> str:
     return strip_proxy_prefixes(str(url or "")).strip("/")
 
 
+def _batch_endpoint_path(endpoint: str, provider: Optional[Dict[str, Any]]) -> str:
+    """Keep the request lines and the provider's batch creation path consistent."""
+    return f"/{endpoint}" if provider and is_azure_provider(provider) else f"/v1/{endpoint}"
+
+
 def batch_input_models(content: bytes) -> set:
     """Every model name a batch input file asks for.
 
@@ -690,9 +697,7 @@ def validate_and_rewrite_batch_input(
         model_id = int(deployment_row["model_id"])
         model_counts[model_id] = model_counts.get(model_id, 0) + 1
         rewritten = {**line, "body": {**body, "model": _deployment_for(provider, deployment_row)}}
-        # Azure names its batch operations without the version segment; OpenAI
-        # with it. Send each what it answers to, so one file works on both.
-        rewritten["url"] = f"/{endpoint}" if (provider and is_azure_provider(provider)) else f"/v1/{endpoint}"
+        rewritten["url"] = _batch_endpoint_path(endpoint, provider)
         rewritten_lines.append(json.dumps(rewritten, ensure_ascii=False).encode("utf-8"))
 
     if not rewritten_lines:
@@ -760,6 +765,8 @@ async def forward_batch_operation(
                     timeout=_BATCH_TIMEOUT,
                 )
             elif json_body is not None:
+                if operation.is_batch_creation and _request_endpoint(json_body.get("endpoint")) == "images/generations":
+                    json_body = {**json_body, "endpoint": _batch_endpoint_path("images/generations", provider)}
                 resp = await client.post(
                     url,
                     headers={**headers, "Content-Type": "application/json"},
@@ -879,12 +886,16 @@ def _usage_rows_from_output(
         request_id = f"{batch_scope}{custom_id}" if isinstance(custom_id, str) else f"{batch_scope}line-{line_number}"
 
         request = input_models.get(custom_id, {}) if isinstance(custom_id, str) else {}
-        usage, _ = finalize_billing_inputs({}, body, request.get("url", ""))
+        usage, _ = finalize_billing_inputs(request, body, request.get("url", ""))
         model_id = _model_id_for(model_index, body.get("model"))
         if model_id is None and isinstance(custom_id, str):
             model_id = _model_id_for(model_index, request.get("model"))
 
         failed = record.get("error") is not None or (isinstance(status_code, int) and status_code >= 400)
+        if request.get("url") == "images/generations" and (failed or not isinstance(body.get("data"), list)):
+            # A missing result must not inherit the Images API's default output count of one.
+            usage.pop("billed_output_images", None)
+            usage.pop("billed_output_pixels", None)
         rows.append(
             {
                 "timestamp": now,
@@ -933,6 +944,9 @@ def _input_model_map(content: Optional[bytes]) -> Dict[str, Dict[str, Any]]:
                 "url": _request_endpoint(line.get("url")),
                 "tools": [{"type": "image_generation", "model": model} for model in requested_image_models(body)],
             }
+            size = body.get("size")
+            if isinstance(size, str) and re.fullmatch(r"[1-9][0-9]{0,4}x[1-9][0-9]{0,4}", size):
+                mapping[custom_id]["size"] = size
     return mapping
 
 

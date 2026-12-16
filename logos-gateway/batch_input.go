@@ -18,6 +18,28 @@ import (
 
 type batchRoute struct{ resource, id, sub string }
 
+func supportedBatchEndpoint(endpoint string) bool {
+	switch endpoint {
+	case "chat/completions", "responses", "embeddings", "images/generations":
+		return true
+	}
+	return false
+}
+
+func validateBatchLine(line object, path, endpoint string) error {
+	if !strings.EqualFold(batchText(line["method"]), http.MethodPost) || path != endpoint {
+		return batchFail(400, "invalid_batch_line", "Every batch line must POST to the batch endpoint")
+	}
+	return nil
+}
+
+func batchEndpointPath(endpoint string, azure bool) string {
+	if azure {
+		return "/" + endpoint
+	}
+	return "/v1/" + endpoint
+}
+
 func batchPath(path string) string {
 	path = strings.Trim(path, "/")
 	for _, prefix := range []string{"jobs/", "openai/", "v1/", "v2/"} {
@@ -177,7 +199,7 @@ func inspectBatchLines(content []byte, apply func(object, object, string, string
 			return nil, batchFail(400, "invalid_batch_line", "Batch inputs cannot reference provider-side state")
 		}
 		endpoint := batchPath(batchText(line["url"]))
-		if endpoint != "chat/completions" && endpoint != "responses" && endpoint != "embeddings" {
+		if !supportedBatchEndpoint(endpoint) {
 			return nil, batchFail(400, "unsupported_batch_endpoint", "Unsupported operation in batch input")
 		}
 		seen[id] = true
@@ -294,14 +316,12 @@ func rewriteBatch(content []byte, models map[string]batchModel, azure bool) ([]b
 			return batchFail(403, "model_not_permitted", "Batch model is not permitted")
 		}
 		target := m.name
-		path := "/v1/" + endpoint
 		if azure {
 			target = m.azureName
-			path = "/" + endpoint
 		}
 		body["model"], _ = json.Marshal(target)
 		line["body"], _ = json.Marshal(body)
-		line["url"], _ = json.Marshal(path)
+		line["url"], _ = json.Marshal(batchEndpointPath(endpoint, azure))
 		return enc.Encode(line)
 	})
 	return out.Bytes(), err

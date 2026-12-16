@@ -109,6 +109,9 @@ func (g *Gateway) processBatch(w *batchAudit, r *http.Request, k gatewayKey, pol
 			return err
 		}
 		if owner.execution == "logos" {
+			if providerRequired(r.Header) {
+				return batchFail(400, "model_not_available_for_batch", "Provider execution requires a provider-hosted input file")
+			}
 			w.ready = true
 			return g.handleCloudQueue(w, r, k, policy, arrived, op, &owner, nil, body)
 		}
@@ -128,11 +131,20 @@ func (g *Gateway) processBatch(w *batchAudit, r *http.Request, k gatewayKey, pol
 		if err != nil {
 			return err
 		}
-		if err = verifyBatchInput(ctx, g, p, owner, ds); err != nil {
+		endpoint := batchPath(batchText(fields["endpoint"]))
+		if !supportedBatchEndpoint(endpoint) {
+			return batchFail(400, "unsupported_batch_endpoint", "Unsupported batch endpoint")
+		}
+		if err = verifyBatchInput(ctx, g, p, owner, ds, endpoint); err != nil {
 			return err
 		}
 		w.summary = body
-		out, media = body, "application/json"
+		fields["endpoint"], _ = json.Marshal(batchEndpointPath(endpoint, strings.EqualFold(p.kind, "azure")))
+		out, err = json.Marshal(fields)
+		if err != nil {
+			return err
+		}
+		media = "application/json"
 	default:
 		owner, err = g.ownedBatch(ctx, k, op.kind(), op.id)
 		if err != nil {
@@ -180,6 +192,21 @@ func (g *Gateway) processBatch(w *batchAudit, r *http.Request, k gatewayKey, pol
 	}
 	payload := parseObject(raw)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if u != nil && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
+			if reason := refusalReason(payload); reason != "" {
+				g.learnBatchRefusal(ctx, p, batchOwner{models: u.models}, reason)
+				if !providerRequired(r.Header) {
+					// Use the original model names, before the Azure deployment rewrite.
+					original, err := readUpload(body, r.Header.Get("Content-Type"))
+					if err != nil {
+						return err
+					}
+					original.models = u.models
+					w.upload(original, 0)
+					return g.handleCloudQueue(w, r, k, policy, arrived, op, nil, original, body)
+				}
+			}
+		}
 		if op.id == "" && op.resource == "batches" {
 			if reason := refusalReason(payload); reason != "" {
 				recovered, e := g.recoverBatchRefusal(w, r, k, policy, arrived, p, owner, reason, body)
@@ -225,16 +252,13 @@ func (g *Gateway) processBatch(w *batchAudit, r *http.Request, k gatewayKey, pol
 			return err
 		}
 		if terminalBatch(batchText(payload["status"])) {
-			go func() {
-				if err := g.settleBatch(context.WithoutCancel(ctx), p, owner, payload); err != nil {
+			go func(upstream object) {
+				if err := g.settleBatch(context.WithoutCancel(ctx), p, owner, upstream); err != nil {
 					log.Printf("batch settlement will retry: %T", err)
 				}
-			}()
+			}(payload)
 		}
-		raw, err = json.Marshal(exposed)
-		if err != nil {
-			return err
-		}
+		payload = exposed
 	} else {
 		if r.Method == "DELETE" {
 			_, err = g.db.ExecContext(ctx, "DELETE FROM batch_objects WHERE id=$1", owner.id)
@@ -244,16 +268,17 @@ func (g *Gateway) processBatch(w *batchAudit, r *http.Request, k gatewayKey, pol
 		}
 		if owner.providerObject != "" {
 			payload["id"], _ = json.Marshal(owner.upstream)
-			raw, err = json.Marshal(payload)
-			if err != nil {
-				return err
-			}
 		}
+	}
+	payload["logos_execution"] = json.RawMessage(`"provider"`)
+	raw, err = json.Marshal(payload)
+	if err != nil {
+		return err
 	}
 	return sendBatchJSON(w, resp.StatusCode, raw)
 }
 
-func verifyBatchInput(ctx context.Context, g *Gateway, p batchProvider, b batchOwner, ds []batchModel) error {
+func verifyBatchInput(ctx context.Context, g *Gateway, p batchProvider, b batchOwner, ds []batchModel, endpoint string) error {
 	catalog := batchCatalog(ds, p.id)
 	if err := permitBatch(b.models, catalog); err != nil {
 		return err
@@ -271,7 +296,10 @@ func verifyBatchInput(ctx context.Context, g *Gateway, p batchProvider, b batchO
 			byDeployment[strings.ToLower(m.azureName)] = m
 		}
 	}
-	_, err = inspectBatchLines(raw, func(line, body object, name, endpoint string) error {
+	_, err = inspectBatchLines(raw, func(line, body object, name, path string) error {
+		if err := validateBatchLine(line, path, endpoint); err != nil {
+			return err
+		}
 		if _, ok := byDeployment[strings.ToLower(name)]; !ok {
 			return batchFail(403, "model_not_permitted", "The input file requests a model this key may no longer run")
 		}
