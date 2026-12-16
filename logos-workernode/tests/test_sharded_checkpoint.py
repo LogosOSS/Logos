@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+
 from logos_worker_node import sharded_checkpoint as sc
 from logos_worker_node.models import (
     LaneConfig,

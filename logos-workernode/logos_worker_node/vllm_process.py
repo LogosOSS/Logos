@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, ClassVar
 
 import httpx
+
 from logos_worker_node.model_profiles import ModelProfileRegistry, reconfigured_vram_mb
 from logos_worker_node.models import (
     _DEFAULT_LANE_CONTEXT_LENGTH,
