@@ -9,7 +9,7 @@ import os
 from unittest.mock import AsyncMock
 
 import pytest
-from app import db, worker_control
+from app import controls, db, worker_control
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from tests.fleet_database import fleet_database
@@ -21,6 +21,12 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture
 async def database(monkeypatch, tmp_path):
+    # The fleet schema omits the dedicated worker registry and the operator controls.
+    resources = worker_control.Resources(session_memory_mb=2048, budget_mb=24576)
+    worker = worker_control.Status("worker", datetime.now(timezone.utc), True, resources)
+    monkeypatch.setattr(worker_control, "status", AsyncMock(return_value=worker))
+    monkeypatch.setattr(controls, "current", AsyncMock(return_value=controls.DEFAULT))
+
     async for engine in fleet_database(monkeypatch, tmp_path):
         yield engine
 
@@ -933,13 +939,6 @@ from app import security_fleet_assess, security_fleet_models  # noqa: E402
 
 @pytest.fixture
 def fleet_settings(monkeypatch, tmp_path):
-    resources = worker_control.Resources(session_memory_mb=2048, budget_mb=24576)
-    worker = worker_control.Status("worker", datetime.now(timezone.utc), True, resources)
-    monkeypatch.setattr(worker_control, "status", AsyncMock(return_value=worker))
-    monkeypatch.setattr(
-        security_fleet_assess.controls, "current", AsyncMock(return_value=security_fleet_assess.controls.DEFAULT)
-    )
-
     def apply(**values):
         base = {
             "artifact_root": str(tmp_path / "artifacts"),
@@ -1023,7 +1022,7 @@ async def queue_all():
         await security_fleet_assess.queue_batch(batch)
 
 
-async def test_batches_share_one_subject_and_keep_one_ceiling_waiting(database, fleet_settings, monkeypatch):
+async def test_batches_share_one_subject_and_respect_max_active(database, fleet_settings):
     hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG2), ok("c.example.org", packages={"zlib": "1.0"})]
     await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG, IMG2)), "t")
     await report(IMG, *[vuln(f"CVE-2026-{i:04d}", "CRITICAL", package=f"pkg{i:02d}") for i in range(27)])
@@ -1066,23 +1065,18 @@ async def test_batches_share_one_subject_and_keep_one_ceiling_waiting(database, 
         return [b["assessment_ids"] for b in await security_fleet_assess.due_batches()]
 
     def ceiling(limit):
-        async def current():
-            return security_fleet_assess.controls.Controls(max_parallel_override=limit)
-
-        monkeypatch.setattr(security_fleet_assess.controls, "current", current)
+        controls.current.return_value = controls.Controls(max_parallel_override=limit)
 
     # The core has no local budget. Use the same heartbeat and overrides as the controls page.
-    with monkeypatch.context() as patch:
-        patch.setattr(worker_control, "status", AsyncMock(return_value=None))
-        assert await due() == []
-    with monkeypatch.context() as patch:
-        resources = worker_control.Resources(session_memory_mb=3072, budget_mb=6144)
-        worker = worker_control.Status("worker", datetime.now(timezone.utc), True, resources)
-        patch.setattr(worker_control, "status", AsyncMock(return_value=worker))
-        assert await due() == [img[:25], img[25:]]
-        overrides = security_fleet_assess.controls.Controls(max_parallel_override=3, session_memory_override=1536)
-        patch.setattr(security_fleet_assess.controls, "current", AsyncMock(return_value=overrides))
-        assert await due() == [img[:25], img[25:], img2]
+    worker = worker_control.status.return_value
+    worker_control.status.return_value = None
+    assert await due() == []
+    resources = worker_control.Resources(session_memory_mb=3072, budget_mb=6144)
+    worker_control.status.return_value = replace(worker, resources=resources)
+    assert await due() == [img[:25], img[25:]]
+    controls.current.return_value = controls.Controls(max_parallel_override=3, session_memory_override=1536)
+    assert await due() == [img[:25], img[25:], img2]
+    worker_control.status.return_value = worker
 
     # Sessions that run or ended, and waiting sessions of other kinds, hold no batch back.
     ceiling(3)
