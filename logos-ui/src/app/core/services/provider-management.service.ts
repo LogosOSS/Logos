@@ -198,6 +198,16 @@ export class ProviderManagementService {
     );
   }
 
+  /** Restarts a running lane in place from the stored configuration; `restarting` is true while the start goes on. */
+  restartLane(providerId: number, laneId: string): Promise<{ restarted?: boolean; restarting?: boolean }> {
+    return firstValueFrom(
+      this.http.post<{ restarted?: boolean; restarting?: boolean }>('/api/logosdb/providers/logosnode/lanes/restart', {
+        provider_id: providerId,
+        lane_id: laneId,
+      }),
+    );
+  }
+
   getProviderModels(providerId: number): Promise<ModelConnection[]> {
     return firstValueFrom(this.http.post<ModelConnection[]>('/api/logosdb/get_provider_models', { provider_id: providerId }));
   }

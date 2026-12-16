@@ -101,6 +101,7 @@ describe('NodeModel', () => {
       replaceNodeConfig: vi.fn().mockResolvedValue({ provider_id: 4, config_revision: 4 }),
       calibrateModel: vi.fn().mockResolvedValue({ count: 1, message: 'started' }),
       stopCalibration: vi.fn().mockResolvedValue({ was_active: true, current_model: 'org/a' }),
+      restartLane: vi.fn().mockResolvedValue({ restarted: true }),
     };
   });
 
@@ -124,6 +125,141 @@ describe('NodeModel', () => {
   it('shows no performance link for a model outside the catalog', async () => {
     const root = await create();
     expect(root.querySelectorAll('.model-links a')).toHaveLength(1);
+  });
+
+  it('restarts a differing lane in place after the admin confirms', async () => {
+    service['getNodeInsights'].mockResolvedValue(insights([insight({
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2, max_num_seqs: 4, gpu_devices: [0] } },
+      ] },
+    })]));
+    const root = await create();
+    const button = root.querySelector('.lane-report button') as HTMLButtonElement;
+    expect(button.textContent).toContain('Restart with config');
+    button.click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.reloadAsk()).toBe('a');
+    expect(service['restartLane']).not.toHaveBeenCalled();
+
+    // The lane reports its old values until the third look, then the saved ones.
+    const differing = insights([insight({
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2, max_num_seqs: 4, gpu_devices: [0] } },
+      ] },
+    })]);
+    let looks = 0;
+    const matching = insights([insight({
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 4, max_model_len: 32768, quantization: 'awq', gpu_devices: [0, 1, 2, 3] } },
+      ] },
+    })]);
+    service['getNodeInsights'].mockImplementation(async () => (++looks < 3 ? differing : matching));
+    let release!: () => void;
+    let waits = 0;
+    const page = fixture.componentInstance;
+    page['pause'] = () => {
+      waits++;
+      return waits === 1 ? new Promise<void>((resolve) => (release = resolve)) : Promise.resolve();
+    };
+
+    const pending = page.reloadLane();
+    await settle();
+    expect(service['restartLane']).toHaveBeenCalledWith(4, 'a');
+    // The restart was accepted, the lane has not loaded: the button is disabled and shows the loading state.
+    expect(page.reloadingLane()).toBe('a');
+    expect(page.notice()?.title).toBe('Lane restarting');
+    const busy = root.querySelector('.lane-report button') as HTMLButtonElement;
+    expect(busy.disabled).toBe(true);
+    expect(busy.textContent).toContain('Restarting…');
+    expect(busy.querySelector('.pi-spin')).not.toBeNull();
+
+    release();
+    await pending;
+    // Once the lane reports the saved values the page loads again and the button is gone.
+    expect(page.notice()?.title).toBe('Lane restarted');
+    expect(page.reloadingLane()).toBeNull();
+    expect(service['getNodeConfig'].mock.calls.length).toBeGreaterThanOrEqual(2);
+    await settle();
+    expect(root.querySelector('.lane-report button')).toBeNull();
+    // Two looks with the old values, one with the saved ones, and the reload of the page.
+    expect(looks).toBe(4);
+  });
+
+  it('stops waiting for a restarted lane that does not report the saved values and says so', async () => {
+    service['getNodeInsights'].mockResolvedValue(insights([insight({
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2, max_num_seqs: 4, gpu_devices: [0] } },
+      ] },
+    })]));
+    await create();
+    const page = fixture.componentInstance;
+    let now = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => (now += 120_000));
+    page['pause'] = () => Promise.resolve();
+    page.reloadAsk.set('a');
+
+    await page.reloadLane();
+
+    expect(page.notice()?.title).toBe('Lane still starting');
+    expect(page.reloadingLane()).toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  it('says why a lane was not restarted and keeps the page usable', async () => {
+    service['restartLane'].mockRejectedValue({ status: 409, error: { error: 'Worker is calibrating. The lane was not restarted.' } });
+    service['getNodeInsights'].mockResolvedValue(insights([insight({
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2, max_num_seqs: 4, gpu_devices: [0] } },
+      ] },
+    })]));
+    await create();
+    fixture.componentInstance.reloadAsk.set('a');
+
+    await fixture.componentInstance.reloadLane();
+
+    expect(fixture.componentInstance.notice()).toEqual({ title: 'Lane not restarted', text: 'Worker is calibrating. The lane was not restarted.' });
+    expect(fixture.componentInstance.reloadingLane()).toBeNull();
+  });
+
+  it('frees the restart buttons of the next model when the page moves on during a restart', async () => {
+    let finish!: () => void;
+    service['restartLane'].mockReturnValue(new Promise<{ restarted: boolean }>((resolve) => (finish = () => resolve({ restarted: true }))));
+    service['getNodeConfig'].mockResolvedValue({ ...config, entries: [config.entries[0], { ...config.entries[0], model_name: 'org/b' }] });
+    service['getNodeInsights'].mockImplementation(async () => insights(['org/a', 'org/b'].map((name) => insight({
+      model_name: name,
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2, max_num_seqs: 4, gpu_devices: [0] } },
+      ] },
+    }))));
+    const root = await create();
+    const page = fixture.componentInstance;
+    page.reloadAsk.set('a');
+    const pending = page.reloadLane();
+    expect(page.reloadingLane()).toBe('a');
+
+    query.next(convertToParamMap({ model: 'org/b' }));
+    await settle();
+    await settle();
+    // The restart of the model left goes on; it must not keep this page busy or leave a question open.
+    expect(page.reloadingLane()).toBeNull();
+    expect(page.reloadAsk()).toBeNull();
+    expect((root.querySelector('.lane-report button') as HTMLButtonElement).disabled).toBe(false);
+
+    finish();
+    await pending;
+    expect(page.reloadingLane()).toBeNull();
+    expect(page.notice()).toBeNull();
+  });
+
+  it('shows no restart button for a lane that matches the configuration', async () => {
+    const root = await create();
+    expect(root.querySelector('.lane-report button')).toBeNull();
   });
 
   it('shows each running lane in one row and compares it with the saved settings', async () => {
