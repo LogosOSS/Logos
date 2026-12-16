@@ -86,17 +86,7 @@ public class RemoteCodeNotices {
         for (var review : open) {
             var model = review.model();
             if (review.update()) {
-                // One update is shared by every worker still running the reviewed pin.
-                var remaining = pins.stream().filter(p -> p.model().name().equals(model.name())
-                    && p.commit().equals(review.pinned())).toList();
-                if (review.declined() || remaining.isEmpty()) {
-                    notifications.resolveRemoteCodeReview(review.id());
-                } else if (remaining.stream().noneMatch(p -> p.model().equals(model))
-                        && review.latest() != null && COMMIT.matcher(review.latest()).matches()) {
-                    var pin = remaining.getFirst();
-                    notifications.retargetRemoteCodeUpdate(review.id(), updateBody(pin, review.latest()),
-                        updatePayload(pin, review.latest()));
-                }
+                reconcileUpdate(review, pins);
             } else if (pending.containsKey(model) && ("orchestrator:" + key(pending.get(model))).equals(review.key())) {
                 pending.remove(model);
             } else {
@@ -109,6 +99,23 @@ public class RemoteCodeNotices {
                 model.name() + " needs approval to run custom code",
                 "Calibration on " + verdict.node() + " stopped. Review the code, then allow it for one commit in the model settings.",
                 Map.of("model", model.name(), "provider_id", model.provider(), "node", verdict.node()));
+        }
+    }
+
+    /** An update is keyed by model and offered commit. Workers may start on different pins. */
+    private void reconcileUpdate(Review review, List<Pin> pins) {
+        String latest = review.latest();
+        if (review.declined() || latest == null || !COMMIT.matcher(latest).matches()) {
+            notifications.resolveRemoteCodeReview(review.id());
+            return;
+        }
+        var remaining = pins.stream().filter(p -> p.model().name().equals(review.model().name())
+            && !p.commit().equals(latest)).toList();
+        if (remaining.isEmpty()) {
+            notifications.resolveRemoteCodeReview(review.id());
+        } else if (remaining.stream().noneMatch(p -> p.model().equals(review.model()) && p.commit().equals(review.pinned()))) {
+            var pin = remaining.getFirst();
+            notifications.retargetRemoteCodeUpdate(review.id(), updateBody(pin, latest), updatePayload(pin, latest));
         }
     }
 

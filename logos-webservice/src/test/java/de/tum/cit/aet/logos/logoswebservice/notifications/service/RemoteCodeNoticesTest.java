@@ -162,6 +162,34 @@ class RemoteCodeNoticesTest {
     }
 
     @Test
+    void adoptingTheOfferedCommitOnOneWorkerRetargetsAnotherWorkersDifferentPin() {
+        String offered = "c".repeat(40);
+        pin(71, OLD);
+        pin(72, NEW);
+        latest(offered);
+        latest(offered);
+        notices.checkUpdates();
+        var original = inbox(11, true).getFirst();
+        assertThat(original.body()).contains("node-a", OLD.substring(0, 12));
+        pin(71, offered);
+        notices.reconcile();
+        notices.checkUpdates();
+        hub.verify();
+        assertThat(items.count()).isEqualTo(1);
+        var remaining = inbox(12, true).getFirst();
+        assertThat(remaining.id()).isEqualTo(original.id());
+        assertThat(remaining.body()).contains("node-b", NEW.substring(0, 12), offered.substring(0, 12));
+        var payload = (java.util.Map<?, ?>) remaining.payload();
+        assertThat(payload.get("provider_id")).isEqualTo(72);
+        assertThat(payload.get("pinned")).isEqualTo(NEW);
+        assertThat(payload.get("latest")).isEqualTo(offered);
+        pin(72, offered);
+        notices.reconcile();
+        assertThat(inbox(11, true)).isEmpty();
+        assertThat(inbox(12, true)).isEmpty();
+    }
+
+    @Test
     void changingThePinDoesNotResolveAnOverlappingNewerReview() {
         pin(71, OLD);
         String next = "c".repeat(40);
