@@ -111,9 +111,21 @@ def is_commit(value: str) -> bool:
 
 
 def pinned_commit(entry: dict[str, Any]) -> str | None:
-    """The full commit hash the entry pins as ``--revision``; None for no pin or a branch, tag or short hash."""
-    value = _value_of(_args(entry), REVISION_FLAG)
-    return value if value is not None and _COMMIT.fullmatch(value) else None
+    """The commit the entry is approved for; None when no part of it approves one.
+
+    An approval is the flag together with ``--revision`` and an equal ``--code-revision``, all three in the
+    arguments of the same part of the entry. The flag of one part never takes the pin of another: a capability
+    that allows commit A next to overrides that pin commit B is an approval of A. The overrides come first, as they
+    win.
+    """
+    for source in reversed(_SOURCES):
+        args = _source_args(entry, source)
+        if FLAG not in [_flag(arg) for arg in args]:
+            continue
+        revision = _value_of(args, REVISION_FLAG)
+        if revision is not None and _COMMIT.fullmatch(revision) and _value_of(args, CODE_REVISION_FLAG) == revision:
+            return revision
+    return None
 
 
 def pin_errors(entry: dict[str, Any]) -> list[str]:

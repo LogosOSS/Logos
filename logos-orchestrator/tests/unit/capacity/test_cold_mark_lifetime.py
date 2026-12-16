@@ -627,3 +627,25 @@ async def test_a_deleted_model_leaves_the_intended_lanes_of_every_worker(worker)
     ids = {lane["lane_id"] for lane in registry.get_desired_lane_set(PROVIDER_ID)}
     assert "b" in ids and "a" not in ids
     assert registry.forget_desired_lanes_of_model("org/gone") == 0
+
+
+async def test_the_restore_records_are_held_for_a_change_from_outside_until_it_is_done(worker):
+    planner = _planner(worker)
+    planner._lane_locks = MagicMock()
+    planner._lane_locks.peek.return_value = {(PROVIDER_ID, "worker"): (True, 1, {}), (3, "lane"): (True, 1, {})}
+    order = []
+
+    async def writer():
+        # A writer prepares and stores a whole record under the lock of its worker.
+        async with planner._restore_record_lock(PROVIDER_ID):
+            order.append("writer")
+
+    async with planner.restore_records_held():
+        task = asyncio.ensure_future(writer())
+        await _settled()
+        # The writer waits behind the change; it cannot store a record it prepared before.
+        assert order == [] and not task.done()
+        order.append("change")
+    await task
+
+    assert order == ["change", "writer"]

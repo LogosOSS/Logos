@@ -203,8 +203,39 @@ def test_withdrawing_removes_the_flag_only_for_the_commit_it_names():
     assert remote_code.with_remote_code(allowed, False, "d" * 40) is None
     withdrawn = remote_code.with_remote_code(allowed, False, SHA)
     assert not remote_code.entry_allows_remote_code(withdrawn)
-    assert remote_code.pinned_commit(withdrawn) == SHA
+    # The pins stay, but without the flag they approve nothing.
+    assert remote_code.pinned_commit(withdrawn) is None
+    assert f"--revision={SHA}" in withdrawn["overrides"]["extra_args"]
     assert remote_code.with_remote_code(allowed, False) is not None
+
+
+def test_an_approval_is_the_flag_with_both_pins_in_the_same_part_of_the_entry():
+    other = "d" * 40
+    pins = lambda commit: [f"--revision={commit}", f"--code-revision={commit}"]  # noqa: E731
+    # The flag and the pins of commit A are in the capability, commit B is pinned in the overrides without the flag:
+    # the entry is an approval of A, never of B.
+    conflict = {
+        "capability": {"extra_args": ["--trust-remote-code", *pins(SHA)]},
+        "overrides": {"extra_args": pins(other)},
+    }
+    assert remote_code.pinned_commit(conflict) == SHA
+    # The flag of one part does not take the pins of the other.
+    split = {"capability": {"extra_args": ["--trust-remote-code"]}, "overrides": {"extra_args": pins(other)}}
+    assert remote_code.pinned_commit(split) is None
+    # A pin without its code revision is no approval; neither is a pin without the flag.
+    assert (
+        remote_code.pinned_commit(
+            {"capability": {}, "overrides": {"extra_args": ["--trust-remote-code", f"--revision={SHA}"]}}
+        )
+        is None
+    )
+    assert remote_code.pinned_commit({"capability": {}, "overrides": {"extra_args": pins(SHA)}}) is None
+    # Where both parts approve, the overrides win.
+    both = {
+        "capability": {"extra_args": ["--trust-remote-code", *pins(SHA)]},
+        "overrides": {"extra_args": ["--trust-remote-code", *pins(other)]},
+    }
+    assert remote_code.pinned_commit(both) == other
 
 
 def test_the_flag_needs_a_full_commit_hash_that_the_code_revision_repeats():

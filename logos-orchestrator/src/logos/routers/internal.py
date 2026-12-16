@@ -250,17 +250,29 @@ async def internal_model_deleted(data: ModelDeletedRequest, request: Request):
     if not name:
         raise HTTPException(status_code=400, detail="model_name is required")
 
-    def _forget() -> tuple[list[int], dict[int, list[str]], dict[tuple[int, str], dict]]:
+    def _forget() -> tuple[list[int], dict[int, list[str]]]:
         with DBManager() as db:
-            configured, reset = db.forget_deleted_model(name)
-            restore = db.forget_model_restore_records(name)
+            result = db.forget_deleted_model(name)
             db.session.commit()
-            return configured, reset, restore
+            return result
 
-    configured, reset, restore = await asyncio.to_thread(_forget)
-    # Saved lanes and the intended lane set must not bring the model back, also on a worker with no live lane.
-    if _main._capacity_planner is not None:
-        _main._capacity_planner.forget_restore_records(restore)
+    def _forget_restore_records() -> dict[tuple[int, str], dict]:
+        with DBManager() as db:
+            changed = db.forget_model_restore_records(name)
+            db.session.commit()
+            return changed
+
+    configured, reset = await asyncio.to_thread(_forget)
+    # Saved lanes, the calibration journal and the intended lane set must not bring the model back, also on a
+    # worker with no live lane.
+    planner = _main._capacity_planner
+    if planner is not None:
+        # With the restore records held, no writer can store a record it prepared before the deletion.
+        async with planner.restore_records_held():
+            planner.forget_restore_records(await asyncio.to_thread(_forget_restore_records))
+    coordinator = _main._maintenance_coordinator
+    if coordinator is not None and getattr(coordinator, "lane_restore", None) is not None:
+        await asyncio.to_thread(coordinator.lane_restore.forget_model, name)
     if _main._logosnode_registry is not None:
         _main._logosnode_registry.forget_desired_lanes_of_model(name)
     for provider_id, models in reset.items():

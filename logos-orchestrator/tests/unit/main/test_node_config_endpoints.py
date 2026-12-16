@@ -175,6 +175,35 @@ def test_the_first_import_stores_the_yaml_models_and_reports_conflicts(env):
     assert db.session.commits == 1
 
 
+def test_a_worker_joining_takes_over_the_approval_another_worker_holds(env, monkeypatch):
+    sha = "a" * 40
+    approved = {
+        "model_name": "org/a",
+        "provider_id": 9,
+        "capability": {},
+        "overrides": {"extra_args": ["--trust-remote-code", f"--revision={sha}", f"--code-revision={sha}"]},
+    }
+    db, _ = env()
+    db.other_node_entries = lambda model_names, exclude_provider_id: [approved]
+    lifted = []
+
+    async def approve(provider_id, rows):
+        lifted.append((provider_id, [row["model_name"] for row in rows]))
+
+    monkeypatch.setattr(logosnode_mod, "_approve_remote_code", approve)
+    data = LogosNodeConfigImportRequest(shared_key="s", entries=[_entry("org/a"), _entry("org/b")])
+
+    result = asyncio.run(logosnode_mod.logosnode_node_config_import(data, request=None))
+
+    assert result["imported"] is True
+    stored = db.replaced[0][1]
+    assert stored[0]["overrides"]["extra_args"] == approved["overrides"]["extra_args"]
+    assert "extra_args" not in stored[1]["overrides"]
+    # The states of both workers are locked before the first one is claimed, then the approval is lifted.
+    assert db.locked == [(5, ["org/a", "org/b"])]
+    assert lifted == [(5, ["org/a"])]
+
+
 def test_a_later_import_changes_nothing(env):
     db, _ = env(_FakeDB(claim=False))
     data = LogosNodeConfigImportRequest(shared_key="s", entries=[_entry()])

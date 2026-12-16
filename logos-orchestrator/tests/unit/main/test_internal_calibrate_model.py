@@ -267,6 +267,8 @@ async def test_a_deleted_model_is_forgotten_by_every_node_and_the_workers_are_to
     db.forget_deleted_model.return_value = ([3, 7], {9: ["org/gone"]})
     db.forget_model_restore_records.return_value = {(4, "worker"): {}}
     planner, registry = MagicMock(), MagicMock()
+    coordinator = MagicMock()
+    monkeypatch.setattr(internal_mod._main, "_maintenance_coordinator", coordinator)
     registry.active_provider_ids.return_value = []
     monkeypatch.setattr(internal_mod._main, "_capacity_planner", planner)
     monkeypatch.setattr(internal_mod._main, "_logosnode_registry", registry)
@@ -293,11 +295,16 @@ async def test_a_deleted_model_is_forgotten_by_every_node_and_the_workers_are_to
     result = await internal_mod.internal_model_deleted(ModelDeletedRequest(model_name=" org/gone "), _request())
 
     db.forget_deleted_model.assert_called_once_with("org/gone")
-    db.session.commit.assert_called_once()
+    # The configuration and the restore records are deleted in separate transactions: the second one runs with the
+    # restore records of every worker held.
+    assert db.session.commit.call_count == 2
     # Saved lanes of offline workers and the intended lane sets must not bring the model back.
     db.forget_model_restore_records.assert_called_once_with("org/gone")
     planner.forget_restore_records.assert_called_once_with({(4, "worker"): {}})
     registry.forget_desired_lanes_of_model.assert_called_once_with("org/gone")
+    # The calibration journal forgets the model too, with or without a live lane.
+    coordinator.lane_restore.forget_model.assert_called_once_with("org/gone")
+    planner.restore_records_held.assert_called_once_with()
     assert pushed_profiles == [(9, ["org/gone"])]
     assert pushed_configs == [3, 7]
     assert result == {"status": "ok", "nodes": [3, 7]}

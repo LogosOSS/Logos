@@ -1033,16 +1033,34 @@ async def logosnode_node_config_import(data: LogosNodeConfigImportRequest, reque
         return admin_error_response(400, "; ".join(errors))
     rows = [{**entry.model_dump(), "model_name": entry.model_name.strip()} for entry in data.entries]
 
+    approved: list[dict[str, Any]] = []
+
     def _import() -> bool:
         with DBManager() as db:
+            # Like a save: the states of this node and of the nodes that share its models are locked first, in
+            # provider order, so the approval another worker holds is the current one while the rows are stored.
+            models = sorted({row["model_name"] for row in rows})
+            if models:
+                db.lock_node_config_states(provider_id, models)
             if not db.claim_yaml_import(provider_id):
                 db.session.rollback()
                 return False
-            db.replace_node_config(provider_id, rows, 0, None, "yaml_import")
+            stored = copy.deepcopy(rows)
+            # A model another worker runs with an approved commit takes the approval over, as on a save: the
+            # approval belongs to the model, and calibration of the new worker must not stop for it again.
+            _carry_remote_code(provider_id, stored, [], db)
+            db.replace_node_config(provider_id, stored, 0, None, "yaml_import")
             db.session.commit()
+            approved[:] = [
+                row
+                for row, original in zip(stored, rows)
+                if remote_code.entry_allows_remote_code(row) and not remote_code.entry_allows_remote_code(original)
+            ]
             return True
 
     imported = await asyncio.to_thread(_import)
+    if imported and approved:
+        await _approve_remote_code(provider_id, approved)
     warnings = conflict_warnings(data.entries) if imported else []
     for warning in warnings:
         logger.warning("Node config import for provider %s: %s", provider_id, warning)

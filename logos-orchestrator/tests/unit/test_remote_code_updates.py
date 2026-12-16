@@ -107,6 +107,12 @@ def test_only_flagged_and_pinned_rows_are_checked(monkeypatch):
                     "provider_id": 1,
                     "model_name": "m",
                     "capability": {},
+                    "overrides": {"extra_args": ["--trust-remote-code", f"--revision={OLD}", f"--code-revision={OLD}"]},
+                },
+                {
+                    "provider_id": 3,
+                    "model_name": "m",
+                    "capability": {},
                     "overrides": {"extra_args": ["--trust-remote-code", f"--revision={OLD}"]},
                 },
                 {
