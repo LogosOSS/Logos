@@ -235,3 +235,56 @@ func TestCatalogCursorContextWindowsAndPrefixCollision(t *testing.T) {
 		t.Fatalf("end cursor: %v", page)
 	}
 }
+
+// The Anthropic listing has to expose model aliases the same way the OpenAI one
+// does, or a Claude Code client that discovers models through GET /v1/models can
+// never see or select a logical name such as local-most-powerful.
+func TestAnthropicCatalogListsModelAliases(t *testing.T) {
+	items := []catalogEntry{
+		{deployment: deployment{model: 1, name: "big-model", aliases: []string{"local-most-powerful"}}, cloud: true, minimum: 4096, overall: 8192},
+	}
+	page := anthropicCatalog(items, []deployment{items[0].deployment}, url.Values{})
+	data := page["data"].([]map[string]any)
+	if len(data) != 2 {
+		t.Fatalf("want the concrete model and its alias, got %d: %v", len(data), data)
+	}
+	var alias map[string]any
+	for _, entry := range data {
+		if entry["id"] == "local-most-powerful" {
+			alias = entry
+		}
+	}
+	if alias == nil {
+		t.Fatalf("alias not listed under its own name: %v", data)
+	}
+	if alias["display_name"] != "local-most-powerful" {
+		t.Errorf("alias display_name %v, want the alias itself", alias["display_name"])
+	}
+	if alias["max_input_tokens"] != 4096 {
+		t.Errorf("alias window %v, want the model's minimum 4096", alias["max_input_tokens"])
+	}
+}
+
+// An alias that resolves to the same id the model is listed under must be
+// dropped, not appended twice: a duplicate id makes the after_id cursor hand
+// the same entry back on the next page.
+func TestAnthropicCatalogDeduplicatesCollidingAlias(t *testing.T) {
+	items := []catalogEntry{
+		{deployment: deployment{model: 1, name: "small", aliases: []string{"claude-small", "unique-alias"}}, cloud: true, minimum: 2048},
+	}
+	all := []deployment{items[0].deployment}
+	page := anthropicCatalog(items, all, url.Values{})
+	data := page["data"].([]map[string]any)
+	ids := make([]string, 0, len(data))
+	for _, entry := range data {
+		ids = append(ids, entry["id"].(string))
+	}
+	if len(ids) != 2 || ids[0] != "claude-small" || ids[1] != "unique-alias" {
+		t.Fatalf("ids %v, want [claude-small unique-alias] with the colliding alias deduplicated", ids)
+	}
+	next := anthropicCatalog(items, all, url.Values{"after_id": {"claude-small"}})
+	nextData := next["data"].([]map[string]any)
+	if len(nextData) != 1 || nextData[0]["id"] != "unique-alias" {
+		t.Fatalf("cursor after claude-small repeated an id: %v", nextData)
+	}
+}

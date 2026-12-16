@@ -423,10 +423,7 @@
 >
   <div modal-details class="reveal">
     <code class="reveal__key" data-testid="deployer-key">{{ createdKey()?.key }}</code>
-    <button type="button" class="btn-secondary" (click)="copyKey()">
-      <i class="pi" [class.pi-copy]="!keyCopied()" [class.pi-check]="keyCopied()" aria-hidden="true"></i>
-      {{ keyCopied() ? 'Copied' : 'Copy the key' }}
-    </button>
+    <app-copy-button label="Copy key" [text]="createdKey()?.key ?? ''" />
   </div>
 </app-modal-confirm>
 

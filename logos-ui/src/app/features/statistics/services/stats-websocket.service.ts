@@ -58,6 +58,8 @@ export interface StatsScope {
   userId: number | null;
   teamId: number | null;
   providerId: number | null;
+  /** 'logosnode' or 'cloud' — every provider of one kind, or null for every provider. */
+  providerType: string | null;
   apiKeyId: number | null;
   errorsOnly: boolean;
 }
@@ -166,6 +168,7 @@ export class StatsWebsocketService {
           user_id: scope.userId,
           team_id: scope.teamId,
           provider_id: scope.providerId,
+          provider_type: scope.providerType,
           api_key_id: scope.apiKeyId,
           errors_only: scope.errorsOnly || null,
         })
@@ -411,6 +414,7 @@ export class StatsWebsocketService {
           user_id: current.scope?.userId ?? null,
           team_id: current.scope?.teamId ?? null,
           provider_id: current.scope?.providerId ?? null,
+          provider_type: current.scope?.providerType ?? null,
           api_key_id: current.scope?.apiKeyId ?? null,
           errors_only: current.scope?.errorsOnly || null,
           status: current.feedStatus ?? null,

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    logicalFilePath="liquibase/changelog/140_model_recommended_default.xml"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- models.recommended_default: the one model a Logos admin recommends as
+         the start model of coding tools. The gateway marks it in /v1/models,
+         and claude-logos starts an unpinned session on it when the key can use
+         it. The partial unique index allows at most one flagged model. -->
+    <changeSet id="140-model-recommended-default" author="logos">
+        <addColumn tableName="models">
+            <column name="recommended_default" type="BOOLEAN" defaultValueBoolean="false">
+                <constraints nullable="false"/>
+            </column>
+        </addColumn>
+        <sql>
+            CREATE UNIQUE INDEX models_single_recommended_default
+                ON models (recommended_default) WHERE recommended_default
+        </sql>
+        <rollback>
+            <sql>DROP INDEX IF EXISTS models_single_recommended_default</sql>
+            <dropColumn tableName="models" columnName="recommended_default"/>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

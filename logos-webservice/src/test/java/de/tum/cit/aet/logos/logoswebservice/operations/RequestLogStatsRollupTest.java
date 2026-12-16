@@ -166,9 +166,9 @@ class RequestLogStatsRollupTest {
 
             assertRollupIsEmpty();
             var live = stats(statsService.getRequestLogStats(
-                start(), end(), 24, null, null, null, null, false, List.of(5002), "finished", List.of(6001, 6401)));
+                start(), end(), 24, null, null, null, null, null, false, List.of(5002), "finished", List.of(6001, 6401)));
             assertThat(requestLogService.countFeedRows(
-                start(), end(), null, null, null, null, false, "finished", List.of(5002), List.of(6001, 6401)))
+                start(), end(), null, null, null, null, null, false, "finished", List.of(5002), List.of(6001, 6401)))
                 .isEqualTo(8L);
             populateRollup();
             assertThat(rolledUpRowsForHour(6)).isGreaterThan(0);
@@ -177,9 +177,9 @@ class RequestLogStatsRollupTest {
                 SELECT SUM(requests) FROM log_entry_hourly_stats WHERE model_id = 5002 AND is_benchmark
                 """, Long.class)).isEqualTo(2L);
             var mixed = stats(statsService.getRequestLogStats(
-                start(), end(), 24, null, null, null, null, false, List.of(5002), "finished", List.of(6001, 6401)));
+                start(), end(), 24, null, null, null, null, null, false, List.of(5002), "finished", List.of(6001, 6401)));
             assertThat(requestLogService.countFeedRows(
-                start(), end(), null, null, null, null, false, "finished", List.of(5002), List.of(6001, 6401)))
+                start(), end(), null, null, null, null, null, false, "finished", List.of(5002), List.of(6001, 6401)))
                 .isEqualTo(8L);
             assertThat(mixed).isEqualTo(live);
 
@@ -413,7 +413,7 @@ class RequestLogStatsRollupTest {
                 WHERE bucket_hour = CAST(? AS timestamptz) AND model_id = 5002 AND lifecycle_state = 'queued'
                 """, Long.class, rangeStart)).isEqualTo(2L);
             assertThat(requestLogService.countFeedRows(
-                rangeStart, rangeEnd, null, null, null, null, false, "error", modelIds, providerIds))
+                rangeStart, rangeEnd, null, null, null, null, null, false, "error", modelIds, providerIds))
                 .isZero();
 
             // This is a historical hour covered by the watermark. The stored
@@ -428,7 +428,7 @@ class RequestLogStatsRollupTest {
                 """);
 
             Map<String, Object> currentErrorStats = stats(statsService.getRequestLogStats(
-                rangeStart, rangeEnd, 1, null, null, null, null, false, modelIds, "error", providerIds));
+                rangeStart, rangeEnd, 1, null, null, null, null, null, false, modelIds, "error", providerIds));
             assertThat((Map<String, Object>) currentErrorStats.get("totals")).containsEntry("requests", 1L);
             assertThat((Map<String, Object>) currentErrorStats.get("statusCounts")).containsOnlyKeys("timeout")
                 .containsEntry("timeout", 1);
@@ -438,7 +438,7 @@ class RequestLogStatsRollupTest {
                 .satisfies(row -> assertThat(row).containsEntry("count", 1L));
 
             Map<String, Object> recent = requestLogService.getLatestRequests(
-                rangeStart, rangeEnd, null, null, null, null, false, "error", null, null,
+                rangeStart, rangeEnd, null, null, null, null, null, false, "error", null, null,
                 10, true, modelIds, providerIds);
             assertThat(recent).containsEntry("total", 2L);
             assertThat((List<Map<String, Object>>) recent.get("requests")).satisfiesExactly(
@@ -447,7 +447,7 @@ class RequestLogStatsRollupTest {
                 row -> assertThat(row).containsEntry("request_id", "roll-dirty-ordinary")
                     .containsEntry("benchmark", false));
             assertThat(requestLogService.countFeedRows(
-                rangeStart, rangeEnd, null, null, null, null, false, "queued", modelIds, providerIds))
+                rangeStart, rangeEnd, null, null, null, null, null, false, "queued", modelIds, providerIds))
                 .isZero();
             assertThat(jdbc.queryForObject("""
                 SELECT SUM(requests) FROM log_entry_hourly_stats

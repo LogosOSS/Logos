@@ -46,6 +46,10 @@ The totals and charts exclude benchmark requests.
 
 ![The Statistics Requests tab with a queued request that has the Benchmark badge](/img/roles/logos-admin-statistics.png)
 
+Failed requests show the error message directly in the request card. Select **View content** to inspect the request and response.
+
+![A failed request with its error visible and View content closed](/img/roles/logos-admin-statistics-request-error.png)
+
 The **Local Providers** tab shows live worker state, memory and GPU metrics.
 The **Requests** filters do not change this view. Each worker node has its own section. Next to the name of the
 worker, the page shows `version: <commit>` and an info icon. `<commit>` is the
@@ -231,6 +235,28 @@ grants do not load, then the dialog cannot remove an alias. Select
 
 ![The confirmation before an alias with grants is removed](/img/roles/logos-admin-model-alias-remove.png)
 
+### Recommended Default Model
+
+The recommended default model is the model that coding tools start on if the
+user selects no model. Only one model can be the recommended default. The model
+list of the API (`/v1/models`) marks this model with `"logos_default": true`.
+Only keys that can use the model see the marker.
+
+To set the recommended default model:
+
+1. Select the pencil icon (**Edit model**) of the model.
+2. Select **Recommended default model**.
+3. If another model is the default now, then a note names that model. The
+   default moves from that model when you save.
+4. Select **Save**.
+
+![Edit Model with Recommended default model selected](/img/roles/logos-admin-model-default.png)
+
+The model list shows **Default** below the name of the default model. To remove
+the default, clear **Recommended default model** and select **Save**. If no
+model is the default, or if a key cannot use it, then `claude-logos` starts on
+the first chat model in the list of the key.
+
 ### Model requests
 
 Select **Model requests** to see which models users request and how many votes each model has.
@@ -302,7 +328,7 @@ Select **Stop benchmark** to cancel the active batch.
 
 **Stopped · benchmark window ended** means fewer than half of the test's requests completed successfully before the scheduled end.
 In **Overview**, expand the last attempt to see its completed request count. The nightly summary shows the result across rounds.
-The unfinished test does not produce a completed measurement. Earlier completed measurements remain in **Benchmark runs**.
+The unfinished test does not produce a completed measurement. Earlier completed measurements remain in **All benchmark runs**.
 Expand **View stop details & configuration** to read the technical reason.
 This stop alone does not confirm that the worker is ready. Actual worker errors remain errors.
 
@@ -312,8 +338,8 @@ The [Model Benchmarks guide](../admin/model-benchmarks.md) explains the confirma
 
 The **Performance → Overview** section shows **Workers**, **Currently deployed** and **Timeline**.
 Select **Benchmarks** for manual runs, **Request measurements** for request times, or **Analysis** for comparisons.
-Expand **Benchmark runs** to read saved runs grouped by dataset.
-Without a nightly series, expand **Benchmark runs** to find **Highest recorded throughput** for each provider's latest captured workload.
+Expand **All benchmark runs** to read saved runs grouped by dataset.
+Without a nightly series, expand **All benchmark runs** to find **Highest recorded throughput** for each provider's latest captured workload.
 Older workloads are not ranked against it. Unknown controls do not establish a comparison.
 Manual benchmarks do not apply these parameters automatically. Nightly runs with saved request datasets can apply verified improvements.
 
@@ -348,7 +374,7 @@ Select **Last adoption** when available to find the last confirmed adoption if t
 Each trial shows its change from the baseline of its round, if available.
 Select a run to open the benchmark dialog with its settings and any reason for exclusion.
 Select **Show all** to open the full timeline at its newest run. Scroll left to see older runs.
-Expand **What does Logos check?** to see how Logos selects a trial.
+Under the timeline, **What does Logos check?** summarizes the three adoption checks.
 Every matched request must complete with the expected finish reason. An output length difference above 20% raises a warning.
 Automatic adoption requires a lower median response time and a p95 at or below the measured baseline for that worker and model.
 The confirmation run must meet both latency limits. Output throughput is a separate measurement.
@@ -358,7 +384,7 @@ Compare the two baseline measurements and the repeated candidate. The original a
 
 ![Latency recheck with repeated response times and the measured difference between baseline runs](../static/img/roles/logos-admin-benchmark-latency-recheck.png)
 
-Expand **Benchmark runs** to see the latest 5 results per dataset.
+Expand **All benchmark runs** to see the latest 5 results per dataset.
 A baseline shows its own throughput and 0% change. Missing comparisons show why the baseline is unavailable. Select **Show all** to read older results.
 Select **Before**, **After** or **Change** to sort all results from highest to lowest.
 Select the same column again to reverse the order. Missing values stay at the end.
@@ -392,7 +418,7 @@ Select **Edit model settings** to open the model editor for the selected worker.
 Open a row under **Running lanes** to compare the live values with the saved configuration.
 Select **View performance** to return to the same worker's overview and timeline.
 
-Expand **Benchmark history** to inspect measurements and previous adoption decisions.
+**Benchmark history** shows the measurement. **Run comparison** shows the best measured, best passing and last adopted runs when available.
 **Best measured result** and **Best passing result** show median response time and output tokens per second.
 The first value is the one Logos used to select the run.
 Select a run in **Timeline** to compare its parameters with the round baseline.
@@ -402,7 +428,7 @@ A fresh comparison must verify a historical candidate before automatic adoption.
 
 ![Worker runtime settings with benchmark history expanded](../static/img/roles/logos-admin-deployed-configuration.png)
 
-The reported settings are visible on desktop and mobile. Benchmark history starts closed.
+The reported settings and benchmark history are visible on desktop and mobile. Warnings and exclusions start closed.
 **Analysis** opens with **Compare parameter values** expanded. Select the **Reference run**, **Parameter** and **Metric**.
 The chart shows one parameter at a time, with a dashed reference line and measured changes. Select **Prefix caching** or **N-gram decoding** when those settings have comparable results.
 Only matching workloads and other captured settings enter the comparison.
@@ -421,14 +447,16 @@ Expand **Runtime terms and other serving parameters** for less common terms.
 
 ![Grouped benchmark glossary](../static/img/roles/logos-admin-benchmark-glossary.png)
 
-### Nightly Benchmarks
+<span id="nightly-benchmarks" />
+
+### Automatic Benchmarks
 
 The **Performance** tab provides automatic benchmarks for each model/worker pair.
 Calibration runs first. Benchmarks use the remaining time.
 The configured maintenance limit controls simultaneous workers, including manual starts. The default is 1 worker.
 Schedules are off by default. Activation requires an updated, connected worker.
-See [deployment requirements](../deployment.md#nightly-benchmarks) before activation.
-See the [nightly benchmark guide](../admin/nightly-benchmarks.md) for rotation, parameter values and recovery rules.
+See [deployment requirements](../deployment.md#automatic-benchmarks) before activation.
+See the [automatic benchmark guide](../admin/automatic-benchmarks.md) for rotation, parameter values and recovery rules.
 
 1. Open a model from **Models**.
 2. Select **Performance**.
@@ -460,9 +488,9 @@ Rounds for the same model can share the measured baseline within the window.
 The worker returns to service after the model block ends.
 The dataset keeps its original freeze date across runs. Its content hash remains in the configuration details.
 Logos sends one notification after the last round of each scheduled run.
-The inbox shows a preview of up to three lines. Select the notification to read the full message and mark it as read.
+The inbox shows a preview of up to three lines. Select the notification to mark it as read. Select the arrow at its right edge to read the full message.
 Select **View benchmark** with its number to open the benchmark dialog.
-The **Benchmark runs** table groups runs by dataset. Select a column heading to change the order.
+The **All benchmark runs** table groups runs by dataset. Select a column heading to change the order.
 Each sortable column cycles through the initial order, ascending order and descending order.
 
 ![Benchmark notification with a link to its captured measurement](../static/img/roles/logos-admin-benchmark-notification.png)
@@ -499,10 +527,10 @@ Other models on the same worker continue to serve requests.
 
 Some deployments select a user instead of a fixed dataset.
 **Request workload** shows the configured number of successful FULL requests and the username.
-All configurations use the same selection for that night.
+Before the first benchmark of the night, Logos samples 100 of the user's latest 2,000 qualifying requests. All configurations use that sample.
 The dataset controls are unavailable because the deployment setting controls this source.
 The worker shows a selection error if too few requests qualify.
-See [deployment-specific request sources](../admin/nightly-benchmarks.md#deployment-specific-request-sources) for the exact rules.
+See [deployment-specific request sources](../admin/automatic-benchmarks.md#deployment-specific-request-sources) for the exact rules.
 
 ![Automatic benchmarks with recent user requests](../static/img/roles/logos-admin-nightly-automatic-source.png)
 
@@ -719,8 +747,9 @@ If a comparable benchmark found a better placement, then the purple banner
 **Recommended by benchmark** shows it. Select **Use recommendation** to set the size, the
 KV cache memory and the context length. You can change them afterwards.
 
-**Advanced settings** has groups: **Placement**, **Engine** and, under **All engine settings**,
-**Memory and precision**, **Performance and stability**, **Serving** and **Arguments**.
+**Advanced settings** shows **Placement**, **Engine**, **Arguments** and **Custom settings**
+when you open the editor. Enter vLLM command-line flags one per line in **Extra arguments**.
+Open **All engine settings** for **Memory and precision**, **Performance and stability**, and **Serving**.
 Read the explanation below each field. For example, **Speculative decoding** accepts a vLLM
 configuration as JSON. With no specification, decoding is off.
 
@@ -840,6 +869,8 @@ The page has these parts:
   has a warning. The button is off, with a reason, when a required core or agent worker deployer is offline or a deployment is running.
 * **History.** The latest 50 deployments, each with its number, the person who
   started it and the time. Filter them by status. Click a row to open its page.
+  The [Audit Log](#audit-log) lists each deployment together with the permission
+  changes.
 * **Page of a deployment.** Click a row of the history, or **View details**, to open
   it. The page shows the status, the events of each node and, for a
   failed part, the end of the container log. A running deployment updates itself.
@@ -927,6 +958,30 @@ shows the reason and the end of the container log of the new container.
 If the core fails, the workers do not start. They have the status **Not
 started**. Fix the cause and deploy again.
 
+### Read the notification of a deployment
+
+When a deployment ends, Logos sends one notification to the Logos admins. It
+sends one notification for each deployment, not one for each node. A deployer
+that reports late does not send a second notification.
+
+![Notifications of deployments that succeeded, failed and were rolled back](../static/img/roles/logos-admin-deployment-notification.png)
+
+Each notification has these parts:
+
+* **Title.** The title shows the number of the deployment and the result:
+  **succeeded**, **failed**, **rolled back** or **abandoned**.
+* **Message.** After a success, the message names the version that runs now and
+  the number of deployers that updated, for example *Now runs 1.0.0 · 2/2
+  deployers updated*. A build of `main` shows as *a new version*. After a
+  failure, a rollback or an abandon, the message starts with the number of
+  deployers that updated, for example *0/2 deployers updated*. The first line of
+  the reason follows.
+* **View details.** Click the link to open the page of the deployment. The link
+  also works when the page of another deployment is open.
+
+Click a notification to mark it as read. Click the arrow at its right edge to
+read the full message. The inbox keeps every notification.
+
 ### Add a core or agent worker deployer
 
 1. In the part **Deployers**, click **Add a deployer**.
@@ -965,7 +1020,7 @@ A measured charge of zero stays zero and does not trigger a notification.
 Open a card to see the affected model, provider, reason and UTC time window.
 Select **View prices** to inspect the model’s tariffs, or **View billing** if the model is unavailable.
 
-Opening a card or following its link marks it as read for you. When the underlying billing issue has been resolved for every request in the group, the notification becomes read for all affected administrators. It remains in **All**.
+Selecting a card, opening its full message with the arrow, or following its link marks it as read for you. When the underlying billing issue has been resolved for every request in the group, the notification becomes read for all affected administrators. It remains in **All**.
 
 ![Billing notifications showing a booked estimate and a request without a calculated charge](/img/roles/logos-admin-cloud-billing-notifications.png)
 
@@ -981,7 +1036,7 @@ The team list shows each team’s privacy setting, owners and members.
 
 ![Teams page](/img/roles/logos-admin-team-management.png)
 
-Select the **View permission history** action beside a team to open its permission audit log.
+Select the **View permission history** action beside a team to open the [Audit Log](#audit-log).
 The log starts with that team's ID as a filter.
 
 ### Team privacy
@@ -1021,29 +1076,123 @@ Clear the option to remove automatic access. Manually granted models keep their 
 ## Audit Log
 
 Only Logos Admins can open **Audit Log** in the sidebar.
-The page shows model and provider permission changes for teams and API keys.
-Each entry shows the action, time, recorded names, IDs, actor and cause.
+The page lists the permission changes and the deployments in one history.
+The newest event is first.
 
-1. Open **Audit Log** to see changes across all teams.
-2. Enter a team, API key, model or provider ID to limit the results.
-3. Enter a local time range if necessary.
-4. Select **Apply filters**.
-5. Select **Older** or **Newer** to move through the results.
+* **Permission changes.** A grant or a removal of a model, provider or alias for a team or an API key.
+  Each entry shows the action, time, recorded names, IDs, actor and cause.
+* **Deployments.** A deployment that an admin started on the page [Deployments](#deployments) and that changed something.
+  Each entry shows the number, start time, image tag, admin and result.
 
-Select a name in the results to filter by its ID.
-Select **Clear filters** to see all changes again.
-The end of a time range excludes changes at that time.
+![Audit log with permission changes and deployments](/img/roles/logos-admin-audit-log.png)
+
+1. Open **Audit Log** to see all events.
+2. Select **Permission changes** or **Deployments** to see one kind of event.
+3. To limit permission changes, enter a team, API key, model or provider ID.
+4. If necessary, enter a local time range.
+5. Select **Apply filters**.
+6. Select **Older** or **Newer** to move through the results.
+
+Select **All events** to see both kinds again.
+Select a name in a permission change to filter by its ID.
+Select **Clear filters** to remove all filters.
+The ID fields are off when you select **Deployments**.
+A deployment has no team, API key, model or provider.
+The end of a time range excludes events at that time.
 The URL keeps the filters when you share or bookmark the page.
 
-![Permission audit log](/img/roles/logos-admin-permission-audit.png)
+### Deployments in the log
+
+Logos adds a deployment to the log only if it changed something.
+A deployment changed something if at least one deployer replaced a container, or tried to.
+The log lists these deployments:
+
+* A deployment that put a new version on a host.
+* A deployment that put a new version on a host and then rolled back to the previous version.
+* A deployment that failed after the swap began, for example because the new version did not pass the checks.
+
+The log does not list these deployments:
+
+* A deployment where every host already ran the version.
+* A deployment that stopped before the swap, for example because the host could not download the image,
+  the node did not drain, or the deployer sent no report while it downloaded the image.
+
+The page **Deployments** lists every deployment, also the ones that the log leaves out.
+A deployment that has several parts is in the log if one of its parts changed something.
+For example, the core got the new version and one worker could not download the image.
+A deployment enters the log when its first part has changed something.
+
+A deployment entry has these parts:
+
+| Column | Content |
+|---|---|
+| **WHEN / EVENT** | The number of the deployment and the time that it started. Select the number to open the page of the deployment. |
+| **WHERE** | A dash (—). A deployment has no team, API key, model or provider. |
+| **WHAT** | The image tag. A build shows the short commit hash. The line under the tag shows where the image comes from. |
+| **ACTOR** | The name of the Logos Admin who started the deployment. |
+| **CAUSE / OUTCOME** | The outcome: **Succeeded**, **Failed** or **Rolled back**. A deployment that has not ended shows **No outcome yet**. A deployment that did not succeed has more lines. |
+
+The line under the image tag has one of these values:
+
+| Line | The image is |
+|---|---|
+| **Main** | A build of the branch `main`. The tag is the commit hash. |
+| **PR #318** | A build of a pull request. The tag has the number of the pull request. |
+| **Release** | A release version, for example `1.0.2`. |
+| **Moving tag** | A tag that names no fixed build, for example `latest`. |
+
+A tag of any other form has no line.
+
+If a deployment did not succeed, the column **CAUSE / OUTCOME** shows more lines under the status:
+
+1. **Abandoned by** and the name of the admin, if an admin abandoned the deployment.
+2. What failed and where, for example **Verification failed · Docs Local Worker**.
+   The second part is the name of the deployer that reported the failure.
+3. The first line of what that deployer said.
+   The column shows 2 lines of the text.
+   Point at the text to read all of it.
+
+The first step that failed gives the lines 2 and 3.
+To see all steps, open the page of the deployment.
+The status **Rolled back** means that the host started the previous version again.
+
+The first part of line 2 has one of these values:
+
+| Phrase | Meaning |
+|---|---|
+| **Image pull failed** | The host could not download the image. Nothing changed on the host. |
+| **Drain blocked** | The node did not get its turn within the time limit (default: 2 hours), because another node was out of service. Nothing changed. |
+| **Drain timed out** | The node did not finish its requests within the time limit (default: 15 minutes). Nothing changed. |
+| **Drain state unknown** | The orchestrator stopped to answer after it closed the node to new requests. Nothing changed. |
+| **Swap failed** | The host could not replace the containers. |
+| **Verification failed** | The new version did not pass the checks. |
+| **Rollback failed** | The way back to the previous version failed too. The node needs manual action. |
+| **Internal error** | The node manager of the host had an error. |
+| **Timed out** | The deployer sent no report within the time limit (default: 30 minutes). Logos ended the step. |
+
+The log has these limits:
+
+* The log lists only deployments that an admin started on the page **Deployments**.
+  The command `node-manager deploy` does not add an entry.
+* A deployment that changed nothing is not in the log.
+  It is only on the page **Deployments**.
+* Each environment lists only its own deployments.
+  The Audit Log of Prod does not show the deployments of Dev or Test.
+* The page does not update itself.
+  Reload the page to see the outcome of a deployment that has no outcome yet.
+
+### Deleted teams and API keys
 
 If you delete a team or API key, its history remains available from **Audit Log**.
-The entries keep the names and IDs from the time of each change.
+The entries keep the names of teams, API keys, models and providers from the time of each change.
+An entry also keeps the name of the user who made the change.
+The name stays the same if you delete the user.
+It also stays the same if you restore an export that gives the ID of the user to another person.
 Deletion also records the removal of its permission grants.
 Alias grants appear with the alias name and the label **Alias**.
 If you remove an alias, then the log records the removal of its grants.
-History starts when permission auditing is enabled.
-The page does not change permissions.
+History of permission changes starts when permission auditing is enabled.
+The page does not change permissions or deployments.
 
 ## Agent Sessions
 
@@ -1072,13 +1221,17 @@ The page has these parts, from top to bottom:
   change.
 - **Memory per session (MiB)** sets the memory limit of each new session. A
   running session keeps its memory limit.
-- **Sessions at once** sets the maximum number of sessions that run at the
-  same time. The maximum is the number of sessions that the memory budget
-  holds. You can only set a lower value. The value 0 starts no new session.
+- **Sessions at once** limits how many sessions run at the same time.
+  Move the slider all the way to the right to use the full memory budget,
+  even when it holds more than 100 sessions. You can set a lower limit
+  from 0 to 100. At 0, running sessions finish and no new sessions start.
 - **Model inference** sets where new sessions send model requests. Only Logos Admins can change this setting.
 - **Session lists.** **Active**, **Queue** and **Finished** show the
   sessions. Select a session to show its details and messages. Use the
   arrows of a queued session to change its position in the queue.
+  A session that the runner started for an issue, a pull request or a review shows that trigger first.
+  The trigger shows the type, the number and the title. The session details link the trigger to GitHub.
+  The workspace name follows the trigger. The runner uses any free workspace and renames a workspace that it created.
   The session log records the worker that accepted the session.
   A queued session keeps its inference target. Its status shows if it waits for local capacity or cloud admission.
   **Queued** is the time before the session started. **Paused** adds up recorded pauses after starting,
@@ -1100,14 +1253,14 @@ The page has these parts, from top to bottom:
   **Runner artifact disk** shows the capacity and free space of the filesystem that stores agent artifacts.
   Docker volumes can use a different filesystem. This view does not set disk limits.
 
-Select a session to read **Agent messages** as the agent works. **Agent** identifies
-the parent. **Subagent** and a short identifier distinguish child messages.
-Short messages are visible inline. Select a long message preview to expand
-its paragraphs, lists and code. Open **Diagnostic log** to see tool activity
-and runner output, including the logs of older sessions.
+Select a session to see all recorded **Agent messages** together. Select the
+**Agent messages** heading to hide or show the entire conversation.
+**Agent** identifies the parent. **Subagent** and a short identifier distinguish
+child messages. Open **Diagnostic log** to see tool activity and runner output,
+including the logs of older sessions.
 The message view keeps up to 64 recent messages and marks shortened text.
 
-![Expanded agent session with parent and child messages and a code sample](/img/roles/logos-admin-agents-messages.png)
+![An open session with all agent messages visible and the diagnostic log collapsed](/img/roles/logos-admin-agents-messages.png)
 
 Repository analyses of the linked repositories of the teams also run here.
 Each night, the runner checks for stable GitHub releases published after the last successful analysis. It only uses release commits on the linked branch. Promoting an older prerelease may not trigger a scan.
@@ -1185,7 +1338,7 @@ In a private session, the agent can read issues from the linked repository.
 It cannot create a fork, push a branch, post a comment, or open a pull request.
 It cannot capture Dev screenshots.
 In **Task**, ask for the issue link, the proposed change, and the checks in the final response.
-Expand the session and open **Agent messages** to review the result.
+Expand the session to review the result under **Agent messages**.
 
 The session list and the session details show the repository of a session on
 a linked repository. In the session list, the repository shows below the task,
@@ -1219,7 +1372,7 @@ the progress and download the results. See [App Admin → Batches](app-admin.md#
 
 ## Security incidents
 
-Open **Agents**, then select **Security incidents**. Only Logos Admins can open
+Open **Agents**, select **Fleet security**, then select **Security incidents →**. Only Logos Admins can open
 this page or use its API. The examples below are illustrative. They do not show
 the security state of a production system.
 
@@ -1297,7 +1450,7 @@ for the request format and other source options.
 
 ## Fleet security
 
-Open **Security incidents**, then select **Fleet security →**. Only Logos Admins can open this page. The
+Open **Agents**, then select **Fleet security**. Only Logos Admins can open this page. The
 examples below are illustrative. They use `example.org` names and do not show a real fleet.
 
 The page answers one question: which hosts are critically vulnerable now? The fleet orchestrator sends the
@@ -1366,10 +1519,21 @@ rating, as described above. An override from an admin stays in effect until the 
 
 ### Read a host
 
-Select a host. The page shows the operating system, the kernel, the containers with their images, and the
-findings of all severities.
+Select a host. The page shows the operating system and the kernel. Below them is one row for each source of
+findings. **Host OS** is the first row. It holds the findings in the packages of the operating system. Each
+container has its own row with its image. The containers with urgent or unconfirmed findings come first.
 
-![A host with its containers and findings](/img/roles/logos-admin-fleet-host.png)
+![A host with the Host OS row and one row for each container](/img/roles/logos-admin-fleet-host.png)
+
+Each row shows the number of findings for each rating. Select a row to show its findings of all severities.
+The page shows 100 findings at first. It adds the next findings when you scroll to the end of the list. Set
+the **Rating** and **Severity** filters to make the list shorter.
+
+Select **Copy report** to copy all findings of the host as Markdown. Filters and closed rows do not limit the report.
+The report has one section for the operating system and one section for each container.
+Each section has a table of the findings. For urgent,
+unconfirmed and relevant findings, it also gives the rationale, the recommended action and the open
+questions. Use the report to give the findings to the person or the agent that repairs the host.
 
 Select an advisory ID to read the details. The details show the Trivy severity, the rating, the rationale and
 the recommended action. They also show open questions, earlier answers, the override and the event history.
@@ -1377,7 +1541,8 @@ If an agent session rated the finding, a link opens that session on the **Agents
 
 ### Answer a question
 
-1. Select the host, then select the advisory ID of an **Unconfirmed** finding.
+1. Select the host and the row of the container or of **Host OS**. Then select the advisory ID of an
+   **Unconfirmed** finding.
 2. Read the question and the hosts it applies to.
 3. Check the fact on the hosts. Do not guess.
 4. Enter the answer in **Answer**. Use at least 20 characters and at most 2000 characters.
@@ -1457,10 +1622,9 @@ gets 401. A key of another team gets 403. The key can use only the three routes 
 |---|---|---|
 | `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` | not set | The team whose API keys can send intake data. |
 | `LOGOS_AGENT_FLEET_ASSESS_SEVERITIES` | `CRITICAL,HIGH` | More severities that the model rates: `HIGH`, `MEDIUM` or `LOW`. The model always rates `CRITICAL` findings and known exploited vulnerabilities. Logos ignores an unknown name and writes a warning to the log. |
-| `LOGOS_AGENT_FLEET_MAX_ACTIVE` | `2` | The maximum number of fleet rating sessions that run at the same time. |
 
 Each request needs a `Content-Length` header. A request without it gets 411. A request with a body over the
-limit gets 413. The limit is 8 MiB on the inventory route and 16 MiB on the scan route. Set a limit in the
+limit gets 413. The limit is 8 MiB on the inventory route and 64 MiB on the scan route. Set a limit in the
 proxy in front of the agent service too.
 
 ### Link a configuration repository
@@ -1602,7 +1766,7 @@ means unknown, but an empty list means none.
   `allow`, `deny`, `reject` or `limit`. `port` is a port, a range such as `8000:8010`, or `null` for all ports.
   For a route rule, the port is the container port, because the rule applies after Docker translates the
   address. `source` is `any` or an address range. `destination` is `any` (the default) or the address range a
-  route rule is limited to, such as one container's address. Send at most 200 rules in both directions
+  route rule is limited to, such as one container's address. Send at most 300 rules in both directions
   together. Omit `rules` if the orchestrator does not know them; an empty list means that the host has no
   rules.
 - Set `filters_published_ports` to `true` only if the firewall filters the ports that containers publish, for

@@ -20,6 +20,7 @@ not affect connectedness — patch
 """
 
 import datetime
+import math
 import re
 from typing import Any, Dict, Optional
 
@@ -315,6 +316,17 @@ def resolve_proxy_model_from_deployments(
         if candidate["name"] == model_name:
             return candidate["id"], candidate["name"]
     return None
+
+
+def engine_metric(value: Any) -> float | None:
+    """Preserve unknown engine gauges instead of inventing an idle zero."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return numeric if math.isfinite(numeric) and numeric >= 0 else None
 
 
 def _safe_float(value: Any) -> Optional[float]:

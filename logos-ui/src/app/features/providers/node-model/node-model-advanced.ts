@@ -15,10 +15,10 @@ export interface FieldGroup {
 export const FIELD_GROUPS: FieldGroup[] = [
   { id: 'placement', title: 'Placement', top: true },
   { id: 'engine', title: 'Engine', top: true },
+  { id: 'arguments', title: 'Arguments', top: true },
   { id: 'memory', title: 'Memory and precision', top: false },
   { id: 'performance', title: 'Performance and stability', top: false },
   { id: 'serving', title: 'Serving', top: false },
-  { id: 'arguments', title: 'Arguments', top: false },
 ];
 
 export interface FieldOption {

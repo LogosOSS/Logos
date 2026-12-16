@@ -1153,6 +1153,7 @@ def _gather_insights(provider_id: int, config: Dict[str, Any], snapshot: dict | 
         snapshot=snapshot,
         supports=supports,
         calibrating=calibrating,
+        calibrating_model=registry.calibrating_model(provider_id),
         benchmarks=benchmarks,
         model_ids=model_ids,
         gpu_slices=gpu_slices,

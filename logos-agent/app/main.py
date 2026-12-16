@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import json
 import logging
@@ -13,6 +14,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import Response, StreamingResponse
+from pydantic import TypeAdapter
 
 from . import (
     analysis_triggers,
@@ -223,7 +225,7 @@ def _runner_controls(state: controls.Controls, worker: Status | None) -> control
     resources = worker.resources if worker else None
     return controls.replace(
         state,
-        configured_parallel=resources.max_parallel if resources else 0,
+        remote=True,
         configured_memory_mb=resources.session_memory_mb if resources else None,
         reported_budget=(
             memory_budget.Budget(resources.budget_mb, resources.host_mb, "worker heartbeat") if resources else None
@@ -329,7 +331,6 @@ async def _control_state(state: controls.Controls) -> ControlState:
         admits_new_sessions=bool(worker and worker.healthy and not state.admission_block()),
         max_parallel=state.max_parallel,
         max_parallel_override=state.max_parallel_override,
-        max_parallel_configured=state.parallel_limit,
         max_parallel_available=state.max_parallel_available,
         session_memory_mb=state.session_memory_mb,
         session_memory_override=state.session_memory_override,
@@ -714,6 +715,7 @@ async def retry_session(session_id: int, principal: Principal = Depends(require_
             screenshot_paths=[],
             trigger_kind=row.get("trigger_kind"),
             trigger_ref=row.get("trigger_ref"),
+            trigger_title=row.get("trigger_title"),
             branch=row.get("branch_name"),
             reply_target=row.get("reply_target"),
             reaction_target=row.get("reaction_target"),
@@ -937,6 +939,9 @@ def _summary_fields(row: dict, worker: Status | None = None) -> dict:
         else None
     )
     fields["memory_current_bytes"] = live
+    # Resolved here rather than in the web application, which is told neither
+    # the configured repository nor the shape of a trigger reference.
+    fields["trigger_url"] = triggers.trigger_url(row.get("trigger_kind"), row.get("trigger_ref"), row.get("repo_slug"))
     if live is not None:
         # The sampler may commit a newer peak after this request's SELECT.
         fields["memory_peak_bytes"] = max(live, row.get("memory_peak_bytes") or 0)
@@ -955,6 +960,33 @@ async def import_security_scan(
         raise HTTPException(422, str(exc)) from exc
 
 
+_COMPRESS_FROM_BYTES = 64 * 1024
+_HOST_DETAIL = TypeAdapter(dict)
+
+
+def _accepts_gzip(encodings: str) -> bool:
+    for item in encodings.lower().split(","):
+        coding, _, weight = item.partition(";")
+        if coding.strip() == "gzip":
+            if not weight:
+                return True
+            try:
+                return 0 < float(weight.strip().removeprefix("q=")) <= 1
+            except ValueError:
+                return False
+    return False
+
+
+def _host_response(detail: dict, accept_encoding: str) -> Response:
+    # Serialize directly to bytes. A host can have tens of thousands of findings.
+    body = _HOST_DETAIL.dump_json(detail)
+    headers = {"Vary": "Accept-Encoding"}
+    if len(body) >= _COMPRESS_FROM_BYTES and _accepts_gzip(accept_encoding):
+        body = gzip.compress(body, compresslevel=4)
+        headers["Content-Encoding"] = "gzip"
+    return Response(body, media_type="application/json", headers=headers)
+
+
 @app.get("/security/fleet", tags=["security"])
 async def get_fleet(_: Principal = Depends(require_agent_operator)) -> dict:
     return await security_fleet_views.overview()
@@ -965,12 +997,12 @@ async def get_fleet_summary(_: Principal = Depends(require_security_ingest)) -> 
     return await security_fleet_views.summary()
 
 
-@app.get("/security/fleet/hosts/{key}", tags=["security"])
-async def get_fleet_host(key: str, _: Principal = Depends(require_agent_operator)) -> dict:
+@app.get("/security/fleet/hosts/{key}", tags=["security"], response_model=dict)
+async def get_fleet_host(key: str, request: Request, _: Principal = Depends(require_agent_operator)) -> Response:
     detail = await security_fleet_views.host_detail(key.strip().lower())
     if detail is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Host not found")
-    return detail
+    return await asyncio.to_thread(_host_response, detail, request.headers.get("accept-encoding", ""))
 
 
 @app.post("/security/fleet/assessments/{assessment_id}/answers", tags=["security"])

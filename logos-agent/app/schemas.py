@@ -224,6 +224,14 @@ class SessionSummary(BaseModel):
     # ('<event-kind>'). Null for sessions a person created.
     trigger_kind: str | None = None
     trigger_ref: str | None = None
+    # The title of the issue, pull request or conversation this answers, as
+    # it was written. What the Agents page shows next to the trigger, since
+    # the reference is an id and the workspace a pooled one may be named
+    # after earlier work.
+    trigger_title: str | None = None
+    # The conversation the trigger points at, resolved against the session's
+    # repository. Null when the reference names no issue or pull request.
+    trigger_url: str | None = None
     # For a repository analysis: which linked repository and whose team it
     # is, so the session list says what is being analysed. The slug stays
     # after the link is removed; the team name does not.
@@ -305,14 +313,13 @@ class ControlState(BaseModel):
     mode_reason: str = ""
     paused: bool = False
     admits_new_sessions: bool = True
-    # The ceiling in force. `max_parallel_override` is null when the
-    # environment's configured value stands.
+    # The ceiling in force. `max_parallel_override` is null when no operator
+    # lowered it.
     max_parallel: int
     max_parallel_override: int | None = None
-    max_parallel_configured: int
     # The most sessions that may run at once with the current memory per
-    # session: what the host's memory budget holds, within the configured
-    # cap. The ceiling in force never exceeds it; an operator can lower it.
+    # session: what the host's memory budget holds. The ceiling in force
+    # never exceeds it; an operator can lower it.
     max_parallel_available: int = 0
     # The memory limit of a session started now, and the deployment's default.
     session_memory_mb: int = 0
@@ -335,7 +342,7 @@ class ControlUpdate(BaseModel):
     # Why it was stopped, for the people who find it stopped.
     reason: str = Field(default="", max_length=200)
     # 0 drains without pausing: nothing new starts, what runs keeps running.
-    # Null clears the override and the configured ceiling applies again.
+    # clear_max_parallel restores the ceiling derived from the memory budget.
     max_parallel: int | None = Field(default=None, ge=0, le=100)
     clear_max_parallel: bool = False
     # The memory limit of each session started from now on, in MiB. Null

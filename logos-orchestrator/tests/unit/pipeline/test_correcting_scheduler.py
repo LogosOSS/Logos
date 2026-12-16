@@ -173,10 +173,10 @@ class MockLogosNodeFacade:
     def cancel_warm_booking(self, request_id):
         pass
 
-    def book_queued_warm_lane(self, model_id, provider_id, request_id, context_tokens=0):
+    def book_queued_warm_lane(self, model_id, provider_id, request_id, context_tokens=0, eligible_workers=frozenset()):
         pass
 
-    def book_warm_lane(self, model_id, provider_id, request_id, context_tokens=0):
+    def book_warm_lane(self, model_id, provider_id, request_id, context_tokens=0, eligible_workers=frozenset()):
         pass
 
     def on_request_start(self, request_id, **kwargs):

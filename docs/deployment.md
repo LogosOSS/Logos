@@ -80,11 +80,28 @@ Missing, empty, and invalid values select `simple`. Invalid values produce a war
 | `demand` | ETTFT routing; demand-based residency, victim selection, and competitive activation gates; automatic drains of busy lanes. |
 | `lru` | ETTFT routing and demand-based residency; LRU victims; no competitive activation gates; automatic drains of busy lanes. |
 
-Simple prefers sleep to stop. It does not create speculative demand replicas or displace busy lanes.
+Simple prefers sleep to stop. It does not displace busy lanes.
 FIFO applies to residency activations. Existing request priorities within each model still apply.
 All policies retain GPU and host-RAM limits, locks, checks for active requests, minimum hold times, and failure cooldowns.
 
-The production and local development Compose files pass this variable to the orchestrator.
+Simple gives priority to models that need their first lane.
+Simple can then add lanes on any worker that the requests can use.
+The planner uses these checks.
+
+1. It counts requests in the scheduler queue once per model.
+   It counts requests in the engine queue if no suitable lane has an empty queue.
+2. If concurrent requests take more time per output token, the planner also estimates the delay.
+   Free dispatch capacity reduces this estimate.
+3. The planner compares the total delay across requests with the time to wake or load a lane on each worker.
+   It uses only free GPUs and keeps active requests on their lanes.
+4. After each start, the planner checks new worker reports before it adds another lane.
+
+A short increase in traffic can end before a new lane is ready.
+If these increases occur frequently, keep an additional lane ready.
+
+Set `LOGOS_REPLICATE_ON_FREE_VRAM=false` to disable this action.
+For Demand and LRU, this setting disables speculative replica loads.
+The production and local development Compose files pass both variables to the orchestrator.
 Check host environment variables and additional Compose files for overrides before a policy change.
 The benchmark topology retains its explicit `E2E_RESIDENCY_POLICY` default of `demand`.
 The simulation workflow selects each policy explicitly.
@@ -646,11 +663,15 @@ the commands in [Updating](#updating). On a worker host, use the command in
 * If you remove a provider, Logos removes its worker from the page
   **Deployments**. The history of its deployments stays.
 
-## Nightly Benchmarks
+<span id="nightly-benchmarks" />
 
-To retain a fixed Dev workload, leave `LOGOS_NIGHTLY_REQUEST_USERNAME` empty.
-To freeze 50 recent requests on Prod, set this variable to the exact Prod username.
-See [deployment-specific request sources](admin/nightly-benchmarks.md#deployment-specific-request-sources) for selection and failure rules.
+## Automatic Benchmarks
+
+During upgrade, rename `LOGOS_NIGHTLY_REQUEST_USERNAME` to `LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME` in the core host configuration. The previous name works if the new variable is unset. An explicitly empty new value selects the fixed workload.
+
+To retain a fixed Dev workload, leave `LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME` empty.
+To randomly sample 100 of the latest 2,000 qualifying requests before the first automatic benchmark of the day on Prod, set this variable to the exact Prod username.
+See [deployment-specific request sources](admin/automatic-benchmarks.md#deployment-specific-request-sources) for selection and failure rules.
 This setting reads the deployment's own database. It does not copy Prod requests to Dev.
 
 Nightly benchmarks require updates to the webservice, orchestrator, web application and selected workers.
@@ -705,7 +726,7 @@ The coordinator releases calibration claims only after worker confirmation.
 The `LOGOS_MAINTENANCE_WINDOW_*` variables provide the default until a shared schedule is saved.
 `LOGOS_MAINTENANCE_TIMEZONE` controls their shared timezone.
 
-See the [nightly benchmark guide](admin/nightly-benchmarks.md)
+See the [automatic benchmark guide](admin/automatic-benchmarks.md)
 for activation, the fixed workload, parameter values, API requests and diagnostic states.
 
 ## Security & Rate Limiting
@@ -887,11 +908,24 @@ MLX nodes do not use the compose-based deploy path above. Metal cannot pass into
 a container. Docker on macOS runs a Linux VM with no GPU passthrough, so a
 containerized lane would use the CPU without a warning.
 
-Here, the image is a distribution artifact. On the Mac, `scripts/bootstrap-macos.sh`
-pulls the image and extracts the payload with `docker cp` to
-`~/logos-workernode-mlx`. Then it runs the worker natively under a launchd
-agent. A native run also keeps the orchestrator in control, because a native
+Here, the image is a distribution artifact. On the Mac,
+[`logos-workernode/scripts/bootstrap-macos.sh`](https://github.com/LogosOSS/Logos/blob/main/logos-workernode/scripts/bootstrap-macos.sh)
+downloads the image layers from the registry over HTTPS and extracts the
+payload to `~/logos-workernode-mlx`. The Mac does not need Docker. Then the
+script runs the worker natively under a launchd agent. A native run also keeps the orchestrator in control, because a native
 process can fork `vllm serve` on command. A container cannot do this.
+
+To install a node, run these commands on the Mac. You do not need a clone of
+the repository:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/LogosOSS/Logos/main/logos-workernode/scripts/bootstrap-macos.sh
+chmod +x bootstrap-macos.sh
+./bootstrap-macos.sh
+```
+
+The script installs the missing prerequisites (Homebrew, git, uv and
+`python@3.13`), the worker and vllm-metal, and the launchd agent.
 
 To update to a new version, run the bootstrap script on the node again. Do not
 use `docker compose pull`. The script is idempotent and keeps `config.yml`,
@@ -901,7 +935,8 @@ The orchestrator treats these nodes as ordinary vLLM workers. The protocol did
 not change. Sleep/wake is not available, because it needs CUDA virtual memory.
 The server therefore frees memory when it stops and restarts lanes.
 
-Full setup, sizing and troubleshooting: `logos-workernode/MACOS.md`.
+Full setup, sizing and troubleshooting:
+[`logos-workernode/MACOS.md`](https://github.com/LogosOSS/Logos/blob/main/logos-workernode/MACOS.md).
 
 ## Inference Gateway Replicas
 

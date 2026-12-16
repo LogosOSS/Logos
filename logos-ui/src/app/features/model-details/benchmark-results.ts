@@ -1,5 +1,6 @@
 import { afterNextRender, inject, Injector, LOCALE_ID, ChangeDetectionStrategy, Component, computed, ElementRef, input, output, signal, viewChild } from '@angular/core';
 import { DatePipe, DecimalPipe, formatNumber } from '@angular/common';
+import { TumAetUiAccordionComponent, TumAetUiAccordionPanelComponent } from '@tumaet/ui-angular';
 import { RouterLink } from '@angular/router';
 import { benchmarkDurationPair, formatBenchmarkDuration, formatBenchmarkIssue } from '../../shared/utils/benchmark-duration';
 import { ModelProviderBenchmark } from '../../shared/models/provider.model';
@@ -16,7 +17,7 @@ type ResultColumn = 'runId' | 'measuredFrom' | 'before' | 'after' | 'delta';
 @Component({
   selector: 'app-benchmark-results',
   standalone: true,
-  imports: [DatePipe, DecimalPipe, ModalFormComponent, RouterLink, BenchmarkChangeButton],
+  imports: [TumAetUiAccordionComponent, TumAetUiAccordionPanelComponent, DatePipe, DecimalPipe, ModalFormComponent, RouterLink, BenchmarkChangeButton],
   templateUrl: './benchmark-results.html',
   styleUrl: './benchmark-results.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,

@@ -573,6 +573,25 @@ class WorkerConfig(BaseModel):
         return value
 
 
+def capability_item(item: Any) -> tuple[str, dict[str, Any]] | None:
+    """Model name and inline settings of a capabilities_models entry.
+
+    Reads "org/m", {"model": "org/m", ...} and {"org/m": {...}}. None when
+    the entry names no model.
+    """
+    if isinstance(item, str):
+        return item, {}
+    if not isinstance(item, dict):
+        return None
+    if item.get("model"):
+        return str(item["model"]), {k: v for k, v in item.items() if k != "model"}
+    if "model" not in item and len(item) == 1:
+        ((name, settings),) = item.items()
+        if isinstance(name, str) and (settings is None or isinstance(settings, dict)):
+            return name, dict(settings or {})
+    return None
+
+
 class LogosConfig(BaseModel):
     """Outbound control-plane connection to Logos.
 
@@ -629,15 +648,14 @@ class LogosConfig(BaseModel):
         names = []
         overrides = dict(values.get("capabilities_overrides") or {})
         for entry in raw:
-            if isinstance(entry, str):
-                names.append(entry)
-            elif isinstance(entry, dict) and "model" in entry:
-                model_name = str(entry["model"])
-                names.append(model_name)
-                # Extract everything except "model" as profile overrides
-                ov = {k: v for k, v in entry.items() if k != "model"}
-                if ov:
-                    overrides[model_name] = ov
+            parsed = capability_item(entry)
+            if parsed is None:
+                logger.warning("Ignoring capabilities_models entry that names no model: %r", entry)
+                continue
+            model_name, ov = parsed
+            names.append(model_name)
+            if ov:
+                overrides[model_name] = ov
         values["capabilities_models"] = names
         values["capabilities_overrides"] = overrides
         values["configured_models"] = list(names)

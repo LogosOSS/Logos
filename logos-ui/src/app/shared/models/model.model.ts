@@ -16,6 +16,8 @@ export interface Model {
   profile_ratings?: ModelProfileRatings | null;
   /** Only present for logos_admin (the endpoint is open to all roles). */
   last_used_at?: string | null;
+  /** The one model coding tools such as claude-logos start on when the user picks none. */
+  recommended_default?: boolean;
 }
 
 /** One model alias with its current model and the grants that follow it. */
@@ -54,4 +56,6 @@ export interface UpdateModelPayload {
   weight_quality?: number;
   /** Full replacement map of Likert 1–5 ratings (empty object clears). */
   profile_ratings?: ModelProfileRatings;
+  /** True moves the recommended default to this model; false clears it here. */
+  recommended_default?: boolean;
 }

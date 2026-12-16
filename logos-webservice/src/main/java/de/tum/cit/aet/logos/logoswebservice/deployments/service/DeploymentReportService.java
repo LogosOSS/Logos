@@ -219,7 +219,7 @@ public class DeploymentReportService {
         }
         settle(plan, planSteps, now);
         steps.saveAll(planSteps);
-        ended.forEach(step -> notifier.stepEnded(plan, step));
+        notifyIfPlanEnded(plan, true, planSteps);
     }
 
     private void change(
@@ -229,6 +229,7 @@ public class DeploymentReportService {
             DeployerApi.ReportItem item,
             Instant now) {
         StepStatus before = step.getStatus();
+        boolean planWasRunning = plan.getStatus() == PlanStatus.running;
         boolean late = before.isTerminal();
         if (late && before != StepStatus.cancelled && !PlanSequencer.TIMED_OUT.equals(step.getFailure())) {
             return;
@@ -248,8 +249,13 @@ public class DeploymentReportService {
         settle(plan, planSteps, now);
         steps.saveAll(planSteps);
         plans.save(plan);
-        if (!late && !before.isTerminal() && step.getStatus().isTerminal()) {
-            notifier.stepEnded(plan, step);
+        notifyIfPlanEnded(plan, planWasRunning, planSteps);
+    }
+
+    /** One notification for the deployment, when its last step has ended. A report after that adds none. */
+    private void notifyIfPlanEnded(DeploymentPlan plan, boolean wasRunning, List<DeploymentStep> planSteps) {
+        if (wasRunning && plan.getStatus() != PlanStatus.running) {
+            notifier.planEnded(plan, planSteps);
         }
     }
 
@@ -321,6 +327,7 @@ public class DeploymentReportService {
             return 0;
         }
         List<DeploymentStep> planSteps = steps.findByPlanIdOrderByPositionAscDeployerNameAsc(planId);
+        boolean planWasRunning = plan.getStatus() == PlanStatus.running;
         planSteps.forEach(entityManager::refresh);
         List<DeploymentStep> ended = PlanSequencer.timeOut(
             planSteps, now.minus(properties.silenceLimit()), properties.silenceLimit(), now);
@@ -329,7 +336,7 @@ public class DeploymentReportService {
         }
         settle(plan, planSteps, now);
         steps.saveAll(planSteps);
-        ended.forEach(step -> notifier.stepEnded(plan, step));
+        notifyIfPlanEnded(plan, planWasRunning, planSteps);
         return ended.size();
     }
 

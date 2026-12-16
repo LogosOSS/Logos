@@ -55,7 +55,7 @@ class TeamActivityServiceAggregateCacheTest {
                 return List.of();
             });
         when(repository.findTeamLiveCounts(anyInt(), any(), any())).thenReturn(null);
-        when(repository.findRequestersWithTraffic(any(), any(), any(), any(), anyBoolean()))
+        when(repository.findRequestersWithTraffic(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any()))
             .thenReturn(List.of());
         when(repository.findMostAskedQuestions(any(), any(), any(), anyInt(), anyInt()))
             .thenReturn(List.of());
@@ -152,7 +152,7 @@ class TeamActivityServiceAggregateCacheTest {
             return List.of();
         });
         when(repository.findTeamLiveCounts(anyInt(), any(), any())).thenReturn(null);
-        when(repository.findRequestersWithTraffic(any(), any(), any(), any(), anyBoolean()))
+        when(repository.findRequestersWithTraffic(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any()))
             .thenReturn(List.of());
         when(repository.findMostAskedQuestions(any(), any(), any(), anyInt(), anyInt()))
             .thenReturn(List.of());

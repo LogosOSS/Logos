@@ -7,19 +7,24 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/iotest"
 	"time"
 )
 
 type priceStub struct {
-	calls []driver.NamedValue
-	err   error
+	calls      []driver.NamedValue
+	err        error
+	reserveErr error
 }
 
 func (s *priceStub) Connect(context.Context) (driver.Conn, error) { return s, nil }
@@ -32,7 +37,7 @@ func (s *priceStub) Close() error              { return nil }
 func (s *priceStub) Begin() (driver.Tx, error) { return nil, errors.New("unexpected transaction") }
 func (s *priceStub) QueryContext(_ context.Context, sql string, args []driver.NamedValue) (driver.Rows, error) {
 	if strings.HasPrefix(sql, "INSERT INTO log_entry") {
-		return &stubResult{value: int64(1)}, nil
+		return &stubResult{value: int64(1)}, s.reserveErr
 	}
 	if strings.Contains(sql, "SELECT known FROM complete") {
 		return &stubResult{value: true}, nil
@@ -287,6 +292,114 @@ func TestProviderHeadersAndMethod(t *testing.T) {
 	w := httptest.NewRecorder()
 	if err := g.cloud(w, r, gatewayKey{}, d, nil, time.Now(), false); err != nil || w.Code != 201 || w.Body.String() != `{"ok":true}` {
 		t.Fatalf("status=%d err=%v, body=%s", w.Code, err, w.Body)
+	}
+}
+
+func TestClientDisconnectBeforeProviderResponse(t *testing.T) {
+	g := relayTestGateway(t)
+	started := make(chan struct{}, 1)
+	g.client.Transport = relayRoundTripper(func(r *http.Request) (*http.Response, error) {
+		started <- struct{}{}
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	clientCtx, cancelClient := context.WithCancel(req.Context())
+	req = req.WithContext(clientCtx)
+	w := httptest.NewRecorder()
+	result := make(chan error, 1)
+	go func() {
+		result <- g.cloud(w, req, gatewayKey{}, deployment{provider: 1, providerName: "synthetic", target: "http://synthetic.test/v1/responses"}, nil, time.Now(), false)
+	}()
+	<-started
+	cancelClient()
+	var err error
+	select {
+	case err = <-result:
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay outlived the client disconnect")
+	}
+	var logged relayLogged
+	if !errors.As(err, &logged) {
+		t.Fatalf("expected the diagnosed failure marker, got %v", err)
+	}
+	if logged.Error() != "relay failure logged" {
+		t.Errorf("marker message exposes the endpoint: %q", logged.Error())
+	}
+	if !errors.Is(errors.Unwrap(err), context.Canceled) {
+		t.Errorf("marker lost the cancellation chain: %v", err)
+	}
+	if !strings.Contains(w.Body.String(), "client disconnected before provider response") {
+		t.Errorf("recorded failure %q", w.Body.String())
+	}
+	if report, _ := g.cloudHealth.report(); len(report.Providers) != 0 {
+		t.Errorf("client disconnect counted against the provider: %+v", report.Providers)
+	}
+}
+
+func TestProviderTransportFailureRecordsHealth(t *testing.T) {
+	g := relayTestGateway(t)
+	g.client.Transport = relayRoundTripper(func(*http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("dial synthetic.test: %w", syscall.ECONNREFUSED)
+	})
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	err := g.cloud(w, r, gatewayKey{}, deployment{provider: 1, providerName: "synthetic", target: "http://synthetic.test/v1/chat/completions"}, nil, time.Now(), false)
+	var logged relayLogged
+	if !errors.As(err, &logged) {
+		t.Fatalf("expected the diagnosed failure marker, got %v", err)
+	}
+	if logged.Error() != "relay failure logged" {
+		t.Errorf("marker message exposes the endpoint: %q", logged.Error())
+	}
+	if !errors.Is(errors.Unwrap(err), syscall.ECONNREFUSED) {
+		t.Errorf("marker lost the transport chain: %v", err)
+	}
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "upstream unavailable") {
+		t.Errorf("status %d body %q", w.Code, w.Body)
+	}
+	report, _ := g.cloudHealth.report()
+	if len(report.Providers) != 1 || report.Providers[0].ConsecutiveFailures != 1 || report.Providers[0].LastError != "connection_refused" {
+		t.Errorf("provider health not recorded: %+v", report.Providers)
+	}
+}
+
+func TestForwardNamedLogsProviderFailureOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		stub      *priceStub
+		transport relayRoundTripper
+		wantBody  string
+		wantLog   string
+	}{
+		{"pre-response transport failure", &priceStub{}, relayRoundTripper(func(*http.Request) (*http.Response, error) {
+			return nil, fmt.Errorf("dial synthetic.test: %w", syscall.ECONNREFUSED)
+		}), "upstream unavailable", "connection_refused"},
+		{"reserve failure", &priceStub{reserveErr: errors.New("reservation store unavailable")}, nil, "reservation failed", "cloud forward failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := sql.OpenDB(tc.stub)
+			t.Cleanup(func() { db.Close() })
+			g := &Gateway{db: db, admission: newAdmission(db, "")}
+			if tc.transport != nil {
+				g.client.Transport = tc.transport
+			}
+			g.admission.caps.blocked.Store(&providerLease{expires: time.Now().Add(time.Minute)})
+			g.admission.snapshots.entries[budgetKey{scope: "limit-key", id: 7}] = &budgetEntry{value: budgetValue{}, loaded: time.Now()}
+			body := []byte(`{"model":"synthetic-model","messages":[{"role":"user","content":"hi"}]}`)
+			r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+			w := httptest.NewRecorder()
+			var logs bytes.Buffer
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+			g.forwardNamed(w, r, gatewayKey{id: 7}, admissionPolicy{kind: "application"}, deployment{provider: 5, base: "http://synthetic.test/v1/"}, parseObject(body), body, time.Now(), "chat/completions")
+			if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), tc.wantBody) {
+				t.Fatalf("status %d body %q", w.Code, w.Body)
+			}
+			if n := strings.Count(logs.String(), "cloud forward failed"); n != 1 || !strings.Contains(logs.String(), tc.wantLog) {
+				t.Errorf("failure logged %d times, want once containing %q: %s", n, tc.wantLog, logs.String())
+			}
+		})
 	}
 }
 

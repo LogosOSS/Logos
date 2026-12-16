@@ -22,7 +22,6 @@ _last_logged_state: tuple[str, bool, float] | None = None
 
 
 class Resources(BaseModel):
-    max_parallel: int = Field(ge=0)
     session_memory_mb: int = Field(gt=0)
     budget_mb: int = Field(ge=0)
     host_mb: int | None = Field(default=None, gt=0)

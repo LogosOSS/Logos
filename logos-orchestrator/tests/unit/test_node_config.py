@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from logos.dbutils.dbrequest import NodeConfigEntry
-from logos.node_config import conflict_warnings, entry_errors
+from logos.node_config import conflict_warnings, entry_errors, keep_stored_number_forms
 
 
 def _entry(capability=None, overrides=None, model_name="org/model"):
@@ -233,3 +233,55 @@ def test_a_shared_calibration_carries_its_fingerprint_and_every_measured_size():
         "config_fingerprint": "FP",
         "calibrations_by_tp": [{"tp": 1}],
     }
+
+
+def _row(name="org/a", capability=None, overrides=None):
+    return {"model_name": name, "capability": capability or {}, "overrides": overrides or {}}
+
+
+def test_an_unchanged_number_keeps_the_form_it_was_stored_in():
+    stored = [_row(capability={"min_context_fraction": 1.0}, overrides={"gpu_memory_utilization": 0.90})]
+    saved = [_row(capability={"min_context_fraction": 1}, overrides={"gpu_memory_utilization": 0.9})]
+
+    kept = keep_stored_number_forms(saved, stored)
+
+    assert repr(kept[0]["capability"]["min_context_fraction"]) == "1.0"
+    assert kept[0]["overrides"] == {"gpu_memory_utilization": 0.9}
+
+
+def test_a_changed_number_is_stored_as_given():
+    kept = keep_stored_number_forms(
+        [_row(capability={"min_context_fraction": 0.5}, overrides={"max_num_seqs": 8})],
+        [_row(capability={"min_context_fraction": 1.0}, overrides={"max_num_seqs": 4.0})],
+    )
+
+    assert kept[0]["capability"] == {"min_context_fraction": 0.5}
+    assert repr(kept[0]["overrides"]["max_num_seqs"]) == "8"
+
+
+def test_numbers_inside_lists_and_mappings_keep_their_form_too():
+    stored = [_row(overrides={"speculative_config": {"p": 1.0, "n": [2.0, 3]}, "extra_args": ["--x", 1.0]})]
+    saved = [_row(overrides={"speculative_config": {"p": 1, "n": [2, 3, 4]}, "extra_args": ["--x", 1]})]
+
+    kept = keep_stored_number_forms(saved, stored)[0]["overrides"]
+
+    assert repr(kept["speculative_config"]["p"]) == "1.0"
+    assert [repr(v) for v in kept["speculative_config"]["n"]] == ["2.0", "3", "4"]
+    assert repr(kept["extra_args"][1]) == "1.0"
+
+
+def test_booleans_and_strings_are_never_turned_into_numbers():
+    kept = keep_stored_number_forms(
+        [_row(overrides={"enforce_eager": True, "dtype": "auto", "x": 1})],
+        [_row(overrides={"enforce_eager": 1, "dtype": 1.0, "x": True})],
+    )
+
+    assert kept[0]["overrides"] == {"enforce_eager": True, "dtype": "auto", "x": 1}
+    assert kept[0]["overrides"]["enforce_eager"] is True
+    assert kept[0]["overrides"]["x"] is not True
+
+
+def test_a_model_that_was_not_stored_before_is_left_alone():
+    new = [_row(name="org/new", capability={"min_context_fraction": 1})]
+
+    assert keep_stored_number_forms(new, [_row(name="org/other")]) == new

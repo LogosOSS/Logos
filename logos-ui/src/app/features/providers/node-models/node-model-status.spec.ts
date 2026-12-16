@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { NodeModelInsight } from '../../../shared/models/node-config.model';
-import { hasTuning } from './node-model-status';
+import { calibrationLabel, hasTuning, isUnlisted, placementLabel } from './node-model-status';
 
 const model = (best: Record<string, unknown> | null, current: Record<string, unknown> = {}, comparable = true) =>
   ({
@@ -59,5 +59,25 @@ describe('a recommendation of a benchmark', () => {
     expect(hasTuning(model({ tensor_parallel_size: 4 }, {}, false))).toBe(false);
     expect(hasTuning(model({ block_size: 16 }))).toBe(false);
     expect(hasTuning(model(null))).toBe(false);
+  });
+});
+
+describe('a model with only an old calibration left', () => {
+  const calibrated = { status: 'calibrated', reason: null, results: [] };
+  const insight = (row: boolean, reported: boolean) =>
+    ({ row, reported, configured: false, calibration: calibrated, calibrating: false }) as unknown as NodeModelInsight;
+
+  it('is unlisted when the node neither configures nor reports it', () => {
+    expect(isUnlisted(insight(false, false))).toBe(true);
+    expect(isUnlisted(insight(true, false))).toBe(false);
+    expect(isUnlisted(insight(false, true))).toBe(false);
+  });
+
+  it('says it is not configured, while the calibration stays visible', () => {
+    expect(placementLabel(insight(false, false)).text).toBe('Not configured');
+    expect(placementLabel(insight(false, false)).tone).toBe('warn');
+    expect(calibrationLabel(insight(false, false)).title).toContain('not in the configuration');
+    expect(placementLabel(insight(true, true)).text).toBe('Automatic');
+    expect(calibrationLabel(insight(true, true)).title).toBeNull();
   });
 });

@@ -45,7 +45,7 @@ class RequestLogServiceTransactionTest {
 
     @Test
     void fullFilteredPageAndCountUseOneReadOnlySnapshot() {
-        assertSnapshot(service.getLatestRequests(null, null, null, null, null, 17, false,
+        assertSnapshot(service.getLatestRequests(null, null, null, null, null, null, 17, false,
             null, null, null, 10, true, List.of(), List.of()));
     }
 
