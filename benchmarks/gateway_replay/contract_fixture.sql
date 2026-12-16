@@ -20,7 +20,9 @@ INSERT INTO api_key_model_permissions(api_key_id,model_id) VALUES(652,503);
 INSERT INTO api_key_provider_permissions(api_key_id,provider_id) VALUES(652,503);
 
 -- Explicit grants on an application key can exceed its team's defaults.
-INSERT INTO teams(id,name,privacy_scope) VALUES(653,'contract-custom-grants','WORLDWIDE');
+-- The budget stays explicit: the schema default is 0, which admission
+-- enforces as "exhausted" and would answer every cloud case with HTTP 402.
+INSERT INTO teams(id,name,privacy_scope,default_monthly_budget_micro_cents) VALUES(653,'contract-custom-grants','WORLDWIDE',100000000);
 INSERT INTO team_members(user_id,team_id,is_owner) VALUES(501,653,true);
 INSERT INTO api_keys(id,key_value,name,key_type,team_id,user_id,environment,log,settings,default_priority,is_active,use_custom_permissions)
 VALUES(653,'lg-contract-granted','granted','application',653,NULL,'test','FULL','{}',1,true,true),
