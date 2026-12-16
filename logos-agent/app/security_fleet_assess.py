@@ -17,7 +17,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from . import controls, db
+from . import controls, db, worker_control
 from .artifacts import assessment_evidence, fetch_assessment
 from .config import settings
 from .security_fleet import PRESENT_CTE, evidence_fingerprint, pair_evidence, record_events
@@ -145,7 +145,7 @@ async def due_batches() -> list[dict]:
     their first subject, ordered by subject kind (image first), key, then assessment id. A pair due
     again after a failure is retried alone, so it cannot fail other pairs with it.
     """
-    ceiling = (await controls.current()).max_parallel
+    ceiling = worker_control.runner_controls(await controls.current(), await worker_control.status()).max_parallel
     async with db.sessionmaker()() as conn:
         waiting = (
             await conn.execute(
