@@ -1,7 +1,6 @@
 import { Component, Input, ChangeDetectionStrategy } from '@angular/core';
 import { TeamDetail, TeamMember, TeamApiKey } from '../../../../shared/models/team.model';
-
-const MICRO = 100_000_000;
+import { formatBudget } from '../budget';
 
 @Component({
   selector: 'app-overview-tab',
@@ -28,7 +27,7 @@ export class OverviewTabComponent {
   get budgetPct(): number {
     const limit = this.team.team_monthly_budget_micro_cents;
     const used = this.team.budget_used_micro_cents ?? 0;
-    if (!limit) return 0;
+    if (limit == null || limit <= 0) return 0;
     return Math.min((used / limit) * 100, 100);
   }
 
@@ -37,10 +36,7 @@ export class OverviewTabComponent {
   }
 
   formatDollars(mc: number | null): string {
-    if (mc === null || mc === undefined) return '-';
-    return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(
-      mc / MICRO,
-    );
+    return mc == null ? '-' : formatBudget(mc);
   }
 
   formatRate(v: number | null): string {

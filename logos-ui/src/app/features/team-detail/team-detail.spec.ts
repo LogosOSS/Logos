@@ -57,7 +57,7 @@ describe('TeamDetail', () => {
     component.team.set({
       id: 5, name: 'Research team', show_on_public_stats: false, public_category: null,
     } as TeamDetailModel);
-    component.applyPublicStats({ show_on_public_stats: true, public_category: 'Research' });
+    component.applySettings({ show_on_public_stats: true, public_category: 'Research' });
     expect(component.team()).toMatchObject({
       id: 5, name: 'Research team', show_on_public_stats: true, public_category: 'Research',
     });

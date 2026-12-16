@@ -153,22 +153,7 @@
               }
             </div>
             <div class="cell-num" role="cell" data-label="Budget">
-              <div class="budget-cell">
-                @if (hasBudgetLimit(key)) {
-                  <div class="budget-bar-track">
-                    <div
-                      class="budget-bar-fill"
-                      [style.width.%]="budgetPct(key)"
-                      [style.background]="budgetBarColor(key)"
-                    ></div>
-                  </div>
-                  <span class="budget-nums">
-                    {{ formatBudget(budgetUsed(key)) }} / {{ formatBudget(effectiveBudget(key)) }}
-                  </span>
-                } @else {
-                  <span class="budget-nums">{{ formatBudget(budgetUsed(key)) }} / ∞</span>
-                }
-              </div>
+              <app-key-budget-cell [key]="key" [defaultBudget]="team?.default_monthly_budget_micro_cents" />
             </div>
             <div class="cell-num" role="cell" data-label="Cloud RPM">
               {{ formatLimit(effectiveCloudRpm(key)) }}

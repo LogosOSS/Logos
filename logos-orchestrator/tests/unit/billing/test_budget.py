@@ -61,20 +61,39 @@ def test_local_provider_skips_exhausted_budget(key_type, limit, used):
     assert exc.value.status_code == 402
 
 
-def test_default_bucket_rejects_when_over():
+@pytest.mark.parametrize("provider_id", [None, 3])
+@pytest.mark.parametrize("limit,used", [(0, 0), (100, 100)])
+def test_default_bucket_rejects_at_limit(provider_id, limit, used):
     db = _FakeDb()
-    db.default_used = 100
+    db.team = {"team_monthly_budget_micro_cents": limit}
+    db.team_used = db.default_used = used
     with pytest.raises(HTTPException) as exc:
-        check_monthly_budget(db, _auth(), True, "2026-10-01", provider_id=3)
+        check_monthly_budget(db, _auth(), True, "2026-10-01", provider_id=provider_id)
     assert exc.value.status_code == 402
     assert "Team monthly budget exceeded" in exc.value.detail
 
 
-def test_sponsored_provider_unlimited_skips_default_bucket():
+@pytest.mark.parametrize("limit,used", [(None, 1000), (100, 99)])
+def test_default_bucket_allows_unlimited_or_remaining_budget(limit, used):
     db = _FakeDb()
-    db.default_used = 100
-    db.provider_override = (True, None)
+    db.team = {"team_monthly_budget_micro_cents": limit}
+    db.default_used = used
     check_monthly_budget(db, _auth(), True, "2026-10-01", provider_id=3)
+
+
+@pytest.mark.parametrize("provider_limit", [None, 50])
+def test_provider_override_skips_zero_team_budget(provider_limit):
+    db = _FakeDb()
+    db.team = {"team_monthly_budget_micro_cents": 0}
+    db.provider_override = (True, provider_limit)
+    check_monthly_budget(db, _auth(), True, "2026-10-01", provider_id=3)
+
+
+def test_application_key_ignores_zero_team_budget():
+    db = _FakeDb()
+    db.team = {"team_monthly_budget_micro_cents": 0}
+    db.key_limit = 10
+    check_monthly_budget(db, _auth(key_type="application"), True, "2026-10-01", provider_id=3)
 
 
 def test_provider_override_cap_rejects():

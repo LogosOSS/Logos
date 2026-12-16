@@ -356,17 +356,15 @@ func (a *admission) check(ctx context.Context, k gatewayKey, p admissionPolicy, 
 		}
 		message := "Team monthly budget exceeded for this provider. Contact your admin."
 		r.team, r.teamScope, r.provider = k.team, "usage-provider", d.provider
-		check := cap.amount.Valid
 		if !cap.present {
 			r.teamScope, r.provider = "usage-default", 0
 			cap, err = a.limit(ctx, budgetKey{scope: "limit-team", id: k.team})
 			if err != nil {
 				return r, quotaUnavailable(err)
 			}
-			check = cap.amount.Valid && cap.amount.Int64 > 0
 			message = "Team monthly budget exceeded. Contact your admin."
 		}
-		if check {
+		if cap.amount.Valid {
 			total, err := a.used(ctx, budgetKey{scope: r.teamScope, id: r.team, provider: r.provider, month: month})
 			if err != nil {
 				return r, quotaUnavailable(err)
