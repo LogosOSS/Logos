@@ -312,3 +312,36 @@ func TestLaneCommandsRejectInvalidReservationsBeforeLaunch(t *testing.T) {
 		t.Fatal("invalid command had side effects")
 	}
 }
+
+func TestDynamicLayoutReplansGPUSelection(t *testing.T) {
+	e, c := newTestLaneEngine(t)
+	e.gpu = simulatedInventory(t)
+	e.cfg.Worker.GPUs = "0,1"
+	e.profiles[c.Model] = map[string]any{"base_residency_mb": 3000.0, "residency_source": "calibrated", "tensor_parallel_size": 1}
+	c.GPUs = "0"
+	id := c.LaneID()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if _, err := e.add(ctx, c, false); err != nil {
+		t.Fatal(err)
+	}
+	update := map[string]any{"vllm_config": map[string]any{"tensor_parallel_size": 2}, "gpu_devices": "0"}
+	params := map[string]any{"updates": update}
+	if _, err := e.reconfigure(ctx, id, params); err == nil {
+		t.Fatal("ignored explicit selection")
+	}
+	delete(update, "gpu_devices")
+	update["vllm_config"] = map[string]any{"tensor_parallel_size": 3}
+	if _, err := e.reconfigure(ctx, id, params); err == nil {
+		t.Fatal("exceeded worker pool")
+	}
+	update["vllm_config"] = map[string]any{"tensor_parallel_size": 2}
+	status, err := e.reconfigure(ctx, id, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := status["lane_config"].(lane.Config)
+	if got.GPUs != "0,1" || got.Engine.TP != 2 || got.AutoTP {
+		t.Fatalf("incorrect placement: %s TP=%d", got.GPUs, got.Engine.TP)
+	}
+}

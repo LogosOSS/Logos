@@ -141,7 +141,7 @@ func vllmMetrics(raw string) (map[string]any, map[string]float64) {
 		case "num_requests_running":
 			result["requests_running"] = value
 		case "gpu_cache_usage_perc", "gpu_cache_usage_percent", "kv_cache_usage_perc", "kv_cache_usage_percent":
-			result["gpu_cache_usage_percent"] = value
+			result["gpu_cache_usage_percent"] = value * 100
 		case "prefix_cache_hit_rate":
 			result["prefix_cache_hit_rate"] = value
 		case "prefix_cache_queries", "gpu_prefix_cache_queries":

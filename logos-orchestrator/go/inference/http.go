@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"logos.local/gateway/billingcounts"
@@ -25,6 +26,7 @@ import (
 )
 
 type API struct {
+	scales                            sync.Map // canonical model name to immutable effortScale
 	EncodeAnswer                      func(context.Context, string) ([]float32, error)
 	RequestOwner                      int64
 	Metrics                           *monitoring.Metrics
@@ -228,6 +230,9 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		providers = append(providers, d.provider)
 	}
 	model := choices[0].name
+	if requested != model {
+		rec.requested = requested
+	}
 	a.Live.Start(rec.request, model, int64(promptEstimate(p)), at)
 	defer a.Live.Finish(rec.request)
 	timeout := a.Timeout
@@ -329,20 +334,16 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 			}
 		}()
 	}
+	effort := a.prepareEffort(model, p, &rec)
 	params := map[string]any{"lane_id": lease.Lane, "request_path": path, "payload": p}
 	if !stream {
 		ctx, stop := context.WithTimeout(r.Context(), timeout)
 		relayStart := time.Now()
-		frame, err := lease.Infer(ctx, params)
+		result, problem := effort.infer(func() (worker.Frame, error) { return lease.Infer(ctx, params) })
 		a.Traces.Add(trace, "rpc.send_command", time.Since(relayStart), 1)
 		stop()
-		if err != nil || !frame.Success {
-			fail(502, "Worker inference failed")
-			return
-		}
-		var result laneReply
-		if json.Unmarshal(frame.Result, &result) != nil || result.Status < 100 || result.Status > 599 || len(result.Body) == 0 {
-			fail(502, "Invalid worker response")
+		if problem != "" {
+			fail(502, problem)
 			return
 		}
 		for phase, v := range result.Perf {
@@ -392,20 +393,10 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		idle = timeout
 	}
 	sent := false
-	var prefix, errorBody []byte
-	var errorStatus int
+	var prefix []byte
 	var binarySize int64
 	binaryMedia := ""
-	err = streamWithRetry(r.Context(), lease, model, window, params, idle, func(chunk []byte, code int, media string) error {
-		if code >= 400 && code <= 599 {
-			errorStatus = code
-			if len(errorBody)+len(chunk) <= 1<<20 {
-				errorBody = append(errorBody, chunk...)
-			} else {
-				return errors.New("provider error body too large")
-			}
-			return nil
-		}
+	err = streamWithRetry(r.Context(), lease, model, window, params, idle, effort, func(chunk []byte, _ int, media string) error {
 		if path == "v1/audio/speech" && len(chunk) > 0 {
 			mt, _, parseErr := mime.ParseMediaType(media)
 			if parseErr == nil && (strings.HasPrefix(mt, "audio/") || mt == "application/octet-stream") {
@@ -456,9 +447,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		}
 		return http.NewResponseController(w).Flush()
 	})
-	if errorStatus != 0 {
-		err = &worker.StreamError{Status: errorStatus, Body: errorBody, Message: fmt.Sprintf("Provider HTTP %d", errorStatus)}
-	} else if binaryMedia != "" {
+	if binaryMedia != "" {
 		if outcome.full {
 			outcome.response, _ = json.Marshal(map[string]any{"binary_response": true, "content_type": binaryMedia, "size": binarySize})
 		}
@@ -469,10 +458,14 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		reason = err.Error()
 		if !sent {
 			var provider *worker.StreamError
-			if errors.As(err, &provider) && provider.Status >= 400 && provider.Status <= 599 && json.Valid(provider.Body) {
+			if errors.As(err, &provider) && provider.Status >= 400 && provider.Status <= 599 {
+				code, body := providerFailure(provider.Status, provider.Body)
+				if outcome.full {
+					outcome.response = body
+				}
 				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(provider.Status)
-				_, _ = w.Write(provider.Body)
+				w.WriteHeader(code)
+				_, _ = w.Write(body)
 			} else {
 				identity.PublicError(w, 502, "GPU stream failed before the first event")
 			}

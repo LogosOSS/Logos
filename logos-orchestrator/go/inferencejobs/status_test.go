@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"logos.local/orchestrator/identity"
+	"logos.local/orchestrator/protocols"
 )
 
 func TestPollingErrorPreservesProviderDetailsAndBoundsPlainText(t *testing.T) {
@@ -26,7 +27,7 @@ func TestPollingErrorPreservesProviderDetailsAndBoundsPlainText(t *testing.T) {
 		{"unavailable", 409, 409, "conflict_error", "unavailable", ""},
 		{[]any{"err", 1}, 503, 503, "api_error", `["err",1]`, ""},
 	} {
-		code, out := normalizeError(test.code, test.input)
+		code, out := protocols.NormalizeError(test.code, test.input)
 		detail := out.(map[string]any)["error"].(map[string]any)
 		if code != test.want || detail["message"] != test.description || detail["type"] != test.kind || test.providerCode != "" && detail["code"] != test.providerCode {
 			t.Error(test.code, code, detail)

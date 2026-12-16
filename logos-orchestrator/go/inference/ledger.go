@@ -20,10 +20,11 @@ type ledger struct {
 	owner int64
 }
 type requestRecord struct {
-	id      int64
-	request string
-	level   string
-	start   time.Time
+	requested, effort string
+	id                int64
+	request           string
+	level             string
+	start             time.Time
 }
 
 func logLevel(h http.Header, fallback string) string {
@@ -135,7 +136,7 @@ func beginRecord(ctx context.Context, db rowReader, owner int64, key identity.Ca
 
 func (l ledger) routed(ctx context.Context, rec requestRecord, model, provider int64, admitted bool, cold bool) error {
 	_, err := l.db.ExecContext(ctx, `UPDATE log_entry SET model_id=$2,provider_id=$3,timestamp_forwarding=clock_timestamp(),timestamp_provider_call=CASE WHEN $4 THEN clock_timestamp() END,
- queue_wait_ms=greatest(0,extract(epoch from (clock_timestamp()-timestamp_request))*1000),was_cold_start=$5,rate_limit_admitted=$4 WHERE id=$1 AND result_status IS NULL`, rec.id, model, provider, admitted, cold)
+ queue_wait_ms=greatest(0,extract(epoch from (clock_timestamp()-timestamp_request))*1000),was_cold_start=$5,rate_limit_admitted=$4,requested_model=nullif($6,'') WHERE id=$1 AND result_status IS NULL`, rec.id, model, provider, admitted, cold, strings.ReplaceAll(rec.requested, "\x00", ""))
 	return err
 }
 
@@ -161,7 +162,7 @@ func (l ledger) settle(ctx context.Context, rec requestRecord, out observation, 
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE log_entry SET result_status=$2::result_status_enum,timestamp_response=clock_timestamp(),
  timestamp_provider_response=CASE WHEN timestamp_provider_call IS NOT NULL THEN clock_timestamp() END,time_at_first_token=$3,service_tier=nullif($4,''),
- error_message=nullif($5,''),response_payload=CASE WHEN pg_input_is_valid($6::text,'jsonb') THEN $6::jsonb END WHERE id=$1 AND result_status IS NULL`, rec.id, status, out.first, out.tier, strings.ReplaceAll(message, "\x00", ""), response)
+ reasoning_effort=nullif($7,''),error_message=nullif($5,''),response_payload=CASE WHEN pg_input_is_valid($6::text,'jsonb') THEN $6::jsonb END WHERE id=$1 AND result_status IS NULL`, rec.id, status, out.first, out.tier, strings.ReplaceAll(message, "\x00", ""), response, strings.ReplaceAll(rec.effort, "\x00", ""))
 	if err != nil {
 		return err
 	}

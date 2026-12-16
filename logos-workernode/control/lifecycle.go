@@ -598,12 +598,26 @@ func (e *laneEngine) reconfigure(ctx context.Context, id string, p map[string]an
 			raw[k] = v
 		}
 	}
+	// A dynamic lane's placement was computed for its previous layout.
+	// Validate a new layout against an explicit update or the worker pool.
+	// Static lanes are rejected above.
+	reusePin := updates["gpu_devices"] == nil
+	if reusePin {
+		raw["gpu_devices"] = ""
+	}
 	desired, err := lane.Decode(raw)
 	if err != nil {
 		return nil, err
 	}
 	if parallelLayoutChanged(old, desired) {
 		desired.AutoTP = false
+		if desired.GPUs == "" {
+			if err := e.checkLayout(desired); err != nil {
+				return nil, err
+			}
+		}
+	} else if reusePin {
+		desired.GPUs = old.GPUs
 	}
 	if desired.LaneID() != id {
 		return nil, errors.New("reconfiguration changed lane identity")
@@ -659,4 +673,32 @@ func (e *laneEngine) reconfigure(ctx context.Context, id string, p map[string]an
 		st["restarted"] = true
 	}
 	return st, nil
+}
+
+// Check the allowed devices before stopping the current process. The claim
+// after shutdown still checks current occupancy, reservations and free VRAM.
+func (e *laneEngine) checkLayout(c lane.Config) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n, err := c.GPUCount(e.cfg.Engines.VLLM.Args)
+	if err != nil {
+		return err
+	}
+	snap := e.gpu.Snapshot()
+	blocked := e.blockedLocked(c.LaneID(), false)
+	var usable []int
+	for _, d := range snap.Devices {
+		i := d.Extra.Index
+		if d.Health != "faulted" && !slices.Contains(snap.Faulted, i) && !slices.Contains(blocked, i) {
+			usable = append(usable, i)
+		}
+	}
+	allowed := lane.Indices(e.cfg.Worker.GPUs, usable)
+	if modelPool, _ := e.cfg.Logos.Overrides[c.Model]["gpu_devices"].(string); modelPool != "" {
+		allowed = lane.Indices(modelPool, allowed)
+	}
+	if len(usable) == 0 || len(allowed) < n {
+		return errors.New("too few usable GPUs for parallel layout")
+	}
+	return nil
 }

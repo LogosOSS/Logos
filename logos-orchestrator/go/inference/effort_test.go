@@ -1,0 +1,159 @@
+package inference
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"logos.local/orchestrator/worker"
+)
+
+const effortRejection = `{"error":{"message":"Unsupported reasoning effort. Supported types are xhigh (default), medium, and low"}}`
+
+func TestLocalEffortScale(t *testing.T) {
+	for _, tc := range []struct{ text, in, want string }{
+		{effortRejection, "high", "xhigh"}, {effortRejection, "medium", "medium"}, {effortRejection, "minimal", "low"},
+		{effortRejection, "max", "xhigh"}, {effortRejection, "future", "xhigh"}, {effortRejection, "none", "none"},
+		{"effort. Supported values are: high, medium, low", "xhigh", "high"},
+		{"effort expected one of ('xhigh', 'high', 'low', 'off')", "medium", "high"},
+		{"unsupported effort", "high", "high"}, {"effort supported levels: off", "low", "low"},
+		{"unsupported format. supported values: low", "high", "high"},
+	} {
+		if got := rejectedScale([]byte(tc.text)).level(tc.in); got != tc.want {
+			t.Errorf("%s -> %s, expected %s", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestLocalInferenceLearnsScaleOnlyForRejectedModel(t *testing.T) {
+	var api API
+	payload := map[string]any{"reasoning_effort": "high"}
+	var rec requestRecord
+	attempt := api.prepareEffort("Example", payload, &rec)
+	calls := 0
+	result, err := attempt.infer(func() (worker.Frame, error) {
+		calls++
+		if calls == 1 {
+			if payload["reasoning_effort"] != "high" {
+				t.Fatal(payload)
+			}
+			return worker.Frame{Success: true, Result: json.RawMessage(`{"status_code":500,"body":` + effortRejection + `}`)}, nil
+		}
+		if payload["reasoning_effort"] != "xhigh" {
+			t.Fatal(payload)
+		}
+		return worker.Frame{Success: true, Result: json.RawMessage(`{"status_code":200,"body":{"text":"ok"}}`)}, nil
+	})
+	if err != "" || calls != 2 || rec.effort != "xhigh" || result.Status != 200 {
+		t.Fatal(err, calls, rec, result)
+	}
+	template := map[string]any{"reasoning_effort": "minimal"}
+	output := map[string]any{"effort": "high"}
+	reasoning := map[string]any{"effort": "none"}
+	next := map[string]any{"output_config": output, "chat_template_kwargs": template, "reasoning": reasoning, "reasoning_effort": "max"}
+	api.prepareEffort("example", next, &rec)
+	if output["effort"] != "xhigh" || template["reasoning_effort"] != "low" || next["reasoning_effort"] != "xhigh" || reasoning["effort"] != "none" || rec.effort != "low" {
+		t.Fatal(next, rec)
+	}
+	untouched := map[string]any{"reasoning_effort": "high"}
+	api.prepareEffort("other", untouched, &rec)
+	if untouched["reasoning_effort"] != "high" || rec.effort != "high" {
+		t.Fatal(untouched, rec)
+	}
+}
+
+func TestLocalEffortRetryBoundAndErrorNormalization(t *testing.T) {
+	for _, tc := range []struct {
+		body          string
+		status, calls int
+		expected      string
+	}{
+		{effortRejection, 500, 2, "Unsupported reasoning effort"},
+		{`"maximum context length exceeded"`, 400, 1, "context_length_exceeded"},
+		{`{"error":{"message":"bad format","param":"messages"}}`, 500, 1, `"param":"messages"`},
+	} {
+		attempt := (&API{}).prepareEffort("example", map[string]any{"output_config": map[string]any{"effort": "high"}}, &requestRecord{})
+		calls := 0
+		result, err := attempt.infer(func() (worker.Frame, error) {
+			calls++
+			return worker.Frame{Success: true, Result: json.RawMessage(`{"status_code":500,"body":` + tc.body + `}`)}, nil
+		})
+		if err != "" || calls != tc.calls || result.Status != tc.status || !strings.Contains(string(result.Body), tc.expected) {
+			t.Fatal(calls, result.Status, string(result.Body), err)
+		}
+	}
+	for _, bad := range []worker.Frame{{}, {Success: true}} {
+		if _, err := (&effortAttempt{}).infer(func() (worker.Frame, error) { return bad, nil }); err == "" {
+			t.Fatal("accepted invalid worker response")
+		}
+	}
+	status, body := providerFailure(500, []byte("maximum context length exceeded"))
+	if status != 400 || !strings.Contains(string(body), `"code":"context_length_exceeded"`) {
+		t.Fatal(status, string(body))
+	}
+}
+
+func TestStreamEffortAdaptationBeforeFirstEventOnly(t *testing.T) {
+	for _, kind := range []string{"chunks", "final", "started", "unchanged", "no effort", "unrelated", "too large", "transport"} {
+		t.Run(kind, func(t *testing.T) {
+			value := "high"
+			if kind == "unchanged" {
+				value = "medium"
+			}
+			if kind == "no effort" {
+				value = ""
+			}
+			payload := map[string]any{"reasoning": map[string]any{"effort": value}}
+			attempt := (&API{}).prepareEffort("example", payload, &requestRecord{})
+			var calls int
+			var output strings.Builder
+			err := attempt.stream(func(sink streamConsumer) error {
+				calls++
+				if calls == 2 {
+					if output.Len() != 0 || payload["reasoning"].(map[string]any)["effort"] != "xhigh" {
+						t.Fatal(output.String(), payload)
+					}
+					return sink([]byte("answer"), 200, "text/event-stream")
+				}
+				switch kind {
+				case "started":
+					if err := sink([]byte("prefix"), 200, "text/event-stream"); err != nil {
+						return err
+					}
+				case "chunks":
+					if err := sink([]byte(effortRejection[:9]), 400, "application/json"); err != nil {
+						return err
+					}
+					return sink([]byte(effortRejection[9:]), 400, "application/json")
+				case "unrelated":
+					return sink([]byte("context length exceeded"), 500, "text/plain")
+				case "too large":
+					return sink(make([]byte, 1<<20+1), 400, "application/json")
+				case "transport":
+					return errors.New("disconnect")
+				}
+				return &worker.StreamError{Status: 400, Body: json.RawMessage(effortRejection)}
+			}, func(data []byte, _ int, _ string) error { output.Write(data); return nil })
+			if kind == "chunks" || kind == "final" {
+				if err != nil || calls != 2 || output.String() != "answer" {
+					t.Fatal(err, calls, output.String())
+				}
+				return
+			}
+			if err == nil || calls != 1 || (kind == "started") != (output.String() == "prefix") {
+				t.Fatal(err, calls, output.String())
+			}
+			if kind == "unrelated" {
+				var upstream *worker.StreamError
+				if !errors.As(err, &upstream) {
+					t.Fatal(err)
+				}
+				status, body := providerFailure(upstream.Status, upstream.Body)
+				if status != 400 || !strings.Contains(string(body), "context_length_exceeded") {
+					t.Fatal(status, string(body))
+				}
+			}
+		})
+	}
+}

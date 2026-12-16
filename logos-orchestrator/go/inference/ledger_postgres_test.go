@@ -69,6 +69,11 @@ func TestLedgerConsentAndConcurrentSettlement(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Exec("DELETE FROM log_entry WHERE id=$1", rec.id)
+			rec.requested = "fixture-alias"
+			attempt := (&API{}).prepareEffort(stamp, map[string]any{"reasoning_effort": "high"}, &rec)
+			if !attempt.adapt([]byte("reasoning effort: supported levels are low, medium, xhigh")) {
+				t.Fatal("did not adapt")
+			}
 			if err = s.routed(ctx, rec, model, provider, true, true); err != nil {
 				t.Fatal(err)
 			}
@@ -85,6 +90,10 @@ func TestLedgerConsentAndConcurrentSettlement(t *testing.T) {
 				})
 			}
 			group.Wait()
+			var alias, effort string
+			if err := db.QueryRow("SELECT requested_model,reasoning_effort FROM log_entry WHERE id=$1", rec.id).Scan(&alias, &effort); err != nil || alias != "fixture-alias" || effort != "xhigh" {
+				t.Fatalf("metadata %s %s: %v", alias, effort, err)
+			}
 			var finalized, admitted, cold, hasInput, hasResponse, hasIP bool
 			var status, headers string
 			var entries, total int
