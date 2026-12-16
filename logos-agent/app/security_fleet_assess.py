@@ -20,7 +20,7 @@ from sqlalchemy import text
 from . import db
 from .artifacts import assessment_evidence, fetch_assessment
 from .config import settings
-from .security_fleet import PRESENT_CTE, evidence_fingerprint, pair_evidence, record_events
+from .security_fleet import PRESENT_CTE, batch_evidence, evidence_fingerprint, pair_key, record_events
 from .security_fleet_config import configuration_link
 from .security_fleet_models import MAX_BATCH, FleetReport
 from .security_incidents import ACTIVE
@@ -298,7 +298,7 @@ async def queue_batch(batch: dict) -> None:
         rows = (
             (
                 await conn.execute(
-                    text(f"""SELECT a.id, a.advisory_id, a.package, a.installed_version
+                    text(f"""SELECT a.id, a.advisory_id, a.package, a.installed_version, a.answers
                             FROM security_fleet_assessments a WHERE a.id = ANY(:ids) AND {DUE}
                             ORDER BY a.id FOR UPDATE SKIP LOCKED"""),
                     {"ids": list(batch["assessment_ids"])},
@@ -344,8 +344,9 @@ async def queue_batch(batch: dict) -> None:
         claims: list[tuple[int, dict]] = []
         shown: list[tuple[int, dict]] = []
         too_large = []
+        by_pair = await batch_evidence(conn, {pair_key(row): row["answers"] for row in rows})
         for row in rows:
-            evidence = await pair_evidence(conn, row["advisory_id"], row["package"], row["installed_version"])
+            evidence = by_pair[pair_key(row)]
             if not evidence["subjects"]:
                 continue
             fitted = _shown(checkout, row["id"], evidence)
