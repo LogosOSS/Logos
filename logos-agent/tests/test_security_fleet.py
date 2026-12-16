@@ -336,6 +336,22 @@ def test_fingerprint_is_order_independent():
     assert evidence_fingerprint({**first, "answers": []}) != fingerprint
 
 
+def test_image_scan_labels_keep_os_image_and_package_locations_distinct():
+    def fingerprint(target, kind="image", key=IMAGE):
+        subject = {"kind": kind, "key": key, "findings": [{"target": target}]}
+        return evidence_fingerprint({"subjects": [subject]})
+
+    other = "sha256:" + "b" * 64
+    direct = f"registry.example.org/app@{other} (debian 12)"
+    sbom = f"/scans/{IMAGE}.cdx.json (debian 12)"
+    assert fingerprint(direct) == fingerprint(sbom)
+    assert fingerprint(direct) != fingerprint(direct, key=other)
+    assert fingerprint(direct) != fingerprint(sbom.replace(IMAGE, other))
+    assert fingerprint(direct) != fingerprint(sbom.replace("12", "13"))
+    assert fingerprint("app/requirements.txt") != fingerprint("test/requirements.txt")
+    assert fingerprint(direct, "host") != fingerprint(sbom, "host")
+
+
 def test_fingerprint_changes_with_a_rule_direction_or_the_routed_default():
     def evidence(rule_direction="in", default_routed=None):
         firewall = {

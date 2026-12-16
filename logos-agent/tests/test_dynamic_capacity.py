@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -9,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from app import capacity, controls, model_policy, sessions
+from app import capacity, controls, model_policy, sessions, worker_client
 from app.schemas import SessionStatus
 
 LANE = frozenset({("1", "1")})
@@ -343,6 +344,60 @@ def test_modern_worker_without_any_model_observation_fails_closed():
     reading = parse(payload)
     assert reading.dynamic and not reading.ok
     assert capacity.pause_decision(reading)[0]
+
+
+@pytest.mark.parametrize("waiters", [0, 1])
+async def test_running_work_confirms_timeout_with_one_live_read_and_keeps_user_backlog(monkeypatch, waiters):
+    payload = state()
+    model(payload).update(queue_depth=1 + waiters, queued_by_api_key={"7": 1}, active_by_api_key={"8": 8})
+    post = AsyncMock(side_effect=[TimeoutError(), payload])
+    monkeypatch.setattr(capacity.worker_runtime, "active", lambda: True)
+    monkeypatch.setattr(worker_client, "post", post)
+
+    measured, adjusted = await capacity.read_load_pair(lane=LANE, ours={"local-model": 1}, own_api_key_id=7)
+    assert post.await_count == 2
+    assert measured.queue_total == waiters + 1
+    assert not capacity.start_decision(measured, running=1, paused=0)[0]
+    assert adjusted.ok and adjusted.queue_total == waiters
+    assert capacity.pause_decision(adjusted)[0] is bool(waiters)
+
+
+@pytest.mark.parametrize(
+    "responses, running, attempts",
+    [
+        ([TimeoutError()], False, 1),
+        ([ConnectionError()], True, 1),
+        ([state(age=120)], True, 1),
+        ([TimeoutError(), state(age=120)], True, 2),
+        ([TimeoutError(), TimeoutError()], True, 2),
+        ([TimeoutError(), {}], True, 2),
+    ],
+)
+async def test_unknown_capacity_keeps_protecting_inference(monkeypatch, responses, running, attempts):
+    post = AsyncMock(side_effect=responses)
+    monkeypatch.setattr(capacity.worker_runtime, "active", lambda: True)
+    monkeypatch.setattr(worker_client, "post", post)
+    measured, adjusted = await capacity.read_load_pair(lane=LANE, ours={"local-model": 1} if running else {})
+    assert post.await_count == attempts
+    assert not capacity.start_decision(measured, running=int(running), paused=0)[0]
+    assert capacity.pause_decision(adjusted)[0]
+    assert not capacity.resume_decision(adjusted)[0]
+
+
+async def test_confirmation_does_not_wait_indefinitely_for_the_worker(monkeypatch):
+    async def stalled(*_args):
+        if post.await_count == 1:
+            raise TimeoutError
+        await asyncio.Event().wait()
+
+    post = AsyncMock(side_effect=stalled)
+    monkeypatch.setattr(capacity.worker_runtime, "active", lambda: True)
+    monkeypatch.setattr(capacity, "settings", replace(capacity.settings, capacity_timeout_s=0.01))
+    monkeypatch.setattr(worker_client, "post", post)
+    async with asyncio.timeout(1):
+        _, adjusted = await capacity.read_load_pair(lane=LANE, ours={"local-model": 1})
+    assert post.await_count == 2
+    assert capacity.pause_decision(adjusted)[0]
 
 
 async def test_capacity_read_timeout_pauses_and_recovers_the_same_session(monkeypatch):
