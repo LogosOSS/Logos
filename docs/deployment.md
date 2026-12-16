@@ -59,15 +59,19 @@ Prefer `\password`: it keeps the cleartext value out of command history and SQL 
 See the [PostgreSQL password instructions](https://www.postgresql.org/docs/17/sql-alterrole.html).
 Do not delete the volume to change its password.
 
-Valkey uses `requirepass`. The web service and the Valkey health check use the same `LOGOS_REDIS_PASSWORD`.
-To change the Valkey password, update `.env`, then recreate Valkey and the web service together.
+Valkey uses `requirepass`. The gateway, web service and Valkey health check share `LOGOS_REDIS_PASSWORD`.
+To change the password, update `.env` and recreate all three services together.
 
-On upgrade from Redis, the core deployment replaces the existing `logos-redis` container in place. Keep the
-existing credentials and Compose project. No backup or import of shared state is necessary: the service
-does not write snapshots or an append-only file. The cache restart clears up to 60 seconds of rate-limit
-history. Requests with a configured limit can temporarily return HTTP 503 while the store is unavailable.
-Live notification pushes between replicas can pause; the persisted inbox remains available. To roll back,
-deploy the previous Logos release with its matching Compose file and the same credentials.
+The Compose service formerly named `logos-redis` is now `logos-valkey`. Keep the existing Compose project and
+credentials. Deploy all gateway and web service replicas together so they share one rate-limit window and
+notification channel. Update any custom `REDIS_HOST` overrides that point to the old service. The core deployment
+removes orphaned containers. For manual upgrades, remove the old store with the previous Compose file once
+all replicas use the new store. To roll back, deploy the previous release with its matching Compose file
+and the same credentials.
+
+Valkey stores no snapshots or append-only file, so there is no data to import. Restarting it clears up to
+60 seconds of rate-limit history. Requests with a configured limit can temporarily return HTTP 503 while
+the store is unavailable. Live notifications between replicas can pause. The persisted inbox stays available.
 
 ## Residency policy
 
@@ -959,7 +963,7 @@ Gateway settings include the following.
   Each process discards cached key data when it receives the signal. If the connection drops, cached keys still expire within 1 s of the original lookup.
   The webservice installs the notification triggers in Liquibase migration 129.
   Set the value to `0` for a database lookup on each request. The orchestrator also uses this setting for other reference data.
-- `REDIS_HOST` / `REDIS_PORT` (default `logos-redis` / `6379` in compose) —
+- `REDIS_HOST` / `REDIS_PORT` (default `logos-valkey` / `6379` in compose) —
   the shared rate-limit store for the inference gateway. It is ephemeral. A
   Valkey restart clears the window (the limits reset for up to 60 s). If a per-key
   limit is set and Valkey is not reachable, then cloud admission fails closed

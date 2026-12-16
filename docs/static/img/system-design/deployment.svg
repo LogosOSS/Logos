@@ -33,7 +33,7 @@
 <text x="580.0" y="352.0" text-anchor="middle" font-size="21" font-weight="700" fill="#241c3b">logos-webservice</text>
 <text x="580.0" y="375.0" text-anchor="middle" font-size="19" font-weight="400" fill="#5f5688">management API</text>
 <rect x="745" y="315" width="270" height="76" fill="#fff" stroke="#241c3b" stroke-width="2"/>
-<text x="880.0" y="352.0" text-anchor="middle" font-size="21" font-weight="700" fill="#241c3b">logos-redis</text>
+<text x="880.0" y="352.0" text-anchor="middle" font-size="21" font-weight="700" fill="#241c3b">logos-valkey</text>
 <text x="880.0" y="375.0" text-anchor="middle" font-size="19" font-weight="400" fill="#5f5688">Valkey</text>
 <rect x="445" y="410" width="270" height="76" fill="#fff" stroke="#241c3b" stroke-width="2"/>
 <text x="580.0" y="447.0" text-anchor="middle" font-size="21" font-weight="700" fill="#241c3b">logos-db</text>

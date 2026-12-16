@@ -257,7 +257,7 @@ def deployment():
         ("logos-gateway", "Go · × N replicas", False),
         ("logos-orchestrator", "Go · × 1", False),
         ("logos-webservice", "management API", False),
-        ("logos-redis", "Valkey", False),
+        ("logos-valkey", "Valkey", False),
         ("logos-db", "PostgreSQL 17", False),
         ("logos-ui", None, False),
         ("keycloak", "development only", False),
@@ -447,8 +447,8 @@ def routing():
         )
     s.comp(686, 85, 290, 120, "«component»", "logos-gateway", "× N replicas", fill=TINT)
     route("M 540 145 H 686", 613, 128, "Inference")
-    s.comp(686, 294, 290, 110, "«component»", "logos-redis", "Valkey")
-    route("M 831 205 V 294", 899, 257, "Rate limits")
+    s.comp(686, 294, 214, 110, "«component»", "logos-valkey", "Shared state")
+    route("M 744 205 V 294", 811, 257, "Rate limits")
     s.comp(686, 471, 290, 114, "«component»", "logos-webservice", "Management API")
     route("M 540 528 H 686", 613, 510, "Admin")
     s.comp(686, 632, 290, 114, "«component»", "logos-agent", "Optional agent API", dashed=True)
@@ -457,11 +457,8 @@ def routing():
     s.comp(1150, 85, 300, 120, "«external system»", "Cloud provider", "Provider API", icon=False)
     route("M 996 132 H 1150", 1073, 113, "Cloud model")
     s.comp(1150, 294, 300, 128, "«component»", "logos-orchestrator", "Model and GPU selection", fill=TINT)
-    s.wire("M 976 182 H 1010 V 320 H 1150", arrow=True)
-    s.text(1080, 268, "Local or", f, 600)
-    s.text(1080, 293, "automatic", f, 600)
-    s.wire("M 1150 385 H 1070 V 451 H 655 V 178 H 686", dashed=True, arrow=True)
-    s.text(855, 440, "Selected cloud model", f, 600)
+    route("M 957 205 V 324 H 1150", 1054, 304, "Local or automatic")
+    route("M 1150 395 H 926 V 205", 1038, 377, "Selected cloud model")
     s.comp(1150, 552, 300, 194, "«device»", "GPU host × N", top=True)
     s.comp(1166, 636, 268, 96, None, "logos-workernode", "Go controller · vLLM lanes", icon=False)
     s.wire("M 1300 552 V 422", arrow=True)

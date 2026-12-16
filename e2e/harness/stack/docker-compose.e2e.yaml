@@ -42,7 +42,7 @@ services:
       retries: 30
     networks: [e2e]
 
-  logos-redis:
+  logos-valkey:
     image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
     tmpfs:
       - /data
@@ -249,12 +249,12 @@ services:
     depends_on:
       seed:
         condition: service_completed_successfully
-      logos-redis:
+      logos-valkey:
         condition: service_healthy
     environment:
       DB_HOST: logos-db
       DB_PASSWORD: root
-      REDIS_HOST: logos-redis
+      REDIS_HOST: logos-valkey
       LOGOS_INTERNAL_SECRET: logos-e2e-internal-secret
       LOGOS_ORCHESTRATOR_URL: http://logos-orchestrator:8080
       LOGOS_REF_CACHE_TTL_S: "${LOGOS_REF_CACHE_TTL_S:-1}"
@@ -278,7 +278,7 @@ services:
         condition: service_completed_successfully
       keycloak:
         condition: service_healthy
-      logos-redis:
+      logos-valkey:
         condition: service_healthy
     environment:
       LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
@@ -287,7 +287,7 @@ services:
       DB_NAME: logosdb
       DB_USER: postgres
       DB_PASSWORD: root
-      REDIS_HOST: logos-redis
+      REDIS_HOST: logos-valkey
       REDIS_PORT: 6379
       LOGOS_ORCHESTRATOR_URL: "http://logos-orchestrator:8080"
       LOGOS_INTERNAL_SECRET: "logos-e2e-internal-secret"

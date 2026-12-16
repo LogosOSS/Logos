@@ -399,7 +399,7 @@ services:
     depends_on:
       logos-db:
         condition: service_healthy
-      logos-redis:
+      logos-valkey:
         condition: service_healthy
     environment:
       LOGOS_GATEWAY_PUBLIC_ORIGIN: "${LOGOS_GATEWAY_PUBLIC_ORIGIN:-https://${LOGOS_DOMAIN:-localhost}}"
@@ -408,7 +408,7 @@ services:
       DB_NAME: logosdb
       DB_USER: postgres
       DB_PASSWORD: "${LOGOS_DB_PASSWORD:?LOGOS_DB_PASSWORD must be set}"
-      REDIS_HOST: logos-redis
+      REDIS_HOST: logos-valkey
       REDIS_PASSWORD: "${LOGOS_REDIS_PASSWORD:?LOGOS_REDIS_PASSWORD must be set}"
       REDIS_PORT: 6379
       LOGOS_ORCHESTRATOR_URL: "http://logos-orchestrator:8080"
@@ -475,7 +475,7 @@ services:
     depends_on:
       logos-db:
         condition: service_healthy
-      logos-redis:
+      logos-valkey:
         condition: service_healthy
     environment:
       LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
@@ -484,7 +484,7 @@ services:
       DB_NAME: logosdb
       DB_USER: postgres
       DB_PASSWORD: "${LOGOS_DB_PASSWORD:?LOGOS_DB_PASSWORD must be set}"
-      REDIS_HOST: logos-redis
+      REDIS_HOST: logos-valkey
       REDIS_PASSWORD: "${LOGOS_REDIS_PASSWORD:?LOGOS_REDIS_PASSWORD must be set}"
       REDIS_PORT: 6379
       # Hikari pool per replica. Auth, admission and settlement each need a
@@ -649,14 +649,14 @@ services:
     networks:
       - internal
 
-  # Shared cloud RPM/TPM window for logos-webservice replicas. Ephemeral:
-  # a restart clears the sliding window (limits reset for up to 60 s).
-  # Keep the Compose service name and credential keys for in-place upgrades and rollback.
-  logos-redis:
+  # Valkey shares rate limits across gateway replicas and notifications across webservice replicas.
+  # A restart clears up to 60 seconds of rate-limit history.
+  # Keep the existing credential keys for upgrades and rollback.
+  logos-valkey:
     image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
     tmpfs:
       - /data
-    container_name: logos-redis
+    container_name: logos-valkey
     restart: unless-stopped
     environment:
       VALKEYCLI_AUTH: "${LOGOS_REDIS_PASSWORD:?LOGOS_REDIS_PASSWORD must be set}"

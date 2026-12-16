@@ -69,7 +69,7 @@ and the [worker node guide](https://github.com/LogosOSS/Logos/blob/main/logos-wo
 The structural diagrams (top-level, deployment, data model, inference paths)
 are on [System Design](./system-design). The arrows show which service starts each connection. A worker opens a WebSocket.
 The orchestrator uses the same connection to send work to the worker.
-The dashed arrow shows the return path when the orchestrator selects a cloud model.
+If the orchestrator selects a cloud model, it sends the request back to the gateway.
 The gateway calls the provider. The dashed boxes show optional agent services.
 
 <img

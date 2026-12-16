@@ -45,13 +45,13 @@
 <text x="831.0" y="180.5" text-anchor="middle" font-size="19" font-weight="400" fill="#5f5688">× N replicas</text>
 <path d="M 540 145 H 686" fill="none" stroke="#241c3b" stroke-width="2" marker-end="url(#open)"/>
 <text x="613" y="128" text-anchor="middle" font-size="19" font-weight="600" fill="#241c3b">Inference</text>
-<rect x="686" y="294" width="290" height="110" fill="#fff" stroke="#241c3b" stroke-width="2"/>
-<g transform="translate(944 305)" fill="#fff" stroke="#241c3b" stroke-width="1.6"><rect x="4" y="0" width="16" height="20"/><rect x="0" y="4" width="8" height="4"/><rect x="0" y="12" width="8" height="4"/></g>
-<text x="831.0" y="332.5" text-anchor="middle" font-size="19" font-weight="400" fill="#3b3160">«component»</text>
-<text x="831.0" y="361.5" text-anchor="middle" font-size="23" font-weight="700" fill="#241c3b">logos-redis</text>
-<text x="831.0" y="384.5" text-anchor="middle" font-size="19" font-weight="400" fill="#5f5688">Valkey</text>
-<path d="M 831 205 V 294" fill="none" stroke="#241c3b" stroke-width="2" marker-end="url(#open)"/>
-<text x="899" y="257" text-anchor="middle" font-size="19" font-weight="600" fill="#241c3b">Rate limits</text>
+<rect x="686" y="294" width="214" height="110" fill="#fff" stroke="#241c3b" stroke-width="2"/>
+<g transform="translate(868 305)" fill="#fff" stroke="#241c3b" stroke-width="1.6"><rect x="4" y="0" width="16" height="20"/><rect x="0" y="4" width="8" height="4"/><rect x="0" y="12" width="8" height="4"/></g>
+<text x="793.0" y="332.5" text-anchor="middle" font-size="19" font-weight="400" fill="#3b3160">«component»</text>
+<text x="793.0" y="361.5" text-anchor="middle" font-size="23" font-weight="700" fill="#241c3b">logos-valkey</text>
+<text x="793.0" y="384.5" text-anchor="middle" font-size="19" font-weight="400" fill="#5f5688">Shared state</text>
+<path d="M 744 205 V 294" fill="none" stroke="#241c3b" stroke-width="2" marker-end="url(#open)"/>
+<text x="811" y="257" text-anchor="middle" font-size="19" font-weight="600" fill="#241c3b">Rate limits</text>
 <rect x="686" y="471" width="290" height="114" fill="#fff" stroke="#241c3b" stroke-width="2"/>
 <g transform="translate(944 482)" fill="#fff" stroke="#241c3b" stroke-width="1.6"><rect x="4" y="0" width="16" height="20"/><rect x="0" y="4" width="8" height="4"/><rect x="0" y="12" width="8" height="4"/></g>
 <text x="831.0" y="511.5" text-anchor="middle" font-size="19" font-weight="400" fill="#3b3160">«component»</text>
@@ -77,11 +77,10 @@
 <text x="1300.0" y="341.5" text-anchor="middle" font-size="19" font-weight="400" fill="#3b3160">«component»</text>
 <text x="1300.0" y="370.5" text-anchor="middle" font-size="23" font-weight="700" fill="#241c3b">logos-orchestrator</text>
 <text x="1300.0" y="393.5" text-anchor="middle" font-size="19" font-weight="400" fill="#5f5688">Model and GPU selection</text>
-<path d="M 976 182 H 1010 V 320 H 1150" fill="none" stroke="#241c3b" stroke-width="2" marker-end="url(#open)"/>
-<text x="1080" y="268" text-anchor="middle" font-size="19" font-weight="600" fill="#241c3b">Local or</text>
-<text x="1080" y="293" text-anchor="middle" font-size="19" font-weight="600" fill="#241c3b">automatic</text>
-<path d="M 1150 385 H 1070 V 451 H 655 V 178 H 686" fill="none" stroke="#241c3b" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#open)"/>
-<text x="855" y="440" text-anchor="middle" font-size="19" font-weight="600" fill="#241c3b">Selected cloud model</text>
+<path d="M 957 205 V 324 H 1150" fill="none" stroke="#241c3b" stroke-width="2" marker-end="url(#open)"/>
+<text x="1054" y="304" text-anchor="middle" font-size="19" font-weight="600" fill="#241c3b">Local or automatic</text>
+<path d="M 1150 395 H 926 V 205" fill="none" stroke="#241c3b" stroke-width="2" marker-end="url(#open)"/>
+<text x="1038" y="377" text-anchor="middle" font-size="19" font-weight="600" fill="#241c3b">Selected cloud model</text>
 <rect x="1150" y="552" width="300" height="194" fill="#fff" stroke="#241c3b" stroke-width="2"/>
 <g transform="translate(1418 563)" fill="#fff" stroke="#241c3b" stroke-width="1.6"><rect x="4" y="0" width="16" height="20"/><rect x="0" y="4" width="8" height="4"/><rect x="0" y="12" width="8" height="4"/></g>
 <text x="1300.0" y="593" text-anchor="middle" font-size="19" font-weight="400" fill="#3b3160">«device»</text>
