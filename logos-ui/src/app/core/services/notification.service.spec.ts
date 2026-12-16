@@ -139,6 +139,18 @@ describe('NotificationService', () => {
     });
   });
 
+  it('draws the remote-code approval as a warning that needs attention', () => {
+    expect(notificationMeta('trust_remote_code_required')).toEqual({
+      label: 'Approval needed', icon: 'pi-shield', tone: 'warning',
+    });
+  });
+
+  it('draws the newer commit of an approved model as an ordinary notice', () => {
+    expect(notificationMeta('trust_remote_code_update')).toEqual({
+      label: 'Newer commit', icon: 'pi-sync', tone: 'primary',
+    });
+  });
+
   it('falls back to a generic look for types it does not know', () => {
     expect(notificationMeta('budget_hit').icon).toBe('pi-wallet');
     expect(notificationMeta('something_new')).toEqual({ label: 'Notification', icon: 'pi-bell', tone: 'primary' });

@@ -2430,9 +2430,12 @@ class DBManager:
         )
         return True, int(snapshot.id)
 
-    def clear_calibration_unsupported(self, provider_id: int, model_name: str) -> Optional[int]:
+    def clear_calibration_unsupported(
+        self, provider_id: int, model_name: str, only_reason: Optional[str] = None
+    ) -> Optional[int]:
         """Drop a node's unsupported verdict; returns the new sync_revision.
 
+        With ``only_reason`` the verdict is dropped only when it carries that reason.
         The caller commits.
         """
         row = self.session.execute(
@@ -2443,9 +2446,11 @@ class DBManager:
                     updated_at = CURRENT_TIMESTAMP
                 WHERE provider_id = :provider_id AND model_name = :model_name
                   AND (profile->>'calibration_unsupported') IS NOT NULL
+                  AND (CAST(:only_reason AS text) IS NULL
+                       OR profile->>'calibration_unsupported_reason' = CAST(:only_reason AS text))
                 RETURNING sync_revision
             """),
-            {"provider_id": provider_id, "model_name": model_name},
+            {"provider_id": provider_id, "model_name": model_name, "only_reason": only_reason},
         ).fetchone()
         return int(row.sync_revision) if row is not None else None
 
@@ -2472,6 +2477,171 @@ class DBManager:
             params["model_names"] = list(model_names)
         rows = self.session.execute(text(sql + " RETURNING model_name"), params).fetchall()
         return [str(r.model_name) for r in rows]
+
+    def forget_deleted_model(self, model_name: str) -> Tuple[List[int], Dict[int, List[str]]]:
+        """Drop a model that left the catalog from every node's configuration and profiles.
+
+        The nodes keep the model by name, apart from the catalog, so deleting it there does not reach them.
+        Each node that stored a configuration for it loses that row and gets a new configuration revision, so the
+        worker takes the shorter list. The profiles of the name are emptied like a reset: a node's list shows a model
+        that holds a calibration. Calibrations shared between nodes stay.
+
+        Returns the nodes whose configuration changed, and the models whose profile was emptied per node.
+        The caller commits.
+        """
+        # The state rows first, in provider order, like every save of a configuration: a save that holds one
+        # of them and waits for a model row would otherwise deadlock with this deletion.
+        self.session.execute(
+            text("""
+                SELECT provider_id FROM node_config_state
+                WHERE provider_id IN (SELECT provider_id FROM node_model_config WHERE model_name = :name)
+                ORDER BY provider_id
+                FOR UPDATE
+            """),
+            {"name": model_name},
+        )
+        rows = self.session.execute(
+            text("DELETE FROM node_model_config WHERE model_name = :name RETURNING provider_id"),
+            {"name": model_name},
+        ).fetchall()
+        configured = sorted({int(row.provider_id) for row in rows})
+        # An admin's decision about a commit of a model that is gone must not suppress a later model of that name.
+        self.session.execute(text("DELETE FROM remote_code_rejection WHERE model_name = :name"), {"name": model_name})
+        if configured:
+            self.session.execute(
+                text(
+                    "UPDATE node_config_state SET config_revision = config_revision + 1 "
+                    "WHERE provider_id = ANY(:pids)"
+                ),
+                {"pids": configured},
+            )
+        profiled = self.session.execute(
+            text("SELECT DISTINCT provider_id FROM model_profiles WHERE model_name = :name"), {"name": model_name}
+        ).fetchall()
+        reset: Dict[int, List[str]] = {}
+        for provider_id in sorted(int(row.provider_id) for row in profiled):
+            reset[provider_id] = self.reset_model_profiles(provider_id, [model_name])
+        return configured, reset
+
+    def remote_code_entries(self) -> List[Dict[str, Any]]:
+        """Every stored configuration row whose own arguments carry --trust-remote-code, in either spelling.
+
+        vLLM reads ``--trust_remote_code`` like ``--trust-remote-code``, and so do the pin check and the worker.
+        """
+        rows = self.session.execute(text("""
+                SELECT provider_id, model_name, capability, overrides
+                FROM node_model_config
+                WHERE EXISTS (
+                    SELECT 1
+                    FROM jsonb_array_elements_text(
+                        CASE WHEN jsonb_typeof(overrides->'extra_args') = 'array'
+                             THEN overrides->'extra_args' ELSE '[]'::jsonb END
+                    ) AS arg
+                    WHERE arg ~ '^--trust[-_]remote[-_]code$'
+                ) OR EXISTS (
+                    SELECT 1
+                    FROM jsonb_array_elements_text(
+                        CASE WHEN jsonb_typeof(capability->'extra_args') = 'array'
+                             THEN capability->'extra_args' ELSE '[]'::jsonb END
+                    ) AS arg
+                    WHERE arg ~ '^--trust[-_]remote[-_]code$'
+                )
+                ORDER BY provider_id, model_name
+            """)).fetchall()
+        return [
+            {
+                "provider_id": int(row.provider_id),
+                "model_name": str(row.model_name),
+                "capability": _json_object(row.capability) or {},
+                "overrides": _json_object(row.overrides) or {},
+            }
+            for row in rows
+        ]
+
+    def remote_code_rejections(self, model_names: List[str]) -> Dict[str, str]:
+        """The commit an admin declined per model; the application server owns the table."""
+        rows = self.session.execute(
+            text("SELECT model_name, commit_hash FROM remote_code_rejection WHERE model_name = ANY(:names)"),
+            {"names": list(model_names)},
+        ).fetchall()
+        return {str(row.model_name): str(row.commit_hash) for row in rows}
+
+    def lock_node_config_states(self, provider_id: int, model_names: List[str]) -> None:
+        """Lock the configuration state of a node and of every other node that lists one of the models.
+
+        The locks are taken in provider order, in one statement and before any model row is touched, the order
+        ``replace_node_config`` relies on too: two saves, or a save and a model deletion, that need the same nodes
+        wait for each other and cannot deadlock. A save of a locked node finds its revision outdated once the
+        holder has committed. The caller commits.
+        """
+        self.session.execute(
+            text("INSERT INTO node_config_state (provider_id) VALUES (:pid) ON CONFLICT (provider_id) DO NOTHING"),
+            {"pid": provider_id},
+        )
+        self.session.execute(
+            text("""
+                SELECT provider_id FROM node_config_state
+                WHERE provider_id = :pid
+                   OR provider_id IN (SELECT provider_id FROM node_model_config WHERE model_name = ANY(:names))
+                ORDER BY provider_id
+                FOR UPDATE
+            """),
+            {"pid": provider_id, "names": list(model_names)},
+        )
+
+    def other_node_entries(self, model_names: List[str], exclude_provider_id: int) -> List[Dict[str, Any]]:
+        """The stored configuration rows of the given models on every node but one."""
+        rows = self.session.execute(
+            text("""
+                SELECT provider_id, model_name, capability, overrides
+                FROM node_model_config
+                WHERE model_name = ANY(:names) AND provider_id <> :pid
+                ORDER BY provider_id, position, id
+            """),
+            {"names": list(model_names), "pid": exclude_provider_id},
+        ).fetchall()
+        return [
+            {
+                "provider_id": int(row.provider_id),
+                "model_name": str(row.model_name),
+                "capability": _json_object(row.capability) or {},
+                "overrides": _json_object(row.overrides) or {},
+            }
+            for row in rows
+        ]
+
+    def update_node_entries(self, entries: List[Dict[str, Any]], updated_by: Optional[int]) -> List[int]:
+        """Rewrite the capability and overrides of stored rows; each node it touches gets a new configuration revision.
+
+        Every entry names ``provider_id`` and ``model_name`` and carries the new ``capability`` and ``overrides``.
+        Returns the nodes that changed. The caller commits.
+        """
+        for entry in entries:
+            self.session.execute(
+                text("""
+                    UPDATE node_model_config
+                    SET capability = CAST(:capability AS jsonb), overrides = CAST(:overrides AS jsonb),
+                        updated_by = :updated_by, updated_at = CURRENT_TIMESTAMP
+                    WHERE provider_id = :pid AND model_name = :model_name
+                """),
+                {
+                    "pid": entry["provider_id"],
+                    "model_name": entry["model_name"],
+                    "capability": json.dumps(entry["capability"]),
+                    "overrides": json.dumps(entry["overrides"]),
+                    "updated_by": updated_by,
+                },
+            )
+        changed = sorted({int(entry["provider_id"]) for entry in entries})
+        if changed:
+            self.session.execute(
+                text(
+                    "UPDATE node_config_state SET config_revision = config_revision + 1 "
+                    "WHERE provider_id = ANY(:pids)"
+                ),
+                {"pids": changed},
+            )
+        return changed
 
     def get_node_config(self, provider_id: int) -> Dict[str, Any]:
         """A node's configured models in list order, with its revision.
@@ -4449,6 +4619,46 @@ class DBManager:
                 logger.warning("Reading lane locks failed: %s", exc)
                 return None
         return [(int(row[0]), str(row[1]), bool(row[2]), int(row[3]), _json_object(row[4])) for row in rows]
+
+    def forget_model_restore_records(self, model_name: str) -> Dict[Tuple[int, str], dict]:
+        """Take a deleted model out of the restore records of every lock, also those of workers that are offline.
+
+        A lock's record keeps the configuration of its lanes to put them back after a worker restart; without
+        this, the planner would load the deleted model again. Returns the new record per changed lock. The
+        caller commits.
+        """
+        try:
+            rows = self.session.execute(
+                text(
+                    "SELECT provider_id, lane_id, restore_lanes FROM lane_locks "
+                    "WHERE restore_lanes IS NOT NULL ORDER BY provider_id, lane_id FOR UPDATE"
+                )
+            ).all()
+        except Exception:  # noqa: BLE001 - an older schema has no restore_lanes: nothing to clean
+            self.session.rollback()
+            return {}
+        changed: Dict[Tuple[int, str], dict] = {}
+        for provider_id, lane_id, raw in rows:
+            record = _json_object(raw) or {}
+            kept = {
+                key: entry
+                for key, entry in record.items()
+                if not (
+                    isinstance(entry, dict)
+                    and str(((entry.get("lane_config") or {}).get("model")) or "").strip() == model_name
+                )
+            }
+            if kept == record:
+                continue
+            self.session.execute(
+                text(
+                    "UPDATE lane_locks SET restore_lanes = CAST(:record AS JSONB) "
+                    "WHERE provider_id = :provider_id AND lane_id = :lane_id"
+                ),
+                {"record": _json_for_jsonb(kept), "provider_id": provider_id, "lane_id": lane_id},
+            )
+            changed[(int(provider_id), str(lane_id))] = kept
+        return changed
 
     def set_lane_restore_records(self, changes: list[tuple[int, str, int, dict]]) -> bool:
         """Store what locks put back after a worker restart, all or none.

@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -28,6 +29,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import de.tum.cit.aet.logos.logoswebservice.TestContainersConfig;
 import de.tum.cit.aet.logos.logoswebservice.TestJwt;
+import de.tum.cit.aet.logos.logoswebservice.orchestrator.OrchestratorNotificationService;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -47,6 +49,7 @@ class ModelControllerTest {
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder jwtDecoder;
+    @MockitoBean OrchestratorNotificationService orchestrator;
 
     @Test
     void getModels_logosAdminReturnsAllModels() throws Exception {
@@ -251,6 +254,17 @@ class ModelControllerTest {
                 .content("{\"id\":5001}"))
            .andExpect(status().isOk())
            .andExpect(jsonPath("$.result").value("Deleted Model"));
+    }
+
+    @Test
+    void deleteModel_tellsTheOrchestratorWhichModelLeftTheCatalog() throws Exception {
+        mvc.perform(post("/logosdb/delete_model")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"id\":5001}"))
+           .andExpect(status().isOk());
+
+        verify(orchestrator).notifyModelDeleted("gpt-4");
     }
 
     @Test

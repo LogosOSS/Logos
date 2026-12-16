@@ -139,4 +139,5 @@
     <include file="liquibase/changelog/144_cloud_team_model_availability.xml"/>
     <include file="liquibase/changelog/145_custom_key_provider_access.xml"/>
     <include file="liquibase/changelog/146_native_mlx_deployers.xml"/>
+    <include file="liquibase/changelog/147_remote_code_rejection.xml"/>
 </databaseChangeLog>

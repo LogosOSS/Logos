@@ -73,3 +73,28 @@ async def emit_notification(
         logger.warning("Notification emission failed", exc_info=True)
         return False
     return True
+
+
+async def resolve_notifications(notification_type: str, match: Dict[str, Any]) -> bool:
+    """Ask the application server to mark the open notifications of one condition resolved.
+
+    ``match`` names the condition (for ``trust_remote_code_required``: ``model`` and ``provider_id``).
+    Best effort like ``emit_notification``: never raises, and False means it was not delivered.
+    """
+    url = os.getenv("LOGOS_WEBSERVICE_URL", "").rstrip("/")
+    secret = os.getenv("LOGOS_INTERNAL_SECRET", "")
+    if not url or not secret:
+        return False
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"{url}/internal/notifications/resolve",
+                json={"type": notification_type, **match},
+                headers={"Authorization": "Bearer " + secret},
+                timeout=10,
+            )
+            response.raise_for_status()
+    except Exception:  # noqa: BLE001 - resolving must never raise into the caller
+        logger.warning("Notification resolution failed", exc_info=True)
+        return False
+    return True

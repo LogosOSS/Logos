@@ -1865,6 +1865,20 @@ class LogosNodeRuntimeRegistry:
         if lane_id:
             session.desired_lanes[lane_id] = dict(lane_config)
 
+    def forget_desired_lanes_of_model(self, model_name: str) -> int:
+        """Drop the lanes of a deleted model from every worker's intended lane set; returns how many went."""
+        removed = 0
+        for session in self._sessions.values():
+            gone = [
+                lane_id
+                for lane_id, config in session.desired_lanes.items()
+                if str((config or {}).get("model") or "").strip() == model_name
+            ]
+            for lane_id in gone:
+                del session.desired_lanes[lane_id]
+            removed += len(gone)
+        return removed
+
     def update_desired_lane_remove(self, provider_id: int, lane_id: str) -> None:
         """Record a lane removal from the desired state."""
         session = self._sessions.get(int(provider_id))

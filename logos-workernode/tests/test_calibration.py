@@ -636,16 +636,13 @@ def test_calibrate_with_tp_escalation_widens_to_hardware_max_on_ceiling_failure(
     assert result.tensor_parallel_size == 8
 
 
-def test_calibrate_with_tp_escalation_retries_remote_code_after_widening(tmp_path):
-    """The trust_remote_code requirement can be invisible at a low tp (OOM
-    hits before vLLM ever reaches the custom-code check) and only surface
-    once a wider tp gets far enough — must be re-checked after the
-    hardware-max widen attempt too, not just the very first probe."""
+def test_calibrate_with_tp_escalation_never_adds_remote_code_flag(tmp_path):
+    """The requirement can surface only once a wider tp gets past the OOM. It
+    ends the search as unsupported; the calibration never sets the flag itself."""
 
     def side_effect(plan, **kw):
         tp = plan.get("tensor_parallel_size", 1)
-        has_flag = "--trust-remote-code" in (plan.get("extra_args") or [])
-        seen.append((tp, has_flag))
+        seen.append((tp, "--trust-remote-code" in (plan.get("extra_args") or [])))
         if tp < 8:
             return CalibrationResult(
                 model="big-model",
@@ -655,16 +652,15 @@ def test_calibrate_with_tp_escalation_retries_remote_code_after_widening(tmp_pat
                 success=False,
                 error="CUDA out of memory",
             )
-        if not has_flag:
-            return CalibrationResult(
-                model="big-model",
-                tensor_parallel_size=tp,
-                gpu_devices="",
-                kv_cache_sent_mb=0.0,
-                success=False,
-                error="The repository for big-model contains custom code which must be executed.",
-            )
-        return _success_result("big-model", tensor_parallel_size=tp)
+        return CalibrationResult(
+            model="big-model",
+            tensor_parallel_size=tp,
+            gpu_devices="",
+            kv_cache_sent_mb=0.0,
+            success=False,
+            error="unsupported model (requires-trust-remote-code): custom code",
+            unsupported_reason="requires-trust-remote-code",
+        )
 
     seen: list[tuple[int, bool]] = []
     with patch("logos_worker_node.calibration.calibrate_model", side_effect=side_effect):
@@ -678,11 +674,9 @@ def test_calibrate_with_tp_escalation_retries_remote_code_after_widening(tmp_pat
             available_gpus=8,
         )
 
-    # 2 (ceiling, OOM) -> 8 (widened, needs remote-code) -> 8 (retried,
-    # succeeds) -> 4 (binary-search probe, still OOM below 8 either way).
-    assert seen == [(2, False), (8, False), (8, True), (4, True)]
-    assert result.success
-    assert result.tensor_parallel_size == 8
+    assert seen == [(2, False), (8, False)]
+    assert not result.success
+    assert result.unsupported_reason == "requires-trust-remote-code"
 
 
 def test_calibrate_with_tp_escalation_stops_on_fatal_error_surfaced_after_widening(tmp_path):

@@ -270,6 +270,12 @@ class LogosNodeReconfigureLaneRequest(LogosKeyModel):
 # webservice after its own JWT validation.
 
 
+class ModelDeletedRequest(BaseModel):
+    """A model the application server removed from the catalog."""
+
+    model_name: str
+
+
 class RefreshPipelineRequest(BaseModel):
     rebuild_classifier: bool = False
     # Set by the webservice when a provider itself changed, as opposed to a

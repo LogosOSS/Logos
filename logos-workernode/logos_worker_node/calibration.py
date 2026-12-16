@@ -4304,10 +4304,11 @@ def calibrate_with_tp_escalation(
     Used by the server-orchestrated calibration session:
 
     1. Try ``max_tp`` first (fail fast on models that can't run at all).
-    2. Auto-retry with ``--trust-remote-code`` when vLLM demands it.
-    3. On max-tp failure, fall back to the configured tp (handles head-count
-       divisibility quirks).
-    4. On max-tp success, binary-search down to the smallest tp that still
+    2. On max-tp failure, fall back to the configured tp (handles head-count
+       divisibility quirks). A model that needs ``--trust-remote-code`` ends
+       the search as unsupported: only an admin enables that flag, in the
+       model's configuration.
+    3. On max-tp success, binary-search down to the smallest tp that still
        works — saves GPU resources at runtime.
 
     ``available_gpus`` defaults to the host's current GPU count.
@@ -4363,24 +4364,6 @@ def calibrate_with_tp_escalation(
         proc_callback=proc_callback,
     )
 
-    def _retry_with_trust_remote_code_if_needed(
-        plan: dict[str, Any], tp: int, result: CalibrationResult
-    ) -> tuple[dict[str, Any], CalibrationResult]:
-        """Auto-retry *this* tp with --trust-remote-code when vLLM demands
-        it. Must run after every probe, not just the first — a low tp can
-        OOM before vLLM ever reaches the custom-code check, so the
-        requirement only surfaces once a wider tp gets far enough."""
-        _err = result.error or ""
-        if result.success or ("requires-trust-remote-code" not in _err and "contains custom code" not in _err):
-            return plan, result
-        logger.info("  %s requires trust_remote_code — adding flag and retrying", model_name)
-        extra = list(plan.get("extra_args") or [])
-        if "--trust-remote-code" not in extra:
-            extra.append("--trust-remote-code")
-        plan = {**plan, "extra_args": extra}
-        retried_plan = {**plan, "tensor_parallel_size": tp}
-        return plan, _try_calibrate(retried_plan, **cal_kwargs)
-
     def _is_fatal(result: CalibrationResult) -> bool:
         # calibrate_model normalizes fatal model-level errors into
         # result.error ("unsupported model (<code>): ...") and records the
@@ -4414,7 +4397,6 @@ def calibrate_with_tp_escalation(
     tp = max_tp
     current_plan = {**plan, "tensor_parallel_size": tp}
     result = _try_calibrate(current_plan, **cal_kwargs)
-    plan, result = _retry_with_trust_remote_code_if_needed(plan, tp, result)
     _fatal = _is_fatal(result)
 
     # _hf_max_tp_ceiling is only the smallest TP the HF byte-count estimate
@@ -4431,7 +4413,6 @@ def calibrate_with_tp_escalation(
         tp = hardware_max_tp
         current_plan = {**plan, "tensor_parallel_size": tp}
         result = _try_calibrate(current_plan, **cal_kwargs)
-        plan, result = _retry_with_trust_remote_code_if_needed(plan, tp, result)
         _fatal = _is_fatal(result)
 
     # If max tp fails, walk down the smaller sizes before giving up — a failure
@@ -4447,7 +4428,6 @@ def calibrate_with_tp_escalation(
             logger.info("  %s failed at tp=%d — falling back to tp=%d", model_name, failed_tp, tp)
             current_plan = {**plan, "tensor_parallel_size": tp}
             result = _try_calibrate(current_plan, **cal_kwargs)
-            plan, result = _retry_with_trust_remote_code_if_needed(plan, tp, result)
             _fatal = _is_fatal(result)
             if result.success or _fatal or (_is_capacity_exhausted(result) and not explicit_tp):
                 break
