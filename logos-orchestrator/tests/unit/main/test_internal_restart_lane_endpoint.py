@@ -39,6 +39,24 @@ def _setup(monkeypatch, snap=None, *, calibrating=False, cordoned=False, reserve
     registry.is_cordoned = lambda pid: cordoned
     registry.send_command = send or AsyncMock(return_value={"lane_id": "lane-1", "restarted": True})
     planner = MagicMock()
+
+    def release_after(provider_id, lane_id, answer):
+        # The real planner keeps the hold until a status shows the outcome (see test_cold_mark_lifetime); here the
+        # answer stands for it.
+        if answer is None:
+            planner._release_lane_cold(provider_id, lane_id)
+            return None
+
+        async def settle():
+            try:
+                await asyncio.shield(answer)
+            except Exception:  # noqa: BLE001 - the session ended
+                pass
+            planner._release_lane_cold(provider_id, lane_id)
+
+        return asyncio.get_running_loop().create_task(settle())
+
+    planner.release_lane_after_command.side_effect = release_after
     monkeypatch.setattr(internal_mod, "_INTERNAL_SECRET", "secret")
     monkeypatch.setattr(main_mod, "_logosnode_registry", registry)
     monkeypatch.setattr(main_mod, "_capacity_planner", planner)
@@ -187,7 +205,8 @@ async def test_the_guards_stay_until_the_worker_answers_a_command_that_timed_out
     assert "already restarting" in json.loads(again.body)["error"]
 
     answer.set_result({"restarted": True})
-    await asyncio.sleep(0)
+    for _ in range(5):
+        await asyncio.sleep(0)
 
     planner._release_lane_cold.assert_called_once_with(1, "lane-1")
     assert not internal_mod._restarting_lanes
@@ -210,7 +229,8 @@ async def test_the_guards_go_when_the_session_ends_without_an_answer(monkeypatch
     planner._release_lane_cold.assert_not_called()
 
     answer.set_exception(LogosNodeOfflineError("session ended"))
-    await asyncio.sleep(0)
+    for _ in range(5):
+        await asyncio.sleep(0)
 
     planner._release_lane_cold.assert_called_once_with(1, "lane-1")
     assert not internal_mod._restarting_lanes

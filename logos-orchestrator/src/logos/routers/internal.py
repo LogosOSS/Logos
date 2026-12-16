@@ -1684,8 +1684,7 @@ async def _restart_lane_from_config(provider_id: int, lane_id: str) -> dict:
     dispatched: list[asyncio.Future] = []
     planner._hold_lane_cold(provider_id, lane_id)
 
-    def release() -> None:
-        planner._release_lane_cold(provider_id, lane_id)
+    def unmark() -> None:
         _restarting_lanes.discard((provider_id, lane_id))
 
     try:
@@ -1725,12 +1724,14 @@ async def _restart_lane_from_config(provider_id: int, lane_id: str) -> dict:
         except LogosNodeCommandError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
     finally:
-        pending = dispatched[0] if dispatched else None
-        if pending is not None and not pending.done():
-            # The wait ended, the restart did not: the guards go once the worker answers or its session ends.
-            pending.add_done_callback(lambda done: (done.cancelled() or done.exception(), release()))
+        # The guards go once the worker has answered (also a late answer, after the caller stopped waiting) and a
+        # runtime status shows the outcome: a replacement that failed may have removed the lane, which the cached
+        # status still advertises until then.
+        settling = planner.release_lane_after_command(provider_id, lane_id, dispatched[0] if dispatched else None)
+        if settling is None:
+            unmark()
         else:
-            release()
+            settling.add_done_callback(lambda _task: unmark())
 
 
 @router.post("/internal/logosnode/lanes/restart", tags=["admin"])

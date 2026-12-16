@@ -9767,10 +9767,26 @@ class CapacityPlanner:
 
         return on_dispatched
 
-    def _settle_cold_mark_in_background(self, key: tuple[int, str], answer: asyncio.Future) -> None:
+    def _settle_cold_mark_in_background(self, key: tuple[int, str], answer: asyncio.Future) -> asyncio.Task:
         task = asyncio.get_running_loop().create_task(self._settle_cold_mark(key, answer))
         self._cold_mark_settlers.add(task)
         task.add_done_callback(self._cold_mark_settlers.discard)
+        return task
+
+    def release_lane_after_command(
+        self, provider_id: int, lane_id: str, answer: Optional[asyncio.Future]
+    ) -> Optional[asyncio.Task]:
+        """Give back a hold of ``_hold_lane_cold`` once the lane's state shows what a command did.
+
+        With the command sent, the hold stays until the worker's answer and a runtime status that reflects it
+        have arrived (see ``_settle_cold_mark``): the worker sends the answer apart from its status, so a lane a
+        failed restart removed would still be advertised the moment the answer came. Returns the task that
+        releases the hold, or None when it was released at once because nothing was sent.
+        """
+        if answer is None:
+            self._release_lane_cold(provider_id, lane_id)
+            return None
+        return self._settle_cold_mark_in_background((provider_id, lane_id), answer)
 
     async def _settle_cold_mark(self, key: tuple[int, str], answer: asyncio.Future) -> None:
         """Let go of a sleep's or stop's hold on the cold mark once its outcome is known.
