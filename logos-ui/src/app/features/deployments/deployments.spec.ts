@@ -438,6 +438,19 @@ describe('Deployments', () => {
       expect(component.createdKey()).toBeNull();
     });
 
+    it('identifies Macs before deployment and keeps their automatic registration separate from keys', async () => {
+      const mac = makeDeployer({ id: 'm', name: 'Sample Mac', kind: 'worker', native_mlx: true, online: false, version: MAIN_SHA });
+      overview = makeOverview({ deployers: [makeDeployer(), mac] });
+      await create();
+      expect(text()).toContain('Native MLX updates');
+      expect(text()).toContain('Offline and still included in the plan: Sample Mac');
+      expect(text()).toContain('MLX worker');
+      expect(text()).toContain(MAIN_SHA.slice(0, 7));
+      expect(fixture.nativeElement.querySelectorAll('.deployers__actions button')).toHaveLength(3);
+      component.removeTarget.set(mac);
+      expect(component.removeMessage()).toContain('Mac registers again');
+    });
+
     it('offers key rotation for the core and agent worker', async () => {
       overview = makeOverview({
         deployers: [makeDeployer(), makeDeployer({ id: 'd-agent', name: 'Agent', kind: 'agent_worker' }), makeDeployer({ id: 'd-worker', name: 'GPU', kind: 'worker' })],
@@ -576,6 +589,20 @@ describe('DeploymentDetail', () => {
     await vi.waitFor(() => expect(fixture.componentInstance.loading()).toBe(false));
     fixture.detectChanges();
   }
+
+  it('shows native installation and recovery guidance on a failed Mac', async () => {
+    const step = makeStep({
+      kind: 'worker', native_mlx: true, status: 'failed', failure: 'rollback_failed',
+      events: [{ at: NOW, phase: 'swapping', note: 'Installing the MLX worker.' }],
+    });
+    await create(makePlan({ status: 'failed', step_details: [step] }));
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.textContent).toContain('MLX worker');
+    expect(page.textContent).toContain('logs/update.log');
+    expect(page.querySelector('.timeline__title')?.textContent).toContain('Install');
+    expect(page.querySelector('[role="img"]')?.getAttribute('aria-label')).toContain('Install');
+    expect(phaseStates({ ...step, failure: 'drain_failed' })).toEqual(['done', 'failed', 'pending', 'pending']);
+  });
 
   it('shows the node events and the container log of a rolled-back deployment', async () => {
     await create(

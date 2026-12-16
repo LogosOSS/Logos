@@ -7,9 +7,9 @@
 -- Logos sends one notification to the Logos admins when a deployment ends (DeploymentNotifier). This seed writes the
 -- same rows for the four seeded deployments, in the same wording:
 --   #139 1.0.0   succeeded:   "Now runs 1.0.0 · 2/2 deployers updated"
---   #140 1.0.1   rolled back: "1/2 deployers updated · <first line of the reason>"
+--   #140 1.0.1   rolled back: "1/3 deployers updated · <first line of the reason>"
 --   #141 1.0.12  failed:      "0/2 deployers updated · <first line of the reason>"
---   #142 a build of main (tagged with its commit hash) succeeded: "Now runs a new version · 3/3 deployers updated"
+--   #142 a build of main (tagged with its commit hash) succeeded: "Now runs a new version · 4/4 deployers updated"
 -- A body has at most 100 characters. A commit hash reads "a new version".
 BEGIN;
 

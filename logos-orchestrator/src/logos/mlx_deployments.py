@@ -41,10 +41,15 @@ async def relay_mlx_orders(registry: LogosNodeRuntimeRegistry, provider_id: int)
                 if not key:
                     return
                 headers = {"Authorization": f"Bearer {key}"}
+                snapshot = registry.peek_runtime_snapshot(provider_id) or {}
+                version = (snapshot.get("runtime") or {}).get("version_checksum")
+                poll = {"kind": "worker", "wait_s": 25, "native_mlx": True}
+                if isinstance(version, str) and version:
+                    poll["version"] = version
                 response = await client.post(
                     "/deployments/deployer/poll",
                     headers=headers,
-                    json={"kind": "worker", "wait_s": 25},
+                    json=poll,
                 )
                 response.raise_for_status()
                 for order in response.json()["orders"]:

@@ -113,6 +113,7 @@ def test_updater_gets_no_secrets_or_remote_arguments_and_kickstart_never_interru
 def test_no_open_order_means_no_action_even_when_there_is_a_prefetch():
     def handle(request):
         assert request.url.path == "/api/deployments/deployer/poll"
+        assert json.loads(request.content)["native_mlx"] is True
         assert request.headers["authorization"] == "Bearer test-key"
         return httpx.Response(200, json={"orders": [{"kind": "core"}], "prefetch": ORDER})
 

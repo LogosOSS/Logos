@@ -59,6 +59,12 @@ BEGIN
              pg_temp.ev(base, 116, 'draining',
                         'waiting for the node to drain: 3 request(s) (3 tracked by the orchestrator, 2 on the worker) running')),
          jsonb_build_object('drained_requests', 3, 'sole_replica_models', '["llama-3.1-8b-instruct"]'::jsonb));
+    INSERT INTO deployment_steps (id, plan_id, position, kind, deployer_id, deployer_name, native_mlx,
+                                  status, phase, started_at, last_activity_at, events, details)
+    SELECT gen_random_uuid(), plan, 2, 'worker', d.id, d.name, true, 'running', 'pulling',
+           base + interval '102 seconds', now(),
+           jsonb_build_array(pg_temp.ev(base, 102, 'pulling', 'Downloading and checking the MLX image.')), '{}'::jsonb
+    FROM deployers d WHERE d.name = 'Docs Mac';
 END $$;
 
 COMMIT;

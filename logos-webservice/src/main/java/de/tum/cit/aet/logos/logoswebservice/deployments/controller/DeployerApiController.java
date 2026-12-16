@@ -55,7 +55,7 @@ public class DeployerApiController {
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestBody(required = false) DeployerApi.PollRequest body) {
         Deployer deployer = authenticate(authorization);
-        deployers.touch(deployer.getId(), body == null ? null : body.version());
+        deployers.recordPoll(deployer, body == null ? null : body.version(), body != null && Boolean.TRUE.equals(body.nativeMlx()));
         double wait = body == null || body.waitS() == null ? DEFAULT_WAIT_S : body.waitS();
         long holdMs = (long) (Math.max(0.0, wait) * 1000);
         long limitMs = Math.min(holdMs, properties.pollHoldMax().toMillis());

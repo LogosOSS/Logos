@@ -407,7 +407,7 @@ def open_order(client: httpx.Client, key: str) -> dict | None:
     response = client.post(
         f"{DEPLOYER}/poll",
         headers={"Authorization": f"Bearer {key}"},
-        json={"kind": "worker", "wait_s": 0},
+        json={"kind": "worker", "wait_s": 0, "native_mlx": True},
     )
     response.raise_for_status()
     return next((order for order in response.json()["orders"] if order["kind"] == "worker"), None)

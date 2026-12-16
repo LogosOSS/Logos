@@ -19,12 +19,15 @@ from logos.routers import logosnode
 @pytest.mark.parametrize("kind", ["worker", "core", "agent_worker", None])
 async def test_only_a_released_worker_order_wakes_the_updater(monkeypatch, kind):
     registry = MagicMock()
+    registry.peek_runtime_snapshot.return_value = {"runtime": {"version_checksum": "a" * 40}}
     registry.send_command = AsyncMock()
     registry.supports_action.side_effect = [True, False]
     orders = [{"kind": kind, "tag": "1.2.3", "id": "step"}] if kind else []
     calls = _webservice(monkeypatch, orders)
     await relay.relay_mlx_orders(registry, 42)
-    assert calls == [("/deployments/deployer/poll", {"kind": "worker", "wait_s": 25})]
+    assert calls == [
+        ("/deployments/deployer/poll", {"kind": "worker", "wait_s": 25, "native_mlx": True, "version": "a" * 40})
+    ]
     if kind == "worker":
         registry.send_command.assert_awaited_once_with(42, "update_mlx")
     else:

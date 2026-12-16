@@ -48,12 +48,14 @@ public interface DeployerRepository extends JpaRepository<Deployer, UUID> {
      * well, and could undo a new key that was made in between.
      */
     @Modifying
-    @Query("update Deployer d set d.lastSeenAt = :seenAt where d.id = :id")
-    int markSeen(@Param("id") UUID id, @Param("seenAt") Instant seenAt);
-
-    @Modifying
-    @Query("update Deployer d set d.lastSeenAt = :seenAt, d.version = :version where d.id = :id")
-    int markSeenWithVersion(@Param("id") UUID id, @Param("seenAt") Instant seenAt, @Param("version") String version);
+    @Query("""
+        update Deployer d set d.lastSeenAt = :seenAt,
+            d.version = coalesce(:version, d.version),
+            d.nativeMlx = coalesce(:nativeMlx, d.nativeMlx)
+        where d.id = :id
+        """)
+    int markSeen(@Param("id") UUID id, @Param("seenAt") Instant seenAt, @Param("version") String version,
+                 @Param("nativeMlx") Boolean nativeMlx);
 
     boolean existsByNameIgnoreCase(String name);
 }

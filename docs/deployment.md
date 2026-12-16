@@ -937,7 +937,9 @@ Connect the Mac only to an instance whose admins you trust to install programs w
 
 1. On older installations, install a compatible worker once with the bootstrap script above.
    Use `bash bootstrap-macos.sh --no-deps --no-power-settings`.
-2. Check that the Mac appears on **Deployments** before you start a deployment.
+2. In **Deployments → Deployers**, check that the Mac appears as **MLX worker**
+   with the expected version. **New deployment → Native MLX updates** lists
+   how many Macs are included and flags any that are offline.
 
 After the core succeeds, the orchestrator sends the `update_mlx` command.
 The Mac gets its order from the deployment API over HTTPS.
@@ -946,6 +948,7 @@ If the Mac cannot reach the API or download the image, the step fails.
 The worker continues to serve requests.
 
 The Mac waits for active requests to end before it replaces the worker.
+Open **View details** to follow **Pull**, **Drain**, **Install** and **Verify**.
 Logos checks the commit of the new worker after it connects.
 
 If installation or verification fails, the Mac checks the maintenance lease and the active requests again.
