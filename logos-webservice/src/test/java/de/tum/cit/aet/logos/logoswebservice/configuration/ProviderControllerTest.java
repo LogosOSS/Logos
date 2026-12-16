@@ -986,6 +986,11 @@ class ProviderControllerTest {
         verify(workerAdminClient).calibrateUncalibrated(eq(6001), eq("org/a"));
     }
 
+    private int providerAuditCount(String action) {
+        return jdbc.queryForObject(
+            "SELECT COUNT(*) FROM audit_log WHERE action = ? AND target_id = '6001'", Integer.class, action);
+    }
+
     private int clearedVerdictAudits() {
         return jdbc.queryForObject(
             "SELECT COUNT(*) FROM audit_log WHERE action = 'provider.calibration_verdict_cleared' AND target_id = '6001'",
@@ -994,7 +999,7 @@ class ProviderControllerTest {
 
     @Test
     void retryCalibration_passesProviderAndModelAndRecordsTheClearedVerdict() throws Exception {
-        when(workerAdminClient.retryCalibration(6001, "org/a")).thenReturn(ResponseEntity.ok(
+        when(workerAdminClient.retryCalibration(6001, "org/a", false)).thenReturn(ResponseEntity.ok(
             Map.of("count", 1, "models", java.util.List.of("org/a"), "verdict_cleared", true)));
         int before = clearedVerdictAudits();
 
@@ -1005,13 +1010,48 @@ class ProviderControllerTest {
            .andExpect(status().isOk())
            .andExpect(jsonPath("$.count").value(1));
 
-        verify(workerAdminClient).retryCalibration(eq(6001), eq("org/a"));
+        verify(workerAdminClient).retryCalibration(eq(6001), eq("org/a"), eq(false));
         org.assertj.core.api.Assertions.assertThat(clearedVerdictAudits()).isEqualTo(before + 1);
     }
 
     @Test
+    void retryCalibration_canIgnoreAVramVerdictAndAuditsIt() throws Exception {
+        when(workerAdminClient.retryCalibration(6001, "org/a", true)).thenReturn(ResponseEntity.ok(
+            Map.of("count", 1, "models", java.util.List.of("org/a"), "verdict_cleared", true)));
+        int before = providerAuditCount("provider.calibration_vram_verdict_ignored");
+
+        mvc.perform(post("/logosdb/node_config/retry_calibration")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"model\":\"org/a\",\"ignore_vram_precheck\":true}"))
+           .andExpect(status().isOk());
+
+        verify(workerAdminClient).retryCalibration(eq(6001), eq("org/a"), eq(true));
+        org.assertj.core.api.Assertions.assertThat(providerAuditCount("provider.calibration_vram_verdict_ignored"))
+            .isEqualTo(before + 1);
+    }
+
+    @Test
+    void retryCalibration_doesNotAuditAnIgnoredVramVerdictTheOrchestratorRefused() throws Exception {
+        when(workerAdminClient.retryCalibration(6001, "org/a", true)).thenThrow(
+            org.springframework.web.client.HttpClientErrorException.create(
+                org.springframework.http.HttpStatus.CONFLICT, "Conflict", null,
+                "{\"error\":\"org/a is not marked as too big for the GPUs of this worker\"}".getBytes(), null));
+        int before = providerAuditCount("provider.calibration_vram_verdict_ignored");
+
+        mvc.perform(post("/logosdb/node_config/retry_calibration")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"model\":\"org/a\",\"ignore_vram_precheck\":true}"))
+           .andExpect(status().isConflict());
+
+        org.assertj.core.api.Assertions.assertThat(providerAuditCount("provider.calibration_vram_verdict_ignored"))
+            .isEqualTo(before);
+    }
+
+    @Test
     void retryCalibration_recordsAVerdictClearedBeforeTheOrchestratorRefused() throws Exception {
-        when(workerAdminClient.retryCalibration(6001, "org/a")).thenThrow(
+        when(workerAdminClient.retryCalibration(6001, "org/a", false)).thenThrow(
             org.springframework.web.client.HttpClientErrorException.create(
                 org.springframework.http.HttpStatus.CONFLICT, "Conflict", null,
                 "{\"error\":\"A calibration is already running\",\"verdict_cleared\":true}".getBytes(), null));
@@ -1029,7 +1069,7 @@ class ProviderControllerTest {
 
     @Test
     void retryCalibration_passesTheOrchestratorsRefusalThroughWithoutAnAuditEntry() throws Exception {
-        when(workerAdminClient.retryCalibration(6001, "org/a")).thenThrow(
+        when(workerAdminClient.retryCalibration(6001, "org/a", false)).thenThrow(
             org.springframework.web.client.HttpClientErrorException.create(
                 org.springframework.http.HttpStatus.NOT_FOUND, "Not Found", null,
                 "{\"error\":\"org/a is not marked unsupported on this worker\"}".getBytes(), null));

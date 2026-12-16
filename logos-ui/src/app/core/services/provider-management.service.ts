@@ -176,14 +176,21 @@ export class ProviderManagementService {
   }
 
   /**
-   * Drops the verdict "unsupported" of one model and calibrates it again in the same request; the server does both
-   * so that the worker's state, which still names the model unsupported for a moment, cannot refuse the start.
+   * Drops the verdict "unsupported" of one model and calibrates it again in
+   * one request, so the worker's stale state cannot refuse the start.
+   * `ignoreVramPrecheck` overrules a verdict from the size estimate alone;
+   * the server accepts it only for such a verdict.
    */
-  retryCalibration(providerId: number, model: string): Promise<{ message?: string; count?: number; models?: string[] }> {
+  retryCalibration(
+    providerId: number,
+    model: string,
+    ignoreVramPrecheck = false,
+  ): Promise<{ message?: string; count?: number; models?: string[] }> {
     return firstValueFrom(
       this.http.post<{ message?: string; count?: number; models?: string[] }>('/api/logosdb/node_config/retry_calibration', {
         provider_id: providerId,
         model,
+        ...(ignoreVramPrecheck ? { ignore_vram_precheck: true } : {}),
       }),
     );
   }

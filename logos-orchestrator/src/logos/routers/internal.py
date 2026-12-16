@@ -1243,6 +1243,7 @@ async def _start_calibration_session(
     *,
     only_these: bool,
     extra: Dict[str, Any] | None = None,
+    ignore_vram_precheck: bool = False,
 ):
     """Ask the worker to calibrate; with only_these, exactly ``models``, otherwise whatever needs it.
 
@@ -1261,6 +1262,7 @@ async def _start_calibration_session(
                 "sleep_level": sleep_level,
                 "skip_models": skip_models,
                 **({"models": models} if only_these else {}),
+                **({"ignore_vram_precheck": models} if ignore_vram_precheck and only_these else {}),
             },
             timeout_seconds=30,
         )
@@ -1293,6 +1295,13 @@ def _snapshot_marks_unsupported(snapshot: Dict[str, Any], model: str) -> bool:
     return isinstance(profile, dict) and bool(profile.get("calibration_unsupported"))
 
 
+def _snapshot_unsupported_reason(snapshot: Dict[str, Any], model: str) -> str | None:
+    profiles = (snapshot.get("runtime") or {}).get("model_profiles")
+    profile = profiles.get(model) if isinstance(profiles, dict) else None
+    reason = profile.get("calibration_unsupported_reason") if isinstance(profile, dict) else None
+    return reason if isinstance(reason, str) else None
+
+
 @router.post("/internal/logosnode/retry_calibration", tags=["admin"])
 async def internal_logosnode_retry_calibration(data: InternalRetryCalibrationRequest, request: Request):
     """Drop a node's unsupported verdict for one model and calibrate the model again.
@@ -1320,6 +1329,12 @@ async def internal_logosnode_retry_calibration(data: InternalRetryCalibrationReq
     if data.model not in configured:
         return {"message": f"{data.model} is not configured on this worker.", "count": 0, "models": []}
     pname = _resolve_provider_name(data.provider_id)
+    if data.ignore_vram_precheck:
+        reason = _snapshot_unsupported_reason(snap, data.model)
+        if not (reason or "").startswith("insufficient-vram"):
+            return admin_error_response(
+                409, f"{data.model} is not marked as too big for the GPUs of this worker, so there is nothing to ignore"
+            )
     cleared = await asyncio.to_thread(clear_unsupported_in_db, data.provider_id, data.model) is not None
     if not cleared and not _snapshot_marks_unsupported(snap, data.model):
         return admin_error_response(404, f"{data.model} is not marked unsupported on this worker")
@@ -1344,7 +1359,16 @@ async def internal_logosnode_retry_calibration(data: InternalRetryCalibrationReq
             "models": [],
             **extra,
         }
-    return await _start_calibration_session(data.provider_id, [data.model], skip_models, only_these=True, extra=extra)
+    if data.ignore_vram_precheck:
+        logger.info("Internal retry-calibration: %s on %s is calibrated despite its VRAM verdict", data.model, pname)
+    return await _start_calibration_session(
+        data.provider_id,
+        [data.model],
+        skip_models,
+        only_these=True,
+        extra=extra,
+        ignore_vram_precheck=data.ignore_vram_precheck,
+    )
 
 
 @router.post("/internal/logosnode/stop_calibration", tags=["admin"])

@@ -26,6 +26,14 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
+from logos_worker_node.host_resident_tables import (
+    HOST_TABLE_ARCHITECTURES,
+    LearnedHostTables,
+    host_table_candidates,
+    shards_bytes,
+    table_only_shards,
+)
+
 logger = logging.getLogger(__name__)
 
 _CACHE_FILENAME = "hf_model_info_cache.json"
@@ -38,19 +46,8 @@ _ERROR_CACHE_TTL_S = 3600  # retry failures (network blips, rate limits) sooner
 # no such key at all, and HfModelMetadata(**entry) would otherwise
 # default it to None indistinguishably from a model that genuinely has
 # no pipeline_tag on the Hub, misclassifying it generative.
-_CACHE_SCHEMA_VERSION = 4
+_CACHE_SCHEMA_VERSION = 5
 _CACHE_VERSION_KEY = "_cache_schema_version"  # not a real field — see put()/_is_valid_entry
-
-# Architectures whose n-gram embedding tables vLLM keeps in pinned host memory
-# by default (EngramConfig.cpu_offload), with the config.json field that marks
-# the layers carrying such a table and the tensor-name fragment of the table.
-# The table can outweigh the rest of the checkpoint, so counting it as GPU
-# weights makes a model look as if it needed a larger tensor-parallel size.
-_HOST_TABLE_ARCHITECTURES: dict[str, tuple[str, str]] = {
-    "Qwen4ExpForCausalLM": ("ple_layer_ids", ".ple_embedding."),
-    "Qwen4ExpForConditionalGeneration": ("ple_layer_ids", ".ple_embedding."),
-    "Qwen4MoeForConditionalGeneration": ("ple_layer_ids", ".ple_embedding."),
-}
 
 # "can serve at least one short request" bar for the min-KV skip gate.
 MIN_VIABLE_CONTEXT_TOKENS = 2048
@@ -179,8 +176,11 @@ class HfModelMetadata:
     weight_bytes: int | None = None  # sum of *.safetensors sibling sizes
     # Part of weight_bytes that vLLM keeps in host memory instead of VRAM:
     # shards that hold nothing but an n-gram embedding table (see
-    # _HOST_TABLE_ARCHITECTURES). None when the model has no such table.
+    # HOST_TABLE_ARCHITECTURES). None when the model has no such table.
     host_resident_bytes: int | None = None
+    # Tensor-name fragments that fill whole shards, largest first: what a
+    # drift between estimate and measurement is checked against.
+    host_table_candidates: list[dict[str, Any]] | None = None
     kv_per_token_bytes: int | None = None  # whole model, every KV head, config's own dtype — see min_feasible_tp
     num_key_value_heads: int | None = None  # for per-TP-rank KV sharding/replication
     # Dtype-independent KV geometry — lets kv_bytes_for_dtype recompute
@@ -230,6 +230,7 @@ _HF_METADATA_FIELDS = frozenset(f.name for f in fields(HfModelMetadata))
 _HF_METADATA_VALUE_TYPES: dict[str, tuple[type, ...]] = {
     "weight_bytes": (int,),
     "host_resident_bytes": (int,),
+    "host_table_candidates": (list,),
     "kv_per_token_bytes": (int,),
     "num_key_value_heads": (int,),
     "num_hidden_layers": (int,),
@@ -368,7 +369,10 @@ def _resolve_checkpoint_weight_bytes(siblings: list[Any], index_json: dict[str, 
 
 
 def _host_resident_weight_bytes(
-    config: dict[str, Any], siblings: list[Any], index_json: dict[str, Any] | None
+    config: dict[str, Any],
+    siblings: list[Any],
+    index_json: dict[str, Any] | None,
+    learned: LearnedHostTables | None = None,
 ) -> int | None:
     """Bytes of the checkpoint shards that hold only a host-resident table.
 
@@ -376,26 +380,28 @@ def _host_resident_weight_bytes(
     the estimate errs towards more VRAM, never less. None when the model has
     no such table or the shards cannot be told apart.
     """
-    architectures = config.get("architectures") or []
-    spec = next((_HOST_TABLE_ARCHITECTURES[a] for a in architectures if a in _HOST_TABLE_ARCHITECTURES), None)
-    if spec is None or index_json is None:
+    if index_json is None:
         return None
-    layer_field, tensor_fragment = spec
-    if not _get_config_field(config, layer_field):
-        return None
+    architectures = [str(a) for a in config.get("architectures") or []]
+    fragments = []
+    spec = next((HOST_TABLE_ARCHITECTURES[a] for a in architectures if a in HOST_TABLE_ARCHITECTURES), None)
+    if spec is not None and _get_config_field(config, spec[0]):
+        fragments.append(spec[1])
+    if learned is not None:
+        fragments.extend(learned.fragments_for(architectures))
     weight_map = index_json.get("weight_map") or {}
-    table_only: dict[str, bool] = {}
-    for tensor_name, shard in weight_map.items():
-        table_only[shard] = table_only.get(shard, True) and tensor_fragment in f".{tensor_name}."
+    shards = {shard for fragment in fragments for shard in table_only_shards(weight_map, fragment)}
     sizes_by_name = {s.rfilename: s.size for s in siblings if getattr(s, "size", None)}
-    shards = [shard for shard, only_table in table_only.items() if only_table]
-    if not shards or any(shard not in sizes_by_name for shard in shards):
-        return None
-    return sum(sizes_by_name[shard] for shard in shards)
+    return shards_bytes(shards, sizes_by_name)
 
 
 def _fetch_uncached(
-    model_name: str, *, token: str | None, timeout_s: float, revision: str | None = None
+    model_name: str,
+    *,
+    token: str | None,
+    timeout_s: float,
+    revision: str | None = None,
+    learned: LearnedHostTables | None = None,
 ) -> HfModelMetadata:
     try:
         from huggingface_hub import HfApi, hf_hub_download
@@ -449,6 +455,7 @@ def _fetch_uncached(
     architectures: list[str] | None = None
     model_type: str | None = None
     host_resident_bytes: int | None = None
+    table_candidates: list[dict[str, Any]] | None = None
     try:
         # etag_timeout only bounds the existence check, not the (tiny)
         # config.json transfer itself — hf_hub_download has no knob for that.
@@ -476,7 +483,9 @@ def _fetch_uncached(
         raw_model_type = config.get("model_type")
         model_type = str(raw_model_type) if raw_model_type else None
         if weight_bytes is not None:
-            host_resident_bytes = _host_resident_weight_bytes(config, siblings, index_json)
+            host_resident_bytes = _host_resident_weight_bytes(config, siblings, index_json, learned)
+            sizes = {s.rfilename: s.size for s in siblings if getattr(s, "size", None)}
+            table_candidates = host_table_candidates(index_json, sizes, weight_bytes) or None
     except GatedRepoError as exc:
         gated = True
         logger.debug("[HF precheck] config.json gated for %s: %s", model_name, exc)
@@ -514,6 +523,7 @@ def _fetch_uncached(
     return HfModelMetadata(
         weight_bytes=weight_bytes,
         host_resident_bytes=host_resident_bytes,
+        host_table_candidates=table_candidates,
         kv_per_token_bytes=kv_per_token_bytes,
         num_key_value_heads=num_key_value_heads,
         num_hidden_layers=num_hidden_layers,
@@ -610,6 +620,18 @@ class HfModelInfoCache:
             fields_only = {k: v for k, v in entry.items() if k != _CACHE_VERSION_KEY}
             return HfModelMetadata(**fields_only)
 
+    def discard(self, model_name: str, revision: str | None = None) -> None:
+        """Drop one model's entry so the next lookup fetches it again."""
+        with self._lock:
+            self._ensure_loaded()
+            if self._entries.pop(_cache_key(model_name, revision), None) is None or self._path is None:
+                return
+            try:
+                with open(self._path, "w", encoding="utf-8") as f:
+                    json.dump(self._entries, f)
+            except Exception:  # noqa: BLE001
+                logger.debug("[HF precheck] could not persist cache at %s", self._path, exc_info=True)
+
     def put(self, model_name: str, meta: HfModelMetadata) -> None:
         with self._lock:
             self._ensure_loaded()
@@ -652,6 +674,7 @@ def fetch_hf_model_metadata(
     cache: HfModelInfoCache | None = None,
     timeout_s: float = 15.0,
     revision: str | None = None,
+    learned: LearnedHostTables | None = None,
 ) -> HfModelMetadata:
     """Best-effort HF metadata lookup. Never raises.
 
@@ -667,7 +690,7 @@ def fetch_hf_model_metadata(
             return cached
 
     try:
-        meta = _fetch_uncached(model_name, token=token, timeout_s=timeout_s, revision=revision)
+        meta = _fetch_uncached(model_name, token=token, timeout_s=timeout_s, revision=revision, learned=learned)
     except Exception as exc:  # noqa: BLE001
         logger.debug("[HF precheck] unexpected failure for %s", model_name, exc_info=True)
         meta = HfModelMetadata(source="error:unexpected", error=str(exc))

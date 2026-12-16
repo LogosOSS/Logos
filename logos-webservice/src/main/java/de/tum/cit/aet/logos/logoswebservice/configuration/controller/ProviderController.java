@@ -263,7 +263,8 @@ public class ProviderController {
     /**
      * Drops a node's unsupported verdict for one model and calibrates the model
      * again, for a verdict that no longer holds (for example after a vLLM upgrade).
-     * Recorded in the audit trail.
+     * With {@code ignore_vram_precheck} the node calibrates despite a verdict
+     * from the size estimate. Recorded in the audit trail.
      */
     @PostMapping("/node_config/retry_calibration")
     @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
@@ -273,7 +274,8 @@ public class ProviderController {
         ResponseEntity<?> response;
         Object body;
         try {
-            ResponseEntity<Map> success = workerAdminClient.retryCalibration(req.providerId(), req.model());
+            ResponseEntity<Map> success = workerAdminClient.retryCalibration(
+                req.providerId(), req.model(), Boolean.TRUE.equals(req.ignoreVramPrecheck()));
             response = success;
             body = success.getBody();
         } catch (RestClientResponseException e) {
@@ -290,6 +292,10 @@ public class ProviderController {
             after.put("calibration_unsupported", null);
             auditLog.record("provider.calibration_verdict_cleared", "provider", req.providerId(), null,
                 Map.of("model", req.model(), "calibration_unsupported", true), after);
+            if (Boolean.TRUE.equals(req.ignoreVramPrecheck())) {
+                auditLog.record("provider.calibration_vram_verdict_ignored", "provider", req.providerId(), null,
+                    Map.of("model", req.model()), Map.of("model", req.model(), "ignore_vram_precheck", true));
+            }
         }
         return response;
     }

@@ -100,10 +100,18 @@ class OrchestratorWorkerAdminClientNodeConfigTest {
 
     @Test
     void retryingACalibrationNamesTheProviderAndTheModel() {
-        client.retryCalibration(7, "org/a");
+        client.retryCalibration(7, "org/a", false);
 
         assertThat(sentTo("http://orchestrator/internal/logosnode/retry_calibration").getBody())
             .isEqualTo(Map.of("provider_id", 7, "model", "org/a"));
+    }
+
+    @Test
+    void retryingACalibrationCanAskTheNodeToIgnoreItsVramVerdict() {
+        client.retryCalibration(7, "org/a", true);
+
+        assertThat(sentTo("http://orchestrator/internal/logosnode/retry_calibration").getBody())
+            .isEqualTo(Map.of("provider_id", 7, "model", "org/a", "ignore_vram_precheck", true));
     }
 
     @Test

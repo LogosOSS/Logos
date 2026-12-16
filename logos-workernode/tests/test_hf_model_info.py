@@ -296,7 +296,9 @@ def test_fetch_hf_model_metadata_success(tmp_path):
     assert meta.quantization_method == "awq"
 
 
-def _fetch_with_checkpoint(tmp_path, config: dict, weight_map: dict, shard_sizes: dict) -> HfModelMetadata:
+def _fetch_with_checkpoint(
+    tmp_path, config: dict, weight_map: dict, shard_sizes: dict, learned=None
+) -> HfModelMetadata:
     index_path = tmp_path / "model.safetensors.index.json"
     index_path.write_text(json.dumps({"metadata": {"total_size": sum(shard_sizes.values())}, "weight_map": weight_map}))
     config_path = tmp_path / "config.json"
@@ -315,7 +317,7 @@ def _fetch_with_checkpoint(tmp_path, config: dict, weight_map: dict, shard_sizes
         patch("huggingface_hub.HfApi", return_value=fake_api),
         patch("huggingface_hub.hf_hub_download", side_effect=_fake_download),
     ):
-        return fetch_hf_model_metadata("org/model", token=None)
+        return fetch_hf_model_metadata("org/model", token=None, learned=learned)
 
 
 _PLE_TABLE = "model.language_model.layers.{}.ple.ple_embedding.ngram_embedding.shard_0.weight"
@@ -773,3 +775,39 @@ def test_min_feasible_tp_kv_replication_does_not_over_shrink_past_head_count():
         min_feasible_tp(1_000_000, per_gpu_free_mb=1000.0, hardware_max_tp=8, min_kv_mb=4000.0, num_key_value_heads=4)
         is None
     )
+
+
+_MANY_GPU_TENSORS = {f"model.layers.0.mlp.experts.{i}.weight": "model-00003-of-00003.safetensors" for i in range(30)}
+
+
+def test_fetch_hf_model_metadata_lists_the_shard_filling_tensor_groups(tmp_path):
+    config = {"architectures": ["SomeOtherForCausalLM"], "text_config": {"ple_layer_ids": [2]}}
+    meta = _fetch_with_checkpoint(tmp_path, config, {**_PLE_WEIGHT_MAP, **_MANY_GPU_TENSORS}, _PLE_SHARD_SIZES)
+
+    assert meta.host_resident_bytes is None
+    assert meta.host_table_candidates == [{"fragment": ".ngram_embedding.", "bytes": 38_000_000_000}]
+
+
+def test_fetch_hf_model_metadata_applies_a_learned_rule_to_an_unknown_architecture(tmp_path):
+    from logos_worker_node.host_resident_tables import LearnedHostTables
+
+    learned = LearnedHostTables(tmp_path / "state", lambda: "1")
+    learned.learn(["SomeOtherForCausalLM"], ".ngram_embedding.")
+    config = {"architectures": ["SomeOtherForCausalLM"]}
+    meta = _fetch_with_checkpoint(tmp_path, config, _PLE_WEIGHT_MAP, _PLE_SHARD_SIZES, learned=learned)
+
+    assert meta.host_resident_bytes == 38_000_000_000
+    assert meta.device_weight_bytes == 70_000_000_000
+
+
+def test_cache_discard_makes_the_next_lookup_fetch_again(tmp_path):
+    from logos_worker_node.hf_model_info import HfModelInfoCache, HfModelMetadata
+
+    cache = HfModelInfoCache(tmp_path)
+    cache.put("org/m", HfModelMetadata(weight_bytes=1, source="hf"))
+    cache.put("org/m@abc", HfModelMetadata(weight_bytes=2, source="hf"))
+
+    cache.discard("org/m", "abc")
+
+    assert cache.get("org/m@abc") is None
+    assert HfModelInfoCache(tmp_path).get("org/m").weight_bytes == 1

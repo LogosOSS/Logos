@@ -75,6 +75,15 @@ describe('ProviderManagementService node configuration', () => {
     expect(await result).toEqual({ message: 'started', count: 1, models: ['org/a'] });
   });
 
+  it('can ask the worker to ignore its VRAM verdict when it calibrates again', async () => {
+    const result = service.retryCalibration(4, 'org/a', true);
+    const request = http.expectOne('/api/logosdb/node_config/retry_calibration');
+    expect(request.request.body).toEqual({ provider_id: 4, model: 'org/a', ignore_vram_precheck: true });
+    request.flush({ message: 'started', count: 1, models: ['org/a'] });
+
+    expect((await result).count).toBe(1);
+  });
+
   it('reads the node-wide settings of a node', async () => {
     const result = service.getNodeSettings(4);
     const request = http.expectOne('/api/logosdb/node_settings/get');

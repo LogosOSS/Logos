@@ -118,8 +118,12 @@ class _CalibrationSession:
         sleep_level: int,
         skip_models: frozenset[str] = frozenset(),
         only_models: frozenset[str] = frozenset(),
+        ignore_vram_precheck: frozenset[str] = frozenset(),
     ) -> None:
         self.sleep_level: int = sleep_level
+        # Models an admin asked to calibrate despite a VRAM verdict that
+        # rests on the HF estimate alone.
+        self.ignore_vram_precheck: frozenset[str] = ignore_vram_precheck
         # When not empty, the session calibrates only these models.
         self.only_models: frozenset[str] = only_models
         self.cancel_event: threading.Event = threading.Event()
@@ -230,6 +234,7 @@ class LogosBridgeClient:
         # session, run_compatibility_precheck RPC) share the on-disk cache
         # instance instead of re-reading it from disk every time.
         self._hf_info_cache: Any | None = None
+        self._learned_host_tables: Any | None = None
         # Cached result of query_vllm_quantization_methods (see
         # _get_vllm_quant_methods) — only changes on a vLLM upgrade, which
         # restarts this process anyway, so caching for its lifetime is
@@ -1464,6 +1469,61 @@ class LogosBridgeClient:
             self._hf_info_cache = HfModelInfoCache(get_state_dir())
         return self._hf_info_cache
 
+    def _get_learned_host_tables(self) -> Any:
+        if self._learned_host_tables is None:
+            from logos_worker_node.config import get_state_dir  # noqa: PLC0415
+            from logos_worker_node.host_resident_tables import LearnedHostTables  # noqa: PLC0415
+            from logos_worker_node.profile_fingerprint import cached_vllm_version  # noqa: PLC0415
+
+            self._learned_host_tables = LearnedHostTables(get_state_dir(), lambda: cached_vllm_version(DEFAULT_VLLM))
+        return self._learned_host_tables
+
+    async def _check_weight_drift(self, model_name: str, plan: dict[str, Any], result: Any) -> None:
+        """Warn when the HF estimate exceeds the measurement, and learn the cause.
+
+        A shard-filling tensor group that matches the excess becomes a
+        host-resident rule for the architecture; it applies from the next fetch.
+        """
+        hf_weight_bytes = plan.get("_hf_weight_bytes") or plan.get("_hf_drift_weight_bytes")
+        if not hf_weight_bytes:
+            return
+        from logos_worker_node.calibration import extract_revision_arg  # noqa: PLC0415
+        from logos_worker_node.hf_model_info import fetch_hf_model_metadata  # noqa: PLC0415
+        from logos_worker_node.host_resident_tables import detect_weight_drift  # noqa: PLC0415
+
+        revision = extract_revision_arg(plan.get("extra_args")) or ""
+        try:
+            meta = await asyncio.to_thread(
+                fetch_hf_model_metadata,
+                model_name,
+                token=os.environ.get("HF_TOKEN") or None,
+                cache=self._get_hf_info_cache(),
+                revision=revision.strip() or None,
+                learned=self._get_learned_host_tables(),
+            )
+            drift = detect_weight_drift(
+                model_name,
+                meta.architectures,
+                hf_weight_bytes / (1024 * 1024),
+                result.base_residency_mb - result.kv_cache_sent_mb,
+                meta.host_table_candidates,
+            )
+            if drift is None:
+                return
+            logger.warning("[Calibration] %s", drift.message)
+            if drift.explained_by is None or not meta.architectures:
+                return
+            learned = self._get_learned_host_tables()
+            if learned.learn(meta.architectures, drift.explained_by["fragment"]):
+                logger.info(
+                    "[Calibration] Learned host-resident tensors %s for %s",
+                    drift.explained_by["fragment"],
+                    ", ".join(meta.architectures),
+                )
+                self._get_hf_info_cache().discard(model_name, revision.strip() or None)
+        except Exception:  # noqa: BLE001
+            logger.warning("[Calibration] weight drift check failed for %s", model_name, exc_info=True)
+
     async def _get_vllm_quant_methods(self, model_name: str) -> list[str] | None:
         """Cached wrapper around query_vllm_quantization_methods — a
         success is cached for this process's lifetime; a failure never
@@ -1512,6 +1572,7 @@ class LogosBridgeClient:
         dtype: str = "",
         revision: str = "",
         tensor_parallel_size: int = 1,
+        ignore_vram_reject: bool = False,
     ) -> dict[str, Any]:
         """Best-effort HF compatibility check for one model on this node.
 
@@ -1558,6 +1619,9 @@ class LogosBridgeClient:
         non-power-of-2 tp must be checked at that exact tp too, or it gets
         permanently excluded before its valid configuration is ever tried.
 
+        ``ignore_vram_reject`` lets a VRAM verdict pass: an admin asked to
+        calibrate anyway, so vLLM decides instead of the HF estimate.
+
         ``persist=False`` skips the model_profiles write.
         ``record_probe_log=False`` keeps a rejection out of
         calibration_probe_logs, where it would replace the node's last real
@@ -1589,6 +1653,7 @@ class LogosBridgeClient:
                 token=os.environ.get("HF_TOKEN") or None,
                 cache=self._get_hf_info_cache(),
                 revision=revision.strip() or None,
+                learned=self._get_learned_host_tables(),
             )
         except Exception:  # noqa: BLE001
             hf_meta = None
@@ -1771,6 +1836,10 @@ class LogosBridgeClient:
             if fit_tp_idle is None:
                 unsupported_reason = REASON_INSUFFICIENT_VRAM_FOR_MIN_KV
 
+        if ignore_vram_reject and unsupported_reason is not None:
+            logger.warning("[Precheck] %s: ignoring %s at an admin's request", model_name, unsupported_reason)
+            unsupported_reason = None
+
         fit_tp_current = min_feasible_tp(
             device_weight_bytes,
             per_gpu_free_mb,
@@ -1919,7 +1988,12 @@ class LogosBridgeClient:
 
         skip_models = frozenset(str(m) for m in (params.get("skip_models") or []))
         only_models = frozenset(str(m) for m in (params.get("models") or []))
-        session = _CalibrationSession(sleep_level=sleep_level, skip_models=skip_models, only_models=only_models)
+        session = _CalibrationSession(
+            sleep_level=sleep_level,
+            skip_models=skip_models,
+            only_models=only_models,
+            ignore_vram_precheck=frozenset(str(m) for m in (params.get("ignore_vram_precheck") or [])) & only_models,
+        )
         session.task = asyncio.create_task(
             self._run_calibration_session(session),
             name="calibration-session",
@@ -2447,6 +2521,7 @@ class LogosBridgeClient:
                     dtype=str(plan.get("dtype") or ""),
                     revision=extract_revision_arg(plan.get("extra_args")) or "",
                     tensor_parallel_size=int(plan.get("tensor_parallel_size") or 1),
+                    ignore_vram_reject=model_name in session.ignore_vram_precheck,
                 )
                 if precheck["unsupported_reason"] is not None:
                     logger.warning(
@@ -2475,6 +2550,10 @@ class LogosBridgeClient:
                         "_hf_weight_bytes": precheck["weight_bytes"],
                         "_hf_max_tp_ceiling": precheck["fit_tp_idle"],
                     }
+                elif precheck["weight_bytes"]:
+                    # Overridden verdict: the estimate only feeds the drift
+                    # check, it must not narrow the search.
+                    plan = {**plan, "_hf_drift_weight_bytes": precheck["weight_bytes"]}
                     logger.info(
                         "[Calibration] HF precheck for %s: weights=%.0f MB, tp_ceiling=%d (hardware_max=%s)",
                         model_name,
@@ -2610,6 +2689,7 @@ class LogosBridgeClient:
                     # profile must be announced now, or Logos never learns the
                     # worker can serve them.
                     self._announce_calibrated_capabilities()
+                    await self._check_weight_drift(model_name, plan, result)
                     logger.info(
                         "[Calibration] Completed model=%s base_residency=%.0f MB",
                         model_name,
