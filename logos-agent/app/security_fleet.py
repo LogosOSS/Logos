@@ -372,6 +372,9 @@ SEVERITIES = SEVERITY_NAMES
 RATINGS = ("urgent", "unconfirmed", "relevant", "low", "not_relevant")
 ARMED = frozenset({"urgent", "unconfirmed"})
 AGENT = "LogosOSSAgent"
+TRIGGER_KIND = "security-fleet"
+FLEET_PRIORITY = (75, "Fleet security assessment")
+CRITICAL_PRIORITY = (90, "Critical fleet security assessment")
 HOST_RETENTION = timedelta(days=30)
 IMAGE_RETENTION = timedelta(days=30)
 ASSESSMENT_RETENTION = timedelta(days=90)
@@ -436,6 +439,40 @@ def wanted(keys: list[PairKey]) -> dict[str, list[str]]:
 
 def pair_key(row) -> PairKey:
     return (row["advisory_id"], row["package"], row["installed_version"])
+
+
+def is_critical(evidence: dict) -> bool:
+    return any(f["severity"] == "CRITICAL" for subject in evidence["subjects"] for f in subject["findings"])
+
+
+async def _sync_waiting_priorities(conn, rows, evidence: dict[PairKey, dict]) -> None:
+    """Keep automatic priorities current even when the waiting queue is full."""
+    sessions, critical = set(), set()
+    for row in rows:
+        if row["status"] == "analyzing" and row["session_id"] is not None:
+            sessions.add(row["session_id"])
+            if is_critical(evidence[pair_key(row)]):
+                critical.add(row["session_id"])
+    # Older sessions may contain both severities. Leave operator moves and started sessions alone.
+    for ids, previous, target in (
+        (critical, FLEET_PRIORITY, CRITICAL_PRIORITY),
+        (sessions - critical, CRITICAL_PRIORITY, FLEET_PRIORITY),
+    ):
+        if not ids:
+            continue
+        await conn.execute(
+            text("""UPDATE agent_sessions SET priority = :priority, priority_reason = :reason
+                    WHERE id = ANY(:ids) AND trigger_kind = :kind AND status = 'queued'
+                      AND priority = :previous_priority AND priority_reason = :previous_reason"""),
+            {
+                "ids": sorted(ids),
+                "kind": TRIGGER_KIND,
+                "priority": target[0],
+                "reason": target[1],
+                "previous_priority": previous[0],
+                "previous_reason": previous[1],
+            },
+        )
 
 
 def effective_rating(rating: str | None, override: dict | None, severity: str, known_exploited: bool) -> str | None:
@@ -790,7 +827,7 @@ async def sync_assessments() -> int:
             (
                 await conn.execute(
                     text(f"""SELECT a.id, a.advisory_id, a.package, a.installed_version, a.status, a.override,
-                                   a.answers, a.evidence_fingerprint, a.rated_fingerprint
+                                   a.answers, a.evidence_fingerprint, a.rated_fingerprint, a.session_id
                             FROM security_fleet_assessments a JOIN {WANTED}
                                 ON w.advisory_id = a.advisory_id AND w.package = a.package
                                 AND w.installed_version = a.installed_version
@@ -856,6 +893,7 @@ async def sync_assessments() -> int:
                 outdated,
             )
         await record_events(conn, cleared)
+        await _sync_waiting_priorities(conn, rows, evidence)
         await conn.commit()
     return len(requeued) + len(outdated)
 
