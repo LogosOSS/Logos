@@ -8,9 +8,12 @@ It is a pure gate — it does not stop existing lanes.
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from types import ModuleType, SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
 
 # Only stub prometheus when the real package (or its .core submodule) is
 # unavailable — a bare ModuleType stub shadows an installed package and
@@ -51,8 +54,9 @@ except ImportError:
         sys.modules["prometheus_client"] = _prom_stub
 
 from logos import CapacityPlanner  # noqa: E402
+from logos.capacity.demand_tracker import DemandTracker  # noqa: E402
 from logos.capacity.host_ram_ledger import HostRamLedger  # noqa: E402
-from logos.sdi.models import CapacityPlanAction  # noqa: E402
+from logos.sdi.models import CapacityPlanAction, ModelProfile  # noqa: E402
 
 
 def _bare_planner(snapshot: dict | None = None) -> CapacityPlanner:
@@ -71,6 +75,140 @@ def _snapshot_with_host_memory(available_mb: float | None) -> dict:
     if available_mb is not None:
         host_memory["available_mb"] = available_mb
     return {"runtime": {"host_memory": host_memory, "lanes": []}}
+
+
+def _load_planner(available_mb: float | None, footprint: float | None = 6_000) -> CapacityPlanner:
+    registry = MagicMock()
+    registry.peek_runtime_snapshot.return_value = _snapshot_with_host_memory(available_mb)
+    registry.is_cordoned.return_value = registry.is_calibrating.return_value = False
+    registry.send_command = AsyncMock(return_value={})
+    registry.select_lane_for_model = AsyncMock(return_value={"lane_id": "planner-a"})
+    facade = MagicMock()
+    facade.get_all_provider_lane_signals.return_value = []
+    facade.get_capacity_info.return_value = SimpleNamespace(available_vram_mb=48_000, total_vram_mb=48_000)
+    facade.get_worker_capabilities.return_value = ["a", "b"]
+    facade.get_model_profiles.return_value = {
+        name: ModelProfile(
+            name,
+            engine="vllm",
+            residency_source="calibrated",
+            base_residency_mb=4_000,
+            tensor_parallel_size=1,
+            host_ram_mb=footprint,
+            disk_size_bytes=20_000 * 1024**2,
+        )
+        for name in ("a", "b")
+    }
+    planner = CapacityPlanner(facade, registry, DemandTracker())
+    planner._poll_confirmation = AsyncMock(return_value=True)
+    return planner
+
+
+def test_planning_checks_combined_host_ram_on_the_worker_without_recharging_wakes():
+    planner = _load_planner(16_095)
+    first = CapacityPlanAction("load", 1, "one", "a")
+    second = CapacityPlanAction("load", 1, "two", "b")
+    victim = CapacityPlanAction("stop", 1, "victim", "c", reclaim_for_lane="two")
+    wake = CapacityPlanAction("wake", 1, "three", "a")
+    other_worker = CapacityPlanAction("load", 2, "four", "b")
+    assert planner._validate_vram_budget([first, victim, second, wake, other_worker]) == [first, wake, other_worker]
+    assert planner.get_pending_host_ram_mb(1) == 0
+
+
+def test_only_host_resident_shards_count_before_a_process_measurement():
+    planner = _load_planner(10_096, footprint=None)
+    profile = planner._safe_get_profiles(1)["a"]
+    profile.host_resident_bytes = 7000 * 1024**2
+    action = CapacityPlanAction("load", 1, "one", "a")
+    assert planner._load_host_ram_mb(action, profile) == 7000
+    assert planner._validate_vram_budget([action]) == []
+    profile.host_ram_mb = 5900
+    assert planner._load_host_ram_mb(action, profile) == 5900
+    assert planner._validate_vram_budget([action]) == [action]
+
+
+def test_requested_tp_counts_all_ranks_once_and_respects_the_operator_override():
+    planner = _load_planner(16_096)
+    profile = planner._safe_get_profiles(1)["a"]
+    profile.calibrations_by_tp = [{"tp": 1, "host_ram_mb": 4_000}, {"tp": 2, "host_ram_mb": 12_000}]
+    action = CapacityPlanAction("load", 1, "one", "a", params={"vllm_config": {"tensor_parallel_size": 2}})
+    assert planner._load_host_ram_mb(action, profile) == 12_000
+    assert planner._validate_vram_budget([action]) == [action]
+    profile.overridden_fields = ["host_ram_mb"]
+    assert planner._load_host_ram_mb(action, profile) == 6_000
+
+
+def test_simple_and_best_first_skip_a_worker_that_has_only_gpu_headroom():
+    planner = _load_planner(20_000)
+    planner._registry.peek_runtime_snapshot.side_effect = lambda pid: _snapshot_with_host_memory(
+        10_095 if pid == 1 else 10_096
+    )
+    planner._facade.get_worker_capabilities.return_value = ["a"]
+    planner._facade.get_scheduler_queue_depth_by_model_name.return_value = 1
+    planner._facade.get_oldest_queued_at_by_model_name.return_value = 1.0
+    planner._residency_policy = "simple"
+    planner._replicate_on_free_vram = False
+    actions = planner._compute_simple_cycle_actions([1, 2], set(), {}, {})
+    assert [(a.action, a.provider_id) for a in actions] == [("load", 2)]
+    assert planner._rank_providers_for_demanded_models([1, 2], [("a", 1.0)]) == {"a": 2}
+
+
+async def test_request_reserves_once_until_confirmed_and_blocks_a_concurrent_manual_load():
+    planner = _load_planner(10_096)
+
+    async def confirm(*_):
+        assert planner.get_pending_host_ram_mb(1) == 6_000
+        assert not await planner.load_lane_manually(1, "b")
+        assert "host RAM" in planner.get_manual_load_outcome(1, "b")["reason"]
+        return True
+
+    planner._poll_confirmation = confirm
+    assert await planner._cold_load_for_request(1, "a", 5)
+    planner._registry.send_command.assert_awaited_once()
+    assert planner.get_pending_host_ram_mb(1) == planner.get_pending_vram_mb(1) == 0
+
+
+async def test_request_rechecks_host_ram_after_gpu_reclaim():
+    planner = _load_planner(10_096)
+
+    async def reclaim(**_):
+        planner._registry.peek_runtime_snapshot.return_value = _snapshot_with_host_memory(10_095)
+        return True
+
+    planner._ensure_request_capacity = reclaim
+    assert await planner._cold_load_for_request(1, "a", 5) is None
+    planner._registry.send_command.assert_not_awaited()
+    assert planner.get_pending_host_ram_mb(1) == planner.get_pending_vram_mb(1) == 0
+
+
+async def test_cancellation_releases_the_host_ram_reservation():
+    planner = _load_planner(10_096)
+    planner._poll_confirmation.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await planner._execute_action_with_confirmation(CapacityPlanAction("load", 1, "one", "a"))
+    assert planner.get_pending_host_ram_mb(1) == 0
+
+
+async def test_failed_vram_reservation_releases_host_ram():
+    planner = _load_planner(10_096)
+    planner._facade.get_capacity_info.return_value.available_vram_mb = 100
+    assert not await planner.load_lane_manually(1, "a")
+    assert "VRAM" in planner.get_manual_load_outcome(1, "a")["reason"]
+    planner._registry.send_command.assert_not_awaited()
+    assert planner.get_pending_host_ram_mb(1) == 0
+
+
+@pytest.mark.parametrize("available, footprint", [(None, 6_000), (1_000, None)])
+async def test_planned_load_without_host_telemetry_or_measurement_remains_eligible(available, footprint):
+    planner = _load_planner(available, footprint)
+    assert await planner._execute_action_with_confirmation(CapacityPlanAction("load", 1, "one", "a"))
+    planner._registry.send_command.assert_awaited_once()
+
+
+async def test_request_still_uses_disk_fallback_for_an_unmeasured_lane():
+    planner = _load_planner(10_096, footprint=None)
+    assert await planner._cold_load_for_request(1, "a", 5) is None
+    planner._registry.send_command.assert_not_awaited()
 
 
 def test_precheck_ok_when_projected_fits_with_margin():

@@ -1627,6 +1627,7 @@ class LogosBridgeClient:
             "hf_source": hf_meta.source if hf_meta is not None else "error:precheck-failed",
             # What lands in VRAM: sizes the TP choice and the KV search ceiling.
             "weight_bytes": hf_meta.device_weight_bytes if hf_meta is not None else None,
+            "host_resident_bytes": hf_meta.host_resident_bytes if hf_meta is not None else None,
             "kv_per_token_bytes": hf_meta.kv_per_token_bytes if hf_meta is not None else None,
             "max_context_length": hf_meta.max_context_length if hf_meta is not None else None,
             "quantization_method": hf_meta.quantization_method if hf_meta is not None else None,
@@ -1808,6 +1809,7 @@ class LogosBridgeClient:
                 model_profiles.apply_hf_precheck,
                 model_name,
                 disk_size_bytes=hf_meta.weight_bytes,
+                host_resident_bytes=hf_meta.host_resident_bytes,
                 base_residency_mb=device_weight_bytes / (1024 * 1024),
                 kv_per_token_bytes=kv_per_token_bytes,  # effective (dtype-adjusted), not hf_meta's raw value
                 num_key_value_heads=hf_meta.num_key_value_heads,
@@ -2112,6 +2114,7 @@ class LogosBridgeClient:
                     "kv_cache_sent_mb": round(result.kv_cache_sent_mb, 1),
                     "base_residency_mb": round(result.base_residency_mb, 1),
                     "loaded_vram_mb": round(result.loaded_vram_mb, 1),
+                    "host_ram_mb": round(result.host_ram_mb, 1) if result.host_ram_mb is not None else None,
                     "sleeping_residual_mb": (
                         round(result.sleeping_residual_mb, 1) if result.sleeping_residual_mb is not None else None
                     ),
@@ -2482,6 +2485,12 @@ class LogosBridgeClient:
                 # (plan["model_kind"], via engines.vllm.model_overrides)
                 # takes precedence; see _calibrate_model_probe.
                 plan = {**plan, "_detected_model_kind": precheck["model_kind"]}
+                if not metal:
+                    # The first probe can already protect known CPU-resident
+                    # weights. A measured footprint includes those weights.
+                    plan["_host_ram_mb"] = model_profiles.host_ram_for_load_mb(model_name) or (
+                        (precheck.get("host_resident_bytes") or 0) / (1024 * 1024)
+                    )
                 if precheck["fit_tp_idle"] is not None:
                     plan = {
                         **plan,
@@ -2534,7 +2543,7 @@ class LogosBridgeClient:
                         from logos_worker_node.main import _replan_ram_cache_once  # noqa: PLC0415
 
                         fut = asyncio.run_coroutine_threadsafe(
-                            _replan_ram_cache_once(self._app),
+                            _replan_ram_cache_once(self._app, calibration_model=model_name),
                             loop,
                         )
                         fut.result(timeout=30.0)

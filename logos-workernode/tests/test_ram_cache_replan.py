@@ -53,8 +53,11 @@ def _mb(mb: float) -> int:
 
 
 class _FakeProfile:
-    def __init__(self, base_residency_mb: float, sleeping_mb: float | None = None) -> None:
+    def __init__(
+        self, base_residency_mb: float, sleeping_mb: float | None = None, host_ram_mb: float | None = None
+    ) -> None:
         self.base_residency_mb = base_residency_mb
+        self.host_ram_mb = host_ram_mb
         self._sleeping_mb = sleeping_mb if sleeping_mb is not None else base_residency_mb
 
     def estimate_sleeping_host_ram_mb(self) -> float:
@@ -67,6 +70,10 @@ class _FakeRegistry:
 
     def get_profile(self, name: str):
         return self._profiles.get(name)
+
+    def host_ram_for_load_mb(self, name: str, tp: int | None = None) -> float:
+        profile = self.get_profile(name)
+        return (profile.host_ram_mb or 0.0) if profile else 0.0
 
 
 class _FakeCache:
@@ -1197,7 +1204,8 @@ def test_replan_reserves_replacement_footprint_on_apply_lanes_reconfigure(monkey
     assert cache.floor_mb == pytest.approx(30_000.0 + margin)
 
 
-def test_replan_reserves_pending_lane_before_its_cache_copy_is_admitted(monkeypatch) -> None:
+@pytest.mark.parametrize("awake_mb", [None, 10_000.0, 45_000.0])
+def test_replan_reserves_pending_lane_before_its_cache_copy_is_admitted(monkeypatch, awake_mb) -> None:
     """Regression [high]: while a lane is being added it is still absent from
     ``_handles``, so its future sleeping footprint is not in the host-RAM floor
     when ``ensure_cached`` decides whether to admit its copy. On a tight host
@@ -1211,7 +1219,7 @@ def test_replan_reserves_pending_lane_before_its_cache_copy_is_admitted(monkeypa
     sleeping footprint.
     """
     monkeypatch.setattr(worker_main, "_build_host_memory_summary", lambda: _host_memory(100_000.0))
-    registry = _FakeRegistry({"org/pending": _FakeProfile(base_residency_mb=30_000.0, sleeping_mb=30_000.0)})
+    registry = _FakeRegistry({"org/pending": _FakeProfile(30_000.0, sleeping_mb=30_000.0, host_ram_mb=awake_mb)})
     cache = _FakeCache(sizes={"org/pending": _mb(8_000)})
 
     class _AddHandle:
@@ -1286,11 +1294,9 @@ def test_replan_reserves_pending_lane_before_its_cache_copy_is_admitted(monkeypa
     asyncio.run(manager.add_lane(lane))
 
     margin = worker_main._host_ram_safety_margin_mb(512_000.0)
-    # The pending lane's footprint was already in the floor when the copy was
-    # admitted (no unreclaimable allocation, no first-sleep OOM window).
-    assert cache.floor_at_ensure_cached == pytest.approx(30_000.0 + margin)
-    # After registration the live handle takes over the accounting and the
-    # floor holds steady.
+    # One lane is either awake or sleeping. Once it is live, MemAvailable
+    # already reflects the awake footprint.
+    assert cache.floor_at_ensure_cached == pytest.approx(max(30_000.0, awake_mb or 0.0) + margin)
     assert cache.floor_mb == pytest.approx(30_000.0 + margin)
     # The copy was admitted from the tmpfs root, so the handle is RAM-cache-
     # backed (which is exactly why the pre-admission reserve matters).
@@ -2161,6 +2167,51 @@ def test_replan_keeps_the_floor_while_a_provisional_calibration_copy_runs(monkey
     assert cache.reclaimed[-1] == []
 
 
+def test_pending_replicas_without_sleep_each_protect_their_own_awake_ram(monkeypatch) -> None:
+    model = "org/model"
+    margin = worker_main._host_ram_safety_margin_mb(512_000.0)
+    monkeypatch.setattr(worker_main, "_build_host_memory_summary", lambda: _host_memory(margin + 15_000.0))
+    cache = _FakeCache(cached=["org/idle"], sizes={"org/idle": _mb(8_000), model: _mb(4_000)})
+    registry = _FakeRegistry({model: _FakeProfile(30_000.0, host_ram_mb=10_000.0)})
+    lane = LaneConfig(model=model, vllm=True, vllm_config=VllmConfig(enable_sleep_mode=False))
+    live = _FakeHandle("live", model, ProcessState.RUNNING, sleep_capable=False)
+    lanes = _FakeLaneManager({"live": live}, pending=[("a", lane), ("b", lane)])
+    app = _app(cache, registry, lanes, [])
+
+    asyncio.run(worker_main._replan_ram_cache_once(app))
+
+    assert cache.floor_mb == pytest.approx(margin + 20_000.0)
+    assert not cache.is_cached("org/idle")
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_calibration_protects_awake_ram_until_the_cache_copy_lands(monkeypatch, live) -> None:
+    model = "org/probe"
+    margin = worker_main._host_ram_safety_margin_mb(512_000.0)
+    monkeypatch.setattr(worker_main, "_build_host_memory_summary", lambda: _host_memory(100_000.0))
+    cache = _FakeCache(sizes={model: _mb(4_000)})
+    cache.reserve_cache_use(model)
+    registry = _FakeRegistry({model: _FakeProfile(30_000.0, sleeping_mb=8_000.0, host_ram_mb=18_000.0)})
+    handles = {"live": _FakeHandle("live", model, ProcessState.RUNNING)} if live else {}
+    app = _app(cache, registry, _FakeLaneManager(handles), [model])
+
+    # The idle capability's sleep reserve can cover part of the probe.
+    # A running replica still needs its own sleep reserve.
+    expected = margin + 18_000.0 + (8_000.0 if live else 0.0)
+    asyncio.run(worker_main._replan_ram_cache_once(app, calibration_model=model))
+    assert cache.floor_mb == pytest.approx(expected)
+    asyncio.run(worker_main._replan_ram_cache_once(app))
+    assert cache.floor_mb == pytest.approx(expected)
+
+    # An already cached model needs the same headroom at admission, but
+    # later ticks during the probe must not double-charge the process.
+    cache._cached.add(model)
+    asyncio.run(worker_main._replan_ram_cache_once(app, calibration_model=model))
+    assert cache.floor_mb == pytest.approx(expected)
+    asyncio.run(worker_main._replan_ram_cache_once(app))
+    assert cache.floor_mb == pytest.approx(margin + 8_000.0)
+
+
 def test_calibration_copy_admission_sees_the_reestablished_floor(monkeypatch) -> None:
     """The calibration probe reserves its model and then admits a
     SYNCHRONOUS copy on an executor thread, with no re-plan tick in between
@@ -2299,7 +2350,10 @@ def test_tp_escalation_forwards_the_floor_callback_to_the_probe(monkeypatch, tmp
     assert seen == [sentinel]
 
 
-def test_source_fallback_reconciles_an_already_cached_entry_before_the_probe_starts(monkeypatch) -> None:
+@pytest.mark.parametrize(("available_mb", "awake_mb"), [(20_000.0, None), (40_000.0, 18_000.0)])
+def test_source_fallback_reconciles_an_already_cached_entry_before_the_probe_starts(
+    monkeypatch, available_mb, awake_mb
+) -> None:
     """Regression: an already-cached entry the raised floor rejects is
     served from the source — but the mandatory pre-admission pass ran while
     the probe's reservation was still live, so it could not reclaim the
@@ -2308,20 +2362,20 @@ def test_source_fallback_reconciles_an_already_cached_entry_before_the_probe_sta
     while the dead tree keeps eating the sleep reserve until the next
     60-second tick, with the host already below the floor. The helper must
     reconcile before it returns."""
-    # Zero-lane worker; the 48 GB entry is already resident under an
-    # earlier, smaller floor, and the host has since dropped below the
-    # safety margin (25.6 GB on a 512 GB host) the pass will raise.
-    monkeypatch.setattr(worker_main, "_build_host_memory_summary", lambda: _host_memory(20_000.0))
+    # A cached copy can leave too little for the safety margin on its own
+    # or for the margin plus a previously measured calibration footprint.
+    monkeypatch.setattr(worker_main, "_build_host_memory_summary", lambda: _host_memory(available_mb))
     cache = _FakeCache(
         cached=["org/probe"],
         sizes={"org/probe": _mb(48_000)},
-        host_available_mb=20_000.0,
+        host_available_mb=available_mb,
     )
-    app = _app(cache, _FakeRegistry({}), _FakeLaneManager({}), [])
+    registry = _FakeRegistry({"org/probe": _FakeProfile(30_000.0, host_ram_mb=awake_mb)} if awake_mb else {})
+    app = _app(cache, registry, _FakeLaneManager({}), [])
     cache_use_reserved = [False]
 
     def escalate() -> bool:
-        asyncio.run(worker_main._replan_ram_cache_once(app))
+        asyncio.run(worker_main._replan_ram_cache_once(app, calibration_model="org/probe"))
         return True
 
     hf, blocked = calibration._reserve_and_admit_calibration_copy(
@@ -2338,7 +2392,8 @@ def test_source_fallback_reconciles_an_already_cached_entry_before_the_probe_sta
     # start instead of aborting.
     assert hf is None
     assert blocked is None
-    assert cache.floor_at_ensure_cached == pytest.approx(worker_main._host_ram_safety_margin_mb(512_000.0))
+    margin = worker_main._host_ram_safety_margin_mb(512_000.0)
+    assert cache.floor_at_ensure_cached == pytest.approx(margin + (awake_mb or 0.0))
     assert cache.is_cached("org/probe") is False
     assert cache_use_reserved[0] is False
     assert "org/probe" not in cache.cache_use_reservations()

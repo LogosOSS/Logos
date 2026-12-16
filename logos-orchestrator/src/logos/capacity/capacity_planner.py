@@ -49,7 +49,7 @@ from logos.terminal_logging import (
 from logos.timeouts import _LOGOSNODE_STREAM_TIMEOUT_SECONDS
 
 from .demand_tracker import DemandTracker
-from .host_ram_ledger import HostRamLedger
+from .host_ram_ledger import HostRamLedger, profile_host_ram_mb
 from .lane_comparator import best_lane
 from .lane_restore import (
     RESLEEP,
@@ -570,10 +570,9 @@ class CapacityPlanner:
         # when concurrent load/wake/sleep/stop operations overlap.
         self._vram_ledger = VRAMLedger()
 
-        # Parallel ledger for host RAM. Cold loads and wakes from level-2
-        # reserve here against the worker's reported host_memory.available_mb.
-        # sleep_l1/sleep_l2 do NOT release host RAM (weights stay resident);
-        # only `stop` does. See HOST_RAM_SAFETY_MARGIN_MB above.
+        # Cold loads reserve against the worker's host_memory.available_mb.
+        # Sleeping lanes may still hold weights on the host. A reclaim
+        # only counts when the worker reports the additional free RAM.
         self._host_ram_ledger = HostRamLedger()
 
         # Per-provider capacity lock: serializes _ensure_request_capacity calls
@@ -1608,7 +1607,9 @@ class CapacityPlanner:
         stale_count = self._vram_ledger.cleanup_stale(max_age_seconds=120.0)
         if stale_count > 0:
             logger.warning("Cleaned %d stale VRAM reservations", stale_count)
-        stale_host_ram = self._host_ram_ledger.cleanup_stale(max_age_seconds=120.0)
+        # A load can spend a full command timeout starting and another
+        # waiting for confirmation. Keep its reservation throughout both.
+        stale_host_ram = self._host_ram_ledger.cleanup_stale(max_age_seconds=2 * self.LANE_LOAD_COMMAND_TIMEOUT_S + 60)
         if stale_host_ram > 0:
             logger.warning("Cleaned %d stale host-RAM reservations", stale_host_ram)
 
@@ -2827,22 +2828,14 @@ class CapacityPlanner:
             self._facade.get_provider_name(provider_id) or provider_id,
             lane_id,
         )
-        host_ram_reservation_id: str | None = None
-        if projected_host_ram_mb > 0:
-            host_ram_reservation_id = self._reserve_host_ram(
-                provider_id,
-                lane_id,
-                "load",
-                projected_host_ram_mb,
+        # Keep the request path's disk-size fallback for older profiles.
+        # The executor rechecks after reclaim and reserves once under the lock.
+        load_action.projected_host_ram_mb = projected_host_ram_mb
+        async with self._lane_lock(provider_id, lane_id):
+            loaded = await self._execute_action_with_confirmation(
+                load_action,
+                timeout_seconds=max(timeout_seconds, 300.0),
             )
-        try:
-            async with self._lane_lock(provider_id, lane_id):
-                loaded = await self._execute_action_with_confirmation(
-                    load_action,
-                    timeout_seconds=max(timeout_seconds, 300.0),
-                )
-        finally:
-            self._release_host_ram(host_ram_reservation_id)
         if not loaded:
             return failed("The worker did not confirm that the model loaded successfully. Check its model logs.")
 
@@ -4575,7 +4568,7 @@ class CapacityPlanner:
             # (see _load_requires_calibration) — mark infeasible before
             # it wins the ranking on a falsely cheap 4096 MB guess, leaving
             # every provider that could serve it deferring to a dead end.
-            if self._load_requires_calibration(profile):
+            if self._load_requires_calibration(profile) or not self._fits_host_ram(provider_id, model_name, profile):
                 return None
             target_cost = self.TARGET_ACTION_COST_S["load"]
             # Cold-load VRAM need = full base_residency (with KV+TP if profile knows).
@@ -5713,6 +5706,10 @@ class CapacityPlanner:
                 )
                 continue
 
+            # A contention load bypasses the free-VRAM feasibility check.
+            # Avoid evicting its victims if the new lane cannot fit in host RAM.
+            if eviction_set and not self._fits_host_ram(provider_id, model_name, profile):
+                continue
             if not eviction_set:
                 # Resources freely available — act on floor score. An announced
                 # upcoming use counts alongside a queued request: nothing has to
@@ -5883,6 +5880,7 @@ class CapacityPlanner:
                                 provider_id=provider_id,
                                 lane_id=vlane.lane_id,
                                 model_name=vlane.model_name,
+                                reclaim_for_lane=lane_id,
                                 reason=f"Evicted for {model_name} load ({gate_reason})",
                             )
                         )
@@ -6458,7 +6456,9 @@ class CapacityPlanner:
         if window and window < context:
             return
         params["gpu_devices"] = ",".join(map(str, gpus))
-        yield option(CapacityPlanAction("load", pid, lane_id, model, params=params), load_s)
+        yield option(
+            CapacityPlanAction("load", pid, lane_id, model, params=params, projected_host_ram_mb=projected), load_s
+        )
 
     def _compute_demand_drain_actions(
         self,
@@ -6529,6 +6529,8 @@ class CapacityPlanner:
                 (lane for lane in model_lanes if lane.sleep_state == "sleeping"),
                 None,
             )
+            if sleeping_lane is None and not self._fits_host_ram(provider_id, model_name, profiles.get(model_name)):
+                continue
             if sleeping_lane and sleeping_lane.gpu_devices:
                 synthetic_target = LaneSchedulerSignals(
                     lane_id=synthetic_target.lane_id,
@@ -7937,6 +7939,9 @@ class CapacityPlanner:
             )
             return False
 
+        if provider_id is not None and not self._fits_host_ram(provider_id, model_name, profile):
+            return False
+
         # profile is guaranteed non-None here: _load_requires_calibration
         # above already rejects a missing profile on every provider.
         base_mb = profile.estimate_base_residency_mb()
@@ -8108,8 +8113,34 @@ class CapacityPlanner:
             )
         return ok
 
+    def _validate_host_ram_budget(self, actions: list[CapacityPlanAction]) -> list[CapacityPlanAction]:
+        """Check concurrent starts before crediting VRAM from their planned evictions."""
+        cumulative: dict[int, float] = {}
+        rejected: set[tuple[int, str]] = set()
+        for action in actions:
+            if action.action != "load":
+                continue
+            pid = action.provider_id
+            profile = self._safe_get_profiles(pid).get(action.model_name)
+            host_mb = self._load_host_ram_mb(action, profile)
+            if host_mb <= 0:
+                continue
+            total_mb = cumulative.get(pid, 0.0) + host_mb
+            if self._check_host_ram_headroom_for_cold_load(pid, action.model_name, total_mb)[0]:
+                cumulative[pid] = total_mb
+            else:
+                rejected.add((pid, action.lane_id))
+        if not rejected:
+            return actions
+        return [
+            action
+            for action in actions
+            if (action.provider_id, action.lane_id if action.action == "load" else action.reclaim_for_lane)
+            not in rejected
+        ]
+
     def _validate_vram_budget(self, actions: List[CapacityPlanAction]) -> List[CapacityPlanAction]:
-        """Filter out actions that would exceed available VRAM.
+        """Filter out actions that would exceed available VRAM or host RAM.
 
         For load/wake actions, checks estimated VRAM against available capacity
         with a safety margin. Tracks cumulative consumption per provider,
@@ -8166,6 +8197,7 @@ class CapacityPlanner:
                 kept_actions.append(action)
             actions = kept_actions
 
+        actions = self._validate_host_ram_budget(actions)
         validated_ids: set[int] = set()
         cumulative_vram: dict[int, float] = {}
         # Working per-GPU free after known same-batch eviction credits and after
@@ -10280,51 +10312,29 @@ class CapacityPlanner:
         except (TypeError, ValueError):
             return None
 
-    def _try_reserve_host_ram_atomic(
-        self,
-        provider_id: int,
-        lane_id: str,
-        operation: str,
-        host_ram_mb: float,
-    ) -> str | None:
-        """Atomic check-and-reserve against the worker-reported host RAM.
-
-        Returns the reservation_id on success, or None when:
-          - the worker reports no host-RAM telemetry (fail open — older worker)
-          - the projected footprint would exceed available − safety margin.
-
-        The reservation should be released by the caller in a finally block,
-        regardless of whether the actual lane operation succeeded.
-        """
-        available = self._get_host_ram_available_mb(provider_id)
-        if available is None:
-            # Pre-host-RAM-aware worker; cannot gate. Return a sentinel so the
-            # caller does not interpret None as "no telemetry => OK to skip"
-            # vs. None as "denial" — encode that with the explicit sentinel.
-            return None
-        return self._host_ram_ledger.try_reserve_atomic(
-            provider_id,
-            lane_id,
-            operation,
-            host_ram_mb,
-            raw_available_mb=available,
-            safety_margin_mb=self.HOST_RAM_SAFETY_MARGIN_MB,
+    def _fits_host_ram(self, provider_id: int, model_name: str, profile: ModelProfile | None) -> bool:
+        """Check measured demand before choosing a worker or evicting any lanes."""
+        projected = self._estimate_lane_host_ram_mb(
+            provider_id, "", model_name, profile, runtime_state="cold", allow_disk_estimate=False
         )
+        return projected <= 0 or self._check_host_ram_headroom_for_cold_load(provider_id, model_name, projected)[0]
 
-    def _reserve_host_ram(
-        self,
-        provider_id: int,
-        lane_id: str,
-        operation: str,
-        host_ram_mb: float,
-    ) -> str:
-        """Unconditional host-RAM reservation. Returns reservation_id."""
-        return self._host_ram_ledger.reserve(
-            provider_id,
-            lane_id,
-            operation,
-            host_ram_mb,
+    def _load_host_ram_mb(self, action: CapacityPlanAction, profile: ModelProfile | None) -> float:
+        """Recheck the footprint at the TP of the lane being started or restored."""
+        params = action.params or {}
+        tp = (params.get("vllm_config") or {}).get("tensor_parallel_size")
+        if not tp and action.restore:
+            tp = len(self._parse_gpu_device_ids(params.get("gpu_devices")))
+        estimate = self._estimate_lane_host_ram_mb(
+            action.provider_id,
+            action.lane_id,
+            action.model_name,
+            profile,
+            runtime_state="cold",
+            allow_disk_estimate=False,
+            tp=tp,
         )
+        return max(estimate, action.projected_host_ram_mb)
 
     def _release_host_ram(self, reservation_id: str | None) -> None:
         """Release a host-RAM reservation by ID (no-op when None)."""
@@ -10342,6 +10352,9 @@ class CapacityPlanner:
         model_name: str,
         profile: "ModelProfile | None",
         runtime_state: str | None = None,
+        *,
+        allow_disk_estimate: bool = True,
+        tp: int | None = None,
     ) -> float:
         """Project a lane's host-RAM footprint for ledger reservations.
 
@@ -10352,7 +10365,8 @@ class CapacityPlanner:
              on this provider (sticky EngineCore shm grows with uptime and
              is not cleared by sleep→wake — a fresh replica of a heavy model
              should be gated against that ceiling, not only disk size).
-          3. The model profile estimate (host_ram_mb, then disk_size).
+          3. The model profile estimate, including the selected TP. Only
+             callers that already use a disk-size fallback enable it.
           4. Zero — caller treats as "unknown" and skips the gate.
 
         *runtime_state* is used only for cold-load paths where the lane does
@@ -10363,15 +10377,11 @@ class CapacityPlanner:
             if measured > 0:
                 return measured
 
-        profile_estimate = 0.0
-        if profile is not None:
-            host_ram_mb = getattr(profile, "host_ram_mb", None)
-            if host_ram_mb and host_ram_mb > 0:
-                profile_estimate = float(host_ram_mb)
-            else:
-                disk_size = getattr(profile, "disk_size_bytes", None)
-                if disk_size and disk_size > 0:
-                    profile_estimate = float(disk_size) / (1024 * 1024)
+        profile_estimate = profile_host_ram_mb(profile, tp)
+        if not profile_estimate and allow_disk_estimate:
+            disk_size = getattr(profile, "disk_size_bytes", None)
+            if disk_size and disk_size > 0:
+                profile_estimate = float(disk_size) / (1024 * 1024)
 
         if runtime_state == "cold":
             live_ceiling = self._max_model_host_ram_from_snapshot(provider_id, model_name)
@@ -10982,6 +10992,7 @@ class CapacityPlanner:
         # consume VRAM; sleep/stop free it (negative reservation).
         # ----------------------------------------------------------
         _reservation_id: str | None = action.vram_reservation_id
+        host_reservation_id: str | None = None
         _profiles = self._safe_get_profiles(action.provider_id)
         _profile = _profiles.get(action.model_name)
         _capacity = self._safe_get_capacity(action.provider_id)
@@ -11256,6 +11267,29 @@ class CapacityPlanner:
                     ).lower():
                         self._settle_manual_load_outcome(action.provider_id, action.model_name, action.lane_id, True)
                     return False
+                # Reclaim or another load may have consumed the headroom since
+                # planning. Reserve once for every load path, up to confirmation.
+                host_mb = self._load_host_ram_mb(action, _profile)
+                available_mb = self._get_host_ram_available_mb(action.provider_id) if host_mb > 0 else None
+                if available_mb is not None:
+                    host_reservation_id = self._host_ram_ledger.try_reserve_atomic(
+                        action.provider_id,
+                        action.lane_id,
+                        "load",
+                        host_mb,
+                        raw_available_mb=available_mb,
+                        safety_margin_mb=self.HOST_RAM_SAFETY_MARGIN_MB,
+                    )
+                    if host_reservation_id is None:
+                        effective = available_mb - self.get_pending_host_ram_mb(action.provider_id)
+                        headroom = max(effective - self.HOST_RAM_SAFETY_MARGIN_MB, 0)
+                        self.record_lane_action_failure(
+                            action.provider_id,
+                            action.lane_id,
+                            f"Not enough host RAM to load the model: {host_mb:.0f} MiB required, "
+                            f"{headroom:.0f} MiB available after reservations.",
+                        )
+                        return False
                 # Estimate VRAM and atomically reserve
                 _estimated_load_vram = self._estimate_action_vram(action, _profile, _capacity) if _capacity else 0.0
                 if _reservation_id is None and _estimated_load_vram > 0 and _capacity is not None:
@@ -11557,6 +11591,7 @@ class CapacityPlanner:
             # so a cancelled dispatch never pins the id.
             if action.action == "load":
                 self._release_load_lane_id(action.provider_id, action.lane_id)
+                self._release_host_ram(host_reservation_id)
             # Release VRAM reservation — runs even on CancelledError/BaseException.
             # The worker's actual VRAM usage is reflected in the next capacity snapshot.
             self._release_vram(_reservation_id)

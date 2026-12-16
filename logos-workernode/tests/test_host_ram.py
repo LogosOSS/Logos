@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import os
 import sys
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from logos_worker_node import host_ram
+from logos_worker_node import calibration, host_ram
 
 
 @pytest.mark.skipif(
@@ -76,3 +76,52 @@ def test_measure_process_tree_unknown_for_dead_root():
     mb, source = host_ram.measure_process_tree_host_ram_mb(2**30)
     assert mb == 0.0
     assert source == "unknown"
+
+
+@pytest.mark.parametrize("pss, expected", [(300.0, 600.0), (0.0, 1000.0)])
+def test_awake_calibration_counts_the_probe_and_its_workers(pss, expected):
+    with (
+        patch.object(host_ram, "walk_process_tree", return_value={12345, 12346}),
+        patch.object(host_ram, "read_process_pss_mb", return_value=pss),
+        patch.object(host_ram, "read_process_rss_mb", return_value=500.0),
+    ):
+        assert calibration._sample_awake_host_ram_mb(12345) == expected
+
+
+def test_awake_calibration_does_not_report_a_missing_probe_as_free():
+    assert calibration._sample_awake_host_ram_mb(2**30) is None
+
+
+def test_host_ram_pressure_after_caching_defers_probe_without_blacklisting_or_retrying_tp(tmp_path):
+    cache = MagicMock(enabled=True, _cache_hub=tmp_path / "hub")
+    cache.ensure_cached_sync.return_value = str(tmp_path)
+
+    def available_mb():
+        return 1024.0 if cache.ensure_cached_sync.called else 4096.0
+
+    with (
+        patch.object(calibration, "_kill_stale_vllm_workers"),
+        patch.object(calibration, "query_gpu_vram", return_value={0: {"total_mb": 24000.0}}),
+        patch.object(calibration, "sample_vram_mb", return_value=500.0),
+        patch.object(calibration, "_sample_host_ram_available_mb", side_effect=available_mb) as samples,
+        patch.object(calibration, "spawn_vllm") as spawn,
+        patch.object(calibration, "_record_failed_command") as blacklist,
+    ):
+        result = calibration.calibrate_with_tp_escalation(
+            {"model": "org/model", "_host_ram_mb": 2048.0},
+            vllm_binary="vllm",
+            port=11499,
+            log_dir=tmp_path,
+            sleep_level=0,
+            ready_timeout_s=60.0,
+            available_gpus=4,
+            model_cache=cache,
+        )
+
+    assert not result.success and result.retryable_fatal_reason == "host-ram-pressure"
+    assert "2048 MiB" in result.error and "1024 MiB" in result.error
+    assert result.unsupported_reason is None and not result.capacity_oom
+    spawn.assert_not_called()
+    blacklist.assert_not_called()
+    samples.assert_called_once()
+    cache.release_cache_use.assert_called_once_with("org/model")
