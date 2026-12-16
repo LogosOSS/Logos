@@ -375,7 +375,6 @@ func TestForwardNamedLogsProviderFailureOnce(t *testing.T) {
 		{"pre-response transport failure", &priceStub{}, relayRoundTripper(func(*http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("dial synthetic.test: %w", syscall.ECONNREFUSED)
 		}), "upstream unavailable", "connection_refused"},
-		{"reserve failure", &priceStub{reserveErr: errors.New("reservation store unavailable")}, nil, "reservation failed", "cloud forward failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := sql.OpenDB(tc.stub)
@@ -400,6 +399,28 @@ func TestForwardNamedLogsProviderFailureOnce(t *testing.T) {
 				t.Errorf("failure logged %d times, want once containing %q: %s", n, tc.wantLog, logs.String())
 			}
 		})
+	}
+}
+
+func TestRequestIsServedWhenTheReservationCannotBeWritten(t *testing.T) {
+	db := sql.OpenDB(&priceStub{reserveErr: errors.New("reservation store unavailable")})
+	t.Cleanup(func() { db.Close() })
+	g := &Gateway{db: db, admission: newAdmission(db, "")}
+	g.client.Transport = relayRoundTripper(func(*http.Request) (*http.Response, error) {
+		body := io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"synthetic answer"}}]}`))
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}, nil
+	})
+	g.admission.caps.blocked.Store(&providerLease{expires: time.Now().Add(time.Minute)})
+	g.admission.snapshots.entries[budgetKey{scope: "limit-key", id: 7}] = &budgetEntry{value: budgetValue{}, loaded: time.Now()}
+	body := []byte(`{"model":"synthetic-model","messages":[{"role":"user","content":"hi"}]}`)
+	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+	w := httptest.NewRecorder()
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	g.forwardNamed(w, r, gatewayKey{id: 7}, admissionPolicy{kind: "application"}, deployment{provider: 5, base: "http://synthetic.test/v1/"}, parseObject(body), body, time.Now(), "chat/completions")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "synthetic answer") || !strings.Contains(logs.String(), "without a usage record") {
+		t.Fatalf("status %d body %q logs %s", w.Code, w.Body, logs.String())
 	}
 }
 

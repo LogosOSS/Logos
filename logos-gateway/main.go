@@ -45,6 +45,7 @@ type Gateway struct {
 	occupancy                        relayOccupancy
 	cloudHealth                      cloudHealth
 	cors                             originPolicy
+	deploy                           deployControl
 }
 
 type gatewayKey struct {
@@ -133,6 +134,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	holdWait, err := intSetting("LOGOS_GATEWAY_DEPLOY_WAIT_SECONDS", int(defaultHoldWait/time.Second))
+	if err != nil {
+		return err
+	}
 	localURL := configured("LOGOS_ORCHESTRATOR_URL", os.Getenv("GO_GATEWAY_ORCHESTRATOR_URL"))
 	local, err := orchestratorProxy(localURL)
 	if err != nil {
@@ -143,6 +148,7 @@ func run() error {
 	g := &Gateway{db: db, admission: a, exactDeployments: exact, allDeployments: all, local: local,
 		client:      http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		maxInFlight: int64(maxOwned), drainTimeout: time.Duration(drain) * time.Second, cors: parseOrigins(os.Getenv("LOGOS_CORS_ALLOWED_ORIGINS"))}
+	g.deploy.wait = time.Duration(holdWait) * time.Second
 	a.start(life)
 	go a.keys.listen(life, dsn)
 	if local != nil {
@@ -346,7 +352,16 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	arrived := time.Now()
 	path := r.URL.EscapedPath()
 	if path == "/health" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		// An instance that leaves service reports itself unhealthy, so the load balancer stops sending requests to it.
+		if g.deploy.isRetired() {
+			w.WriteHeader(503)
+			return
+		}
 		w.WriteHeader(200)
+		return
+	}
+	if action, ok := strings.CutPrefix(path, "/internal/deploy/"); ok {
+		g.serveDeploy(w, r, action)
 		return
 	}
 	if path == "/internal/batch_credentials" {
@@ -389,6 +404,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.cors.handle(w, r) {
 		return
 	}
+	// While the database is replaced, new requests wait here: every later step needs it.
+	if !g.deploy.waitForRelease(r.Context(), g.deploy.waitLimit()) {
+		w.Header().Set("Retry-After", "60")
+		reject(w, plannedUpdate, 503)
+		return
+	}
+	defer g.deploy.arrived()()
 	if g.serveAgent(w, r) {
 		return
 	}

@@ -58,6 +58,11 @@ func (g *Gateway) executeQueued(ctx context.Context, keyID int, path string, hea
 			status, out, h = 502, []byte(`{"detail":"Upstream response interrupted"}`), nil
 		}
 	}()
+	// Without a client that waits, a held request waits as long as its own deadline allows.
+	if !g.deploy.waitForRelease(ctx, 0) {
+		return 503, []byte(`{"detail":"Gateway unavailable"}`), nil
+	}
+	defer g.deploy.arrived()()
 	// Keep waiting for the asynchronous submission's own HTTP slot to be released,
 	// including when the process is configured for a single concurrent request.
 	for !g.tryAcquire() {

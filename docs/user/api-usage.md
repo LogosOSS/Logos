@@ -142,3 +142,15 @@ the total request limit before it writes the file to a temporary file.
 If the provider reports the usage as a duration, Logos stores the duration in
 milliseconds. It then applies the price for each second from the provider
 catalogue. Thus Logos does not discard parts of a second.
+
+## Planned Updates
+
+An update of Logos can make a new request wait. If Logos is not ready after
+50 s, it returns the status `503` with the header `Retry-After: 60`:
+
+```json
+{"detail": "Planned update: Logos is being updated. This request was not processed and is not charged. Retry in about 60 seconds."}
+```
+
+Send the request again after 60 s. Logos did not process the first request and
+did not charge it.

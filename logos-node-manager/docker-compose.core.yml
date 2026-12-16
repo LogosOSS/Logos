@@ -58,6 +58,10 @@ services:
       NODE_MANAGER_CORE_VERIFY_TIMEOUT_S: ${NODE_MANAGER_CORE_VERIFY_TIMEOUT_S:-900}
       # The address that must answer after a deployment. Defaults to <Logos>/api/info.
       NODE_MANAGER_CORE_HEALTH_URL: ${NODE_MANAGER_CORE_HEALTH_URL:-}
+      # Whether a deployment keeps cloud requests going (see "Rolling replacement" in the node manager README), and how
+      # long it then waits for the old inference gateway to finish its requests, in seconds.
+      NODE_MANAGER_ROLLING_ENABLED: ${NODE_MANAGER_ROLLING_ENABLED:-false}
+      NODE_MANAGER_CORE_DRAIN_TIMEOUT_S: ${NODE_MANAGER_CORE_DRAIN_TIMEOUT_S:-1800}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${NODE_MANAGER_PROJECT_DIR:-/opt/logos}:${NODE_MANAGER_PROJECT_DIR:-/opt/logos}:ro

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"math/big"
 	"net"
@@ -324,26 +325,36 @@ func (r budgetReservation) note(cache *budgetCache, cost int64) {
 	}
 }
 
-func quotaUnavailable(err error) *admissionFailure {
-	return &admissionFailure{503, "Budget service unavailable", err}
+// unchecked deals with a limit that could not be checked, for example because Redis or the database is being
+// replaced. The request is served: only a limit that is clearly reached rejects it. A caller that is gone already is
+// not served, so that its request does not reach the provider.
+func unchecked(ctx context.Context, service string, err error) *admissionFailure {
+	if ctx.Err() != nil {
+		return &admissionFailure{503, service + " unavailable", err}
+	}
+	log.Printf("%s unavailable, request served: %v", service, err)
+	return nil
 }
+
 func (a *admission) check(ctx context.Context, k gatewayKey, p admissionPolicy, d deployment, bodyBytes int) (budgetReservation, *admissionFailure) {
 	now := time.Now().UTC()
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
 	r := budgetReservation{month: month, key: k.id}
 	if p.rpm > 0 || p.tpm > 0 {
 		claim, err := a.redis.claim(ctx, k.id, p.rpm, p.tpm, bodyBytes)
-		if err != nil {
-			return r, &admissionFailure{503, "Rate limiter unavailable", err}
-		}
-		if claim == 0 {
+		if err == nil && claim == 0 {
 			return r, &admissionFailure{429, fmt.Sprintf("RPM limit reached (%d/60s)", p.rpm), nil}
 		}
-		if claim == -1 {
+		if err == nil && claim == -1 {
 			return r, &admissionFailure{429, fmt.Sprintf("TPM limit reached (%d/60s)", p.tpm), nil}
 		}
-		if claim != 1 {
-			return r, &admissionFailure{503, "Rate limiter unavailable", nil}
+		if err == nil && claim != 1 {
+			err = fmt.Errorf("unexpected reply %d", claim)
+		}
+		if err != nil {
+			if f := unchecked(ctx, "Rate limiter", err); f != nil {
+				return r, f
+			}
 		}
 	}
 	if f := a.checkProviderCap(ctx, d.provider); f != nil {
@@ -351,28 +362,25 @@ func (a *admission) check(ctx context.Context, k gatewayKey, p admissionPolicy, 
 	}
 	if p.kind != "application" && k.team != 0 {
 		cap, err := a.limit(ctx, budgetKey{scope: "limit-provider", id: k.team, provider: d.provider})
-		if err != nil {
-			return r, quotaUnavailable(err)
-		}
 		message := "Team monthly budget exceeded for this provider. Contact your admin."
 		r.team, r.teamScope, r.provider = k.team, "usage-provider", d.provider
-		check := cap.amount.Valid
-		if !cap.present {
+		check := err == nil && cap.amount.Valid
+		if err == nil && !cap.present {
 			r.teamScope, r.provider = "usage-default", 0
 			cap, err = a.limit(ctx, budgetKey{scope: "limit-team", id: k.team})
-			if err != nil {
-				return r, quotaUnavailable(err)
-			}
-			check = cap.amount.Valid && cap.amount.Int64 > 0
+			check = err == nil && cap.amount.Valid && cap.amount.Int64 > 0
 			message = "Team monthly budget exceeded. Contact your admin."
 		}
 		if check {
-			total, err := a.used(ctx, budgetKey{scope: r.teamScope, id: r.team, provider: r.provider, month: month})
-			if err != nil {
-				return r, quotaUnavailable(err)
-			}
-			if total >= cap.amount.Int64 {
+			var total int64
+			total, err = a.used(ctx, budgetKey{scope: r.teamScope, id: r.team, provider: r.provider, month: month})
+			if err == nil && total >= cap.amount.Int64 {
 				return r, &admissionFailure{402, message, nil}
+			}
+		}
+		if err != nil {
+			if f := unchecked(ctx, "Budget service", err); f != nil {
+				return r, f
 			}
 		}
 	}
@@ -380,20 +388,20 @@ func (a *admission) check(ctx context.Context, k gatewayKey, p admissionPolicy, 
 		r.teamScope = ""
 	}
 	cap, err := a.limit(ctx, budgetKey{scope: "limit-key", id: k.id})
-	if err != nil {
-		return r, quotaUnavailable(err)
-	}
-	if cap.amount.Valid {
-		total, err := a.used(ctx, budgetKey{scope: "usage-key", id: k.id, month: month})
-		if err != nil {
-			return r, quotaUnavailable(err)
-		}
-		if total >= cap.amount.Int64 {
+	if err == nil && cap.amount.Valid {
+		var total int64
+		total, err = a.used(ctx, budgetKey{scope: "usage-key", id: k.id, month: month})
+		if err == nil && total >= cap.amount.Int64 {
 			message := "Personal monthly budget exceeded."
 			if p.kind == "application" {
 				message = "Application monthly budget exceeded."
 			}
 			return r, &admissionFailure{402, message, nil}
+		}
+	}
+	if err != nil {
+		if f := unchecked(ctx, "Budget service", err); f != nil {
+			return r, f
 		}
 	}
 	return r, nil

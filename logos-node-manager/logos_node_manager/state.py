@@ -158,6 +158,14 @@ class Deployment:
     # ran under (empty when a rollback started them). Without the kept images the core cannot roll back.
     rollback_images_kept: bool = False
     previous_tag: str = ""
+    # Core host only, the rolling replacement (see ``rolling``). Whether the deployment does one is settled before
+    # anything changes, with the services it replaces that way: those that changed.
+    rolling: bool | None = None
+    rolling_services: list[str] = field(default_factory=list)
+    # When the new version passed its checks. From then on there is no rollback: what is left is ending the old copies.
+    verified_at: str | None = None
+    # When the deployment began to wait for the copies it takes out to finish their requests.
+    retiring_since: str | None = None
 
     # An order from Logos. Its progress and its ending are reported to Logos, which notifies the admins itself. A
     # deployment from the command line is reported to the orchestrator.

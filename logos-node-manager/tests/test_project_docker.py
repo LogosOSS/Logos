@@ -348,3 +348,37 @@ def test_a_config_that_cannot_be_read_is_an_error(settings, answer):
 
     with pytest.raises(DockerError):
         docker.missing_bind_sources("v2")
+
+
+def test_up_services_can_start_copies_next_to_the_running_ones(settings):
+    docker, runner = project_with(settings, ok(), ok())
+
+    docker.up_services("v2", ["logos-gateway"], scale={"logos-gateway": 2}, recreate=False)
+    docker.up_services("v2", ["logos-db"], deps=False)
+
+    assert runner.calls[0][0][-6:] == ("up", "-d", "--no-recreate", "--scale", "logos-gateway=2", "logos-gateway")
+    assert runner.calls[1][0][-4:] == ("up", "-d", "--no-deps", "logos-db")
+
+
+def test_two_builds_of_one_source_run_the_same(settings):
+    def image(layer: str, revision: str) -> str:
+        config = {"Env": ["PATH=/usr/bin"], "Labels": {"org.opencontainers.image.revision": revision}}
+        return json.dumps([{"Created": revision, "Config": config, "RootFS": {"Layers": [layer]}}])
+
+    docker, _ = project_with(settings, ok(image("a", "1")), ok(image("a", "2")), ok(image("b", "2")))
+
+    first, rebuilt, changed = (docker.inspect_image("x") for _ in range(3))
+
+    assert first.runs == rebuilt.runs
+    assert first.runs != changed.runs
+
+
+def test_the_traefik_labels_of_a_service_read_as_a_container_carries_them(settings):
+    rule = {"traefik.http.routers.x.rule": "PathRegexp(`^/v1$$`)", "other": "label"}
+    definition = {"image": "registry/logos-gateway:v2", "labels": rule}
+    docker, _ = project_with(settings, ok(json.dumps({"services": {"logos-gateway": definition}})))
+
+    found = docker.service_definitions("v2")["logos-gateway"]
+
+    assert found.labels == {"traefik.http.routers.x.rule": "PathRegexp(`^/v1$`)"}
+    assert (found.image, found.container_name) == ("registry/logos-gateway:v2", "")

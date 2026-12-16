@@ -23,5 +23,9 @@ COPY rate-limit-gateway/upstream.conf /etc/nginx/rate-gateway/upstream.conf
 COPY rate-limit-gateway/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
+# The deployer of a core host can run this image next to another copy and take
+# one of the two out of service (see nginx.conf, /healthz).
+LABEL io.logos.rolling="1"
+
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["nginx", "-g", "daemon off;"]

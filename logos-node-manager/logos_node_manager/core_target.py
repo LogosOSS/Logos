@@ -2,7 +2,8 @@
 
 A core deployment pulls the images of every service for the tag, checks that the host has the source of every bind
 mount the new compose file needs, lets Compose replace the services whose image or configuration changed, and checks
-that all services run and that Logos answers. There is no drain: the core has no node to cordon.
+that all services run and that Logos answers. There is no drain phase: the core has no node to cordon. A host that is
+set to it replaces the services so that cloud requests go on (see ``rolling``); without that, running requests are cut.
 
 Before it changes anything, the deployment keeps the images that run under a local tag (``ROLLBACK_TAG``). If Compose
 fails to replace the services or the check fails, the deployment starts those images again with the compose file that
@@ -28,7 +29,9 @@ from typing import TYPE_CHECKING, Callable
 
 from logos_node_manager.docker_ops import ProjectContainer, ProjectDocker
 from logos_node_manager.errors import DockerError
+from logos_node_manager.rolling import Rolling
 from logos_node_manager.state import Deployment, FailureKind, Outcome, Phase
+from logos_node_manager.targets import start_failure
 
 if TYPE_CHECKING:
     from logos_node_manager.deployer import Deployer
@@ -65,6 +68,7 @@ class CoreTarget:
         self._probe = probe
         # The services that the last check found wrong, for the log that goes into the record.
         self._failing: list[str] = []
+        self.rolling = Rolling(self)
 
     # ------------------------------------------------------------------ Early download
 
@@ -159,13 +163,27 @@ class CoreTarget:
         self.d.advance(deployment, Phase.SWAPPING)
 
     def swap(self, deployment: Deployment) -> None:
+        if deployment.rolling is None:
+            # Settled once and saved before anything changes, so that a repeated step goes on the same way.
+            services, reason = self.rolling.plan(deployment)
+            deployment.rolling = services is not None
+            deployment.rolling_services = services or []
+            if services is not None:
+                apart = ", ".join(services) or "none"
+                self.d.event(deployment, f"keeping cloud requests going; replaced apart from the others: {apart}")
+            elif reason:
+                self.d.event(deployment, f"replacing all services at once, which cuts running requests: {reason}")
+            self.d.store.save(deployment)
+        if deployment.rolling:
+            self.rolling.swap(deployment)
+            return
         replicas = self.docker.replicas()
         result = self.docker.up_project(deployment.tag, replicas)
         if not result.ok:
             self._failing = []
             self.fail_over(deployment, FailureKind.SWAP_FAILED, f"docker compose up failed: {result.tail()}")
             return
-        if self._replaced_nothing(deployment):
+        if self.replaced_nothing(deployment):
             # Compose found nothing to replace. That does not show that the services are fine: a deployment that failed
             # its checks leaves the same containers behind. So the checks run all the same, and the deployment ends as
             # ``unchanged`` if they pass. The ids are those of the start of this deployment, so a step that is repeated
@@ -177,24 +195,35 @@ class CoreTarget:
         self.d.advance(deployment, Phase.VERIFYING, f"started the services for tag {deployment.tag}")
 
     def verify(self, deployment: Deployment) -> None:
-        """Wait until every service runs, Logos answers, and all of it holds for the stability window."""
-        problem = self._wait_until_ready(deployment)
+        """Wait until every service runs, Logos answers, and all of it holds for the stability window.
+
+        A rolling deployment then ends the old copies. It does not check again after a restart of the manager.
+        """
+        if deployment.rolling and deployment.verified_at:
+            self.rolling.finish(deployment)
+            return
+        problem = self.wait_until_ready(deployment)
         if problem:
             self._fail(deployment, problem)
-        elif self._replaced_nothing(deployment):
+        elif deployment.rolling:
+            self.rolling.commit(deployment)
+        elif self.replaced_nothing(deployment):
             self.d.finish(deployment, Outcome.UNCHANGED, message="every service already runs this version")
         else:
             self.d.finish(deployment, Outcome.SUCCEEDED, message=f"now running tag {deployment.tag}")
 
-    def _wait_until_ready(self, deployment: Deployment) -> str | None:
-        """Wait until the project is ready for the stability window. Returns what is wrong, or None when it is ready."""
+    def wait_until_ready(self, deployment: Deployment, **check) -> str | None:
+        """Wait until the project is ready for the stability window. Returns what is wrong, or None when it is ready.
+
+        ``check`` narrows what is looked at, as ``_check`` takes it.
+        """
         d = self.d
         settings = d.settings
         deadline = d.clock() + settings.core_verify_timeout_s
         ready_since: float | None = None
         while True:
             d.check_stop()
-            problem, waiting = self._check(deployment)
+            problem, waiting = self._check(deployment, **check)
             if problem:
                 return problem
             if waiting is None:
@@ -209,7 +238,7 @@ class CoreTarget:
                 d.progress(deployment, f"waiting: {waiting}")
             d.pause()
 
-    def _replaced_nothing(self, deployment: Deployment) -> bool:
+    def replaced_nothing(self, deployment: Deployment) -> bool:
         before = set(deployment.previous_container_ids)
         return bool(before) and {container.info.id for container in self.docker.project_containers()} == before
 
@@ -217,17 +246,33 @@ class CoreTarget:
         deployment.failure_logs = self.capture_logs()
         self.fail_over(deployment, FailureKind.VERIFY_FAILED, reason)
 
-    def _check(self, deployment: Deployment) -> tuple[str | None, str | None]:
+    def check_services(self, deployment: Deployment, services: list[str]) -> tuple[str | None, str | None]:
+        """``_check`` for some services only."""
+        return self._check(deployment, services=services)
+
+    def note_failing(self, services: list[str]) -> None:
+        """The services whose log goes into the record."""
+        self._failing = services
+
+    def _check(
+        self, deployment: Deployment, *, ignore: frozenset[str] = frozenset(), services: list[str] | None = None
+    ) -> tuple[str | None, str | None]:
         """What is wrong with the project, and what it still waits for. ``(None, None)`` means it is ready.
 
         Containers that are new since the start of the deployment must not have restarted: the restart policy brings a
         crashing service back, so a count above zero means it crashed while it started. A container that was there
         before keeps whatever count it had. A new container that reports ``unhealthy`` failed its own start. One that
         was there before may only be slow for a moment: it is waited for, and fails the deployment at the time limit.
+
+        ``ignore`` leaves out containers by their id, and ``services`` looks at these services only.
         """
         settings = self.d.settings
         before = set(deployment.previous_container_ids)
-        containers = self.docker.project_containers()
+        containers = [
+            container
+            for container in self.docker.project_containers()
+            if container.info.id not in ignore and (services is None or container.service in services)
+        ]
         by_service: dict[str, list[ProjectContainer]] = {}
         for container in containers:
             by_service.setdefault(container.service, []).append(container)
@@ -236,23 +281,16 @@ class CoreTarget:
         problem: str | None = None
         for container in containers:
             info = container.info
-            fresh = info.id not in before
-            name = container.service or info.id[:12]
-            if fresh and (info.status in ("exited", "dead") and info.exit_code != 0):
-                problem = problem or f"{name} exited with code {info.exit_code}"
-            elif fresh and (info.restarting or info.restart_count > 0):
-                problem = problem or f"{name} restarted {info.restart_count} time(s)"
-            elif fresh and info.health == "unhealthy":
-                problem = problem or f"the health check reports {name} as unhealthy"
-            else:
-                continue
-            failing.append(container.service)
+            found = start_failure(container.service or info.id[:12], info) if info.id not in before else None
+            if found:
+                problem = problem or found
+                failing.append(container.service)
         if problem:
             self._failing = [service for service in dict.fromkeys(failing) if service]
             return problem, None
 
         waiting: list[str] = []
-        for service in self.docker.services():
+        for service in self.docker.services() if services is None else services:
             wanted = self.docker.replicas(service)
             ready = sum(
                 1
@@ -268,6 +306,11 @@ class CoreTarget:
 
     def fail_over(self, deployment: Deployment, kind: FailureKind, reason: str) -> None:
         """Start the version that ran before, or end as failed when the deployment cannot roll back."""
+        if deployment.verified_at:
+            # The new version passed its checks. What failed after that is ending the old copies, which leaves it good.
+            message = f"now running tag {deployment.tag}; old copies may be left: {reason}"
+            self.d.finish(deployment, Outcome.SUCCEEDED, message=message)
+            return
         deployment.failure = kind
         deployment.message = reason
         if not deployment.rollback_images_kept:
@@ -295,8 +338,14 @@ class CoreTarget:
             )
             return
         self.docker.use_compose(previous)
-        result = self.docker.up_project(self.docker.rollback_tag(deployment.previous_tag), self.docker.replicas())
-        problem = f"docker compose up failed: {result.tail()}" if not result.ok else self._wait_until_ready(deployment)
+        tag = self.docker.rollback_tag(deployment.previous_tag)
+        if deployment.rolling:
+            problem = self.rolling.roll_back(deployment, tag)
+        else:
+            result = self.docker.up_project(tag, self.docker.replicas())
+            problem = (
+                f"docker compose up failed: {result.tail()}" if not result.ok else self.wait_until_ready(deployment)
+            )
         if problem:
             deployment.failure_logs = deployment.failure_logs or self.capture_logs()
             d.finish(
@@ -310,7 +359,13 @@ class CoreTarget:
         d.finish(deployment, Outcome.ROLLED_BACK, deployment.failure, f"{reason}. Rolled back to {version}.")
 
     def before_finish(self, deployment: Deployment) -> None:
-        """The core holds nothing that has to be given back."""
+        """Let held requests go on, for a rolling deployment that ends while the database was replaced."""
+        if not deployment.rolling:
+            return
+        try:
+            self.rolling.release()
+        except Exception:  # noqa: BLE001 - a hold ends by itself; this must not keep the deployment from ending
+            logger.warning("Deployment %s: held requests were not let go", deployment.id, exc_info=True)
 
     def capture_logs(self) -> str:
         """The end of the log of the services that failed. Never raises."""

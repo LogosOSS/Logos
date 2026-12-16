@@ -88,6 +88,58 @@ func queueTestDatabase(t *testing.T) *sql.DB {
 	return db
 }
 
+func TestRetiringInstanceHandsTheBatchOver(t *testing.T) {
+	g := &Gateway{db: queueTestDatabase(t)}
+	ctx := t.Context()
+	k := gatewayKey{id: 501, team: 501, user: 501}
+	content := `{"custom_id":"a","method":"POST","url":"/v1/embeddings","body":{"model":"m","input":"a"}}
+{"custom_id":"b","method":"POST","url":"/v1/embeddings","body":{"model":"m","input":"b"}}
+`
+	tx, err := g.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	file := queueID("file")
+	if err := storeQueueFile(ctx, tx, k, file, "input.jsonl", "batch", []byte(content), []string{"m"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO batch_objects(kind,upstream_id,execution,api_key_id,team_id,user_id,input_file_id,endpoint,status,completion_window,total_requests)
+		VALUES('batch',$1,'logos',501,501,501,$2,'/v1/embeddings','validating','24h',2)`, queueID("batch"), file); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := g.claimQueue(ctx, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	dispatch := func(context.Context, int, string, http.Header, []byte) (int, []byte, http.Header) {
+		calls.Add(1)
+		// The deployer takes this instance out of service while the first line runs.
+		g.deploy.leave()
+		time.Sleep(50 * time.Millisecond)
+		return 200, []byte(`{"usage":{"total_tokens":2}}`), nil
+	}
+	if err := g.runQueue(ctx, b, 60, make(chan struct{}, 1), dispatch); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	var held bool
+	var done int
+	if err := g.db.QueryRowContext(ctx, `SELECT status,runner_id IS NOT NULL,completed_requests FROM batch_objects WHERE id=$1`, b.id).Scan(&status, &held, &done); err != nil {
+		t.Fatal(err)
+	}
+	if status != "in_progress" || held || done != 1 || calls.Load() != 1 {
+		t.Fatalf("status=%s held=%t done=%d calls=%d", status, held, done, calls.Load())
+	}
+	if next, err := g.claimQueue(ctx, 60); err != nil || next.id != b.id {
+		t.Fatalf("the next instance cannot go on at once: %v", err)
+	}
+}
+
 func TestQueuePostgresRecoveryAndTerminalFiles(t *testing.T) {
 	g := &Gateway{db: queueTestDatabase(t)}
 	ctx := t.Context()

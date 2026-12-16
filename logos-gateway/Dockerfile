@@ -21,5 +21,8 @@ COPY --from=answer-encoder /model /usr/share/logos/all-MiniLM-L6-v2
 USER 65532:65532
 RUN test -r /usr/share/logos/all-MiniLM-L6-v2/model.safetensors && test -r /usr/share/logos/all-MiniLM-L6-v2/vocab.txt
 EXPOSE 8081
+# The deployer of a core host can run this image next to another copy, hold its requests and take it out of service
+# (see deploy.go).
+LABEL io.logos.rolling="1"
 HEALTHCHECK --interval=5s --timeout=2s CMD wget -q --spider http://127.0.0.1:8081/health
 ENTRYPOINT ["/usr/local/bin/logos-gateway"]

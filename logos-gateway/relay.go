@@ -271,13 +271,18 @@ func (e relayLogged) Unwrap() error { return e.error }
 
 func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d deployment, body []byte, start time.Time, requestedStream bool) error {
 	id, err := g.reserve(r.Context(), k, d, start)
-	if err != nil {
+	if err != nil && r.Context().Err() != nil {
 		f := &admissionFailure{status: 500, message: "Gateway error: reservation failed", cause: err}
 		if recordErr := g.admission.recordRejection(k, d, f); recordErr != nil {
 			log.Printf("record failed cloud reservation: %T", recordErr)
 		}
 		reject(w, f.message, f.status)
 		return err
+	}
+	if err != nil {
+		// Serving matters more than recording what it cost. Without a row (id 0) there is nothing to settle later.
+		log.Printf("cloud request served without a usage record (provider %d): %v", d.provider, err)
+		id = 0
 	}
 	if k.cacheMiss != nil {
 		g.recordCacheMiss(r.Context(), id, k.cacheMiss)

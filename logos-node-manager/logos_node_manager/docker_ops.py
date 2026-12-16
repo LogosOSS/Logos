@@ -6,8 +6,9 @@ container with ``docker compose up`` and never rebuilds that definition through 
 Two rules hold for everything in this module:
 
 * ``docker compose config`` prints the resolved environment, secrets included. It is called with ``--images`` and
-  ``--hash``, which print image names and a hash, and with ``--format json`` for the check of the bind mounts, whose
-  output is read in memory for the mounts and images only. No output of it is logged or stored.
+  ``--hash``, which print image names and a hash, and with ``--format json`` for the check of the bind mounts and for
+  a rolling deployment of a core, whose output is read in memory for the mounts, images, container names and Traefik
+  labels only. No output of it is logged or stored.
 * The requested image tag reaches Compose as the ``IMAGE_TAG`` process variable. A variable in the process environment
   beats the same variable in the ``.env`` file, so a later rewrite of that file cannot change what an earlier request
   deploys.
@@ -39,6 +40,23 @@ CONFIG_HASH_LABEL = "com.docker.compose.config-hash"
 PROJECT_LABEL = "com.docker.compose.project"
 SERVICE_LABEL = "com.docker.compose.service"
 CONFIG_FILES_LABEL = "com.docker.compose.project.config_files"
+# The labels of a container that are read: those that Traefik routes by, and those by which the images of Logos say
+# what they can do.
+_KEPT_LABEL_PREFIXES = ("traefik.", "io.logos.")
+# The label of an image that can run next to another copy of its service while a deployment takes the other one out.
+ROLLING_LABEL = "io.logos.rolling"
+# What of the settings of an image changes what a container of it does. Labels and dates do not.
+_RUN_SETTINGS = (
+    "Env",
+    "Cmd",
+    "Entrypoint",
+    "User",
+    "WorkingDir",
+    "Healthcheck",
+    "StopSignal",
+    "Volumes",
+    "ExposedPorts",
+)
 # The local tag under which a core deployment keeps the images that ran before it, for its rollback. The images stay
 # until the prune after the next deployment that succeeds.
 ROLLBACK_TAG = "node-manager-rollback"
@@ -75,6 +93,8 @@ class ContainerInfo:
     config_files: str | None = None
     # Only an older core with a local session runner still needs this image after a prune.
     workspace_image: str = ""
+    # The labels that Traefik routes by and those of Logos, as name and value.
+    labels: tuple[tuple[str, str], ...] = ()
 
 
 def split_image_ref(ref: str) -> tuple[str, str | None]:
@@ -111,6 +131,11 @@ def _container_from_inspect(raw: dict) -> ContainerInfo:
         workspace_image=next(
             (v.partition("=")[2] for v in config.get("Env") or [] if v.startswith("LOGOS_AGENT_WORKSPACE_IMAGE=")),
             "",
+        ),
+        labels=tuple(
+            sorted(
+                (str(name), str(value)) for name, value in labels.items() if str(name).startswith(_KEPT_LABEL_PREFIXES)
+            )
         ),
     )
 
@@ -222,13 +247,15 @@ class Docker:
         ``.env`` file, with the compose file and with the image name, also when the image itself is the same. Only the
         hash is read, never the configuration.
         """
+        return self.service_hash(self._settings.service, tag)
+
+    def service_hash(self, service: str, tag: str) -> str | None:
+        """``config_hash`` for any service of the compose file."""
         result = self._runner.run(
-            self._compose("config", "--hash", self._settings.service),
-            timeout_s=CONFIG_TIMEOUT_S,
-            env=self._tag_env(tag),
+            self._compose("config", "--hash", service), timeout_s=CONFIG_TIMEOUT_S, env=self._tag_env(tag)
         )
         parts = result.stdout.split() if result.ok else []
-        return parts[1] if len(parts) == 2 and parts[0] == self._settings.service else None
+        return parts[1] if len(parts) == 2 and parts[0] == service else None
 
     # ------------------------------------------------------------------ Engine
 
@@ -316,6 +343,25 @@ class ProjectContainer:
     info: ContainerInfo
 
 
+@dataclass(frozen=True)
+class ServiceDefinition:
+    """What a rolling deployment looks at of a service as the compose file defines it."""
+
+    image: str
+    container_name: str
+    # The Traefik labels.
+    labels: dict[str, str]
+
+
+@dataclass(frozen=True)
+class ImageInfo:
+    """A local image: what a container of it runs, and its labels."""
+
+    # The layers of the file system and the settings, without labels and dates: the same for two builds of one source.
+    runs: str
+    labels: frozenset[str]
+
+
 def read_env_value(path: Path, name: str) -> str | None:
     """The value of ``name`` in a ``.env`` file, or None. The last assignment wins, as it does for Compose.
 
@@ -348,7 +394,7 @@ class ProjectDocker(Docker):
 
     The core is many services, not one container: a deployment pulls the images of all of them and lets Compose replace
     the ones that changed. Nothing here removes an image or a container by name, apart from what Compose itself does
-    (``--remove-orphans``) and the prune of images no container uses.
+    (``--remove-orphans``), the prune of images no container uses, and the old copies of a rolling deployment.
     """
 
     def pull_project(self, tag: str) -> CommandResult:
@@ -512,6 +558,19 @@ class ProjectDocker(Docker):
         refs = dict.fromkeys(line.strip() for line in result.stdout.splitlines() if line.strip())
         return {split_image_ref(ref)[0]: self.image_id(ref) for ref in refs}
 
+    def _configured_services(self, tag: str) -> dict:
+        """The services of the compose file as Compose resolves them. The environment in them is never logged."""
+        result = self._runner.run(
+            self._compose("config", "--format", "json"), timeout_s=CONFIG_TIMEOUT_S, env=self._tag_env(tag)
+        )
+        if not result.ok:
+            raise DockerError(f"docker compose config failed: {result.tail()}")
+        try:
+            services = json.loads(result.stdout).get("services") or {}
+            return dict(services.items())
+        except (ValueError, AttributeError) as exc:
+            raise DockerError(f"docker compose config returned unexpected output: {exc}") from exc
+
     def missing_bind_sources(self, tag: str) -> list[str]:
         """The bind mounts of the project whose source Docker would refuse, as ``service: source``.
 
@@ -520,15 +579,7 @@ class ProjectDocker(Docker):
         Each such source is checked with a container that is created from the image of its service and never started,
         so the check sees the host as Docker does. Raises ``DockerError`` if a source cannot be checked.
         """
-        result = self._runner.run(
-            self._compose("config", "--format", "json"), timeout_s=CONFIG_TIMEOUT_S, env=self._tag_env(tag)
-        )
-        if not result.ok:
-            raise DockerError(f"docker compose config failed: {result.tail()}")
-        try:
-            services = json.loads(result.stdout).get("services") or {}
-        except (ValueError, AttributeError) as exc:
-            raise DockerError(f"docker compose config returned unexpected output: {exc}") from exc
+        services = self._configured_services(tag)
         checked: dict[str, bool] = {}
         missing: list[str] = []
         for service, definition in services.items():
@@ -580,6 +631,85 @@ class ProjectDocker(Docker):
             logger.warning("The bind mount %s was not checked: the image %s is not on the host", source, image)
             return True
         raise DockerError(f"the bind mount {source} could not be checked: {created.tail()}")
+
+    # ------------------------------------------------------------------ Rolling deployment
+
+    def service_definitions(self, tag: str) -> dict[str, ServiceDefinition]:
+        """What the compose file says about each service with ``tag``."""
+        found = {}
+        for service, definition in self._configured_services(tag).items():
+            definition = definition or {}
+            labels = definition.get("labels") or {}
+            found[service] = ServiceDefinition(
+                image=str(definition.get("image") or ""),
+                container_name=str(definition.get("container_name") or ""),
+                # Compose writes ``$`` as ``$$``, so that its output reads as a compose file again.
+                labels={
+                    str(name): str(value).replace("$$", "$")
+                    for name, value in labels.items()
+                    if str(name).startswith("traefik.")
+                },
+            )
+        return found
+
+    def inspect_image(self, reference: str) -> ImageInfo | None:
+        """What a container of a local image runs, or None if that cannot be read."""
+        result = self._runner.run(["docker", "image", "inspect", reference], timeout_s=QUERY_TIMEOUT_S)
+        if not result.ok:
+            return None
+        try:
+            image = json.loads(result.stdout)[0]
+            config = image.get("Config") or {}
+            runs = [image["RootFS"]["Layers"], *(config.get(name) for name in _RUN_SETTINGS)]
+            return ImageInfo(runs=json.dumps(runs, sort_keys=True), labels=frozenset(config.get("Labels") or {}))
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            return None
+
+    def up_services(
+        self,
+        tag: str,
+        services: list[str],
+        *,
+        scale: dict[str, int] | None = None,
+        deps: bool = True,
+        recreate: bool = True,
+        remove_orphans: bool = False,
+    ) -> CommandResult:
+        """``docker compose up`` for some services only.
+
+        Without ``recreate`` the containers there are stay, also when their configuration changed, so that a higher
+        ``scale`` starts new ones next to them.
+        """
+        args = ["up", "-d"]
+        if not deps:
+            args.append("--no-deps")
+        if not recreate:
+            args.append("--no-recreate")
+        if remove_orphans:
+            args.append("--remove-orphans")
+        for service, count in (scale or {}).items():
+            args += ["--scale", f"{service}={count}"]
+        return self._runner.run(
+            self._compose(*args, *services), timeout_s=self._settings.swap_timeout_s, env=self._tag_env(tag)
+        )
+
+    def exec_in(self, container_id: str, *command: str) -> CommandResult:
+        """Run a command inside a running container."""
+        return self._runner.run(["docker", "exec", container_id, *command], timeout_s=QUERY_TIMEOUT_S)
+
+    def start_container(self, container_id: str) -> CommandResult:
+        return self._runner.run(["docker", "start", container_id], timeout_s=QUERY_TIMEOUT_S)
+
+    def stop_container(self, container_id: str, grace_s: int | None = None) -> CommandResult:
+        """Stop a container. It gets ``grace_s`` seconds to end its work, or else its own stop timeout."""
+        args = ["docker", "stop"]
+        if grace_s is not None:
+            args += ["-t", str(grace_s)]
+        return self._runner.run([*args, container_id], timeout_s=self._settings.swap_timeout_s)
+
+    def remove_container(self, container_id: str) -> CommandResult:
+        """Remove a stopped container."""
+        return self._runner.run(["docker", "rm", container_id], timeout_s=QUERY_TIMEOUT_S)
 
 
 class AgentWorkerDocker(ProjectDocker):
