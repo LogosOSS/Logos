@@ -15,7 +15,16 @@ import {
 export interface PermissionCatalogProvider {
   id: number;
   name: string;
+  cloud?: boolean;
+  shared_local?: boolean;
   models: { model_id: number; model_name: string }[];
+}
+
+export interface CustomKeyPermissions {
+  provider_ids: number[];
+  model_ids: number[];
+  all_local_providers: boolean;
+  all_synced_model_provider_ids: number[];
 }
 
 /**
@@ -283,12 +292,12 @@ export class TeamManagementService {
     return firstValueFrom(this.http.put<void>(`/api/admin/api-keys/${keyId}/${kind}-permissions/${id}`, { enabled }));
   }
 
-  getTeamAzureAutoAccess(teamId: number): Promise<number[]> {
-    return firstValueFrom(this.http.get<number[]>(`/api/admin/teams/${teamId}/azure-model-auto-access`));
+  getTeamCloudAutoAccess(teamId: number): Promise<number[]> {
+    return firstValueFrom(this.http.get<number[]>(`/api/admin/teams/${teamId}/cloud-model-auto-access`));
   }
 
-  setTeamAzureAutoAccess(teamId: number, providerId: number, enabled: boolean): Promise<void> {
-    const path = `/api/admin/teams/${teamId}/azure-model-auto-access/${providerId}`;
+  setTeamCloudAutoAccess(teamId: number, providerId: number, enabled: boolean): Promise<void> {
+    const path = `/api/admin/teams/${teamId}/cloud-model-auto-access/${providerId}`;
     return firstValueFrom(this.http.put<void>(path, { enabled }));
   }
 
@@ -335,10 +344,6 @@ export class TeamManagementService {
     return firstValueFrom(this.http.patch<void>(`/api/admin/api-keys/${keyId}`, payload));
   }
 
-  getApiKeyModelPermissions(keyId: number): Promise<number[]> {
-    return firstValueFrom(this.http.get<number[]>(`/api/admin/api-keys/${keyId}/model-permissions`));
-  }
-
   /** Every provider with its models, for choosing the custom permissions of the key. */
   getApiKeyPermissionCatalog(keyId: number): Promise<PermissionCatalogProvider[]> {
     return firstValueFrom(
@@ -368,16 +373,12 @@ export class TeamManagementService {
     ));
   }
 
-  getApiKeyProviderPermissions(keyId: number): Promise<number[]> {
-    return firstValueFrom(this.http.get<number[]>(`/api/admin/api-keys/${keyId}/provider-permissions`));
+  getCustomKeyPermissions(keyId: number): Promise<CustomKeyPermissions> {
+    return firstValueFrom(this.http.get<CustomKeyPermissions>(`/api/admin/api-keys/${keyId}/custom-permissions`));
   }
 
-  setApiKeyModelPermissions(keyId: number, modelIds: number[]): Promise<void> {
-    return firstValueFrom(this.http.put<void>(`/api/admin/api-keys/${keyId}/model-permissions`, { model_ids: modelIds }));
-  }
-
-  setApiKeyProviderPermissions(keyId: number, providerIds: number[]): Promise<void> {
-    return firstValueFrom(this.http.put<void>(`/api/admin/api-keys/${keyId}/provider-permissions`, { provider_ids: providerIds }));
+  setCustomKeyPermissions(keyId: number, permissions: CustomKeyPermissions): Promise<void> {
+    return firstValueFrom(this.http.put<void>(`/api/admin/api-keys/${keyId}/custom-permissions`, permissions));
   }
 
   async createApiKey(teamId: number, payload: CreateApiKeyPayload): Promise<{ id: number; key_value: string }> {

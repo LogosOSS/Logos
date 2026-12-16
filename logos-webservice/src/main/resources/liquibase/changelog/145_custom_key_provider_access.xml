@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="145-custom-key-provider-access" author="LogosOSS">
+        <sql><![CDATA[
+            ALTER TABLE api_keys ADD COLUMN all_local_providers BOOLEAN NOT NULL DEFAULT false;
+            ALTER TABLE api_key_provider_permissions ADD COLUMN all_synced_models BOOLEAN NOT NULL DEFAULT false;
+
+            CREATE OR REPLACE VIEW allowed_key_provider_grants AS
+            SELECT g.api_key_id, g.provider_id FROM api_key_provider_permissions g
+            JOIN api_keys k ON k.id = g.api_key_id
+            WHERE ((k.team_id IS NULL AND k.internal_service IS NULL)
+                   OR EXISTS (SELECT 1 FROM team_privacy_providers eligible
+                              WHERE eligible.team_id = k.team_id AND eligible.provider_id = g.provider_id))
+              AND (NOT EXISTS (SELECT 1 FROM providers p WHERE p.id = g.provider_id AND p.reserved)
+                   OR EXISTS (SELECT 1 FROM team_provider_permissions explicit
+                              WHERE explicit.team_id = k.team_id AND explicit.provider_id = g.provider_id))
+            UNION ALL
+            SELECT k.id, p.id
+            FROM api_keys k JOIN providers p ON p.provider_type = 'logosnode'
+                AND p.privacy_level = 'LOCAL' AND NOT p.reserved
+            WHERE k.all_local_providers AND k.internal_service IS NULL
+              AND (k.team_id IS NULL OR EXISTS (
+                  SELECT 1 FROM team_privacy_providers eligible
+                  WHERE eligible.team_id = k.team_id AND eligible.provider_id = p.id))
+              AND NOT EXISTS (
+                  SELECT 1 FROM api_key_provider_permissions explicit
+                  WHERE explicit.api_key_id = k.id AND explicit.provider_id = p.id);
+
+            -- The editor also previews stored custom permissions for inactive keys.
+            CREATE VIEW custom_key_model_deployments AS
+            SELECT kpp.api_key_id, mp.model_id, mp.provider_id
+            FROM allowed_key_provider_grants kpp
+            JOIN model_provider mp ON mp.provider_id = kpp.provider_id
+            WHERE EXISTS (
+                SELECT 1 FROM api_key_model_permissions kmp
+                WHERE kmp.api_key_id = kpp.api_key_id AND kmp.model_id = mp.model_id)
+            OR EXISTS (
+                SELECT 1 FROM api_key_alias_permissions kap
+                JOIN model_aliases alias ON alias.id = kap.alias_id
+                WHERE kap.api_key_id = kpp.api_key_id AND alias.model_id = mp.model_id)
+            OR EXISTS (
+                SELECT 1 FROM api_key_provider_permissions preference
+                JOIN synced_cloud_model_deployments sync ON sync.provider_id = preference.provider_id
+                WHERE preference.api_key_id = kpp.api_key_id AND preference.all_synced_models
+                  AND preference.provider_id = mp.provider_id AND sync.model_id = mp.model_id);
+
+            CREATE OR REPLACE VIEW allowed_key_model_deployments AS
+            SELECT ak.id AS api_key_id, tmd.model_id, tmd.provider_id
+            FROM api_keys ak
+            JOIN allowed_team_model_deployments tmd ON tmd.team_id = ak.team_id
+            WHERE ak.is_active AND NOT ak.use_custom_permissions AND ak.internal_service IS NULL
+            UNION ALL
+            SELECT ak.id, d.model_id, d.provider_id
+            FROM api_keys ak JOIN custom_key_model_deployments d ON d.api_key_id = ak.id
+            WHERE ak.is_active AND ak.use_custom_permissions AND ak.internal_service IS NULL;
+        ]]></sql>
+        <rollback>
+            <sql><![CDATA[
+                CREATE OR REPLACE VIEW allowed_key_model_deployments AS
+                SELECT ak.id AS api_key_id, tmd.model_id, tmd.provider_id
+                FROM api_keys ak
+                JOIN allowed_team_model_deployments tmd ON tmd.team_id = ak.team_id
+                WHERE ak.is_active AND NOT ak.use_custom_permissions AND ak.internal_service IS NULL
+                UNION ALL
+                SELECT ak.id AS api_key_id, mp.model_id, mp.provider_id
+                FROM api_keys ak
+                JOIN allowed_key_provider_grants kpp ON kpp.api_key_id = ak.id
+                JOIN model_provider mp ON mp.provider_id = kpp.provider_id
+                WHERE ak.is_active AND ak.use_custom_permissions AND ak.internal_service IS NULL
+                  AND (EXISTS (
+                           SELECT 1 FROM api_key_model_permissions kmp
+                           WHERE kmp.api_key_id = ak.id AND kmp.model_id = mp.model_id)
+                       OR EXISTS (
+                           SELECT 1 FROM api_key_alias_permissions kap
+                           JOIN model_aliases alias ON alias.id = kap.alias_id
+                           WHERE kap.api_key_id = ak.id AND alias.model_id = mp.model_id));
+                DROP VIEW custom_key_model_deployments;
+                CREATE OR REPLACE VIEW allowed_key_provider_grants AS
+                SELECT g.api_key_id, g.provider_id FROM api_key_provider_permissions g
+                JOIN api_keys k ON k.id = g.api_key_id
+                WHERE ((k.team_id IS NULL AND k.internal_service IS NULL)
+                       OR EXISTS (SELECT 1 FROM team_privacy_providers eligible
+                                  WHERE eligible.team_id = k.team_id AND eligible.provider_id = g.provider_id))
+                  AND (NOT EXISTS (SELECT 1 FROM providers p WHERE p.id = g.provider_id AND p.reserved)
+                       OR EXISTS (SELECT 1 FROM team_provider_permissions explicit
+                                  WHERE explicit.team_id = k.team_id AND explicit.provider_id = g.provider_id));
+                ALTER TABLE api_key_provider_permissions DROP COLUMN all_synced_models;
+                ALTER TABLE api_keys DROP COLUMN all_local_providers;
+            ]]></sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

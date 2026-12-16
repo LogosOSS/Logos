@@ -296,6 +296,15 @@ the alias `local-default`, application-key requests sent with an alias, plus one
 
 4. Soft-refresh the UI (or re-login) after seeding so caches pick up the data.
 
+### Team access to cloud models
+
+Use the disposable database. Apply `seed/team-cloud-access.sql` after the role seed for
+`team-detail-providers.png` and `logos-admin-model-details-access.png`.
+The example adds 2 cloud providers for the same model. Only 1 of these providers gives automatic access.
+The custom key automatically includes shared local workers and the other cloud provider’s synced models.
+The second team uses the local worker. For `team-detail-key-permissions.png`, use the same seed.
+The capture selects both options on the default application key and leaves the dialog unsaved.
+
 ### Nightly benchmark example
 
 Use the isolated screenshots stack for these images. After the seed, start
@@ -460,6 +469,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `team-detail-overview.png` | owner or `logos_admin` | `/teams/<id>` — **Overview** | `roles/app-admin.md#teams` |
 | `team-members-csv.png` | `alexandra.szuminska` | **Members → Import CSV**, file mapped and existing team selected | `roles/app-admin.md#members` |
 | `team-detail-members.png` | same | `/teams/<id>` — **Members** | same |
+| `team-detail-key-permissions.png` | team owner | **Application Keys → Edit key → Override Team Permissions** with automatic cloud and local access and an individual model | same |
 | `team-detail-application-keys.png` | owner or `logos_admin` | `/teams/<id>` — **Application Keys**, **Show permissions** for a default key | same |
 | `team-detail-repositories.png` | owner or `logos_admin` | `/teams/<id>` — **Repositories** | same |
 | `team-detail-repository-agent.png` | same | `/teams/<id>` — **Repositories → Edit**, coding agent enabled and automatic workflow analysis off | `roles/app-admin.md#enable-the-coding-agent` |
@@ -470,7 +480,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `team-detail-cloud-usage.png` | owner or `logos_admin` | `/teams/<id>` — **Cloud Usage** | same |
 | `team-detail-settings.png` | owner or `logos_admin` | `/teams/<id>` — **Settings** | same |
 | `team-detail-providers.png` | `tobias.wasner` (`logos_admin` only) | `/teams/<id>` — **Providers** | `roles/logos-admin.md#teams` |
-| `logos-admin-model-details-access.png` | `tobias.wasner` (`logos_admin` only) | `/models/<id>/details?tab=access` — **Access**, with the Azure auto provider label | `roles/logos-admin.md#access` |
+| `logos-admin-model-details-access.png` | `tobias.wasner` (`logos_admin` only) | `/models/<id>/details?tab=access` — **Access**, with the Auto-allowed provider label | `roles/logos-admin.md#access` |
 | `app-admin-my-workspace.png` | `alexandra.szuminska` | `/my-workspace` | `roles/app-admin.md` |
 | `batches.png` | `alexandra.szuminska` | `/batches` — sample file loaded, cost estimates and warning visible | `roles/app-admin.md#batches` (Logos Admin links) |
 | `app-developer-models.png` | `henriette.huhn` | `/models` | `roles/app-developer.md` |

@@ -1160,6 +1160,9 @@ class SessionManager:
         policy = await model_policy.refresh()
         control = await controls.current()
         running = await db.sessions_in_status(SessionStatus.RUNNING)
+        if control.paused and running:
+            await self._yield_for_capacity(capacity.UNKNOWN, control)
+            return
         # With nothing running, the watch's observations still update the
         # resume quiet window. Use the scheduler's paused lanes so unrelated
         # waiters elsewhere in the key's policy cannot keep resetting it.
@@ -1279,6 +1282,9 @@ class SessionManager:
         await self._honor_cancel_requests()
 
         running = await db.sessions_in_status(SessionStatus.RUNNING)
+        if control.paused and running:
+            await self._yield_for_capacity(capacity.UNKNOWN, control)
+            return
         paused = await db.sessions_in_status(SessionStatus.PAUSED)
 
         # Two readings of the same moment, because the two decisions are

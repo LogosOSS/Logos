@@ -24,7 +24,6 @@ from . import (
     db,
     github,
     inference_settings,
-    memory_budget,
     model_policy,
     pulse,
     repository_context,
@@ -221,18 +220,6 @@ async def put_instructions(
 # --- capacity -------------------------------------------------------------
 
 
-def _runner_controls(state: controls.Controls, worker: Status | None) -> controls.Controls:
-    resources = worker.resources if worker else None
-    return controls.replace(
-        state,
-        remote=True,
-        configured_memory_mb=resources.session_memory_mb if resources else None,
-        reported_budget=(
-            memory_budget.Budget(resources.budget_mb, resources.host_mb, "worker heartbeat") if resources else None
-        ),
-    )
-
-
 async def _reserved(worker: Status | None) -> int:
     if worker is None:
         return 0
@@ -254,7 +241,7 @@ async def get_capacity(_: Principal = Depends(require_agent_operator)) -> Capaci
     running = counts.get(SessionStatus.RUNNING.value, 0)
     paused = counts.get(SessionStatus.PAUSED.value, 0)
     worker = await worker_control.status()
-    control = _runner_controls(await controls.current(), worker)
+    control = worker_control.runner_controls(await controls.current(), worker)
     queued = counts.get(SessionStatus.QUEUED.value, 0)
     next_session = await db.next_queued_session() if queued else None
     next_remote = await db.next_queued_session(remote=True) if queued else None
@@ -321,7 +308,7 @@ async def get_capacity(_: Principal = Depends(require_agent_operator)) -> Capaci
 
 async def _control_state(state: controls.Controls) -> ControlState:
     worker = await worker_control.status()
-    state = _runner_controls(state, worker)
+    state = worker_control.runner_controls(state, worker)
     budget = state.budget
     reserved = await _reserved(worker)
     return ControlState(

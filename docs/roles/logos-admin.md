@@ -281,11 +281,15 @@ Select it to open **Gated model**. Select **Go to Hugging Face** to request acce
 #### Access
 
 Open **Model Details → Access** to see which teams and custom keys can use the model.
-The **Model** column shows manual grants. **via alias** in this column names an alias grant of the team or key that gives access to the model now. **Azure auto** marks the hosting provider that makes the model available even without a manual grant.
+The **Model** column shows manual grants. **via alias** in this column names an alias grant of the team or key that gives access to the model now. **Auto-allowed** identifies the cloud provider that gives the team or key automatic access to this model. **All local** marks workers included by the corresponding team or [key setting](app-admin.md#api-key-model-permissions).
 Select **Model** to grant the model separately from its providers.
 Use a provider checkbox to grant or revoke that provider.
 A lock in a provider cell identifies the team privacy rule that prevents the grant.
 Use the same controls for keys with custom permissions. A custom key can use a **Reserved** worker only after its team has an explicit grant for it. An error appears in the row that you change.
+
+In this example, **Research key** gets the model from a different cloud provider
+than its team. It includes local workers, but the model has no individual grant
+on that key.
 
 ![Model Details Access with local coverage, privacy restrictions and editable custom keys](/img/roles/logos-admin-model-details-access.png)
 
@@ -1078,10 +1082,14 @@ Reserved workers, third-party workers and cloud providers are not included. Sele
 Select individual models in **Models**. This setting does not grant all models or change keys with custom permissions.
 Clear the option to remove the automatic coverage. Explicit provider grants and model grants remain.
 
-For an assigned Azure provider, select **Auto-allow synced Azure models** to give default team keys access to its synced deployments.
-The option is off by default. It applies only to this team and provider.
+For each assigned cloud provider, select **Allow all synced models** to include its models in the team defaults.
+The option is off by default. It applies to current models and models that Logos discovers later.
+Only models that Logos confirms during a sync with this provider qualify.
 The team privacy setting still applies. The option does not change custom key permissions.
-Clear the option to remove automatic access. Manually granted models keep their access.
+Clear the option to remove automatic access. Manual model grants and alias grants remain in effect.
+
+In this example, the team allows all synced models from 2 cloud providers.
+For the third cloud provider, select individual models or aliases in **Models**.
 
 ![Team detail — Providers](/img/roles/team-detail-providers.png)
 
