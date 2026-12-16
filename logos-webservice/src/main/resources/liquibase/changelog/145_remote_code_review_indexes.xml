@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <databaseChangeLog
     xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
-    logicalFilePath="liquibase/changelog/143_remote_code_review_indexes.xml"
+    logicalFilePath="liquibase/changelog/145_remote_code_review_indexes.xml"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
         http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
 
-    <changeSet id="143-remote-code-review-indexes" author="logos">
+    <changeSet id="145-remote-code-review-indexes" author="logos">
         <sql><![CDATA[
             CREATE INDEX idx_remote_code_pending_profiles ON model_profiles(provider_id, model_name)
                 WHERE profile->>'calibration_unsupported' = 'true'

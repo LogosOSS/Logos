@@ -1865,6 +1865,20 @@ class LogosNodeRuntimeRegistry:
         if lane_id:
             session.desired_lanes[lane_id] = dict(lane_config)
 
+    def forget_desired_lanes_of_model(self, model_name: str) -> int:
+        """Drop the lanes of a deleted model from every worker's intended lane set; returns how many went."""
+        removed = 0
+        for session in self._sessions.values():
+            gone = [
+                lane_id
+                for lane_id, config in session.desired_lanes.items()
+                if str((config or {}).get("model") or "").strip() == model_name
+            ]
+            for lane_id in gone:
+                del session.desired_lanes[lane_id]
+            removed += len(gone)
+        return removed
+
     def update_desired_lane_remove(self, provider_id: int, lane_id: str) -> None:
         """Record a lane removal from the desired state."""
         session = self._sessions.get(int(provider_id))
@@ -1964,7 +1978,13 @@ class LogosNodeRuntimeRegistry:
             yield lane
 
     def _warm_choice(
-        self, session: ProviderSession, model_name: str, *, request_id: str | None = None, context_tokens: int = 0
+        self,
+        session: ProviderSession,
+        model_name: str,
+        *,
+        request_id: str | None = None,
+        context_tokens: int = 0,
+        eligible_workers: frozenset[int] = frozenset(),
     ) -> tuple[WarmLaneRank | None, dict | None]:
         bookings = session.warm_bookings
         # A returning lane can take the next turn without accumulating unbounded
@@ -1973,6 +1993,7 @@ class LogosNodeRuntimeRegistry:
         existing = bookings.requests.get(request_id)
         if existing:
             context_tokens = existing.context_tokens
+            eligible_workers = existing.eligible_workers
         profiles = session.latest_runtime.get("model_profiles") or {}
         best_key = None
         chosen = None
@@ -1992,7 +2013,7 @@ class LogosNodeRuntimeRegistry:
         if request_id is not None and (not existing or lid != existing.lane_id):
             turn = rank.turn + 1
             self._warm_round[model_name] = max(self._warm_round.get(model_name, 0), turn)
-            bookings.book(request_id, lid, session.runtime_revision, turn, context_tokens)
+            bookings.book(request_id, lid, session.runtime_revision, turn, context_tokens, eligible_workers)
         return chosen
 
     def simple_ready_lanes(self, provider_id: int, model_name: str) -> list[dict] | None:
@@ -2028,10 +2049,33 @@ class LogosNodeRuntimeRegistry:
         session = self._sessions.get(provider_id)
         return self._warm_choice(session, model_name, context_tokens=context_tokens)[0] if session else None
 
-    def book_warm_lane(self, provider_id: int, model_name: str, request_id: str, context_tokens: int = 0) -> None:
+    def book_warm_lane(
+        self,
+        provider_id: int,
+        model_name: str,
+        request_id: str,
+        context_tokens: int = 0,
+        eligible_workers: frozenset[int] = frozenset(),
+    ) -> None:
         session = self._sessions.get(provider_id)
         if session and self._residency_policy == "simple":
-            self._warm_choice(session, model_name, request_id=request_id, context_tokens=context_tokens)
+            self._warm_choice(
+                session,
+                model_name,
+                request_id=request_id,
+                context_tokens=context_tokens,
+                eligible_workers=eligible_workers,
+            )
+
+    def lane_workloads(self, provider_id: int) -> dict[str, list[tuple[frozenset[int], int]]]:
+        """Eligible workers and requested context for each live booking, grouped by lane."""
+        session = self._sessions.get(provider_id)
+        workloads = {}
+        if session is not None:
+            for booking in session.warm_bookings.requests.values():
+                workers = booking.eligible_workers or frozenset({provider_id})
+                workloads.setdefault(booking.lane_id, []).append((workers, booking.context_tokens))
+        return workloads
 
     def release_warm_lane(self, provider_id: int, request_id: str) -> None:
         session = self._sessions.get(provider_id)

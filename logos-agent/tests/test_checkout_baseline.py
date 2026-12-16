@@ -331,8 +331,8 @@ def test_failed_pr_creation_preserves_publication_proof_and_original_target(
             return subprocess.CompletedProcess(
                 command, 1 if creation_fails else 0, "" if creation_fails else "https://example/pr/54\n", ""
             )
-        if command[:3] == ["gh", "pr", "view"]:
-            return subprocess.CompletedProcess(command, 1, "{}", "")
+        if command[:2] == ["gh", "api"]:
+            return subprocess.CompletedProcess(command, 0, "[]", "")
         if command[:3] == ["gh", "pr", "list"]:
             return subprocess.CompletedProcess(command, 0, "[]", "")
         return real_run(command, **kwargs)

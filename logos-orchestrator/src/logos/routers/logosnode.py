@@ -1,6 +1,7 @@
 """Worker (LogosWorkerNode) provider endpoints under /logosdb/providers/logosnode."""
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -1128,7 +1129,7 @@ async def _replace_stored(provider_id: int, write: Any, current_revision: Any) -
 
 
 def _carry_remote_code(
-    provider_id: int, rows: list[dict[str, Any]], previous: list[dict[str, Any]]
+    provider_id: int, rows: list[dict[str, Any]], previous: list[dict[str, Any]], db: DBManager | None = None
 ) -> dict[str, str | None]:
     """Make the saved rows agree with the approval the other workers hold; returns the approvals that were withdrawn.
 
@@ -1148,8 +1149,12 @@ def _carry_remote_code(
         row for row in rows if row["model_name"] not in withdrawn and not remote_code.entry_allows_remote_code(row)
     ]
     if wanting:
-        with DBManager() as db:
-            elsewhere = db.other_node_entries([row["model_name"] for row in wanting], provider_id)
+        names = [row["model_name"] for row in wanting]
+        if db is None:
+            with DBManager() as own:
+                elsewhere = own.other_node_entries(names, provider_id)
+        else:
+            elsewhere = db.other_node_entries(names, provider_id)
         approved = {
             entry["model_name"]: commit
             for entry in elsewhere
@@ -1161,10 +1166,18 @@ def _carry_remote_code(
     return withdrawn
 
 
-async def _spread_remote_code(
-    provider_id: int, rows: list[dict[str, Any]], withdrawn: dict[str, str | None], updated_by: int | None
-) -> None:
-    """Give the other workers the approval of each model the admin allowed or withdrew on this one."""
+def _remote_code_spread(
+    db: DBManager,
+    provider_id: int,
+    rows: list[dict[str, Any]],
+    withdrawn: dict[str, str | None],
+    updated_by: int | None,
+) -> dict[int, list[dict[str, Any]]]:
+    """Give the other workers the approval of each model the admin allowed or withdrew on this one.
+
+    Runs in the transaction of the save, after the configuration states of every node involved are locked, so the
+    rows it reads and rewrites are the ones that are current. Returns the rewritten rows per node.
+    """
     allowed = {
         row["model_name"]: commit
         for row in rows
@@ -1172,30 +1185,20 @@ async def _spread_remote_code(
     }
     models = sorted(set(allowed) | set(withdrawn))
     if not models:
-        return
-
-    def _rewrite() -> dict[int, list[dict[str, Any]]]:
-        with DBManager() as db:
-            updates: list[dict[str, Any]] = []
-            for entry in db.other_node_entries(models, provider_id):
-                model = entry["model_name"]
-                current = entry
-                if model in withdrawn:
-                    current = remote_code.with_remote_code(current, False, withdrawn[model]) or current
-                if model in allowed:
-                    moved_from = (
-                        withdrawn.get(model) if remote_code.pinned_commit(entry) == withdrawn.get(model) else None
-                    )
-                    current = remote_code.with_remote_code(current, True, allowed[model], moved_from) or current
-                if current is not entry:
-                    updates.append(current)
-            touched = db.update_node_entries(updates, _stored_author(db, updated_by))
-            db.session.commit()
-        return {pid: [u for u in updates if u["provider_id"] == pid] for pid in touched}
-
-    for other, entries in (await asyncio.to_thread(_rewrite)).items():
-        await _push_node_config(other)
-        await _approve_remote_code(other, entries)
+        return {}
+    updates: list[dict[str, Any]] = []
+    for entry in db.other_node_entries(models, provider_id):
+        model = entry["model_name"]
+        current = entry
+        if model in withdrawn:
+            current = remote_code.with_remote_code(current, False, withdrawn[model]) or current
+        if model in allowed:
+            moved_from = withdrawn.get(model) if remote_code.pinned_commit(entry) == withdrawn.get(model) else None
+            current = remote_code.with_remote_code(current, True, allowed[model], moved_from) or current
+        if current is not entry:
+            updates.append(current)
+    touched = db.update_node_entries(updates, _stored_author(db, updated_by))
+    return {pid: [u for u in updates if u["provider_id"] == pid] for pid in touched}
 
 
 async def _approve_remote_code(provider_id: int, rows: list[dict[str, Any]]) -> None:
@@ -1229,33 +1232,70 @@ async def save_node_config(
             400, "; ".join(errors), error_items(errors, [entry.model_name.strip() or "<blank>" for entry in entries])
         )
     rows = [{**entry.model_dump(), "model_name": entry.model_name.strip()} for entry in entries]
-    pin_problems = [(row["model_name"], error) for row in rows for error in remote_code.pin_errors(row)]
+    stored = await asyncio.to_thread(_load_node_config, provider_id)
+    if stored is None:
+        return admin_error_response(404, f"Provider {provider_id} not found")
+    previous = stored["entries"]
+    old_entries = {entry["model_name"]: entry for entry in previous}
+    # Only what this save changes is held to the pin: a configuration stored before the rule must stay editable.
+    pin_problems = [
+        (row["model_name"], error)
+        for row in rows
+        if remote_code.arguments_changed(row, old_entries.get(row["model_name"]))
+        for error in remote_code.pin_errors(row)
+    ]
     if pin_problems:
         messages = [f"{model}: extra_args: {error}" for model, error in pin_problems]
         return admin_error_response(400, "; ".join(messages), error_items(messages, [m for m, _ in pin_problems]))
     withdrawn: dict[str, str | None] = {}
+    submitted: list[dict[str, Any]] = []
     if rows:
-        stored = await asyncio.to_thread(_load_node_config, provider_id)
-        if stored is None:
-            return admin_error_response(404, f"Provider {provider_id} not found")
-        rows = keep_stored_number_forms(rows, stored["entries"])
-        withdrawn = await asyncio.to_thread(_carry_remote_code, provider_id, rows, stored["entries"])
+        rows = keep_stored_number_forms(rows, previous)
+        # Kept before the inheritance: under the locks it is recomputed from what the admin sent, not from rows
+        # that already hold an approval copied from another worker.
+        submitted = copy.deepcopy(rows)
+        withdrawn = await asyncio.to_thread(_carry_remote_code, provider_id, rows, previous)
         refusal = await _worker_refusal(provider_id, rows)
         if refusal is not None:
             return refusal
 
+    spread: dict[int, list[dict[str, Any]]] = {}
+
+    def _write(db: DBManager) -> int | None:
+        # One transaction for this node and the nodes that share its models, locked in provider order first: an
+        # older save cannot resume later and give the approval back that a newer one has taken away.
+        models = sorted({row["model_name"] for row in rows} | set(withdrawn))
+        if models:
+            db.lock_node_config_states(provider_id, models)
+        revision = db.replace_node_config(provider_id, rows, expected_revision, _stored_author(db, updated_by), source)
+        if revision is None or not models:
+            return revision
+        # What the other workers hold may have changed while the save was prepared: then it is not the save
+        # that was checked, and the admin looks at the current state again.
+        carried = copy.deepcopy(submitted)
+        if _carry_remote_code(provider_id, carried, previous, db) != withdrawn or carried != rows:
+            return None
+        spread.update(_remote_code_spread(db, provider_id, rows, withdrawn, updated_by))
+        return revision
+
     outcome, revision = await _replace_stored(
-        provider_id,
-        lambda db: db.replace_node_config(provider_id, rows, expected_revision, _stored_author(db, updated_by), source),
-        lambda db: db.get_node_config(provider_id)["revision"],
+        provider_id, _write, lambda db: db.get_node_config(provider_id)["revision"]
     )
     if outcome == "missing":
         return admin_error_response(404, f"Provider {provider_id} not found")
     if outcome == "stale":
         return admin_error_response(409, f"Configuration changed meanwhile (revision {revision}); reload it")
     await _push_node_config(provider_id)
-    await _approve_remote_code(provider_id, rows)
-    await _spread_remote_code(provider_id, rows, withdrawn, updated_by)
+    approved = [
+        row
+        for row in rows
+        if remote_code.entry_allows_remote_code(row)
+        and remote_code.approval_changed(row, old_entries.get(row["model_name"]))
+    ]
+    await _approve_remote_code(provider_id, approved)
+    for other, changed in spread.items():
+        await _push_node_config(other)
+        await _approve_remote_code(other, changed)
     return {"provider_id": provider_id, "config_revision": revision}
 
 

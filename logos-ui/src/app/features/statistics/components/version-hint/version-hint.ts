@@ -1,7 +1,6 @@
 import {
   ChangeDetectionStrategy,
   Component,
-  DestroyRef,
   ElementRef,
   computed,
   inject,
@@ -9,11 +8,10 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { CopyButton } from '../../../../shared/components/copy-button/copy-button';
 
 let nextBubbleId = 0;
 
-/** How long the copy button says "Copied" before it offers to copy again. */
-const COPIED_FEEDBACK_MS = 2000;
 
 /**
  * The info icon beside a worker's version, and the card it opens.
@@ -28,6 +26,7 @@ const COPIED_FEEDBACK_MS = 2000;
 @Component({
   selector: 'app-stats-version-hint',
   standalone: true,
+  imports: [CopyButton],
   templateUrl: './version-hint.html',
   changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './version-hint.scss',
@@ -48,7 +47,6 @@ export class VersionHint {
   protected readonly bubbleId = `stats-version-hint-${nextBubbleId++}`;
   /** Held open by a click or tap until it is dismissed. */
   protected readonly pinned = signal(false);
-  protected readonly copied = signal(false);
 
   private readonly hovered = signal(false);
   /** Escape, the close button or a second click closed the card while the mouse is still over it. */
@@ -58,11 +56,6 @@ export class VersionHint {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly icon = viewChild.required<ElementRef<HTMLButtonElement>>('icon');
   private readonly commitText = viewChild<ElementRef<HTMLElement>>('commitText');
-  private copiedTimer: ReturnType<typeof setTimeout> | undefined;
-
-  constructor() {
-    inject(DestroyRef).onDestroy(() => clearTimeout(this.copiedTimer));
-  }
 
   protected onPointerEnter(event: PointerEvent): void {
     // Touch and pen pointers emulate a hover that never ends, so only a mouse hovers.
@@ -100,23 +93,9 @@ export class VersionHint {
     if (this.pinned() && next && !this.host.nativeElement.contains(next)) this.pinned.set(false);
   }
 
-  protected async copy(): Promise<void> {
-    const commit = this.commit();
-    if (!commit) return;
-    try {
-      await navigator.clipboard.writeText(commit);
-    } catch {
-      // No clipboard (e.g. an insecure origin): select the commit instead, so
-      // the keyboard's own copy shortcut still works.
-      this.selectCommit();
-      return;
-    }
-    this.copied.set(true);
-    clearTimeout(this.copiedTimer);
-    this.copiedTimer = setTimeout(() => this.copied.set(false), COPIED_FEEDBACK_MS);
-  }
 
-  private selectCommit(): void {
+  /** Without a clipboard (an insecure origin), the selected commit can still be copied with the keyboard. */
+  protected selectCommit(): void {
     const element = this.commitText()?.nativeElement;
     const selection = window.getSelection();
     if (!element || !selection) return;

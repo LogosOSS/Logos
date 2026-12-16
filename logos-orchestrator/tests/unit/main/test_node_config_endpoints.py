@@ -52,6 +52,7 @@ class _FakeDB:
         self.claim = claim
         self.known_users = set(known_users)
         self.replaced: list = []
+        self.locked: list = []
         self.checked_keys: list = []
 
     def __enter__(self):
@@ -65,6 +66,9 @@ class _FakeDB:
 
     def get_node_config(self, provider_id):
         return dict(_STORED)
+
+    def lock_node_config_states(self, provider_id, model_names):
+        self.locked.append((provider_id, list(model_names)))
 
     def other_node_entries(self, model_names, exclude_provider_id):
         return []
@@ -344,9 +348,73 @@ def test_custom_code_pinned_to_a_full_commit_hash_is_stored(env, monkeypatch):
     db, _ = env()
 
     monkeypatch.setattr(logosnode_mod, "clear_unsupported_in_db", lambda *args: None)
-    args = ["--trust-remote-code", "--revision", "a" * 40]
+    args = ["--trust-remote-code", "--revision", "a" * 40, f"--code-revision={'a' * 40}"]
     assert _replace([_entry("org/a", overrides={"extra_args": args})]) == {"provider_id": 7, "config_revision": 4}
     assert len(db.replaced) == 1
+    # The save and the spread to the other workers run in one transaction, after the states are locked.
+    assert db.locked == [(7, ["org/a"])]
+    assert db.session.commits == 1
+
+
+def test_custom_code_without_its_own_code_revision_is_refused(env):
+    db, _ = env()
+    args = ["--trust-remote-code", f"--revision={'a' * 40}"]
+    status, body = _body(_replace([_entry("org/a", overrides={"extra_args": args})]))
+    assert status == 400 and "--code-revision" in body["error"]
+    assert db.replaced == []
+
+
+def test_a_configuration_stored_before_the_pin_rule_does_not_block_an_unrelated_edit(env, monkeypatch):
+    legacy = {
+        "model_name": "org/a",
+        "capability": {},
+        "overrides": {"extra_args": ["--trust-remote-code"]},
+    }
+    db, _ = env()
+    db.get_node_config = lambda provider_id: {**_STORED, "entries": [legacy]}
+    monkeypatch.setattr(logosnode_mod, "clear_unsupported_in_db", lambda *args: None)
+
+    unchanged = _entry("org/a", overrides={"extra_args": ["--trust-remote-code"]})
+    other = _entry("org/b", {"tensor_parallel_size": 2})
+
+    assert _replace([unchanged, other]) == {"provider_id": 7, "config_revision": 4}
+    # Changing the arguments of that model is held to the rule again.
+    status, _ = _body(_replace([_entry("org/a", overrides={"extra_args": ["--trust-remote-code", "--x"]})]))
+    assert status == 400
+
+
+def test_a_save_whose_approval_changed_elsewhere_meanwhile_is_not_stored(env, monkeypatch):
+    approved = {
+        "model_name": "org/b",
+        "capability": {},
+        "overrides": {"extra_args": ["--trust-remote-code", f"--revision={'a' * 40}", f"--code-revision={'a' * 40}"]},
+    }
+    db, _ = env()
+    # The carry before the save saw no approval of org/b elsewhere; under the locks another worker holds one.
+    seen = iter([[], [{**approved, "provider_id": 9}]])
+    db.other_node_entries = lambda model_names, exclude_provider_id: next(seen)
+
+    status, body = _body(_replace([_entry("org/a"), _entry("org/b")]))
+
+    assert status == 409 and "changed meanwhile" in body["error"]
+    assert db.session.rollbacks == 1 and db.session.commits == 0
+
+
+def test_an_approval_copied_before_the_validation_and_revoked_meanwhile_is_not_saved_again(env, monkeypatch):
+    approved = {
+        "model_name": "org/b",
+        "capability": {},
+        "overrides": {"extra_args": ["--trust-remote-code", f"--revision={'a' * 40}", f"--code-revision={'a' * 40}"]},
+    }
+    db, _ = env()
+    # Before the validation another worker holds the approval, and the save copies it; under the locks it is gone.
+    seen = iter([[{**approved, "provider_id": 9}], []])
+    db.other_node_entries = lambda model_names, exclude_provider_id: next(seen)
+
+    status, body = _body(_replace([_entry("org/b")]))
+
+    assert status == 409 and "changed meanwhile" in body["error"]
+    assert db.session.commits == 0
 
 
 def test_an_offline_worker_cannot_validate_so_nothing_is_stored(env):

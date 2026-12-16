@@ -37,7 +37,7 @@ public class RemoteCodeRejectionService {
     }
 
     /**
-     * Remember that the commit is declined and close the newer-commit notices of the model for every admin.
+     * Remember that the commit is declined and close its update notice for every admin.
      *
      * @throws IllegalArgumentException when the model is blank or the commit is not a full hash
      */
@@ -57,6 +57,6 @@ public class RemoteCodeRejectionService {
                    rejected_at = CURRENT_TIMESTAMP
             """,
             new MapSqlParameterSource("model", model).addValue("commit", commit).addValue("user", userId));
-        notifications.resolveRemoteCodeUpdates(model);
+        notifications.resolveRemoteCodeUpdates(model, commit);
     }
 }

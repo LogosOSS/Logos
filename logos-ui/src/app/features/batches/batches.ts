@@ -10,6 +10,7 @@ import {
 import { CommonModule } from '@angular/common';
 import { BatchKey, BatchHistoricalModelCost, BatchObject, BatchService } from '../../core/services/batch.service';
 
+import { CopyButton } from '../../shared/components/copy-button/copy-button';
 import { BatchInputSummary, estimateHistoricalBatchCost, summarizeBatchInput } from './batch-estimate';
 import { BATCH_PREPARATION_PROMPT } from './batch-preparation-prompt';
 
@@ -28,7 +29,7 @@ const TERMINAL = new Set(['completed', 'failed', 'expired', 'cancelled']);
 @Component({
   selector: 'app-batches',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, CopyButton],
   templateUrl: './batches.html',
   styleUrl: './batches.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -99,15 +100,6 @@ export class Batches implements OnInit, OnDestroy {
   ngOnDestroy(): void {
     if (this.pollHandle) {
       clearInterval(this.pollHandle);
-    }
-  }
-
-  async copyPreparationPrompt(): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(this.preparationPrompt);
-      this.copyPromptStatus.set('copied');
-    } catch {
-      this.copyPromptStatus.set('manual');
     }
   }
 

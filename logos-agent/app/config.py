@@ -86,10 +86,11 @@ REPLY_DIR = "replies"
 
 # The inline comments of a review the agent was asked for: a JSON list of
 # ``{"path", "line", "body"}`` objects, ``line`` being a line of the new
-# file inside the diff. The runner posts them with the summary in
+# file inside the diff. The runner posts them with the verdict in
 # ``REPLY_FILE`` as one pull-request review, so each remark sits on the code
 # it is about.
 REVIEW_COMMENTS_FILE = "review-comments.json"
+REVIEW_FINDING_CHARS = 500
 
 # The commit a requested review read, relative to the session's state
 # directory: recorded by the runner right after the trusted checkout, before
@@ -143,7 +144,6 @@ class Settings:
     # Severities the model rates in the fleet view, in addition to CRITICAL and known-exploited
     # advisories, which are always rated.
     fleet_assess_severities: tuple[str, ...] = _severities("LOGOS_AGENT_FLEET_ASSESS_SEVERITIES", ("CRITICAL", "HIGH"))
-    fleet_max_active: int = _int("LOGOS_AGENT_FLEET_MAX_ACTIVE", 2)
 
     # --- the platform this runner serves ---------------------------------
     # This service (on the stack's internal network) reads capacity and
@@ -263,16 +263,11 @@ class Settings:
     helper_timeout_s: int = _int("LOGOS_AGENT_HELPER_TIMEOUT_S", 600)
 
     # --- concurrency and capacity ----------------------------------------
-    # Hard ceiling regardless of how idle the platform looks. Ten is what the
-    # platform is expected to carry when it is otherwise idle; the capacity
-    # observations below decide how many of them actually run at any moment,
-    # and each still needs a free workspace of its own.
-    max_parallel_sessions: int = _int("LOGOS_AGENT_MAX_PARALLEL_SESSIONS", 10)
     # How many live workspaces the trigger poller may leave so assigned work
-    # can wait its turn. Execution stays capped at max_parallel_sessions; the
-    # extras only hold queued (and paused) sessions so a long pause does not
-    # lose comments to the lookback window. Zero means five times the parallel
-    # ceiling. Never below max_parallel_sessions.
+    # can wait its turn. Execution stays capped at the parallel ceiling of the
+    # memory budget; the extras only hold queued (and paused) sessions so a
+    # long pause does not lose comments to the lookback window. Zero means
+    # five times the parallel ceiling. Never below the parallel ceiling.
     max_queue_workspaces: int = _int("LOGOS_AGENT_MAX_QUEUE_WORKSPACES", 0)
     # Legacy payloads without engine observations use these ratio thresholds.
     start_below_load: float = _float("LOGOS_AGENT_START_BELOW_LOAD", 0.60)

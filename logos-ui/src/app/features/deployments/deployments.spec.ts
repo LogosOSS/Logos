@@ -1,5 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
+import { ActivatedRoute, ParamMap, Router, convertToParamMap, provideRouter } from '@angular/router';
+import { BehaviorSubject } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DeploymentService } from '../../core/services/deployment.service';
@@ -518,13 +519,17 @@ describe('Deployments', () => {
       try {
         await create();
         component.createdKey.set(created);
-        await component.copyKey();
+        fixture.detectChanges();
+        const button = document.querySelector<HTMLButtonElement>('.reveal button.btn-copy')!;
+        button.click();
+        await fixture.whenStable();
         expect(writeText).toHaveBeenCalledWith('secret-key');
-        expect(component.keyCopied()).toBe(true);
+        expect(button.textContent).toContain('Copied');
 
         writeText.mockRejectedValueOnce(new Error('denied'));
-        await component.copyKey();
-        expect(component.keyCopied()).toBe(false);
+        button.click();
+        await fixture.whenStable();
+        expect(button.textContent).toContain('Copy failed');
       } finally {
         Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
       }
@@ -532,24 +537,38 @@ describe('Deployments', () => {
 
     it('copies nothing when there is no key', async () => {
       await create();
-      await component.copyKey();
-      expect(component.keyCopied()).toBe(false);
+      expect(document.querySelector('.reveal button.btn-copy')).toBeNull();
     });
   });
 });
 
+/** A route that keeps its component when the id changes, as the router does between two deployments. */
+function routeOf(id: string) {
+  const params = new BehaviorSubject<ParamMap>(convertToParamMap({ id }));
+  return {
+    snapshot: { paramMap: params.value },
+    paramMap: params.asObservable(),
+    goTo(next: string) {
+      this.snapshot = { paramMap: convertToParamMap({ id: next }) };
+      params.next(this.snapshot.paramMap);
+    },
+  };
+}
+
 describe('DeploymentDetail', () => {
   let fixture: ComponentFixture<DeploymentDetail>;
   let service: Record<string, ReturnType<typeof vi.fn>>;
+  let route: ReturnType<typeof routeOf>;
 
   async function create(plan: DeploymentPlan): Promise<void> {
     service = { getPlan: vi.fn().mockResolvedValue(plan), abandonPlan: vi.fn() };
+    route = routeOf(plan.id);
     await TestBed.configureTestingModule({
       imports: [DeploymentDetail],
       providers: [
         provideRouter([]),
         { provide: DeploymentService, useValue: service },
-        { provide: ActivatedRoute, useValue: { snapshot: { paramMap: convertToParamMap({ id: plan.id }) } } },
+        { provide: ActivatedRoute, useValue: route },
       ],
     }).compileComponents();
     fixture = TestBed.createComponent(DeploymentDetail);
@@ -621,13 +640,15 @@ describe('DeploymentDetail', () => {
           step_details: [makeStep({ status: 'failed', failure: 'swap_failed', failure_logs: 'port in use' })],
         }),
       );
-      const component = fixture.componentInstance;
-      await component.copyLog();
+      const button = fixture.nativeElement.querySelector('button.btn-copy') as HTMLButtonElement;
+      button.click();
+      await fixture.whenStable();
       expect(writeText).toHaveBeenCalledWith('port in use');
-      expect(component.copied()).toBe(true);
+      expect(button.textContent).toContain('Copied');
       writeText.mockRejectedValueOnce(new Error('denied'));
-      await component.copyLog();
-      expect(component.copied()).toBe(false);
+      button.click();
+      await fixture.whenStable();
+      expect(button.textContent).toContain('Copy failed');
     } finally {
       Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
     }
@@ -635,8 +656,7 @@ describe('DeploymentDetail', () => {
 
   it('copies nothing when the deployment has no log', async () => {
     await create(makePlan({ step_details: [makeStep()] }));
-    await fixture.componentInstance.copyLog();
-    expect(fixture.componentInstance.copied()).toBe(false);
+    expect(fixture.nativeElement.querySelector('button.btn-copy')).toBeNull();
   });
 
   it('says how long a deployment took, in seconds, minutes or hours', async () => {
@@ -668,7 +688,7 @@ describe('DeploymentDetail', () => {
       providers: [
         provideRouter([]),
         { provide: DeploymentService, useValue: service },
-        { provide: ActivatedRoute, useValue: { snapshot: { paramMap: convertToParamMap({ id: 'x' }) } } },
+        { provide: ActivatedRoute, useValue: routeOf('x') },
       ],
     }).compileComponents();
     fixture = TestBed.createComponent(DeploymentDetail);
@@ -681,6 +701,56 @@ describe('DeploymentDetail', () => {
     await create(makePlan({ step_details: [makeStep()] }));
     const link = fixture.nativeElement.querySelector('a.lg-breadcrumb') as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe('/deployments');
+  });
+
+  it('loads the other deployment when a link changes the id while the page stays open', async () => {
+    const first = makePlan({ id: 'plan-9', number: 9, step_details: [makeStep()] });
+    const second = makePlan({ id: 'plan-10', number: 10, step_details: [makeStep()] });
+    await create(first);
+    expect(fixture.nativeElement.textContent).toContain('Deployment #9');
+    service['getPlan'].mockResolvedValue(second);
+
+    route.goTo('plan-10');
+    await vi.waitFor(() => expect(fixture.componentInstance.plan()?.number).toBe(10));
+    fixture.detectChanges();
+
+    expect(service['getPlan']).toHaveBeenLastCalledWith('plan-10');
+    expect(fixture.nativeElement.textContent).toContain('Deployment #10');
+  });
+
+  it('drops the answer for a deployment that the page no longer shows', async () => {
+    const first = makePlan({ id: 'plan-9', number: 9, step_details: [makeStep()] });
+    const second = makePlan({ id: 'plan-10', number: 10, step_details: [makeStep()] });
+    await create(first);
+    let answerLate!: (plan: DeploymentPlan) => void;
+    service['getPlan'].mockReturnValueOnce(new Promise<DeploymentPlan>((resolve) => (answerLate = resolve)));
+    service['getPlan'].mockResolvedValue(second);
+
+    route.goTo('plan-11');
+    route.goTo('plan-10');
+    await vi.waitFor(() => expect(fixture.componentInstance.plan()?.number).toBe(10));
+    answerLate(first);
+    await Promise.resolve();
+
+    expect(fixture.componentInstance.plan()?.number).toBe(10);
+  });
+
+  it('says once who abandoned the deployment', async () => {
+    await create(
+      makePlan({
+        status: 'failed',
+        reason: 'Abandoned by Ada Admin.',
+        abandoned_by: 'Ada Admin',
+        step_details: [makeStep({ status: 'cancelled' })],
+      }),
+    );
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text.match(/Abandoned by Ada Admin/g)).toHaveLength(1);
+  });
+
+  it('names who abandoned the deployment when there is no reason', async () => {
+    await create(makePlan({ status: 'failed', reason: null, abandoned_by: 'Ada Admin', step_details: [makeStep()] }));
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Abandoned by Ada Admin.');
   });
 
   it('has no log panel and no abandon button for a deployment that succeeded', async () => {

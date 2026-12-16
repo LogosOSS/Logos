@@ -59,6 +59,7 @@ public class RemoteCodeNotices {
         jdbc.query("""
             SELECT mp.provider_id, mp.model_name, p.name, mp.sync_revision
             FROM model_profiles mp JOIN providers p ON p.id = mp.provider_id
+            JOIN node_model_config c ON c.provider_id = mp.provider_id AND c.model_name = mp.model_name
             WHERE mp.profile->>'calibration_unsupported' = 'true'
               AND mp.profile->>'calibration_unsupported_reason' = 'requires-trust-remote-code'
             """, rs -> {
@@ -70,12 +71,13 @@ public class RemoteCodeNotices {
 
     private List<Review> openReviews() {
         return jdbc.query("""
-            SELECT type, payload->>'provider_id' AS provider, payload->>'model' AS model,
+            SELECT n.id, type, payload->>'provider_id' AS provider, payload->>'model' AS model,
                    event_key, payload->>'pinned' AS pinned, r.commit_hash IS NOT NULL AS declined
             FROM notifications n LEFT JOIN remote_code_rejection r
               ON r.model_name = n.payload->>'model' AND r.commit_hash = n.payload->>'latest'
             WHERE type IN ('trust_remote_code_required', 'trust_remote_code_update') AND NOT resolved
-            """, (rs, i) -> new Review(new Model(rs.getInt("provider"), rs.getString("model")),
+            """, (rs, i) -> new Review(rs.getLong("id"),
+                new Model(rs.getInt("provider"), rs.getString("model")),
                 rs.getString("type"), rs.getString("event_key"), rs.getString("pinned"), rs.getBoolean("declined")));
     }
 
@@ -86,12 +88,12 @@ public class RemoteCodeNotices {
             if (review.update()) {
                 if (review.declined() || pins.stream().noneMatch(p -> p.model().equals(model)
                         && p.commit().equals(review.pinned()))) {
-                    notifications.resolveRemoteCodeUpdates(model.name());
+                    notifications.resolveRemoteCodeReview(review.id());
                 }
             } else if (pending.containsKey(model) && ("orchestrator:" + key(pending.get(model))).equals(review.key())) {
                 pending.remove(model);
             } else {
-                notifications.resolveRemoteCodeApprovals(model.name(), model.provider());
+                notifications.resolveRemoteCodeReview(review.id());
             }
         }
         for (var verdict : pending.values()) {
@@ -103,7 +105,7 @@ public class RemoteCodeNotices {
         }
     }
 
-    private record Review(Model model, String type, String key, String pinned, boolean declined) {
+    private record Review(long id, Model model, String type, String key, String pinned, boolean declined) {
         boolean update() {
             return NotificationType.trust_remote_code_update.name().equals(type);
         }
@@ -148,12 +150,16 @@ public class RemoteCodeNotices {
 
     private List<Pin> pins(String model) {
         return jdbc.query("""
-            SELECT c.provider_id, c.model_name, p.name, ARRAY(SELECT jsonb_array_elements_text(
-                coalesce(c.capability->'extra_args', '[]') || coalesce(c.overrides->'extra_args', '[]')))
+            SELECT c.provider_id, c.model_name, p.name, ARRAY(SELECT jsonb_array_elements_text(args.flags))
             FROM node_model_config c JOIN providers p ON p.id = c.provider_id
+            CROSS JOIN LATERAL (SELECT
+                (CASE WHEN jsonb_typeof(c.capability->'extra_args') = 'array'
+                      THEN c.capability->'extra_args' ELSE '[]'::jsonb END) ||
+                (CASE WHEN jsonb_typeof(c.overrides->'extra_args') = 'array'
+                      THEN c.overrides->'extra_args' ELSE '[]'::jsonb END) AS flags) args
             WHERE (CAST(? AS text) IS NULL OR c.model_name = ?)
-              AND (jsonb_exists(c.capability->'extra_args', '--trust-remote-code')
-                   OR jsonb_exists(c.overrides->'extra_args', '--trust-remote-code'))
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(args.flags) AS arg
+                          WHERE arg ~ '^--trust[-_]remote[-_]code$')
             ORDER BY c.provider_id, c.model_name
             """, (rs, i) -> new Pin(new Model(rs.getInt(1), rs.getString(2)), rs.getString(3),
                 revision((String[]) rs.getArray(4).getArray())), model, model)

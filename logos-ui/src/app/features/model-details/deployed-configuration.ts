@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, OnDestroy, signal } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
+import { TumAetUiAccordionComponent, TumAetUiAccordionPanelComponent } from '@tumaet/ui-angular';
 import { RouterLink } from '@angular/router';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
@@ -111,7 +112,7 @@ export function deployedResult(run: ModelProviderBenchmark, runs: readonly Model
 }
 
 @Component({
-  selector: 'app-deployed-configuration', standalone: true, imports: [DatePipe, DecimalPipe, RouterLink],
+  selector: 'app-deployed-configuration', standalone: true, imports: [TumAetUiAccordionComponent, TumAetUiAccordionPanelComponent, DatePipe, DecimalPipe, RouterLink],
   templateUrl: './deployed-configuration.html', styleUrl: './deployed-configuration.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })

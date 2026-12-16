@@ -250,6 +250,27 @@ export function nodeKindLabel(kind: DeployerKind): string {
   return { core: 'Core node', worker: 'GPU worker', agent_worker: 'Agent worker' }[kind];
 }
 
+/** What each kind of failure says, as a phrase for a status line. Logos sets `timed_out` itself, for a silent deployer. */
+const FAILURE_LABEL: Record<string, string> = {
+  pull_failed: 'Image pull failed',
+  drain_timeout: 'Drain timed out',
+  drain_blocked: 'Drain blocked',
+  drain_unknown: 'Drain state unknown',
+  swap_failed: 'Swap failed',
+  verify_failed: 'Verification failed',
+  rollback_failed: 'Rollback failed',
+  internal_error: 'Internal error',
+  timed_out: 'Timed out',
+};
+
+/** A kind of failure as a short phrase. A kind that this page does not know reads as its code in words. */
+export function failureLabel(failure: string): string {
+  // A deployer reports the kind as free text, so any word may arrive: only a label of our own counts.
+  if (Object.hasOwn(FAILURE_LABEL, failure)) return FAILURE_LABEL[failure];
+  const words = failure.replace(/_/g, ' ').trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : failure;
+}
+
 /** The first line of a text, for a status line that must stay short. */
 export function firstLine(text: string | null | undefined): string {
   return (text ?? '').trim().split('\n')[0].trim();

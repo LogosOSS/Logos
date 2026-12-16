@@ -2473,11 +2473,24 @@ class DBManager:
         Returns the nodes whose configuration changed, and the models whose profile was emptied per node.
         The caller commits.
         """
+        # The state rows first, in provider order, like every save of a configuration: a save that holds one
+        # of them and waits for a model row would otherwise deadlock with this deletion.
+        self.session.execute(
+            text("""
+                SELECT provider_id FROM node_config_state
+                WHERE provider_id IN (SELECT provider_id FROM node_model_config WHERE model_name = :name)
+                ORDER BY provider_id
+                FOR UPDATE
+            """),
+            {"name": model_name},
+        )
         rows = self.session.execute(
             text("DELETE FROM node_model_config WHERE model_name = :name RETURNING provider_id"),
             {"name": model_name},
         ).fetchall()
         configured = sorted({int(row.provider_id) for row in rows})
+        # An admin's decision about a commit of a model that is gone must not suppress a later model of that name.
+        self.session.execute(text("DELETE FROM remote_code_rejection WHERE model_name = :name"), {"name": model_name})
         if configured:
             self.session.execute(
                 text(
@@ -2493,6 +2506,29 @@ class DBManager:
         for provider_id in sorted(int(row.provider_id) for row in profiled):
             reset[provider_id] = self.reset_model_profiles(provider_id, [model_name])
         return configured, reset
+
+    def lock_node_config_states(self, provider_id: int, model_names: List[str]) -> None:
+        """Lock the configuration state of a node and of every other node that lists one of the models.
+
+        The locks are taken in provider order, in one statement and before any model row is touched, the order
+        ``replace_node_config`` relies on too: two saves, or a save and a model deletion, that need the same nodes
+        wait for each other and cannot deadlock. A save of a locked node finds its revision outdated once the
+        holder has committed. The caller commits.
+        """
+        self.session.execute(
+            text("INSERT INTO node_config_state (provider_id) VALUES (:pid) ON CONFLICT (provider_id) DO NOTHING"),
+            {"pid": provider_id},
+        )
+        self.session.execute(
+            text("""
+                SELECT provider_id FROM node_config_state
+                WHERE provider_id = :pid
+                   OR provider_id IN (SELECT provider_id FROM node_model_config WHERE model_name = ANY(:names))
+                ORDER BY provider_id
+                FOR UPDATE
+            """),
+            {"pid": provider_id, "names": list(model_names)},
+        )
 
     def other_node_entries(self, model_names: List[str], exclude_provider_id: int) -> List[Dict[str, Any]]:
         """The stored configuration rows of the given models on every node but one."""
@@ -4524,6 +4560,46 @@ class DBManager:
                 logger.warning("Reading lane locks failed: %s", exc)
                 return None
         return [(int(row[0]), str(row[1]), bool(row[2]), int(row[3]), _json_object(row[4])) for row in rows]
+
+    def forget_model_restore_records(self, model_name: str) -> Dict[Tuple[int, str], dict]:
+        """Take a deleted model out of the restore records of every lock, also those of workers that are offline.
+
+        A lock's record keeps the configuration of its lanes to put them back after a worker restart; without
+        this, the planner would load the deleted model again. Returns the new record per changed lock. The
+        caller commits.
+        """
+        try:
+            rows = self.session.execute(
+                text(
+                    "SELECT provider_id, lane_id, restore_lanes FROM lane_locks "
+                    "WHERE restore_lanes IS NOT NULL ORDER BY provider_id, lane_id FOR UPDATE"
+                )
+            ).all()
+        except Exception:  # noqa: BLE001 - an older schema has no restore_lanes: nothing to clean
+            self.session.rollback()
+            return {}
+        changed: Dict[Tuple[int, str], dict] = {}
+        for provider_id, lane_id, raw in rows:
+            record = _json_object(raw) or {}
+            kept = {
+                key: entry
+                for key, entry in record.items()
+                if not (
+                    isinstance(entry, dict)
+                    and str(((entry.get("lane_config") or {}).get("model")) or "").strip() == model_name
+                )
+            }
+            if kept == record:
+                continue
+            self.session.execute(
+                text(
+                    "UPDATE lane_locks SET restore_lanes = CAST(:record AS JSONB) "
+                    "WHERE provider_id = :provider_id AND lane_id = :lane_id"
+                ),
+                {"record": _json_for_jsonb(kept), "provider_id": provider_id, "lane_id": lane_id},
+            )
+            changed[(int(provider_id), str(lane_id))] = kept
+        return changed
 
     def set_lane_restore_records(self, changes: list[tuple[int, str, int, dict]]) -> bool:
         """Store what locks put back after a worker restart, all or none.

@@ -7,6 +7,7 @@ from typing import Dict, List, Optional, Set
 
 from logos.benchmarks.reservations import benchmark_reservations
 from logos.logosnode_registry import LogosNodeRuntimeRegistry
+from logos.queue import Priority
 
 from .models import (
     AdmissionDecision,
@@ -204,6 +205,33 @@ class LogosNodeSchedulingDataFacade:
             if name == model_name:
                 return self.queue_manager.get_total_depth_by_deployment(model_id, provider_id)
         return 0
+
+    def dispatch_headroom(self, provider_id: int, model_name: str) -> int:
+        """Number of additional requests the scheduler could dispatch on this report."""
+        provider = self._providers.get(provider_id)
+        if provider:
+            for mid, name in provider._model_id_to_name.items():
+                if name == model_name:
+                    decision = provider.evaluate_admission(mid)
+                    if not decision.can_admit:
+                        return 0
+                    return decision.batch_limit if decision.batch_limit is not None else 1
+        return 0
+
+    def queued_workloads(self, model_name: str) -> list[tuple[frozenset[int], int]]:
+        """Read each model queue once, retaining provider pins and filtered deployments."""
+        workers_by_model = {}
+        for pid, provider in self._providers.items():
+            for mid, name in provider._model_id_to_name.items():
+                if name == model_name:
+                    workers_by_model.setdefault(mid, set()).add(pid)
+        return [
+            (frozenset(pid for pid in workers if entry.accepts_provider(pid)), entry.context_tokens)
+            for mid, workers in workers_by_model.items()
+            if self.queue_manager.get_total_depth_by_model(mid)
+            for priority in Priority
+            for entry in self.queue_manager.get_entries_for_priority(mid, priority)
+        ]
 
     def get_oldest_queued_at_by_model_name(self, model_name: str, provider_id: int) -> float | None:
         """Oldest eligible scheduler arrival for a model on this worker."""
@@ -544,14 +572,28 @@ class LogosNodeSchedulingDataFacade:
             )
         return None
 
-    def book_warm_lane(self, model_id: int, provider_id: int, request_id: str, context_tokens: int = 0) -> None:
+    def book_warm_lane(
+        self,
+        model_id: int,
+        provider_id: int,
+        request_id: str,
+        context_tokens: int = 0,
+        eligible_workers: frozenset[int] = frozenset(),
+    ) -> None:
         if self._runtime_registry:
             self._runtime_registry.book_warm_lane(
-                provider_id, self.get_model_name(model_id, provider_id), request_id, context_tokens
+                provider_id, self.get_model_name(model_id, provider_id), request_id, context_tokens, eligible_workers
             )
 
-    def book_queued_warm_lane(self, model_id: int, provider_id: int, request_id: str, context_tokens: int = 0) -> None:
-        self.book_warm_lane(model_id, provider_id, request_id, context_tokens)
+    def book_queued_warm_lane(
+        self,
+        model_id: int,
+        provider_id: int,
+        request_id: str,
+        context_tokens: int = 0,
+        eligible_workers: frozenset[int] = frozenset(),
+    ) -> None:
+        self.book_warm_lane(model_id, provider_id, request_id, context_tokens, eligible_workers)
         self._get_provider_for_model(model_id, provider_id).spend_queue_budget(model_id)
 
     def cancel_warm_booking(self, request_id: str) -> None:

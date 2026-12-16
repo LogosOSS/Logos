@@ -976,7 +976,7 @@ def test_a_new_commit_replaces_the_approval_of_the_old_one(monkeypatch):
     assert withdrawn == {"acme/custom": SHA}
 
 
-async def test_allowing_a_commit_on_one_worker_approves_it_where_no_other_commit_is_pinned(monkeypatch):
+def test_allowing_a_commit_on_one_worker_approves_it_where_no_other_commit_is_pinned():
     db = _ConfigDB(
         [
             _entry("acme/custom", provider_id=2),
@@ -984,9 +984,8 @@ async def test_allowing_a_commit_on_one_worker_approves_it_where_no_other_commit
             _entry("acme/custom", f"--revision={OTHER_SHA}", provider_id=4),
         ]
     )
-    pushed, approved = _stub_spread(monkeypatch, db)
 
-    await logosnode_mod._spread_remote_code(1, [_approved("acme/custom")], {}, 5)
+    spread = logosnode_mod._remote_code_spread(db, 1, [_approved("acme/custom")], {}, 5)
 
     assert [u["provider_id"] for u in db.updates] == [2]
     assert db.updates[0]["overrides"]["extra_args"] == [
@@ -994,15 +993,16 @@ async def test_allowing_a_commit_on_one_worker_approves_it_where_no_other_commit
         f"--revision={SHA}",
         f"--code-revision={SHA}",
     ]
-    assert pushed == [2] and approved == [(2, ["acme/custom"])]
+    assert list(spread) == [2] and [r["model_name"] for r in spread[2]] == ["acme/custom"]
 
 
-async def test_withdrawing_a_commit_removes_the_flag_only_where_that_commit_is_pinned(monkeypatch):
+def test_withdrawing_a_commit_removes_the_flag_only_where_that_commit_is_pinned():
     db = _ConfigDB([_approved("acme/custom", provider_id=2), _approved("acme/custom", OTHER_SHA, provider_id=3)])
-    pushed, approved = _stub_spread(monkeypatch, db)
 
-    await logosnode_mod._spread_remote_code(1, [_entry("acme/custom", f"--revision={SHA}")], {"acme/custom": SHA}, 5)
+    spread = logosnode_mod._remote_code_spread(
+        db, 1, [_entry("acme/custom", f"--revision={SHA}")], {"acme/custom": SHA}, 5
+    )
 
     assert [u["provider_id"] for u in db.updates] == [2]
     assert "--trust-remote-code" not in db.updates[0]["overrides"]["extra_args"]
-    assert pushed == [2] and approved == [(2, ["acme/custom"])]
+    assert list(spread) == [2]

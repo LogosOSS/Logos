@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from app import controls, triggers
+from app import controls, memory_budget, triggers
 
 AGENT = "LogosOSSAgent"
 REPO = "LogosOSS/Logos"
@@ -809,19 +809,13 @@ class TestWorkspaceNaming:
         assert triggers._next_auto_name({"auto-1", "auto-3"}) == "auto-2"
 
     def test_the_queue_workspace_pool_defaults_to_five_times_parallel(self, monkeypatch):
-        monkeypatch.setattr(
-            triggers,
-            "settings",
-            replace(triggers.settings, max_parallel_sessions=4, max_queue_workspaces=0),
-        )
+        monkeypatch.setattr(triggers, "settings", replace(triggers.settings, max_queue_workspaces=0))
+        memory_budget.set_for_tests(memory_budget.Budget(4 * triggers.settings.session_memory_mb, None, "test"))
         assert triggers.queue_workspace_limit() == 20
 
     def test_a_configured_queue_pool_never_falls_below_parallel(self, monkeypatch):
-        monkeypatch.setattr(
-            triggers,
-            "settings",
-            replace(triggers.settings, max_parallel_sessions=10, max_queue_workspaces=3),
-        )
+        monkeypatch.setattr(triggers, "settings", replace(triggers.settings, max_queue_workspaces=3))
+        memory_budget.set_for_tests(memory_budget.Budget(10 * triggers.settings.session_memory_mb, None, "test"))
         assert triggers.queue_workspace_limit() == 10
 
     async def test_a_full_pool_repoints_a_free_workspace(self, monkeypatch):
@@ -829,11 +823,8 @@ class TestWorkspaceNaming:
         fake_db = FakeDb(workspaces=[{"id": 1, "name": "auto-1", "active_sessions": 0, "base_branch": "main"}])
         fake_db.install(monkeypatch)
         allow_models(monkeypatch)
-        monkeypatch.setattr(
-            triggers,
-            "settings",
-            replace(triggers.settings, github_login=AGENT, repo_slug=REPO, max_parallel_sessions=1),
-        )
+        monkeypatch.setattr(triggers, "settings", replace(triggers.settings, github_login=AGENT, repo_slug=REPO))
+        memory_budget.set_for_tests(memory_budget.Budget(1 * triggers.settings.session_memory_mb, None, "test"))
 
         queued = await triggers.TriggerPoller().poll_once()
 
@@ -986,11 +977,8 @@ class TestTheCommentMark:
         fake_db = FakeDb(workspaces=[{"id": 1, "name": "auto-1", "active_sessions": 1, "base_branch": "main"}])
         fake_db.install(monkeypatch)
         allow_models(monkeypatch)
-        monkeypatch.setattr(
-            triggers,
-            "settings",
-            replace(triggers.settings, github_login=AGENT, repo_slug=REPO, max_parallel_sessions=1),
-        )
+        monkeypatch.setattr(triggers, "settings", replace(triggers.settings, github_login=AGENT, repo_slug=REPO))
+        memory_budget.set_for_tests(memory_budget.Budget(1 * triggers.settings.session_memory_mb, None, "test"))
 
         async def paused():
             return {"mode": "paused", "mode_reason": "incident", "max_parallel": None, "updated_by": "tobias"}
@@ -1019,10 +1007,10 @@ class TestTheCommentMark:
                 triggers.settings,
                 github_login=AGENT,
                 repo_slug=REPO,
-                max_parallel_sessions=1,
                 max_queue_workspaces=1,
             ),
         )
+        memory_budget.set_for_tests(memory_budget.Budget(1 * triggers.settings.session_memory_mb, None, "test"))
 
         async def paused():
             return {"mode": "paused", "mode_reason": "incident", "max_parallel": None, "updated_by": "tobias"}
@@ -2476,6 +2464,10 @@ class TestBeingAskedForAReview:
         assert "Add dynamic Scheduler" in queued["task"]
         assert "do not change, commit or push anything" in queued["task"]
         assert "review-comments.json" in queued["task"]
+        assert "reply.md" in queued["task"]
+        assert "Accepted" in queued["task"] and "Rejected" in queued["task"]
+        assert "blocking" in queued["task"]
+        assert "Write the summary of your review" not in queued["task"]
 
     async def test_a_configured_team_review_request_is_answered(self, monkeypatch):
         # Asking logos-maintainers never puts LogosOSSAgent in

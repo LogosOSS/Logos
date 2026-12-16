@@ -247,29 +247,19 @@ public class NotificationService {
         markResolved(notifications.findOpenLicenseReviewsForModel(modelName));
     }
 
-    /**
-     * Mark the remote-code approval notices for a model on one worker read once
-     * the model allows the flag: the task is done for every Logos admin,
-     * including those who were offline.
-     */
+    /** A later review of the same model can already be open when we reconcile an obsolete one. */
     @Transactional
-    public void resolveRemoteCodeApprovals(String modelName, Integer providerId) {
-        if (modelName == null || modelName.isBlank() || providerId == null) {
-            return;
-        }
-        markResolved(notifications.findOpenRemoteCodeApprovals(modelName, providerId));
+    void resolveRemoteCodeReview(long id) {
+        notifications.findById(id)
+            .filter(n -> !n.isResolved() && (n.getType() == NotificationType.trust_remote_code_required
+                || n.getType() == NotificationType.trust_remote_code_update))
+            .ifPresent(n -> markResolved(List.of(n)));
     }
 
-    /**
-     * Mark the notices of a newer commit for a model read once an admin decided about the commit: the task is done
-     * for every Logos admin, including those who were offline.
-     */
+    /** A rejection applies only to the commit the admin reviewed. */
     @Transactional
-    public void resolveRemoteCodeUpdates(String modelName) {
-        if (modelName == null || modelName.isBlank()) {
-            return;
-        }
-        markResolved(notifications.findOpenRemoteCodeUpdates(modelName));
+    public void resolveRemoteCodeUpdates(String modelName, String commit) {
+        markResolved(notifications.findOpenRemoteCodeUpdates(modelName, commit));
     }
 
     /** Persist the shared completion and push the read state to connected inboxes. */

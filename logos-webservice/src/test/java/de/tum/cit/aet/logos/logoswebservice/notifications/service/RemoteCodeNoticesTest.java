@@ -69,6 +69,7 @@ class RemoteCodeNoticesTest {
 
     @Test
     void clearingAVerdictClosesOnlyThatWorkersTaskForEveryAdmin() {
+        jdbc.update("INSERT INTO node_model_config(provider_id, model_name) VALUES (71, 'acme/custom'), (72, 'acme/custom')");
         jdbc.update("""
             INSERT INTO model_profiles(provider_id, model_name, profile, sync_revision)
             SELECT id, 'acme/custom',
@@ -97,6 +98,9 @@ class RemoteCodeNoticesTest {
         notices.reconcile();
         assertThat(items.count()).isEqualTo(3);
         assertThat(inbox(12, true)).hasSize(1);
+        jdbc.update("DELETE FROM node_model_config WHERE provider_id = 72");
+        notices.reconcile();
+        assertThat(inbox(12, true)).isEmpty();
     }
 
     private void pin(int provider, String commit) {
@@ -130,6 +134,41 @@ class RemoteCodeNoticesTest {
         notices.reconcile();
         assertThat(inbox(11, true)).isEmpty();
         assertThat(inbox(12, false)).singleElement().matches(NotificationResponseDTO::read);
+    }
+
+    @Test
+    void changingThePinDoesNotResolveAnOverlappingNewerReview() {
+        pin(71, OLD);
+        String next = "c".repeat(40);
+        latest(NEW);
+        latest(next);
+        latest(next);
+        notices.checkUpdates();
+        pin(71, NEW);
+        notices.checkUpdates();
+        notices.reconcile();
+        notices.checkUpdates();
+        notices.reconcile();
+        hub.verify();
+        assertThat(items.count()).isEqualTo(2);
+        for (int admin : List.of(11, 12)) {
+            assertThat(inbox(admin, true)).singleElement().matches(n -> n.body().contains(next.substring(0, 12)));
+            assertThat(inbox(admin, false)).filteredOn(NotificationResponseDTO::read)
+                .singleElement().matches(n -> n.body().contains(OLD.substring(0, 12)));
+        }
+    }
+
+    @Test
+    void checksUnderscoreFlagsInCapabilityArguments() {
+        jdbc.update("""
+            INSERT INTO node_model_config(provider_id, model_name, capability)
+            VALUES (71, 'acme/custom', jsonb_build_object('extra_args',
+                jsonb_build_array('--trust_remote_code', '--revision', CAST(? AS text))))
+            """, OLD);
+        latest(NEW);
+        notices.checkUpdates();
+        hub.verify();
+        assertThat(inbox(11, true)).hasSize(1);
     }
 
     @Test

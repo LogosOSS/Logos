@@ -56,12 +56,12 @@ export LOGOS_METAL_VENV="$METAL_VENV"
 # use. Bump ref and checksums together when upgrading (and re-check the patch
 # patterns below against the new installer — see the version-pinning section
 # of MACOS.md).
-VLLM_METAL_REF="v0.34.0"
+VLLM_METAL_REF="v0.35.0"
 VLLM_METAL_INSTALLER="https://raw.githubusercontent.com/vllm-project/vllm-metal/${VLLM_METAL_REF}/install.sh"
 # Always re-compute these when bumping — an identical checksum is a fact to
 # confirm, never to assume (install.sh / lib.sh have been byte-identical across
 # some past tags, and have not been across others).
-VLLM_METAL_INSTALLER_SHA256="d90fba337a7340732f3c2e0b4994e5eef2319730ba6eedc314814dd6a5a48bae"
+VLLM_METAL_INSTALLER_SHA256="0181cb668974f7abf4a151e8b68cc4c0c9e7facbba051378156b356259354b83"
 # The pinned installer performs further fetches of its own before it installs
 # anything — and it only checksums itself. At this tag it sources
 # scripts/lib.sh from the mutable `main` branch (executed code!), selects the
@@ -71,15 +71,25 @@ VLLM_METAL_INSTALLER_SHA256="d90fba337a7340732f3c2e0b4994e5eef2319730ba6eedc3148
 # installer is patched to consume the verified copies:
 VLLM_METAL_LIB="https://raw.githubusercontent.com/vllm-project/vllm-metal/${VLLM_METAL_REF}/scripts/lib.sh"
 VLLM_METAL_LIB_SHA256="d506106bd12f5f92295a0f2c2711e3e17d4e76ca3dd2feebfd1e6ad967a9233f"
-VLLM_METAL_WHEEL_NAME="vllm_metal-0.34.0-cp312-cp312-macosx_15_0_arm64.whl"
+VLLM_METAL_WHEEL_NAME="vllm_metal-0.35.0-cp312-cp312-macosx_15_0_arm64.whl"
 VLLM_METAL_WHEEL_URL="https://github.com/vllm-project/vllm-metal/releases/download/${VLLM_METAL_REF}/${VLLM_METAL_WHEEL_NAME}"
-VLLM_METAL_WHEEL_SHA256="27141e0134e92358b494b3609df3a3f4be611852a9201b34ad7dbc0cbad8029f"
+VLLM_METAL_WHEEL_SHA256="71ae9c25f49e533e223bd4e1a7abababe79c968ec80389b7acd899ea66e352dc"
 # vLLM core wheel (macOS arm64 CPU build from the vLLM release assets; the
 # Python / platform tags in the filename change across releases). PyPI carries
 # no macOS vLLM wheel, hence the release URL.
-VLLM_CORE_WHEEL_NAME="vllm-0.34.0+cpu-cp38-abi3-macosx_11_0_arm64.whl"
-VLLM_CORE_WHEEL_URL="https://github.com/vllm-project/vllm/releases/download/v0.34.0/vllm-0.34.0%2Bcpu-cp38-abi3-macosx_11_0_arm64.whl"
-VLLM_CORE_WHEEL_SHA256="cd0abe2a9d698bc0bef36ac9aa38da34307c53572ddee60ca35faef280af99d2"
+VLLM_CORE_WHEEL_NAME="vllm-0.35.0+cpu-cp38-abi3-macosx_11_0_arm64.whl"
+VLLM_CORE_WHEEL_URL="https://github.com/vllm-project/vllm/releases/download/v0.35.0/vllm-0.35.0%2Bcpu-cp38-abi3-macosx_11_0_arm64.whl"
+VLLM_CORE_WHEEL_SHA256="31e7b8ca7809374be4040c48911f433a8e8a1a27909e7f96231585a0388653c7"
+# PyTorch nightlies for the Metal lanes. The vllm-metal wheel overrides vLLM's
+# torch pin with nightlies from its requirements-torch.txt for MPS
+# improvements. PyTorch deletes nightlies after about two months, often while
+# that vllm-metal release is still current, so the installer installs these
+# pins instead of the wheel's. logos_update-mlx-torch.yml moves them to the
+# newest nightly that has all three packages before they expire. Use one date
+# for all three: they are built together, and builds of different dates can
+# fail at runtime (torchvision's operators do not load).
+TORCH_INDEX_URL="https://download.pytorch.org/whl/nightly/cpu"
+TORCH_PINS="torch==2.17.0.dev20261210 torchvision==0.30.0.dev20261210 torchaudio==2.11.0.dev20261210"
 # Two different things, deliberately separate.
 #
 # PINNED is the version of the wheels above — what the managed default venv is
@@ -92,7 +102,7 @@ VLLM_CORE_WHEEL_SHA256="cd0abe2a9d698bc0bef36ac9aa38da34307c53572ddee60ca35faef2
 # venvs, which only have to be new enough. A routine release bump is NOT a new
 # compatibility requirement, so the workflow leaves this alone — raise it by
 # hand only when something genuinely stops working below that version.
-VLLM_METAL_PINNED_VERSION="0.34.0"
+VLLM_METAL_PINNED_VERSION="0.35.0"
 VLLM_METAL_MIN_VERSION="0.29.0"
 
 log()  { printf '\033[1;36m[install]\033[0m %s\n' "$*"; }
@@ -155,6 +165,23 @@ log "vllm-metal venv:   $METAL_VENV"
 installed_metal_version() {
     [[ -x "$METAL_VENV/bin/python" ]] || return 1
     "$METAL_VENV/bin/python" -c 'import importlib.metadata as m; print(m.version("vllm-metal"))' 2>/dev/null
+}
+
+# Do torch, torchvision and torchaudio in the venv match TORCH_PINS exactly?
+# A venv with the pinned vllm-metal but other Torch builds (an install that
+# failed in the Torch step, or pins that moved since) is rebuilt.
+torch_matches_pins() {
+    "$METAL_VENV/bin/python" -I - "$TORCH_PINS" <<'PYTORCHPINS' 2>/dev/null
+import importlib.metadata as m
+import sys
+
+wanted = set(sys.argv[1].split())
+try:
+    installed = {f"{p}=={m.version(p)}" for p in ("torch", "torchvision", "torchaudio")}
+except m.PackageNotFoundError:
+    sys.exit(1)
+sys.exit(0 if installed == wanted else 1)
+PYTORCHPINS
 }
 
 # Put a moved-aside venv back if anything between the move and the successful
@@ -223,11 +250,15 @@ LOGOS_METAL_VENV points at a custom location, which upstream's installer cannot
 populate, so this script will not delete it. Upgrade or remove that venv
 yourself, or unset LOGOS_METAL_VENV to use the default."
         fi
-    elif [[ "$current_metal" = "$VLLM_METAL_PINNED_VERSION" ]]; then
-        log "vllm-metal $current_metal already present — skipping install"
+    elif [[ "$current_metal" = "$VLLM_METAL_PINNED_VERSION" ]] && torch_matches_pins; then
+        log "vllm-metal $current_metal and the pinned Torch builds already present — skipping install"
         metal_needs_install=0
     else
-        log "vllm-metal ${current_metal:-unknown} is installed but this worker pins $VLLM_METAL_PINNED_VERSION — rebuilding the venv"
+        if [[ "$current_metal" = "$VLLM_METAL_PINNED_VERSION" ]]; then
+            log "vllm-metal $current_metal is installed, but its Torch builds differ from TORCH_PINS — rebuilding the venv"
+        else
+            log "vllm-metal ${current_metal:-unknown} is installed but this worker pins $VLLM_METAL_PINNED_VERSION — rebuilding the venv"
+        fi
         # Move aside instead of deleting: if the download or install below
         # fails, the node still has a working (if outdated) runtime to fall
         # back on rather than no runtime at all. Removed once the new venv is
@@ -263,10 +294,10 @@ if [[ "$metal_needs_install" -eq 1 ]]; then
     # aborts — a half-patched installer must never run. Re-verify the
     # patterns when bumping the pin.
     stage_real="$(cd "$stage" && pwd -P)"
-    if ! python3 - "$installer_tmp" "$stage_real" "$VLLM_METAL_REF" "$VLLM_METAL_WHEEL_NAME" "$VLLM_CORE_WHEEL_NAME" <<'PATCH'
+    if ! python3 - "$installer_tmp" "$stage_real" "$VLLM_METAL_REF" "$VLLM_METAL_WHEEL_NAME" "$VLLM_CORE_WHEEL_NAME" "$TORCH_INDEX_URL" "$TORCH_PINS" <<'PATCH'
 import sys
 
-path, stage, release_tag, metal_wheel, vllm_wheel = sys.argv[1:6]
+path, stage, release_tag, metal_wheel, vllm_wheel, torch_index, torch_pins = sys.argv[1:8]
 with open(path, encoding="utf-8") as f:
     src = f.read()
 
@@ -313,6 +344,12 @@ pin(
     f'    vllm_release_tag="{release_tag}"  # pinned by logos install-macos.sh',
     "vLLM release tag fetch",
 )
+# The wheel's own nightly pins expire; install TORCH_PINS instead.
+pin(
+    '    uv pip install -r "$torch_requirements"',
+    f'    uv pip install --extra-index-url {torch_index} {torch_pins}  # TORCH_PINS of logos install-macos.sh',
+    "Torch override (TORCH_PINS instead of the wheel's nightly pins)",
+)
 
 with open(path, "w", encoding="utf-8") as f:
     f.write(src)
@@ -350,6 +387,14 @@ if not ok:
     sys.exit(1)
 print(f"  vllm-metal {installed} OK (floor {floor})")
 PYFLOOR
+
+# On every run, not only after an install: an install that failed in the Torch
+# step leaves a venv that already has vllm-metal and is skipped above. torch and
+# torchvision from different builds install without an error but fail at model
+# load ("operator torchvision::nms does not exist").
+log "Verifying that torch and torchvision match…"
+"$METAL_VENV/bin/python" -I -c 'import torch, torchvision; torch.ops.torchvision.nms; print(f"  torch {torch.__version__}, torchvision {torchvision.__version__} OK")' \
+    || die "torch and torchvision in $METAL_VENV are missing or do not match. Delete $METAL_VENV and re-run."
 
 # Fail loudly here rather than at first lane spawn: an importable plugin is the
 # single thing that distinguishes a working node from one that silently serves

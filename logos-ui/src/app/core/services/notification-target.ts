@@ -10,6 +10,13 @@ export function isCloudBillingNotice(type: AppNotification['type']): boolean {
   return type === 'cloud_billing_unknown' || type === 'cloud_billing_fallback';
 }
 
+/** A finished deployment. Its card is the whole message: no detail dialog, a link to the deployment page. */
+export function isDeploymentNotice(type: AppNotification['type']): boolean {
+  return type === 'deployment' || type === 'deployment_failed';
+}
+
+const PLAN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Resolve captured identifiers to an application route, never to a payload-supplied URL. */
 export function notificationTarget(item: AppNotification) {
   if (isCloudBillingNotice(item.type)) {
@@ -43,6 +50,12 @@ export function notificationTarget(item: AppNotification) {
       queryParams: { model },
       label: item.type === 'trust_remote_code_update' ? 'Review newer commit' : 'Review model',
     };
+  }
+  if (isDeploymentNotice(item.type)) {
+    const payload = (item.payload && typeof item.payload === 'object' ? item.payload : {}) as Record<string, unknown>;
+    const plan = payload['plan_id'];
+    if (typeof plan !== 'string' || !PLAN_ID.test(plan)) return null;
+    return { commands: ['/deployments', plan], queryParams: {}, label: 'View details' };
   }
   if (item.type !== 'benchmark_result_ready' || !item.payload || typeof item.payload !== 'object') return null;
   const payload = item.payload as Record<string, unknown>;

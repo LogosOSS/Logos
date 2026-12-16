@@ -75,7 +75,7 @@ def test_openapi_schema_generates(routes):
 def _worker(monkeypatch, budget=8192, *, healthy=True):
     from app.worker_control import Resources, Status
 
-    resources = Resources(max_parallel=2, session_memory_mb=2048, budget_mb=budget, host_mb=8192)
+    resources = Resources(session_memory_mb=2048, budget_mb=budget, host_mb=8192)
     status = Status("dev-runner", datetime.now(timezone.utc), healthy, resources)
     monkeypatch.setattr(main.worker_control, "status", AsyncMock(return_value=status))
 

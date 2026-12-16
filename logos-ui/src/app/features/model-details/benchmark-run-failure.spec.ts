@@ -13,7 +13,7 @@ describe('Benchmark failure details', () => {
     expect(section.getAttribute('aria-label')).toBe('Benchmark stopped');
     expect(section.classList.contains('window-stop')).toBe(true);
     expect(fixture.componentInstance.summary()).toContain('12 of 50 requests completed successfully before the window ended.');
-    expect(fixture.componentInstance.summary()).toContain('Completed measurements remain available in Benchmark runs.');
+    expect(fixture.componentInstance.summary()).toContain('Completed measurements remain available in All benchmark runs.');
     expect(fixture.nativeElement.querySelector('summary').textContent).toContain('View stop details');
     expect(fixture.nativeElement.querySelector('pre').textContent).toBe('window_closed_below_half');
     expect(fixture.nativeElement.querySelector('details').open).toBe(false);

@@ -419,12 +419,7 @@ class NotificationServiceTest {
             "orchestrator", null, List.of(NotificationTargetDTO.role(Role.LOGOS_ADMIN))));
         assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(4);
 
-        // Another worker's or model's approval does not close it.
-        service.resolveRemoteCodeApprovals("acme/custom", 8);
-        service.resolveRemoteCodeApprovals("other/model", 7);
-        assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(4);
-
-        service.resolveRemoteCodeApprovals("acme/custom", 7);
+        service.resolveRemoteCodeReview(id);
 
         assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(3);
         assertThat(service.listMine(1003, "logos_admin", TEAM, false, PageRequest.of(0, 50)).getContent())
@@ -440,10 +435,11 @@ class NotificationServiceTest {
         assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(4);
 
         // Another model does not close it.
-        service.resolveRemoteCodeUpdates("other/model");
+        service.resolveRemoteCodeUpdates("other/model", "b".repeat(40));
+        service.resolveRemoteCodeUpdates("acme/custom", "c".repeat(40));
         assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(4);
 
-        service.resolveRemoteCodeUpdates("ACME/custom");
+        service.resolveRemoteCodeUpdates("ACME/custom", "b".repeat(40));
 
         assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(3);
     }

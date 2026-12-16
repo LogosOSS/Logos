@@ -137,7 +137,7 @@ a session resumed at exactly the load that paused it pauses again next tick.
 A **workspace** is one working copy on one Docker volume. **One session runs in
 a workspace at a time** — two would write over each other. Parallelism comes
 from having several workspaces; the *execution* ceiling across running and
-paused sessions is `MAX_PARALLEL_SESSIONS`. The trigger poller may hold more
+paused sessions follows from the memory budget below. The trigger poller may hold more
 workspaces than that so assigned work can wait its turn (queued or paused)
 without losing comments to the lookback window — capped at
 `MAX_QUEUE_WORKSPACES` (default: five times the parallel ceiling). Free
@@ -153,19 +153,22 @@ against a **memory budget**: the memory all sessions together may claim,
 `LOGOS_AGENT_MEMORY_BUDGET_MB`, or by default `LOGOS_AGENT_HOST_MEMORY_SHARE`
 (50 %) of the memory the Docker host reports. An operator sets the **memory
 per session** on the Agents page (default `LOGOS_AGENT_SESSION_MEMORY_MB`).
-The parallel ceiling follows from it, the budget divided by the memory per
-session and never above `MAX_PARALLEL_SESSIONS`, and the slider can only
-lower it. Each session keeps the memory it was started with, and its helper
-containers get the same limit; a new session starts only while the memory
-that starting, running, paused and finalizing sessions reserved, plus its
-own, fits in the budget (`app/memory_budget.py`).
+The dedicated worker requires a known budget to start. Core admits no
+sessions until the worker reports its budget. The maximum is the budget
+divided by the memory per session. The slider can lower it or restore the
+full budget. Local scheduling calculations without a budget use a fallback
+of 10 sessions.
+
+Each session keeps the memory it started with and its helper containers
+get the same limit. A new session starts only if its memory and the memory
+reserved by starting, running, paused and finalizing sessions fit in the
+budget (`app/memory_budget.py`).
 
 A manually queued session can request its own limit in MiB in **New session**.
 A blank field uses the runner default. A custom limit must fit within the
-known host and runner memory budget on its own; it can wait until the
-necessary memory is free. Custom limits use the actual reserved total rather
-than the count derived from the default, while still respecting the configured
-parallel cap and operator controls. Explicit retries keep the override. The runner
+known host and runner memory budget on its own. It can wait until the
+necessary memory is free. For custom limits, the runner checks the actual
+reserved memory and any limit set by the operator. Explicit retries keep the override. The runner
 default and automated session limits are unchanged.
 
 If Docker cleanup fails, a container keeps its reservation until Docker
@@ -393,7 +396,6 @@ unused and can be removed.
 | `LOGOS_AGENT_TRIGGERS_ENABLED` | `true` | Kill switch for reacting to the repository |
 | `LOGOS_AGENT_ANALYSIS_NIGHTLY_HOUR_UTC` | `0` | UTC hour to check linked repositories for new stable GitHub releases or changed branches due for refresh; `-1` turns it off |
 | `LOGOS_AGENT_ANALYSIS_REFRESH_DAYS` | `30` | Days since the last successful analysis before a changed linked branch is eligible without a release. Use a positive integer up to 36500; invalid values use the default. Skipped and failed analyses do not reset the clock. |
-| `LOGOS_AGENT_MAX_PARALLEL_SESSIONS` | `10` | Hard ceiling on concurrent (running + paused) sessions |
 | `LOGOS_AGENT_MAX_QUEUE_WORKSPACES` | `0` (= 5× parallel) | Cap on live workspaces holding waiting triggered work |
 | `LOGOS_AGENT_START_BELOW_LOAD` | `0.60` | Start only below this load |
 | `LOGOS_AGENT_PAUSE_ABOVE_LOAD` | `0.85` | Pause at or above this load |
@@ -468,7 +470,7 @@ use it the way you use a person's:
 | assign it an issue | works on it and opens a pull request |
 | assign it a pull request | takes it over, on that pull request's own branch |
 | request changes on one of its pull requests | addresses that review on its branch |
-| add it as a reviewer | reviews the diff, and fixes what it found if the branch is ours |
+| add it as a reviewer | approves the pull request or requests changes with short inline findings |
 | comment on a pull request it is responsible for | reads the thread and answers (within a day of writing) |
 | mention it anywhere by name | answers there (within a day); changes code only if that is what was asked |
 
@@ -498,19 +500,28 @@ in addition to whatever CODEOWNERS already names. A reused pull request
 asks again — GitHub treats a repeat as a no-op when she is already
 requested. Empty the variable to leave only CODEOWNERS.
 
-**Team review requests count too.** Asking `logos-maintainers` or
-`logos-developers` (`LOGOS_AGENT_REVIEW_TEAMS`) is treated like asking the
-agent by name: GitHub never puts the bot login in `requested_reviewers` for
-a team request, so without this list the gesture was silent.
+**CodeRabbit writes PR summaries.** Install the CodeRabbit GitHub App for
+this repository to enable the settings in `.coderabbit.yaml`. It appends a
+summary to the description on PRs from human and agent authors. The Logos
+agent updates its own verification report when it reuses a PR.
 
-**A requested review is a review, not a commit.** Being added as a
-reviewer — by name or through a team — never gets the agent the branch:
-the session reads `refs/pull/<n>/head`, may not push, and its findings land
-as one review whose inline comments (`review-comments.json`) sit on the
-lines they are about, with `reply.md` as the summary. A line GitHub cannot
-place turns the remarks into one ordinary comment instead. A change on a
-pull request the agent does not own is asked for in a comment by somebody
-whose word counts (see below).
+**Team review requests count too.** GitHub requests the `logos-maintainers`
+team through CODEOWNERS when a PR is ready for review. The Logos agent
+recognizes requests to either `logos-maintainers` or `logos-developers`
+(`LOGOS_AGENT_REVIEW_TEAMS`) and checks who requested the review.
+
+**Requested reviews.** The agent reads `refs/pull/<n>/head` without push
+access. It writes one word to `reply.md`. **Accepted** approves the pull
+request. **Rejected** requests changes and includes one inline comment per
+blocking issue in `review-comments.json` (up to 500 characters each). The
+agent skips nits and keeps its summary and checks in the session. If GitHub
+cannot place the comments, the change request includes up to 500 characters
+of findings.
+
+The runner checks that the pull request is still open and its head matches
+the reviewed commit before submitting a verdict. A new head or an
+incomplete verdict triggers a fresh review within the usual retry limit.
+Failed sessions cannot submit a verdict.
 
 **It reads the pull request it is asked about.** A question on somebody
 else's pull request used to be answered from a checkout of the default
@@ -734,8 +745,7 @@ an `Authorization` header, and the token is what authorises the read.
   a new session. This is the only way back for work the runner took on
   itself: a trigger counts as handled the moment a session exists for it, so
   no later pass finds that issue, review or question again.
-- **Nothing merges itself.** A person
-  approves and merges exactly as they do for human work.
+- **Merging.** The agent can submit a review. A person decides whether to merge.
 - **Screenshots show the running Dev instance.** Platform sessions that request
   Dev screenshots capture the current shared instance in one-shot containers.
   The screenshots do not put the session's changes on Dev or prove that they

@@ -131,7 +131,9 @@ def test_reset_is_a_revision_bump_that_keeps_the_context_high_water_mark():
 def test_a_deleted_model_leaves_the_configuration_and_the_profiles_of_every_node():
     db = _db()
     results = [
+        SimpleNamespace(),  # the locks of the configuration states
         SimpleNamespace(fetchall=lambda: [SimpleNamespace(provider_id=7), SimpleNamespace(provider_id=3)]),
+        SimpleNamespace(),  # the decision about a commit of the model
         SimpleNamespace(),  # the revision bump
         SimpleNamespace(fetchall=lambda: [SimpleNamespace(provider_id=9)]),  # nodes with a profile of the name
         SimpleNamespace(fetchall=lambda: [SimpleNamespace(model_name="org/gone")]),  # the reset of node 9
@@ -145,20 +147,27 @@ def test_a_deleted_model_leaves_the_configuration_and_the_profiles_of_every_node
     source = inspect.getsource(DBManager.forget_deleted_model)
     assert "DELETE FROM node_model_config WHERE model_name" in source
     assert "config_revision = config_revision + 1" in source
-    assert db.session.execute.call_args_list[0].args[1] == {"name": "org/gone"}
-    assert db.session.execute.call_args_list[1].args[1] == {"pids": [3, 7]}
+    # The states are locked in provider order before any model row is deleted, as a save of a configuration does.
+    assert source.index("FROM node_config_state") < source.index("DELETE FROM node_model_config")
+    assert "ORDER BY provider_id" in source and "FOR UPDATE" in source
+    assert "DELETE FROM remote_code_rejection WHERE model_name" in source
+    params = [call.args[1] for call in db.session.execute.call_args_list]
+    assert params[:3] == [{"name": "org/gone"}] * 3
+    assert params[3] == {"pids": [3, 7]}
     db.session.commit.assert_not_called()
 
 
 def test_a_model_no_node_knows_changes_nothing():
     db = _db()
     db.session.execute.side_effect = [
+        SimpleNamespace(),
         SimpleNamespace(fetchall=lambda: []),
+        SimpleNamespace(),
         SimpleNamespace(fetchall=lambda: []),
     ]
 
     assert db.forget_deleted_model("org/unknown") == ([], {})
-    assert db.session.execute.call_count == 2
+    assert db.session.execute.call_count == 4
 
 
 def test_reported_key_hashes_are_updated_in_one_statement():
@@ -354,3 +363,29 @@ def test_a_choice_in_overrides_beyond_the_measured_range_skips_the_snapshot():
     db.session.execute.side_effect = _results([small], selection, [])
 
     assert db._pick_shared_snapshot(7, "org/m", _hint()) is None
+
+
+def test_a_deleted_model_leaves_the_restore_records_of_every_lock():
+    def lane(model):
+        return {"lane_config": {"model": model}}
+
+    db = _db()
+    db.session.execute.side_effect = [
+        SimpleNamespace(
+            all=lambda: [
+                (3, "worker", {"a": lane("org/gone"), "b": lane("org/kept")}),
+                (4, "lane-x", {"c": lane("org/kept")}),
+                (5, "lane-y", {"d": lane("org/gone")}),
+            ]
+        ),
+        SimpleNamespace(),
+        SimpleNamespace(),
+    ]
+
+    changed = db.forget_model_restore_records("org/gone")
+
+    assert changed == {(3, "worker"): {"b": lane("org/kept")}, (5, "lane-y"): {}}
+    updates = db.session.execute.call_args_list[1:]
+    assert [call.args[1]["provider_id"] for call in updates] == [3, 5]
+    assert "FOR UPDATE" in inspect.getsource(DBManager.forget_model_restore_records)
+    db.session.commit.assert_not_called()
