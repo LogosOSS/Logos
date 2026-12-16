@@ -130,35 +130,44 @@ func checkBulkTunnels(t *testing.T, processors int) {
 }
 
 type incompleteWrite struct {
+	permitFirst bool
 	net.Conn
 	err error
 }
 
-func (w incompleteWrite) Write([]byte) (int, error) { return 0, w.err }
+func (w *incompleteWrite) Write(p []byte) (int, error) {
+	if w.permitFirst {
+		w.permitFirst = false
+		return len(p), nil
+	}
+	return 0, w.err
+}
 
 func TestTunnelWriteFailureInterruptsReadAhead(t *testing.T) {
-	for _, failure := range []error{io.ErrClosedPipe, nil} {
-		client, source := tcpPair(t)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			forwardStream(incompleteWrite{err: failure}, source, source, time.Minute)
-		}()
-		if _, err := client.Write([]byte("sample")); err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
-			t.Fatal("reader still running after failed write", failure)
-		}
-		if _, err := source.Write([]byte("response")); err != nil {
-			t.Fatal(err)
-		}
-		client.SetReadDeadline(time.Now().Add(time.Second))
-		reply := make([]byte, len("response"))
-		if _, err := io.ReadFull(client, reply); err != nil || string(reply) != "response" {
-			t.Fatal("reverse direction closed", err)
+	for _, first := range []bool{false, true} {
+		for _, failure := range []error{io.ErrClosedPipe, nil} {
+			client, source := tcpPair(t)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				forwardStream(&incompleteWrite{err: failure, permitFirst: first}, source, source, time.Minute)
+			}()
+			if _, err := client.Write(make([]byte, 8192)); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("reader still running after failed write", failure)
+			}
+			if _, err := source.Write([]byte("response")); err != nil {
+				t.Fatal(err)
+			}
+			client.SetReadDeadline(time.Now().Add(time.Second))
+			reply := make([]byte, len("response"))
+			if _, err := io.ReadFull(client, reply); err != nil || string(reply) != "response" {
+				t.Fatal("reverse direction closed", err)
+			}
 		}
 	}
 }
@@ -210,7 +219,7 @@ func TestQueuedTunnelWritesRecycleOnlyAfterBothBlocksDrain(t *testing.T) {
 		}
 		close(q.ready)
 		if failure {
-			if q.write(incompleteWrite{err: io.ErrClosedPipe}) || len(q.free) != 0 {
+			if q.write(&incompleteWrite{err: io.ErrClosedPipe}) || len(q.free) != 0 {
 				t.Fatal("failed write released a buffer")
 			}
 			continue
@@ -228,6 +237,31 @@ func TestQueuedTunnelWritesRecycleOnlyAfterBothBlocksDrain(t *testing.T) {
 			if b := <-q.free; len(b) != 128<<10 {
 				t.Fatalf("short recycled buffer: %d", len(b))
 			}
+		}
+	}
+}
+
+type firstTunnelRead struct {
+	size int
+	data string
+}
+
+func (r *firstTunnelRead) Read(b []byte) (int, error) {
+	r.size = len(b)
+	return copy(b, r.data), io.EOF
+}
+
+func TestTunnelFirstReadHandlesEOFWithAndWithoutData(t *testing.T) {
+	for _, payload := range []string{"", "short reply"} {
+		source, _ := tcpPair(t)
+		sink, dst := tcpPair(t)
+		r := &firstTunnelRead{data: payload}
+		forwardStream(dst, source, r, time.Second)
+		dst.Close()
+		sink.SetReadDeadline(time.Now().Add(time.Second))
+		got, err := io.ReadAll(sink)
+		if err != nil || string(got) != payload || r.size > 4096 {
+			t.Fatalf("first read %d bytes, reply %q, err %v", r.size, got, err)
 		}
 	}
 }

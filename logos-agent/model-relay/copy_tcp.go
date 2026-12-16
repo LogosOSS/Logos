@@ -87,6 +87,26 @@ func (q tunnelQueue) write(dst net.Conn) bool {
 }
 
 func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duration) {
+	// Small requests and control packets do not need a bulk queue. Switch
+	// each direction independently once a read fills the initial buffer.
+	var first [4096]byte
+	for {
+		if src.SetReadDeadline(time.Now().Add(idleTimeout)) != nil {
+			return
+		}
+		n, readErr := reader.Read(first[:])
+		if n > 0 {
+			if written, err := dst.Write(first[:n]); err != nil || written != n {
+				return
+			}
+		}
+		if readErr != nil {
+			return
+		}
+		if n == len(first) {
+			break
+		}
+	}
 	q := newTunnelQueue()
 	stop := make(chan struct{})
 	var group sync.WaitGroup
