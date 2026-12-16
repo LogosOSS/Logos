@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import re
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -370,6 +372,9 @@ SEVERITIES = SEVERITY_NAMES
 RATINGS = ("urgent", "unconfirmed", "relevant", "low", "not_relevant")
 ARMED = frozenset({"urgent", "unconfirmed"})
 AGENT = "LogosOSSAgent"
+TRIGGER_KIND = "security-fleet"
+FLEET_PRIORITY = (75, "Fleet security assessment")
+CRITICAL_PRIORITY = (90, "Critical fleet security assessment")
 HOST_RETENTION = timedelta(days=30)
 IMAGE_RETENTION = timedelta(days=30)
 ASSESSMENT_RETENTION = timedelta(days=90)
@@ -436,6 +441,40 @@ def pair_key(row) -> PairKey:
     return (row["advisory_id"], row["package"], row["installed_version"])
 
 
+def is_critical(evidence: dict) -> bool:
+    return any(f["severity"] == "CRITICAL" for subject in evidence["subjects"] for f in subject["findings"])
+
+
+async def _sync_waiting_priorities(conn, rows, evidence: dict[PairKey, dict]) -> None:
+    """Keep automatic priorities current even when the waiting queue is full."""
+    sessions, critical = set(), set()
+    for row in rows:
+        if row["status"] == "analyzing" and row["session_id"] is not None:
+            sessions.add(row["session_id"])
+            if is_critical(evidence[pair_key(row)]):
+                critical.add(row["session_id"])
+    # Older sessions may contain both severities. Leave operator moves and started sessions alone.
+    for ids, previous, target in (
+        (critical, FLEET_PRIORITY, CRITICAL_PRIORITY),
+        (sessions - critical, CRITICAL_PRIORITY, FLEET_PRIORITY),
+    ):
+        if not ids:
+            continue
+        await conn.execute(
+            text("""UPDATE agent_sessions SET priority = :priority, priority_reason = :reason
+                    WHERE id = ANY(:ids) AND trigger_kind = :kind AND status = 'queued'
+                      AND priority = :previous_priority AND priority_reason = :previous_reason"""),
+            {
+                "ids": sorted(ids),
+                "kind": TRIGGER_KIND,
+                "priority": target[0],
+                "reason": target[1],
+                "previous_priority": previous[0],
+                "previous_reason": previous[1],
+            },
+        )
+
+
 def effective_rating(rating: str | None, override: dict | None, severity: str, known_exploited: bool) -> str | None:
     """Admin override, else model rating, else `unconfirmed` for unrated CRITICAL or KEV pairs."""
     if override:
@@ -483,7 +522,7 @@ def _canonical(value: Any, key: str | None = None) -> Any:
     return value
 
 
-def evidence_fingerprint(evidence: dict) -> str:
+def _raw_fingerprint(evidence: dict) -> str:
     """SHA-256 of the canonical JSON of the evidence; the order of list items does not count, except
     for firewall rules.
 
@@ -496,11 +535,42 @@ def evidence_fingerprint(evidence: dict) -> str:
     return hashlib.sha256(_canonical_json(_canonical(hashed)).encode()).hexdigest()
 
 
+def _image_finding(image_id: str, finding: dict) -> dict:
+    # Trivy labels the same OS packages with either the registry manifest reference
+    # or the CycloneDX filename. The subject already identifies the immutable image.
+    # Keep the distribution and every package/file target, including unfamiliar formats.
+    source, separator, distro = finding["target"].partition(" (")
+    if (
+        separator
+        and distro.endswith(")")
+        and len(distro) > 1
+        and (
+            re.fullmatch(r"[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64}", source)
+            or source.rsplit("/", 1)[-1] == f"{image_id}.cdx.json"
+        )
+    ):
+        return {**finding, "target": {"image_os": distro[:-1]}}
+    return finding
+
+
+def evidence_fingerprint(evidence: dict) -> str:
+    """Compare image OS findings independently of the scan input, keeping the raw target in the task."""
+    subjects = []
+    for subject in evidence.get("subjects", []):
+        if subject.get("kind") == "image" and subject.get("findings"):
+            findings = [_image_finding(subject["key"], finding) for finding in subject["findings"]]
+            subject = {**subject, "findings": findings}
+        subjects.append(subject)
+    return _raw_fingerprint({**evidence, "subjects": subjects} if subjects else evidence)
+
+
 async def tracked_pairs(conn) -> list:
     return (
         (
             await conn.execute(
-                text(f"WITH {PRESENT_CTE}, {TRACKED_CTE} SELECT * FROM tracked"), {"assess_ranks": assess_ranks()}
+                text(f"""WITH {PRESENT_CTE}, {TRACKED_CTE}
+                         SELECT advisory_id, package, installed_version, id FROM tracked"""),
+                {"assess_ranks": assess_ranks()},
             )
         )
         .mappings()
@@ -575,8 +645,17 @@ def _container_evidence(row, members: dict[tuple[str, str], list[str]], unknown:
     return container
 
 
-async def _evidence(conn, keys: list[PairKey], answers: dict[PairKey, list]) -> dict[PairKey, dict]:
+# The runner's capacity snapshot shares this event loop. Let it run during large fleet scans.
+async def _cooperative_rows(rows):
+    for index, row in enumerate(rows):
+        if index and index % 128 == 0:
+            await asyncio.sleep(0)
+        yield row
+
+
+async def batch_evidence(conn, answers: dict[PairKey, list]) -> dict[PairKey, dict]:
     """Evidence of each pair from its present findings; coverage and timestamps are left out."""
+    keys = list(answers)
     if not keys:
         return {}
     findings = (
@@ -661,7 +740,7 @@ async def _evidence(conn, keys: list[PairKey], answers: dict[PairKey, list]) -> 
     }
 
     subjects: dict[PairKey, dict[tuple[str, str], dict]] = {key: {} for key in keys}
-    for f in findings:
+    async for f in _cooperative_rows(findings):
         kind, subject_key = f["subject_kind"], f["subject_key"]
         subject = subjects[pair_key(f)].get((kind, subject_key))
         if subject is None:
@@ -684,7 +763,7 @@ async def _evidence(conn, keys: list[PairKey], answers: dict[PairKey, list]) -> 
 
     matcher = security_fleet_notes.Matcher(await security_fleet_notes.stored(conn))
     evidence = {}
-    for key in keys:
+    async for key in _cooperative_rows(keys):
         listed = sorted(subjects[key].values(), key=lambda s: (s["kind"], s["key"]))
         for subject in listed:
             subject["findings"].sort(key=_canonical_json)
@@ -714,7 +793,7 @@ async def pair_evidence(conn, advisory_id: str, package: str, installed_version:
             {"a": advisory_id, "p": package, "v": installed_version},
         )
     ).scalar_one_or_none()
-    return (await _evidence(conn, [key], {key: stored or []}))[key]
+    return (await batch_evidence(conn, {key: stored or []}))[key]
 
 
 async def record_events(conn, rows: list[dict]) -> None:
@@ -748,7 +827,7 @@ async def sync_assessments() -> int:
             (
                 await conn.execute(
                     text(f"""SELECT a.id, a.advisory_id, a.package, a.installed_version, a.status, a.override,
-                                   a.answers, a.evidence_fingerprint, a.rated_fingerprint
+                                   a.answers, a.evidence_fingerprint, a.rated_fingerprint, a.session_id
                             FROM security_fleet_assessments a JOIN {WANTED}
                                 ON w.advisory_id = a.advisory_id AND w.package = a.package
                                 AND w.installed_version = a.installed_version
@@ -759,22 +838,43 @@ async def sync_assessments() -> int:
             .mappings()
             .all()
         )
-        evidence = await _evidence(conn, [pair_key(r) for r in rows], {pair_key(r): r["answers"] for r in rows})
-        moved, requeued, outdated, cleared = [], [], [], []
-        for row in rows:
-            fingerprint = evidence_fingerprint(evidence[pair_key(row)])
-            if fingerprint == row["evidence_fingerprint"]:
+        evidence = await batch_evidence(conn, {pair_key(r): r["answers"] for r in rows})
+        moved, requeued, outdated, cleared, upgrades = [], [], [], [], []
+        async for row in _cooperative_rows(rows):
+            current = evidence[pair_key(row)]
+            fingerprint = evidence_fingerprint(current)
+            previous = row["evidence_fingerprint"]
+            if previous and fingerprint != previous and _raw_fingerprint(current) == previous:
+                # Upgrade only hashes proven to describe this exact snapshot. In particular,
+                # never promote a superseded rating or claim to the current evidence.
+                upgrades.append({"id": row["id"], "fp": fingerprint})
+            elif fingerprint != previous:
+                # A batch reads live evidence under its claim lock. It may have already
+                # rated a newer scan than the previous sync saw.
+                if row["status"] == "analyzing" or (
+                    row["status"] == "rated" and row["rated_fingerprint"] == fingerprint
+                ):
+                    moved.append({"id": row["id"], "fp": fingerprint})
+                else:
+                    requeued.append({"id": row["id"], "fp": fingerprint})
+                if row["override"] is not None:
+                    cleared.append(
+                        {"id": row["id"], "status": "override_cleared", "detail": {"override": row["override"]}}
+                    )
+                continue
+            if row["status"] == "rated" and row["rated_fingerprint"] not in (previous, fingerprint):
                 # The evidence changed while a session rated the pair: rate it again, and keep an
                 # override set since that change.
-                if row["status"] == "rated" and row["rated_fingerprint"] != fingerprint:
-                    outdated.append({"id": row["id"]})
-                continue
-            if row["status"] == "analyzing":
-                moved.append({"id": row["id"], "fp": fingerprint})
-            else:
-                requeued.append({"id": row["id"], "fp": fingerprint})
-            if row["override"] is not None:
-                cleared.append({"id": row["id"], "status": "override_cleared", "detail": {"override": row["override"]}})
+                outdated.append({"id": row["id"]})
+        if upgrades:
+            await conn.execute(
+                text("""UPDATE security_fleet_assessments SET evidence_fingerprint = :fp,
+                        rated_fingerprint = CASE WHEN rated_fingerprint = evidence_fingerprint
+                            THEN :fp ELSE rated_fingerprint END,
+                        claimed_fingerprint = CASE WHEN claimed_fingerprint = evidence_fingerprint
+                            THEN :fp ELSE claimed_fingerprint END WHERE id = :id"""),
+                upgrades,
+            )
         if moved:
             await conn.execute(
                 text("""UPDATE security_fleet_assessments SET evidence_fingerprint = :fp, override = NULL,
@@ -793,6 +893,7 @@ async def sync_assessments() -> int:
                 outdated,
             )
         await record_events(conn, cleared)
+        await _sync_waiting_priorities(conn, rows, evidence)
         await conn.commit()
     return len(requeued) + len(outdated)
 
@@ -880,7 +981,7 @@ async def set_override(assessment_id: int, body: OverrideInput, by: str) -> bool
             return False
         fingerprint, requeue = row["evidence_fingerprint"], False
         evidence = await pair_evidence(conn, row["advisory_id"], row["package"], row["installed_version"])
-        if evidence["subjects"]:
+        if evidence["subjects"] and _raw_fingerprint(evidence) != fingerprint:
             fingerprint = evidence_fingerprint(evidence)
             requeue = fingerprint != row["evidence_fingerprint"] and row["status"] != "analyzing"
         override = {

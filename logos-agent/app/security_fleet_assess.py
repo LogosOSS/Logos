@@ -17,17 +17,26 @@ from typing import Any
 
 from sqlalchemy import text
 
-from . import db
+from . import controls, db, worker_control
 from .artifacts import assessment_evidence, fetch_assessment
 from .config import settings
-from .security_fleet import PRESENT_CTE, evidence_fingerprint, pair_evidence, record_events
+from .security_fleet import (
+    CRITICAL_PRIORITY,
+    FLEET_PRIORITY,
+    PRESENT_CTE,
+    TRIGGER_KIND,
+    batch_evidence,
+    evidence_fingerprint,
+    is_critical,
+    pair_key,
+    record_events,
+)
 from .security_fleet_config import configuration_link
 from .security_fleet_models import MAX_BATCH, FleetReport
 from .security_incidents import ACTIVE
 
 logger = logging.getLogger(__name__)
 
-TRIGGER_KIND = "security-fleet"
 CONFIGURATION_REF = ":configuration"
 CREATED_BY = "LogosOSSAgent (security)"
 SNAPSHOT = "\nEvidence snapshot:\n"
@@ -135,40 +144,54 @@ DUE = "(a.status = 'queued' OR (a.status = 'failed' AND a.updated_at < now() - i
 
 
 async def due_batches() -> list[dict]:
-    """Every batch that is due. The runner's admission decides how many of their sessions run at once.
+    """The due batches to queue now: as many as keep one parallel ceiling of fleet sessions waiting.
+
+    The runner's admission decides how many sessions run at once. A waiting session already holds a
+    workspace and a snapshot of its evidence, so only the sessions the runner can start next are
+    written down. The rest of the backlog stays on the due pairs and is queued as sessions start.
 
     Each batch is `{"subject_kind", "subject_key", "assessment_ids"}`, up to 25 queued pairs sharing
-    their first subject, ordered by subject kind (image first), key, then assessment id. A pair due
-    again after a failure is retried alone, so it cannot fail other pairs with it.
+    their first subject. CRITICAL pairs get separate batches first, then each group is ordered by
+    subject kind (image first), key and assessment id. Retries keep their own session.
     """
+    ceiling = worker_control.runner_controls(await controls.current(), await worker_control.status()).max_parallel
     async with db.sessionmaker()() as conn:
+        waiting = (
+            await conn.execute(
+                text("SELECT count(*) FROM agent_sessions WHERE trigger_kind = :kind AND status = 'queued'"),
+                {"kind": TRIGGER_KIND},
+            )
+        ).scalar_one()
+        room = ceiling - waiting
+        if room <= 0:
+            return []
         rows = (await conn.execute(text(f"""WITH {PRESENT_CTE},
                 firsts AS (
-                    SELECT DISTINCT ON (a.id) a.id, p.subject_kind, p.subject_key
+                    SELECT DISTINCT ON (a.id) a.id, p.subject_kind, p.subject_key, a.status,
+                           bool_or(p.severity = 'CRITICAL') OVER (PARTITION BY a.id) AS critical
                     FROM security_fleet_assessments a
                     JOIN present p ON p.advisory_id = a.advisory_id AND p.package = a.package
                         AND p.installed_version = a.installed_version
                     WHERE {DUE}
                     ORDER BY a.id, p.subject_kind = 'image' DESC, p.subject_key
                 )
-                SELECT f.id, f.subject_kind, f.subject_key, a.status FROM firsts f
-                JOIN security_fleet_assessments a ON a.id = f.id
-                ORDER BY f.subject_kind = 'image' DESC, f.subject_key, f.id"""))).all()
+                SELECT id, subject_kind, subject_key, status, critical FROM firsts
+                ORDER BY critical DESC, subject_kind = 'image' DESC, subject_key, id"""))).all()
     batches: list[dict] = []
     current = None
-    for assessment_id, kind, key, status in rows:
-        if (
-            status == "queued"
-            and current
-            and (current["subject_kind"], current["subject_key"]) == (kind, key)
-            and len(current["assessment_ids"]) < MAX_BATCH
-        ):
+    current_group = None
+    for assessment_id, kind, key, status, critical in rows:
+        group = (critical, kind, key)
+        if status == "queued" and current and current_group == group and len(current["assessment_ids"]) < MAX_BATCH:
             current["assessment_ids"].append(assessment_id)
+            continue
+        if len(batches) == room:
             continue
         batch = {"subject_kind": kind, "subject_key": key, "assessment_ids": [assessment_id]}
         batches.append(batch)
         if status == "queued":
             current = batch
+            current_group = group
     return batches
 
 
@@ -298,7 +321,7 @@ async def queue_batch(batch: dict) -> None:
         rows = (
             (
                 await conn.execute(
-                    text(f"""SELECT a.id, a.advisory_id, a.package, a.installed_version
+                    text(f"""SELECT a.id, a.advisory_id, a.package, a.installed_version, a.answers
                             FROM security_fleet_assessments a WHERE a.id = ANY(:ids) AND {DUE}
                             ORDER BY a.id FOR UPDATE SKIP LOCKED"""),
                     {"ids": list(batch["assessment_ids"])},
@@ -344,8 +367,9 @@ async def queue_batch(batch: dict) -> None:
         claims: list[tuple[int, dict]] = []
         shown: list[tuple[int, dict]] = []
         too_large = []
+        by_pair = await batch_evidence(conn, {pair_key(row): row["answers"] for row in rows})
         for row in rows:
-            evidence = await pair_evidence(conn, row["advisory_id"], row["package"], row["installed_version"])
+            evidence = by_pair[pair_key(row)]
             if not evidence["subjects"]:
                 continue
             fitted = _shown(checkout, row["id"], evidence)
@@ -369,6 +393,8 @@ async def queue_batch(batch: dict) -> None:
             await conn.commit()
             return
         ids = [assessment_id for assessment_id, _ in claims]
+        # A concurrent poller or the task size limit may have changed the batch membership.
+        priority, reason = CRITICAL_PRIORITY if any(is_critical(item) for _, item in claims) else FLEET_PRIORITY
         task = _task(checkout, shown)
         session_id = (await conn.execute(text("SELECT nextval('agent_sessions_id_seq')"))).scalar_one()
         name = f"security-fleet-{session_id}"
@@ -390,13 +416,15 @@ async def queue_batch(batch: dict) -> None:
                         trigger_ref, priority, priority_reason, repo_url, repo_slug, verification_command,
                         team_repository_id)
                     VALUES (:session, :workspace, :task, 'queued', :by, false, false, '[]', true, :kind,
-                        :ref, 75, 'Fleet security assessment', :url, :slug, :verification_command, :link)"""),
+                        :ref, :priority, :reason, :url, :slug, :verification_command, :link)"""),
             {
                 "session": session_id,
                 "workspace": workspace_id,
                 "task": task,
                 "by": CREATED_BY,
                 "kind": TRIGGER_KIND,
+                "priority": priority,
+                "reason": reason,
                 # The suffix marks a configuration checkout even after the link is deleted, which
                 # sets the session's team_repository_id to NULL: such a session then fails closed.
                 "ref": f"{TRIGGER_KIND}:{ids[0]}:{session_id}"

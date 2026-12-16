@@ -58,9 +58,9 @@
               <div class="node" [ngClass]="'node--' + stepTone(step.status)">
                 <div class="node__name">
                   <div class="node__title">{{ step.deployer_name }}</div>
-                  <div class="node__kind">{{ nodeKindLabel(step.kind) }}</div>
+                  <div class="node__kind">{{ nodeKindLabel(step.kind, step.native_mlx) }}</div>
                 </div>
-                <app-phase-bar [states]="phaseStates(step)" />
+                <app-phase-bar [states]="phaseStates(step)" [nativeMlx]="!!step.native_mlx" />
                 <div class="node__status">{{ stepStatusText(step, plan.tag) }}</div>
                 @if (earlyDownloadProblem(step); as problem) {
                   <div class="lg-alert lg-alert--warning lg-alert--compact node__problem">
@@ -78,7 +78,7 @@
           <p class="lg-hint nodes__hint">
             <i class="pi pi-info-circle" aria-hidden="true"></i>
             <span>
-              Workers update after the core succeeds. The orchestrator drains one GPU worker at a time.
+              Workers update after the core succeeds. The orchestrator drains one worker at a time.
             </span>
           </p>
 
@@ -149,6 +149,19 @@
             Deploy
           </button>
         </div>
+        @if (mlxWorkers().length) {
+          <div class="mlx-plan">
+            <i class="pi pi-apple" aria-hidden="true"></i>
+            <div>
+              <strong>Native MLX updates</strong>
+              <span>After the core succeeds, each Mac downloads the build, drains requests and verifies the new worker.</span>
+              @if (offlineMacs().length) {
+                <span class="mlx-plan__offline" role="status">Offline and still included in the plan: {{ offlineMacs().join(', ') }}</span>
+              }
+            </div>
+            <span class="mlx-plan__count">{{ mlxWorkers().length }} {{ mlxWorkers().length === 1 ? 'Mac' : 'Macs' }}</span>
+          </div>
+        }
         <div class="hints">
           @if (selectedBuild(); as build) {
             <p class="lg-hint">
@@ -260,7 +273,7 @@
         <div>
           <div class="lg-panel__title">Deployers</div>
           <div class="lg-panel__sub">
-            The core node and the dedicated agent worker each have their own deployer key. GPU workers register automatically with their provider key.
+            The core node and the dedicated agent worker each have their own deployer key. GPU and MLX workers register automatically with their provider key.
           </div>
         </div>
         <button type="button" class="btn-secondary" (click)="toggleAdd()">
@@ -334,12 +347,24 @@
                       {{ d.name }}
                     </span>
                   </td>
-                  <td data-label="Kind">{{ nodeKindLabel(d.kind) }}</td>
+                  <td data-label="Kind">
+                    @if (d.native_mlx) {
+                      <span class="mlx-kind"><i class="pi pi-apple" aria-hidden="true"></i> MLX worker</span>
+                    } @else {
+                      {{ nodeKindLabel(d.kind) }}
+                    }
+                  </td>
                   <td data-label="Last seen">
                     {{ d.last_seen_at ? age(d.last_seen_at) : 'never' }}
                     <span class="sr-only">{{ d.online ? '(online)' : '(offline)' }}</span>
                   </td>
-                  <td data-label="Version">{{ d.version ?? '—' }}</td>
+                  <td data-label="Version">
+                    @if (d.native_mlx && d.version) {
+                      <code [title]="d.version">{{ shortTag(d.version) }}</code>
+                    } @else {
+                      {{ d.version ?? '—' }}
+                    }
+                  </td>
                   <td class="deployers__actions">
                     @if (d.kind !== 'worker') {
                       <button type="button" class="btn-secondary" (click)="replaceTarget.set(d)">New key</button>
@@ -376,6 +401,12 @@
   <div modal-details>
     @if (pendingBuild(); as build) {
       <p class="confirm-build">{{ build.title }}</p>
+    }
+    @if (mlxWorkers().length) {
+      <p class="confirm-build">
+        This also updates {{ mlxWorkers().length }} native MLX {{ mlxWorkers().length === 1 ? 'worker' : 'workers' }} after the core succeeds.
+        @if (offlineMacs().length) { Offline: {{ offlineMacs().join(', ') }}. }
+      </p>
     }
     @if (pending()?.warnings?.length) {
       <div class="confirm-warnings">

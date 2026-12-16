@@ -44,7 +44,8 @@ async def fleet_database(monkeypatch, tmp_path):
                 id SERIAL PRIMARY KEY, name text UNIQUE, base_branch text, volume_name text,
                 created_by text, ephemeral boolean)"""))
             await conn.execute(text("""CREATE TABLE agent_sessions (
-                worker_id TEXT,
+                worker_id TEXT, model text, branch_name text, memory_override_mb integer,
+                inference_provider_id integer, inference_model_id integer, created_at timestamptz DEFAULT now(),
                 id SERIAL PRIMARY KEY, workspace_id integer REFERENCES agent_workspaces(id),
                 task text, status text, created_by text, open_pull_request boolean,
                 deploy_to_dev boolean, screenshot_paths jsonb, no_push boolean, trigger_kind text,

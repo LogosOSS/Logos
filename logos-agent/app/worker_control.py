@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from . import db, worker_auth
+from . import controls, db, memory_budget, worker_auth
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -45,6 +45,18 @@ class Status:
     def description(self) -> str:
         state = "online" if self.healthy else "unavailable"
         return f"Worker {self.worker_id} {state}, last contact {self.last_contact:%Y-%m-%d %H:%M:%S %Z}"
+
+
+def runner_controls(state: controls.Controls, worker: Status | None) -> controls.Controls:
+    resources = worker.resources if worker else None
+    return controls.replace(
+        state,
+        remote=True,
+        configured_memory_mb=resources.session_memory_mb if resources else None,
+        reported_budget=(
+            memory_budget.Budget(resources.budget_mb, resources.host_mb, "worker heartbeat") if resources else None
+        ),
+    )
 
 
 async def status() -> Status | None:

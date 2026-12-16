@@ -142,6 +142,45 @@ The worker loads `.env` from the install root itself at startup (the
 launchd plist deliberately carries no secrets — it is world-readable).
 Environment variables set by the plist or your shell override the file.
 
+### Remote updates from Deployments
+
+Native MLX workers automatically join the deployment plan when they connect to Logos over HTTPS.
+Connect only to a Logos instance whose admins you trust to install native code under your macOS login.
+The Mac needs an HTTPS connection to Logos, including `/api/deployments/deployer`, and internet access for downloads.
+
+1. For an older installation, install a build that supports remote updates once on the Mac.
+   Run the following commands outside the installation directory after that build is published.
+   Keep the same `LOGOS_MLX_HOME` and `LOGOS_METAL_VENV` settings as for the original installation.
+
+   ```bash
+   curl -fsSLO https://raw.githubusercontent.com/LogosOSS/Logos/main/logos-workernode/scripts/bootstrap-macos.sh &&
+     bash bootstrap-macos.sh --no-deps --no-power-settings
+   ```
+
+2. Check that the Mac appears on **Deployments** before you start a plan.
+   The orchestrator polls the deployment service for connected workers that advertise `update_mlx`.
+   No Docker service or separate deployer key is required.
+
+After the core succeeds, the orchestrator sends the parameterless `update_mlx` WebSocket command.
+A separate launchd job fetches the open worker order with the worker key. It uses the installed
+`scripts/bootstrap-macos.sh` with `--no-deps --no-power-settings` and the plan's tag on
+`ghcr.io/logososs/logos-workernode-mlx`. The image also supplies the bootstrap for the next update.
+
+The download and layer checks run while the worker still serves requests. If the Mac can only
+reach the orchestrator, the command returns a refusal. If it cannot fetch the image, the step
+fails before the drain. In both cases the worker stays online and the deployment page shows the failure.
+
+After a local backup, the Mac waits for the maintenance lease and for active requests to finish.
+The updater checks the new session and its reported commit. If installation or verification
+fails, it requests a fresh maintenance lease and waits for the replacement to drain before restoring
+the previous worker and managed environments. If it cannot confirm the drain, it leaves the installation
+and backup in place.
+
+The updater saves the final report under `data/mlx-reports/` before sending it. The launch agent
+retries pending reports after an outage, including at the next login. It removes each report only
+when Logos acknowledges its deployment ID. The report contains no worker key.
+See `logs/update.log` for details. For a failed recovery, inspect `data/mlx-backup-*` before a manual repair.
+
 ### Overrides
 
 | Variable | Default | Purpose |

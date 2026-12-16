@@ -67,6 +67,7 @@ class Reading:
     # The same observation can answer admission and ownership-adjusted
     # yielding without another HTTP request between those decisions.
     snapshot: dict | None = field(default=None, repr=False, compare=False)
+    timed_out: bool = False
 
     @property
     def saturated(self) -> bool:
@@ -146,6 +147,8 @@ async def read_load(
         # nothing after it is a log line that costs a reader more than it
         # tells them.
         logger.warning("capacity read failed: %s", _describe(exc))
+        if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+            return replace(UNKNOWN, timed_out=True)
         return UNKNOWN
 
     return replace(
@@ -163,6 +166,16 @@ async def read_load(
 async def read_load_pair(*, lane=None, ours=None, own_api_key_id=None) -> tuple[Reading, Reading]:
     """Read once, then attribute the same observation to this runner."""
     measured = await read_load(lane=lane)
+    if measured.timed_out and ours:
+        # A transient snapshot timeout otherwise tears down every running request.
+        # Confirm with one bounded live read. Never reuse a previous observation.
+        try:
+            async with asyncio.timeout(min(0.5, settings.capacity_timeout_s)):
+                retry = await read_load(lane=lane)
+        except TimeoutError:
+            return measured, measured
+        if retry.dynamic and retry.ok:
+            measured = retry
     if not measured.ok:
         return measured, measured
     if measured.snapshot is None:

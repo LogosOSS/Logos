@@ -78,8 +78,8 @@ export class Deployments implements OnInit {
   readonly shortTag = shortTag;
   /** What a protected Logos tells the admin, in the banner and again in the dialog before a deployment starts. */
   readonly liveWarning =
-    'This Logos serves real traffic. Each node leaves service while its containers are replaced. ' +
-    'A GPU worker that fails its checks is rolled back.';
+    'This Logos serves real traffic. Nodes briefly leave service during updates. ' +
+    'Workers attempt to restore the previous build if verification fails.';
 
   readonly statusChips: { value: 'all' | PlanStatus; label: string }[] = [
     { value: 'all', label: 'All' },
@@ -135,6 +135,8 @@ export class Deployments implements OnInit {
   deployerError = signal<string | null>(null);
 
   // ── derived ──────────────────────────────────────────────────────────────
+  mlxWorkers = computed(() => this.overview()?.deployers.filter((d) => d.kind === 'worker' && d.native_mlx) ?? []);
+  offlineMacs = computed(() => this.mlxWorkers().filter((d) => !d.online).map((d) => d.name));
   currentPlan = computed(() => this.plans().find((p) => p.status === 'running') ?? null);
   lastPlan = computed(() => this.plans()[0] ?? null);
   history = computed(() => {
@@ -149,12 +151,14 @@ export class Deployments implements OnInit {
     this.overview()?.requires_confirmation ? this.liveWarning : 'Check the warnings before you deploy.',
   );
   canAbandon = (plan: DeploymentPlan | null) => !!plan && plan.status === 'running';
-  /** What the removal dialog says. A worker comes back by itself as long as its node manager runs. */
-  removeMessage = computed(() =>
-    this.removeTarget()?.kind === 'worker'
-      ? 'It shows up here again when its node manager asks Logos for orders. The history of its deployments stays.'
-      : 'Its key stops working. The history of its deployments stays.',
-  );
+  removeMessage = computed(() => {
+    const target = this.removeTarget();
+    if (target?.kind !== 'worker') return 'Its key stops working. The history of its deployments stays.';
+    if (target.native_mlx) {
+      return 'The Mac registers again automatically while connected to Logos. Its deployment history stays.';
+    }
+    return 'It shows up here again when its node manager asks Logos for orders. The history of its deployments stays.';
+  });
 
   ngOnInit(): void {
     void this.load(true);

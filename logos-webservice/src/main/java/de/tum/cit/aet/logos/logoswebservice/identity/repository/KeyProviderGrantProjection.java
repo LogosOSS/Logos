@@ -5,5 +5,7 @@ public interface KeyProviderGrantProjection {
     Integer getProviderId();
     Boolean getEligible();
     Boolean getGranted();
+    Boolean getInheritedLocal();
+    Boolean getAutomatic();
     Boolean getReservedBlocked();
 }

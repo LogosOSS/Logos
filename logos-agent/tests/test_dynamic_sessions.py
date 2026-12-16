@@ -238,6 +238,7 @@ async def test_manual_pause_overrides_quiet_engine(runner, monkeypatch):
     monkeypatch.setattr(controls, "current", paused)
     await h.manager._capacity_watch_pass()
     assert h.paused == [1]
+    assert h.lanes == []
 
 
 async def test_slow_launch_does_not_block_yield_watcher(runner, monkeypatch):

@@ -343,6 +343,7 @@ class NodeMaintenance:
         return {
             "online": self._registry.is_provider_online(provider_id),
             "session_id": (snapshot or {}).get("session_id"),
+            "version_checksum": ((snapshot or {}).get("runtime") or {}).get("version_checksum"),
             "first_status_received": self._registry.has_received_first_status(provider_id),
         }
 

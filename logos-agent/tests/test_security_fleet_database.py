@@ -6,9 +6,11 @@ Run with SECURITY_TEST_DATABASE_URL=postgresql+asyncpg://... against a test DB.
 import asyncio
 import json
 import os
+from unittest.mock import AsyncMock
 
 import pytest
-from app import db
+from app import controls, db, worker_control
+from app.db import next_queued_session
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from tests.fleet_database import fleet_database
@@ -20,6 +22,12 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture
 async def database(monkeypatch, tmp_path):
+    # The fleet schema omits the dedicated worker registry and the operator controls.
+    resources = worker_control.Resources(session_memory_mb=2048, budget_mb=24576)
+    worker = worker_control.Status("worker", datetime.now(timezone.utc), True, resources)
+    monkeypatch.setattr(worker_control, "status", AsyncMock(return_value=worker))
+    monkeypatch.setattr(controls, "current", AsyncMock(return_value=controls.DEFAULT))
+
     async for engine in fleet_database(monkeypatch, tmp_path):
         yield engine
 
@@ -1015,11 +1023,158 @@ async def queue_all():
         await security_fleet_assess.queue_batch(batch)
 
 
+DIRECT = f"registry.example.org/app@{IMG2} (debian 12)"
+SBOM = f"/scans/{IMG}.cdx.json (debian 12)"
+
+
+async def test_rescan_queues_only_changed_image_evidence(database, fleet_settings, tmp_path):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    first, second = "CVE-2099-0001", "CVE-2099-0002"
+    findings = [vuln(first, "CRITICAL"), vuln(second, "CRITICAL")]
+    await security_scans.ingest_scan(scan(findings, target=DIRECT), "t")
+    assert await security_fleet.sync_assessments() == 2
+    await queue_all()
+    rows = await assessments(database)
+    session = rows[first].session_id
+    assert rows[second].session_id == session
+
+    await security_scans.ingest_scan(scan(findings, target=SBOM, at=T0 + timedelta(hours=1)), "t")
+    assert await security_fleet.sync_assessments() == 0
+    artifact(tmp_path, session, *(rated_item(row.id) for row in rows.values()))
+    await finish(database, session)
+    await security_fleet_assess.reconcile_fleet()
+    assert await security_fleet.sync_assessments() == 0
+    assert await security_fleet_assess.due_batches() == []
+    assert (await pair_evidence(first, "libc", "1.0"))["subjects"][0]["findings"][0]["target"] == SBOM
+
+    findings[1]["FixedVersion"] = "1.2"
+    await security_scans.ingest_scan(scan(findings, target=DIRECT, at=T0 + timedelta(hours=2)), "t")
+    assert await security_fleet.sync_assessments() == 1
+    [batch] = await security_fleet_assess.due_batches()
+    assert batch["assessment_ids"] == [rows[second].id]
+
+
+async def test_newer_scan_already_rated_by_the_batch_needs_no_second_session(database, fleet_settings, tmp_path):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    vid = "CVE-2099-0001"
+    await report(IMG, vuln(vid, "HIGH"))
+    await security_fleet.sync_assessments()
+    await report(IMG, vuln(vid, "CRITICAL"), at=T0 + timedelta(hours=1))
+    await queue_all()
+    row = (await assessments(database))[vid]
+    assert row.claimed_fingerprint != row.evidence_fingerprint
+    artifact(tmp_path, row.session_id, rated_item(row.id))
+    await finish(database, row.session_id)
+    await security_fleet_assess.reconcile_fleet()
+    assert await security_fleet.sync_assessments() == 0
+    assert await security_fleet_assess.due_batches() == []
+    assert (await assessments(database))[vid].evidence_fingerprint == row.claimed_fingerprint
+
+
+async def test_fingerprint_upgrade_preserves_matching_claims_ratings_overrides_and_retry_time(database):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    ids = ["CVE-2099-0001", "CVE-2099-0002", "CVE-2099-0003"]
+    findings = [vuln(i, "HIGH") for i in ids]
+    await security_scans.ingest_scan(scan(findings, target=DIRECT), "t")
+    await security_fleet.sync_assessments()
+    override = {"rating": "low", "reason": "verified"}
+    for vid, status in zip(ids, ("rated", "analyzing", "failed")):
+        evidence = await pair_evidence(vid, "libc", "1.0")
+        legacy = security_fleet._raw_fingerprint(evidence)
+        await rate(database, vid, "urgent" if status == "rated" else None, override=override, status=status)
+        async with database.begin() as conn:
+            await conn.execute(
+                text("""UPDATE security_fleet_assessments SET evidence_fingerprint = :legacy,
+                        claimed_fingerprint = :legacy, rated_fingerprint = CASE WHEN rating IS NULL THEN NULL
+                            ELSE :legacy END WHERE advisory_id = :vid"""),
+                {"legacy": legacy, "vid": vid},
+            )
+    before = await assessments(database)
+    assert await security_fleet.sync_assessments() == 0
+    await security_scans.ingest_scan(scan(findings, target=SBOM, at=T0 + timedelta(hours=1)), "t")
+    assert await security_fleet.sync_assessments() == 0
+    after = await assessments(database)
+    for vid in ids:
+        row = after[vid]
+        assert row.claimed_fingerprint == row.evidence_fingerprint != before[vid].evidence_fingerprint
+        assert (row.status, row.override, row.updated_at) == (before[vid].status, override, before[vid].updated_at)
+    assert security_fleet_views.current_rating(after[ids[0]]._mapping) == "urgent"
+    assert after[ids[2]].rated_fingerprint is None
+    assert await security_fleet_assess.due_batches() == []
+
+
+async def test_critical_pairs_across_all_subjects_get_the_first_slots_and_separate_batches(database):
+    hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG2)]
+    await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG, IMG2)), "t")
+    high, shared, host_only = "CVE-2099-0001", "CVE-2099-0002", "CVE-2099-0003"
+    await report(IMG, vuln(high, "HIGH"))
+    await security_fleet.sync_assessments()
+    await report(IMG, vuln(high, "HIGH"), vuln(shared, "HIGH"), at=T0 + timedelta(hours=1))
+    await report(IMG2, vuln(shared, "CRITICAL"))
+    await report("b.example.org", vuln(host_only, "CRITICAL"), kind="host")
+    await security_fleet.sync_assessments()
+    rows = await assessments(database)
+    controls.current.return_value = controls.Controls(max_parallel_override=1)
+
+    # The first image has only HIGH findings. The same package on a second image is critical.
+    [batch] = await security_fleet_assess.due_batches()
+    assert batch["subject_key"] == IMG and batch["assessment_ids"] == [rows[shared].id]
+    await security_fleet_assess.queue_batch(batch)
+    [session] = await fleet_sessions(database)
+    assert (session.priority, session.priority_reason) == (90, "Critical fleet security assessment")
+    assert await security_fleet_assess.due_batches() == []
+    await finish(database, session.id, "running")
+    [batch] = await security_fleet_assess.due_batches()
+    assert batch["assessment_ids"] == [rows[host_only].id]
+    await security_fleet_assess.queue_batch(batch)
+    controls.current.return_value = controls.Controls(max_parallel_override=2)
+    await queue_all()
+    sessions = await fleet_sessions(database)
+    assert [s.priority for s in sessions] == [90, 90, 75]
+    assert task_snapshot(sessions[2])["assessment_ids"] == [rows[high].id]
+
+
+async def test_full_waiting_queue_promotes_existing_critical_batches_without_recreating_them(database):
+    await security_fleet.ingest_inventory(
+        snapshot([ok("a.example.org", IMG, IMG2, IMG3)], images=scanned(IMG, IMG2, IMG3)), "t"
+    )
+    other = vuln("CVE-2099-0004", "HIGH")
+    await report(IMG, vuln("CVE-2099-0000", "HIGH"))
+    await report(IMG2, vuln("CVE-2099-0001", "HIGH"), other)
+    await report(IMG3, vuln("CVE-2099-0002", "HIGH"))
+    await security_fleet.sync_assessments()
+    controls.current.return_value = controls.Controls(max_parallel_override=3)
+    await queue_all()
+    normal, promoted, manual = await fleet_sessions(database)
+    assert (await next_queued_session())["id"] == normal.id
+    async with database.begin() as conn:
+        await conn.execute(
+            text("UPDATE agent_sessions SET priority_reason = 'moved in the queue by admin' WHERE id = :id"),
+            {"id": manual.id},
+        )
+    await report(IMG2, vuln("CVE-2099-0001", "CRITICAL"), other, at=T0 + timedelta(hours=1))
+    await report(IMG3, vuln("CVE-2099-0002", "CRITICAL"), at=T0 + timedelta(hours=1))
+
+    assert await security_fleet.sync_assessments() == 0
+    assert await security_fleet_assess.due_batches() == []
+    assert [(s.id, s.priority) for s in await fleet_sessions(database)] == [
+        (normal.id, 75),
+        (promoted.id, 90),
+        (manual.id, 75),
+    ]
+    assert len(await fleet_events(database)) == 4
+    assert (await next_queued_session())["id"] == promoted.id
+
+    await report(IMG2, vuln("CVE-2099-0001", "HIGH"), other, at=T0 + timedelta(hours=2))
+    await security_fleet.sync_assessments()
+    assert (await next_queued_session())["id"] == normal.id
+
+
 async def test_batches_share_one_subject_and_respect_max_active(database, fleet_settings):
     hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG2), ok("c.example.org", packages={"zlib": "1.0"})]
     await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG, IMG2)), "t")
     await report(IMG, *[vuln(f"CVE-2026-{i:04d}", "CRITICAL", package=f"pkg{i:02d}") for i in range(27)])
-    await report(IMG2, vuln("CVE-2026-0100", "HIGH"), vuln("CVE-2026-0200", "CRITICAL", package="zlib"))
+    await report(IMG2, vuln("CVE-2026-0100", "CRITICAL"), vuln("CVE-2026-0200", "CRITICAL", package="zlib"))
     await report(
         "c.example.org",
         vuln("CVE-2026-0200", "CRITICAL", package="zlib"),
@@ -1041,21 +1196,56 @@ async def test_batches_share_one_subject_and_respect_max_active(database, fleet_
         ("host", "c.example.org", host),
     ]
 
-    # Active sessions, of the fleet or not, hold no batch back.
-    async with database.begin() as conn:
-        workspace = (
-            await conn.execute(text("INSERT INTO agent_workspaces (name) VALUES ('w') RETURNING id"))
-        ).scalar_one()
-        for kind, status in [
-            ("security-fleet", "running"),
-            ("security-fleet", "succeeded"),
-            ("security-analysis", "running"),
-        ]:
-            await conn.execute(
-                text("INSERT INTO agent_sessions (workspace_id, status, trigger_kind) VALUES (:w, :s, :k)"),
-                {"w": workspace, "s": status, "k": kind},
-            )
-    assert [b["assessment_ids"] for b in await security_fleet_assess.due_batches()] == [img[:25], img[25:], img2, host]
+    async def add_sessions(*sessions):
+        async with database.begin() as conn:
+            workspace = (
+                await conn.execute(
+                    text("INSERT INTO agent_workspaces (name) VALUES (:n) RETURNING id"), {"n": str(sessions)}
+                )
+            ).scalar_one()
+            for kind, status in sessions:
+                await conn.execute(
+                    text("INSERT INTO agent_sessions (workspace_id, status, trigger_kind) VALUES (:w, :s, :k)"),
+                    {"w": workspace, "s": status, "k": kind},
+                )
+
+    async def due():
+        return [b["assessment_ids"] for b in await security_fleet_assess.due_batches()]
+
+    def ceiling(limit):
+        controls.current.return_value = controls.Controls(max_parallel_override=limit)
+
+    # The core has no local budget. Use the same heartbeat and overrides as the controls page.
+    worker = worker_control.status.return_value
+    worker_control.status.return_value = None
+    assert await due() == []
+    resources = worker_control.Resources(session_memory_mb=3072, budget_mb=6144)
+    worker_control.status.return_value = replace(worker, resources=resources)
+    assert await due() == [img[:25], img[25:]]
+    controls.current.return_value = controls.Controls(max_parallel_override=3, session_memory_override=1536)
+    assert await due() == [img[:25], img[25:], img2]
+    worker_control.status.return_value = worker
+
+    # Sessions that run or ended, and waiting sessions of other kinds, hold no batch back.
+    ceiling(3)
+    await add_sessions(
+        ("security-fleet", "running"),
+        ("security-fleet", "paused"),
+        ("security-fleet", "succeeded"),
+        ("security-analysis", "queued"),
+    )
+    assert await due() == [img[:25], img[25:], img2]
+
+    # Each waiting fleet session takes one place; the pairs left over stay due.
+    await add_sessions(("security-fleet", "queued"))
+    assert await due() == [img[:25], img[25:]]
+    await add_sessions(("security-fleet", "queued"), ("security-fleet", "queued"))
+    assert await due() == []
+    ceiling(4)
+    assert await due() == [img[:25]]
+    ceiling(0)
+    assert await due() == []
+    ceiling(10)
 
     # Only queued rows and rows that failed more than six hours ago are due.
     async with database.begin() as conn:
@@ -1083,7 +1273,7 @@ async def test_queue_batch_uses_registered_repository_or_none(database, fleet_se
     hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG2), ok("c.example.org", packages={"zlib": "1.0"})]
     images = [{"image_id": IMG, "scan": "scanned", "repositories": ["registry.example.org/other/app"]}]
     await security_fleet.ingest_inventory(snapshot(hosts, images=images + scanned(IMG2)), "t")
-    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"), vuln("CVE-2026-0002", "HIGH", package="openssl"))
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"), vuln("CVE-2026-0002", "CRITICAL", package="openssl"))
     await report(IMG2, vuln("CVE-2026-0003", "CRITICAL"))
     await report("c.example.org", vuln("CVE-2026-0004", "CRITICAL", package="zlib"), kind="host")
     await register_repository(database, IMG, branch="stable", command="make check")
@@ -1103,7 +1293,7 @@ async def test_queue_batch_uses_registered_repository_or_none(database, fleet_se
             True,
             False,
         )
-        assert (session.priority, session.priority_reason) == (75, "Fleet security assessment")
+        assert (session.priority, session.priority_reason) == (90, "Critical fleet security assessment")
         assert session.created_by == session.workspace_by == "LogosOSSAgent (security)"
         assert session.workspace_name == f"security-fleet-{session.id}" and session.ephemeral
         assert session.task.startswith(security_fleet_assess.FLEET_ANALYZE + "\nEvidence snapshot:\n")
@@ -1159,7 +1349,7 @@ async def test_queue_batch_uses_registered_repository_or_none(database, fleet_se
 async def test_reconcile_records_rating_and_fingerprint(database, fleet_settings, tmp_path):
     hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG)]
     await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG)), "t")
-    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"), vuln("CVE-2026-0002", "HIGH", package="openssl"))
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"), vuln("CVE-2026-0002", "CRITICAL", package="openssl"))
     await security_fleet.sync_assessments()
     await queue_all()
     rows = await assessments(database)

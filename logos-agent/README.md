@@ -99,6 +99,12 @@ is the worker session and the timestamp of its actual engine observation. A
 paused session must have a new observation for its own model; another model's
 update cannot resume it. Manual pause takes effect without a stability delay.
 
+When local sessions are running and the capacity request times out, the runner
+checks once more for up to 500 ms (or the configured timeout if shorter).
+Only a fresh engine reading can recover the timeout. A reported user backlog,
+stale observations or a failed second read still cause an immediate pause.
+The runner never starts work on a cached reading.
+
 | Setting | Default | Meaning |
 |---|---|---|
 | `LOGOS_AGENT_SCHEDULER_INTERVAL_S` | `2` | Delay between capacity checks |
@@ -1041,6 +1047,21 @@ remain tied to the repository, digest and scan time, and fresh evidence causes a
 new assessment. A scan is an observation, not a claim about the deployed image.
 Do not use `--ignore-unfixed`: that removes the incidents that need containment.
 A scan with no findings does not automatically close previous incidents.
+
+Fleet imports keep the full report's findings and the original Trivy targets.
+For OS packages on the same immutable image, the assessment compares the
+distribution and version across direct registry scans and CycloneDX reports
+named `<image-id>.cdx.json`. Switching between these sources alone keeps the
+rating and any override. Changed package paths, fixes, exposure, or additional
+images still require a new assessment. A failed assessment remains eligible
+for its separate retry after six hours.
+
+The fleet poller fills available queue slots with `CRITICAL` findings first.
+It uses the highest severity across all current hosts and images for each
+advisory, package and installed version. Critical batches get priority 90,
+other fleet batches 75. At each sync an existing automatic batch with any
+critical finding gets the higher priority too. Manual queue moves, running
+sessions, capacity limits and the retry delay still apply.
 
 Apt update lists can supply patch availability, but cannot cover every unfixed
 issue. debsecan/Trivy, Trivy Operator, OpenCVE and Dependency-Track can feed

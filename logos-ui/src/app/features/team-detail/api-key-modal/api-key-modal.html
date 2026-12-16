@@ -266,11 +266,14 @@
           <div class="custom-info">
             <div class="kd-section-title" style="margin: 0">Override Team Permissions</div>
             <div class="custom-hint">
-              If enabled, this key ignores team rules and uses custom permissions.
+              Choose this key’s own providers, models and aliases within the team’s privacy scope.
             </div>
           </div>
           <button
             class="toggle-btn"
+            role="switch"
+            aria-label="Override Team Permissions"
+            [attr.aria-checked]="fCustom()"
             type="button"
             [class.toggle-btn--on]="fCustom()"
             [disabled]="saveLoading()"
@@ -288,7 +291,18 @@
         } @else {
           @if (permsLoading()) {
             <div class="perms-loading"><i class="pi pi-spin pi-spinner"></i> Loading…</div>
+          } @else if (permsFailed()) {
+            <app-error-message message="Could not load permissions. Reopen this key to try again." />
           } @else {
+            <label class="perm-local">
+              <input class="perm-check" type="checkbox" [checked]="allLocalProviders()"
+                (change)="allLocalProviders.set(!allLocalProviders())" />
+              <span>
+                <strong>All local providers</strong>
+                <span class="custom-hint">Include current and future shared local workers. Reserved workers and
+                  third-party hardware need separate grants.</span>
+              </span>
+            </label>
             <div class="perms-columns">
               <div class="perms-col">
                 <div class="perms-col-title">Providers</div>
@@ -299,22 +313,32 @@
                 />
                 <div class="perm-list">
                   @for (p of filteredProviders(); track p.id) {
-                    <label class="perm-row">
+                    <label class="perm-row" [class.perm-row--disabled]="allLocalProviders() && p.shared_local">
                       <input
                         class="perm-check"
                         type="checkbox"
                         [checked]="isProviderSelected(p.id)"
+                        [disabled]="allLocalProviders() && p.shared_local"
                         (change)="toggleProvider(p.id)"
                       />
                       <span class="perm-name">{{ p.name }}</span>
                     </label>
+                    @if (p.cloud && isProviderSelected(p.id)) {
+                      <label class="perm-row perm-synced">
+                        <input class="perm-check" type="checkbox"
+                          [attr.aria-label]="'Allow all synced models from ' + p.name"
+                          [checked]="syncedProviders().has(p.id)"
+                          (change)="toggleSyncedModels(p.id)" />
+                        Allow all synced models
+                      </label>
+                    }
                   } @empty {
                     <div class="perm-empty">No providers.</div>
                   }
                 </div>
               </div>
               <div class="perms-col">
-                <div class="perms-col-title">Models</div>
+                <div class="perms-col-title">Individual models</div>
                 <app-search-input
                   placeholder="Search…"
                   [value]="modelSearch()"
@@ -336,6 +360,10 @@
                   }
                 </div>
               </div>
+            </div>
+            <div class="custom-hint">
+              Synced models are included only on the chosen cloud provider, including future syncs.
+              Individual model grants apply across all selected providers that serve them.
             </div>
             <div class="perms-col perms-col--aliases">
               <div class="perms-col-title">Aliases</div>
@@ -386,7 +414,7 @@
         {{ canEdit ? 'Cancel' : 'Close' }}
       </button>
       @if (canEdit) {
-        <button class="btn-primary" type="button" [disabled]="saveLoading()" (click)="save()">
+        <button class="btn-primary" type="button" [disabled]="saveDisabled()" (click)="save()">
           @if (saveLoading()) {
             <i class="pi pi-spin pi-spinner"></i>
           }

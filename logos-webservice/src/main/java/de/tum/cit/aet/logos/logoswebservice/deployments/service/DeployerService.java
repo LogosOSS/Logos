@@ -169,12 +169,20 @@ public class DeployerService {
     /** Note that the deployer is alive. Only the columns of the heartbeat are written: see the repository. */
     @Transactional
     public void touch(UUID id, String version) {
-        if (version == null || version.isBlank()) {
-            deployers.markSeen(id, clock.instant());
-            return;
-        }
+        // A replayed report may be from an earlier installation. Only polls describe the current updater.
+        deployers.markSeen(id, clock.instant(), cleanVersion(version), null);
+    }
+
+    @Transactional
+    public void recordPoll(Deployer deployer, String version, boolean nativeMlx) {
+        deployers.markSeen(deployer.getId(), clock.instant(), cleanVersion(version),
+            deployer.getKind() == DeployerKind.worker && nativeMlx);
+    }
+
+    private static String cleanVersion(String version) {
+        if (version == null || version.isBlank()) return null;
         String clean = version.strip();
-        deployers.markSeenWithVersion(id, clock.instant(), clean.substring(0, Math.min(clean.length(), MAX_VERSION_CHARS)));
+        return clean.substring(0, Math.min(clean.length(), MAX_VERSION_CHARS));
     }
 
     public boolean isOnline(Deployer deployer, Instant now) {
