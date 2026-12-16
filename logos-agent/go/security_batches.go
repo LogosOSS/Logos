@@ -147,7 +147,16 @@ func shownEvidence(checkout secMap, claim secClaim) secMap {
 	n := sort.Search(len(notes), func(i int) bool { return !fits(i + 1) })
 	return keeping(n)
 }
-func (s *secTransaction) dueBatches() []secBatch {
+func (s *secTransaction) dueBatches(ceiling int) []secBatch {
+	// Each queued session owns a workspace and a snapshot. Leave the remaining backlog on the pairs.
+	waiting := s.one(`SELECT count(*) AS waiting FROM agent_sessions WHERE trigger_kind='security-fleet' AND status='queued'`, nil)
+	if waiting == nil {
+		return nil
+	}
+	room := ceiling - int(waiting["waiting"].(int64))
+	if room <= 0 {
+		return nil
+	}
 	var result []secBatch
 	current := -1
 	for _, row := range s.rows(sqlDueFleetBatches, nil) {
@@ -160,6 +169,9 @@ func (s *secTransaction) dueBatches() []secBatch {
 				last.ids = append(last.ids, id)
 				continue
 			}
+		}
+		if len(result) == room {
+			continue
 		}
 		result = append(result, secBatch{kind, key, []int64{id}})
 		if queued {
@@ -183,10 +195,9 @@ func (s *secTransaction) queueBatch(batch secBatch) {
 	checkout := repo
 	claims := []secClaim{}
 	shown := []secClaim{}
+	evidence := s.batchEvidence(rows)
 	for _, row := range rows {
-		k := pairOf(row)
-		answer := s.one(sqlFindAnswers, secMap{"a": k[0], "p": k[1], "v": k[2]})
-		e := s.evidence([]secPair{k}, map[secPair]any{k: answer["answers"]})[k]
+		e := evidence[pairOf(row)]
 		if len(e["subjects"].([]secMap)) == 0 {
 			continue
 		}
@@ -236,7 +247,16 @@ func (s *secTransaction) queueBatch(batch secBatch) {
 	}
 }
 func (a *agentAPI) queueFleet(ctx context.Context, d database) error {
-	v, e := d.secDo(ctx, func(s *secTransaction) any { return s.dueBatches() })
+	worker, err := a.store.runner(ctx)
+	if err != nil || worker == nil {
+		return err
+	}
+	state, err := a.currentControls(ctx, nil, "")
+	if err != nil {
+		return err
+	}
+	ceiling := triggerCeiling(state, worker)
+	v, e := d.secDo(ctx, func(s *secTransaction) any { return s.dueBatches(ceiling) })
 	if e != nil {
 		return e
 	}

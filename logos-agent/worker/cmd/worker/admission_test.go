@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"logos.local/agent/capacity"
 )
@@ -239,5 +241,93 @@ func TestParallelUsesBudgetAndOperatorLimit(t *testing.T) {
 	}
 	if n, mb := s.parallel(record{"max_parallel": 3, "session_memory_mb": 2048}, record{}); n != 3 || mb != 2048 {
 		t.Fatal(n, mb)
+	}
+}
+
+func TestCapacityTimeoutConfirmation(t *testing.T) {
+	t.Setenv("LOGOS_AGENT_CAPACITY_TIMEOUT_S", "1")
+	local := []record{{"model": "small"}}
+	for _, tc := range []struct {
+		name     string
+		running  []record
+		discount bool
+		attempts int
+		ok       bool
+	}{
+		{"timeout", local, true, 2, true},
+		{"upstream timeout", local, true, 2, true},
+		{"busy", local, true, 2, true},
+		{"stale", local, true, 2, false},
+		{"legacy", local, true, 2, false},
+		{"timeout twice", local, true, 2, false},
+		{"unavailable", local, true, 1, false},
+		{"admission", local, false, 1, false},
+		{"idle", nil, true, 1, false},
+		{"remote", []record{{"inference_model_id": 7}}, true, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAdmission(t)
+			calls := 0
+			a.manager.w.core.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if tc.name == "unavailable" {
+					return response(503, nil), nil
+				}
+				if calls == 1 && tc.name == "upstream timeout" {
+					r := response(503, nil)
+					r.Header = http.Header{"X-Logos-Worker-Error": []string{"capacity-timeout"}}
+					return r, nil
+				}
+				if calls == 1 || tc.name == "timeout twice" {
+					return nil, context.DeadlineExceeded
+				}
+				if d, ok := req.Context().Deadline(); !ok || time.Until(d) > 500*time.Millisecond {
+					t.Error("unbounded retry")
+				}
+				if tc.name == "legacy" {
+					return response(200, a.snapshot), nil
+				}
+				now := time.Now()
+				if tc.name == "stale" {
+					now = now.Add(-time.Hour)
+				}
+				queued := 1
+				if tc.name == "busy" {
+					queued++
+				}
+				model := record{"loaded": true, "model_name": "small", "queue_depth": queued, "queued_by_api_key": record{"5": 1}, "engine_lanes": []record{{"runtime_state": "running", "requests_running": 0, "queue_waiting": 0}}, "admission": record{"can_admit": true, "batch_limit": 3}}
+				provider := record{"runtime": record{"session_id": "fixture", "observed_at": now, "online": true}, "models": record{"7": model}}
+				return response(200, record{"logosnode": record{"providers": record{"1": provider}}}), nil
+			})
+			got := a.manager.reading(t.Context(), policy{key: "5"}, nil, tc.running, tc.discount)
+			if calls != tc.attempts || got.OK != tc.ok {
+				t.Fatal(calls, got)
+			}
+			if pause, _ := got.Pause(.8); pause != (!tc.ok || tc.name == "busy") {
+				t.Fatal("unexpected pressure", got)
+			}
+		})
+	}
+}
+
+func TestOperatorPauseSkipsCapacityWait(t *testing.T) {
+	for _, watch := range []bool{false, true} {
+		a := newAdmission(t)
+		a.mode = "paused"
+		a.containerState = "running"
+		a.sessions = []record{{"id": 42, "status": "running", "model": "small", "container_id": "box"}}
+		a.manager.w.core.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+			if filepath.Base(req.URL.Path) == "snapshot" {
+				t.Error("requested a snapshot before operator pause")
+			}
+			return a.store(req)
+		})
+		run := a.manager.schedule
+		if watch {
+			run = a.manager.watchCapacity
+		}
+		if err := run(t.Context()); err != nil || a.sessions[0]["status"] != "paused" {
+			t.Fatal(err, a.sessions)
+		}
 	}
 }

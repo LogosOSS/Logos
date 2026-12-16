@@ -70,6 +70,9 @@ func (a *agentAPI) readSnapshot(ctx context.Context, target any) error {
 func (a *agentAPI) schedulerSnapshot(w http.ResponseWriter, r *http.Request) {
 	var snapshot map[string]json.RawMessage
 	if err := a.readSnapshot(r.Context(), &snapshot); err != nil || snapshot == nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			w.Header().Set("X-Logos-Worker-Error", "capacity-timeout")
+		}
 		reject(w, 503, "Scheduler snapshot unavailable")
 		return
 	}

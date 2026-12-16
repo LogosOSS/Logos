@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -87,23 +88,39 @@ func remote(row record) bool {
 	return row["inference_provider_id"] != nil || row["inference_model_id"] != nil
 }
 func (s *sessionManager) reading(ctx context.Context, p policy, lanes map[capacity.Deployment]bool, running []record, discount bool) capacity.Reading {
-	ctx, stop := context.WithTimeout(ctx, time.Duration(envFloat("LOGOS_AGENT_CAPACITY_TIMEOUT_S", 1)*float64(time.Second)))
-	defer stop()
-	var data json.RawMessage
-	if err := s.w.core.call(ctx, "capacity/snapshot", record{}, &data); err != nil {
-		return capacity.Unknown("worker capacity snapshot unavailable")
-	}
 	ours := map[string]int{}
 	for _, r := range running {
 		if !remote(r) {
 			ours[strings.ToLower(stringAt(r, "model"))]++
 		}
 	}
-	r, err := capacity.Parse(data, capacity.Options{Lane: lanes, OwnKey: p.key, OwnSessions: ours, DiscountOwn: discount, MaxAge: time.Duration(envFloat("LOGOS_AGENT_CAPACITY_METRIC_MAX_AGE_S", 30) * float64(time.Second)), Now: time.Now()})
-	if err != nil {
-		return capacity.Unknown("invalid worker capacity snapshot")
+	opts := capacity.Options{Lane: lanes, OwnKey: p.key, OwnSessions: ours, DiscountOwn: discount, MaxAge: time.Duration(envFloat("LOGOS_AGENT_CAPACITY_METRIC_MAX_AGE_S", 30) * float64(time.Second))}
+	timeout := time.Duration(envFloat("LOGOS_AGENT_CAPACITY_TIMEOUT_S", 1) * float64(time.Second))
+	reading, timedOut := s.snapshot(ctx, opts, timeout)
+	if timedOut && ctx.Err() == nil && discount && len(ours) > 0 {
+		// Only a fresh live observation may avert a pause after a timeout.
+		retry, _ := s.snapshot(ctx, opts, min(timeout, 500*time.Millisecond))
+		if retry.OK && retry.Dynamic {
+			return retry
+		}
 	}
-	return r
+	return reading
+}
+
+func (s *sessionManager) snapshot(ctx context.Context, opts capacity.Options, timeout time.Duration) (capacity.Reading, bool) {
+	ctx, stop := context.WithTimeout(ctx, timeout)
+	defer stop()
+	var data json.RawMessage
+	if err := s.w.core.call(ctx, "capacity/snapshot", record{}, &data); err != nil {
+		var status *httpStatus
+		timedOut := errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &status) && status.kind == "capacity-timeout")
+		return capacity.Unknown("worker capacity snapshot unavailable"), timedOut
+	}
+	r, err := capacity.Parse(data, opts)
+	if err != nil {
+		return capacity.Unknown("invalid worker capacity snapshot"), false
+	}
+	return r, false
 }
 func (s *sessionManager) available(r capacity.Reading, spent bool) bool {
 	if !r.Dynamic {
@@ -187,6 +204,18 @@ func (s *sessionManager) capacityFor(ctx context.Context, p policy, running, pau
 	return s.reading(ctx, p, lanes, running, true)
 }
 
+func (s *sessionManager) freezeRunning(ctx context.Context, running []record, operator bool, reason string) error {
+	for _, row := range running {
+		if !operator && remote(row) {
+			continue
+		}
+		if err := s.freeze(ctx, row, reason); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Pressure monitoring stays responsive while the admission pass waits for a slot
 // or a store write. Freeze rechecks ownership/state under the shared yield lock.
 func (s *sessionManager) watchCapacity(ctx context.Context) error {
@@ -202,6 +231,9 @@ func (s *sessionManager) watchCapacity(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if len(running) > 0 && stringAt(control, "mode") == "paused" {
+		return s.freezeRunning(ctx, running, true, "the runner is paused")
+	}
 	var paused []record
 	if len(running) == 0 {
 		paused, err = s.rows(ctx, "paused")
@@ -212,16 +244,8 @@ func (s *sessionManager) watchCapacity(ctx context.Context) error {
 	reading := s.capacityFor(ctx, p, running, paused)
 	s.observe(reading)
 	pressure, why := reading.Pause(s.w.cfg.pauseLoad)
-	operator := stringAt(control, "mode") == "paused"
-	if operator {
-		why = "the runner is paused"
-	}
-	for _, row := range running {
-		if operator || (pressure && !remote(row)) {
-			if err := s.freeze(ctx, row, why); err != nil {
-				return err
-			}
-		}
+	if pressure {
+		return s.freezeRunning(ctx, running, false, why)
 	}
 	return nil
 }
@@ -255,6 +279,10 @@ func (s *sessionManager) schedule(ctx context.Context) error {
 			return err
 		}
 	}
+	mode := stringAt(control, "mode")
+	if mode == "paused" && len(running) > 0 {
+		return s.freezeRunning(ctx, running, true, "the runner is paused")
+	}
 	p, err := s.policy(ctx)
 	if err != nil {
 		return err
@@ -262,21 +290,12 @@ func (s *sessionManager) schedule(ctx context.Context) error {
 	reading := s.capacityFor(ctx, p, running, paused)
 	s.observe(reading)
 	pressure, reason := reading.Pause(s.w.cfg.pauseLoad)
-	mode := stringAt(control, "mode")
 	if mode == "paused" {
-		pressure, reason = true, "the runner is paused"
+		return nil
 	}
 	if pressure {
-		for _, row := range running {
-			if remote(row) && mode != "paused" {
-				continue
-			}
-			if err = s.freeze(ctx, row, reason); err != nil {
-				return err
-			}
-		}
-		if mode == "paused" {
-			return nil
+		if err := s.freezeRunning(ctx, running, false, reason); err != nil {
+			return err
 		}
 	}
 	for _, row := range paused {
@@ -307,7 +326,7 @@ func (s *sessionManager) schedule(ctx context.Context) error {
 			}
 		}
 	}
-	if mode == "draining" || mode == "paused" {
+	if mode == "draining" {
 		return nil
 	}
 	var waitingRemote bool

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -60,7 +61,44 @@ func canonicalFact(v any, parent string, ordered bool) string {
 		return b.String()
 	}
 }
+
+var imageManifest = regexp.MustCompile(`^[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64}$`)
+
+// Trivy names the same image OS by manifest or CycloneDX input. Keep raw targets in the task.
+func imageFinding(image string, finding secMap) secMap {
+	source, distro, ok := strings.Cut(secString(finding["target"]), " (")
+	if !ok || len(distro) < 2 || !strings.HasSuffix(distro, ")") {
+		return finding
+	}
+	filename := source[strings.LastIndexByte(source, '/')+1:]
+	if filename != image+".cdx.json" && !imageManifest.MatchString(source) {
+		return finding
+	}
+	return secMerge(finding, secMap{"target": secMap{"image_os": strings.TrimSuffix(distro, ")")}})
+}
+
 func secFingerprint(e secMap) string {
+	subjects := secDocs(e["subjects"])
+	for i, sub := range subjects {
+		if sub["kind"] != "image" {
+			continue
+		}
+		findings := secDocs(sub["findings"])
+		if len(findings) == 0 {
+			continue
+		}
+		for j, f := range findings {
+			findings[j] = imageFinding(secString(sub["key"]), f)
+		}
+		subjects[i] = secMerge(sub, secMap{"findings": findings})
+	}
+	if len(subjects) > 0 {
+		e = secMerge(e, secMap{"subjects": subjects})
+	}
+	return rawFingerprint(e)
+}
+
+func rawFingerprint(e secMap) string {
 	body := secMerge(e, secMap{"advisory": secPick(secObj(e["advisory"]), "title")})
 	sum := sha256.Sum256([]byte(secCanonical(body)))
 	return hex.EncodeToString(sum[:])
@@ -184,6 +222,17 @@ func (s *secTransaction) evidence(keys []secPair, answers map[secPair]any) map[s
 	}
 	return result
 }
+func (s *secTransaction) batchEvidence(rows []secMap) map[secPair]secMap {
+	keys := make([]secPair, 0, len(rows))
+	answers := make(map[secPair]any, len(rows))
+	for _, row := range rows {
+		k := pairOf(row)
+		keys = append(keys, k)
+		answers[k] = row["answers"]
+	}
+	return s.evidence(keys, answers)
+}
+
 func (s *secTransaction) syncPairs() int {
 	rows := s.rows(sqlTrackedPairs, secMap{"assess_ranks": secRanks()})
 	keys := make([]secPair, 0, len(rows))
@@ -198,36 +247,41 @@ func (s *secTransaction) syncPairs() int {
 		return 0
 	}
 	locked := s.rows(sqlLockPairs, secWanted(keys))
-	keys = keys[:0]
-	answers := map[secPair]any{}
-	for _, r := range locked {
-		k := pairOf(r)
-		keys = append(keys, k)
-		answers[k] = r["answers"]
-	}
-	e := s.evidence(keys, answers)
+	evidence := s.batchEvidence(locked)
 	requeued := 0
 	for _, r := range locked {
-		fp := secFingerprint(e[pairOf(r)])
-		p := secMap{"id": r["id"], "fp": fp}
-		if fp == r["evidence_fingerprint"] {
-			if r["status"] == "rated" && r["rated_fingerprint"] != fp {
-				s.exec(sqlRequeueExpired, p)
-				requeued++
-			}
-			continue
-		}
-		if r["status"] == "analyzing" {
-			s.exec(sqlRequeueOverride, p)
-		} else {
-			s.exec(sqlRequeueChanged, p)
+		if s.syncFingerprint(r, evidence[pairOf(r)]) {
 			requeued++
+		}
+	}
+	return requeued
+}
+
+func (s *secTransaction) syncFingerprint(r, evidence secMap) bool {
+	fp := secFingerprint(evidence)
+	previous := secString(r["evidence_fingerprint"])
+	p := secMap{"id": r["id"], "fp": fp}
+	rated := r["status"] == "rated"
+	if previous != "" && fp != previous && rawFingerprint(evidence) == previous {
+		// Only migrate claims and ratings that described this exact snapshot. Keep the retry clock.
+		s.exec(sqlUpgradeFingerprint, p)
+	} else if fp != previous {
+		requeue := r["status"] != "analyzing" && !(rated && r["rated_fingerprint"] == fp)
+		if requeue {
+			s.exec(sqlRequeueChanged, p)
+		} else {
+			s.exec(sqlRequeueOverride, p)
 		}
 		if r["override"] != nil {
 			s.event(true, r["id"], "override_cleared", "LogosOSSAgent", secMap{"override": r["override"]})
 		}
+		return requeue
 	}
-	return requeued
+	if rated && r["rated_fingerprint"] != previous && r["rated_fingerprint"] != fp {
+		s.exec(sqlRequeueExpired, p)
+		return true
+	}
+	return false
 }
 func (s *secTransaction) fleetAction(req securityInput) any {
 	values := secMap{"id": req.id}
@@ -265,7 +319,7 @@ func (s *secTransaction) fleetAction(req securityInput) any {
 		e := s.evidence([]secPair{k}, map[secPair]any{k: answer["answers"]})[k]
 		fp := row["evidence_fingerprint"]
 		requeue := false
-		if len(e["subjects"].([]secMap)) > 0 {
+		if len(e["subjects"].([]secMap)) > 0 && rawFingerprint(e) != fp {
 			fp = secFingerprint(e)
 			requeue = fp != row["evidence_fingerprint"] && row["status"] != "analyzing"
 		}

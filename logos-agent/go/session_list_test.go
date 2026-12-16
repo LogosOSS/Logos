@@ -83,6 +83,13 @@ func testSessionListSQL(t *testing.T, d database) {
 			t.Errorf("unexpected summary key %s", k)
 		}
 	}
+	if _, err := d.Exec(`UPDATE agent_sessions SET created_at=now()+interval '1 hour' WHERE id=4`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = d.summaries(ctx, nil, "", nil, 1)
+	if err != nil || len(rows) != 1 || json.Unmarshal(rows[0], &s) != nil || s["status"] == "queued" {
+		t.Fatalf("new queued session displaced active work: %s, %v", rows, err)
+	}
 	workspace := int64(12)
 	rows, err = d.summaries(ctx, nil, "queued", &workspace, 1)
 	if err != nil || len(rows) != 1 {

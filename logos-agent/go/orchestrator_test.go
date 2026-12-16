@@ -50,6 +50,12 @@ func TestCoreForwardsBoundCancellationAndSnapshot(t *testing.T) {
 	code.Store(503)
 	run("model/cancel", `{"address":"172.22.0.8"}`, 200, `"cancelled":null`)
 	run("capacity/snapshot", `{}`, 503, "Scheduler snapshot unavailable")
+	t.Setenv("LOGOS_AGENT_CAPACITY_TIMEOUT_S", "0.000000001")
+	recorder := httptest.NewRecorder()
+	api.ServeHTTP(recorder, request("/worker/v1/capacity/snapshot", `{}`))
+	if recorder.Code != 503 || recorder.Header().Get("X-Logos-Worker-Error") != "capacity-timeout" {
+		t.Fatal(recorder.Code, recorder.Header())
+	}
 	t.Setenv("LOGOS_INTERNAL_SECRET", "")
 	run("capacity/snapshot", `{}`, 503, "Scheduler snapshot unavailable")
 }

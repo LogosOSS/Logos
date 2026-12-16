@@ -222,6 +222,9 @@ func secStrings(x any) []string {
 	return a
 }
 func secDocs(x any) []secMap {
+	if rows, ok := x.([]secMap); ok {
+		return append([]secMap(nil), rows...)
+	}
 	var a []secMap
 	for _, v := range secList(x) {
 		a = append(a, secObj(v))

@@ -51,6 +51,10 @@ func securityDatabase(t *testing.T) database {
 	if _, err = db.Exec(string(schema)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = db.Exec(`CREATE TABLE agent_worker_registry (worker_id text, last_contact timestamptz, ready boolean, resources jsonb);
+        CREATE TABLE agent_controls (id int, mode text, mode_reason text, max_parallel int, session_memory_mb int, comments_scanned_at timestamptz, updated_by text, updated_at timestamptz);`); err != nil {
+		t.Fatal(err)
+	}
 	return database{db}
 }
 func TestSecurityFleetPostgres(t *testing.T) {
@@ -186,6 +190,7 @@ func TestSecurityFleetPostgres(t *testing.T) {
 			}
 		}
 	}
+	testRescan(t, d, pair, digest)
 	original := secFingerprint(evidence)
 	fact["image"] = "other:latest"
 	updated := secObj(request("PUT", route, fact, 200))
@@ -234,6 +239,17 @@ func TestSecurityFleetPostgres(t *testing.T) {
 	if len(secList(events)) != 3 {
 		t.Fatal(events)
 	}
+	exec(`INSERT INTO agent_controls (id,mode,max_parallel) VALUES(1,'running',1);
+        INSERT INTO agent_worker_registry VALUES ('worker',now(),true,'{"session_memory_mb":1024,"budget_mb":4096}');
+        INSERT INTO agent_sessions (status,trigger_kind) VALUES ('queued','security-fleet')`)
+	if e := api.queueFleet(ctx, d); e != nil {
+		t.Fatal(e)
+	}
+	var count int
+	if e := d.QueryRow("SELECT count(*) FROM agent_sessions").Scan(&count); e != nil || count != 1 {
+		t.Fatal("queued beyond operator ceiling", count, e)
+	}
+	exec("UPDATE agent_sessions SET status='running' WHERE trigger_kind='security-fleet'")
 	if e := api.queueFleet(ctx, d); e != nil {
 		t.Fatal(e)
 	}
@@ -261,6 +277,7 @@ func TestSecurityFleetPostgres(t *testing.T) {
 	if e := api.reconcileFleet(ctx, d); e != nil {
 		t.Fatal(e)
 	}
+	syncPairs()
 	if get("/security/fleet/summary")["armed_total"] != 0.0 {
 		t.Fatal("completed fleet report not applied")
 	}
@@ -467,5 +484,50 @@ func TestSecurityPollerCompletesDatabasePassAndDrainsOnShutdown(t *testing.T) {
 	stop()
 	if api.securityState.polling {
 		t.Fatal("poller still running after shutdown")
+	}
+}
+
+func testRescan(t *testing.T, d database, pair secPair, digest string) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	s := &secTransaction{tx: tx, ctx: ctx}
+	target := func(name string) {
+		t.Helper()
+		if _, err := tx.Exec(`UPDATE security_fleet_findings SET target=$1 WHERE subject_kind='image'`, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target("demo@" + digest + " (distribution 1)")
+	evidence := s.evidence([]secPair{pair}, nil)[pair]
+	old, newFP := rawFingerprint(evidence), secFingerprint(evidence)
+	if old == newFP || s.err != nil {
+		t.Fatal("missing image target", s.err)
+	}
+	if _, err = tx.Exec(`UPDATE security_fleet_assessments SET status='rated',evidence_fingerprint=$1,
+        rated_fingerprint=$1, claimed_fingerprint='superseded',override='{}',updated_at='2025-01-01'`, old); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		if n := s.syncPairs(); n != 0 || s.err != nil {
+			t.Fatal(n, s.err)
+		}
+		var ok bool
+		if err := tx.QueryRow(`SELECT status='rated' AND evidence_fingerprint=$1 AND rated_fingerprint=$1
+            AND claimed_fingerprint='superseded' AND override IS NOT NULL AND updated_at='2025-01-01' FROM security_fleet_assessments`, newFP).Scan(&ok); err != nil || !ok {
+			t.Fatal("rating, claim, override or retry clock changed", err)
+		}
+	}
+	check()
+	target("inventory/" + digest + ".cdx.json (distribution 1)")
+	check()
+	target("inventory/" + digest + ".cdx.json (distribution 2)")
+	if n := s.syncPairs(); n != 1 || s.err != nil {
+		t.Fatal("changed distribution was ignored", n, s.err)
 	}
 }

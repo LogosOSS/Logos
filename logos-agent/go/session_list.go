@@ -37,7 +37,7 @@ WITH selected AS MATERIALIZED (
  FROM agent_sessions s JOIN agent_workspaces w ON w.id=s.workspace_id
  LEFT JOIN team_repositories tr ON tr.id=s.team_repository_id LEFT JOIN teams t ON t.id=tr.team_id
  WHERE ($1::bigint IS NULL OR s.id=$1) AND ($2::text='' OR s.status=$2) AND ($3::bigint IS NULL OR s.workspace_id=$3)
- ORDER BY s.created_at DESC LIMIT $4
+ ORDER BY (s.status NOT IN ('queued','succeeded','failed','cancelled')) DESC, s.created_at DESC LIMIT $4
 )` + pauseBoundaries + `
 SELECT to_jsonb(s) || jsonb_build_object(
    'paused_seconds',coalesce(timing.paused_seconds,0)::double precision,

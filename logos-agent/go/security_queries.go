@@ -219,7 +219,7 @@ const sqlFindAdvisories = `SELECT advisory_id, title, description FROM security_
 const sqlFindAnswers = `SELECT answers FROM security_fleet_assessments
                     WHERE advisory_id = :a AND package = :p AND installed_version = :v`
 
-const sqlTrackedPairs = `WITH ` + secPresent + `, ` + secTracked + ` SELECT * FROM tracked`
+const sqlTrackedPairs = `WITH ` + secPresent + `, ` + secTracked + ` SELECT advisory_id, package, installed_version, id FROM tracked`
 
 const sqlCreatePairs = `INSERT INTO security_fleet_assessments (advisory_id, package, installed_version)
                         VALUES (:a, :p, :v) ON CONFLICT DO NOTHING`
@@ -231,6 +231,11 @@ const sqlLockPairs = `SELECT a.id, a.advisory_id, a.package, a.installed_version
                                 ON w.advisory_id = a.advisory_id AND w.package = a.package
                                 AND w.installed_version = a.installed_version
                             ORDER BY a.id FOR UPDATE OF a`
+
+const sqlUpgradeFingerprint = `UPDATE security_fleet_assessments SET evidence_fingerprint = :fp,
+    rated_fingerprint = CASE WHEN rated_fingerprint = evidence_fingerprint THEN :fp ELSE rated_fingerprint END,
+    claimed_fingerprint = CASE WHEN claimed_fingerprint = evidence_fingerprint THEN :fp ELSE claimed_fingerprint END
+    WHERE id = :id`
 
 const sqlRequeueOverride = `UPDATE security_fleet_assessments SET evidence_fingerprint = :fp, override = NULL,
                             updated_at = now() WHERE id = :id`
@@ -404,7 +409,7 @@ const sqlDueFleetBatches = `WITH ` + secPresent + `,
                 JOIN security_fleet_assessments a ON a.id = f.id
                 ORDER BY f.subject_kind = 'image' DESC, f.subject_key, f.id`
 
-const sqlClaimBatch = `SELECT a.id, a.advisory_id, a.package, a.installed_version
+const sqlClaimBatch = `SELECT a.id, a.advisory_id, a.package, a.installed_version, a.answers
                             FROM security_fleet_assessments a WHERE a.id = ANY(:ids) AND (a.status = 'queued' OR (a.status = 'failed' AND a.updated_at < now() - interval '6 hours'))
                             ORDER BY a.id FOR UPDATE SKIP LOCKED`
 
