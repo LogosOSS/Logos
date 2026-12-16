@@ -1056,6 +1056,13 @@ rating and any override. Changed package paths, fixes, exposure, or additional
 images still require a new assessment. A failed assessment remains eligible
 for its separate retry after six hours.
 
+The fleet poller fills available queue slots with `CRITICAL` findings first.
+It uses the highest severity across all current hosts and images for each
+advisory, package and installed version. Critical batches get priority 90,
+other fleet batches 75. At each sync an existing automatic batch with any
+critical finding gets the higher priority too. Manual queue moves, running
+sessions, capacity limits and the retry delay still apply.
+
 Apt update lists can supply patch availability, but cannot cover every unfixed
 issue. debsecan/Trivy, Trivy Operator, OpenCVE and Dependency-Track can feed
 manually normalized incidents through `/security/incidents`. Native adapters,
