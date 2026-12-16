@@ -1,0 +1,65 @@
+---
+name: Logos - Orchestrator release comparison
+on:
+  pull_request:
+    paths:
+      - "logos-orchestrator/**"
+      - "logos-workernode/control/**"
+      - "benchmarks/orchestrator_*/**"
+      - "benchmarks/gpu_worker/**"
+      - "e2e/harness/fake_vllm/**"
+      - ".github/workflows/logos_benchmark-orchestrator-release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      BASE: 619d1ed078fb87f2a2bc4b43a0d3bcc50572e635
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.BASE }}
+          path: reference
+      - name: Prepare release images and benchmark template
+        id: prepare
+        run: |
+          bash benchmarks/orchestrator_native_protocols/prepare.sh
+      - name: Compare public audio, operator requests and manual jobs
+        run: |
+          set -eu
+          mapfile -t args < "$RUNNER_TEMP/release-args"
+          failed=0
+          python3 benchmarks/orchestrator_native_protocols/compare.py "${args[@]}" \
+            --media --output "$RUNNER_TEMP/results/media" || failed=1
+          for script in orchestrator_nightly/measure orchestrator_manual_benchmarks/compare; do
+            python3 "benchmarks/$script.py" "${args[@]}" --output "$RUNNER_TEMP/results/$script" || failed=1
+          done
+          exit "$failed"
+      - name: Publish completed HTTP measurements before the scheduler replay
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: orchestrator-release-http
+          path: ${{ runner.temp }}/results
+      - name: Compare automatic nightly admission, measurement and recovery
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          set -eu
+          mapfile -t args < "$RUNNER_TEMP/release-args"
+          python3 benchmarks/orchestrator_nightly/lifecycle.py "${args[@]}" \
+            --output "$RUNNER_TEMP/results/orchestrator_nightly/lifecycle"
+      - name: Save per-arm image sizes, receipts and individual timings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: orchestrator-release-comparison
+          path: ${{ runner.temp }}/results

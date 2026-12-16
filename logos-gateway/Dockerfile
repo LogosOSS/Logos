@@ -11,6 +11,11 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY *.go ./
+COPY minilm ./minilm
+COPY answerreuse ./answerreuse
+COPY credentials ./credentials
+COPY modelnames ./modelnames
+COPY billingcounts ./billingcounts
 COPY testdata ./testdata
 RUN --mount=from=answer-encoder,source=/model,target=/answer-encoder,ro LOGOS_ANSWER_ENCODER_DIR=/answer-encoder go test ./... && CGO_ENABLED=0 go build -trimpath -o /gateway .
 

@@ -1,0 +1,153 @@
+{
+  "base": "619d1ed078fb87f2a2bc4b43a0d3bcc50572e635",
+  "rounds": [
+    {
+      "arm": "python",
+      "transcriptions_completion_p50_ms": 55.9690335,
+      "transcriptions_completion_p95_ms": 65.6664298,
+      "transcriptions_completion_p99_ms": 69.97146757999997,
+      "transcriptions_rps": 68.84156140780274,
+      "translations_completion_p50_ms": 55.402365,
+      "translations_completion_p95_ms": 62.339912549999994,
+      "translations_completion_p99_ms": 75.66272937999993,
+      "translations_rps": 67.64445957895276,
+      "speech_completion_p50_ms": 51.8410625,
+      "speech_completion_p95_ms": 106.78921305,
+      "speech_completion_p99_ms": 134.94080921999995,
+      "speech_rps": 68.0827353655054
+    },
+    {
+      "arm": "go",
+      "transcriptions_completion_p50_ms": 60.0773725,
+      "transcriptions_completion_p95_ms": 66.4518075,
+      "transcriptions_completion_p99_ms": 70.12891575999998,
+      "transcriptions_rps": 66.24054935473518,
+      "translations_completion_p50_ms": 59.7028045,
+      "translations_completion_p95_ms": 67.3371265,
+      "translations_completion_p99_ms": 70.76427757999998,
+      "translations_rps": 66.51968532430479,
+      "speech_completion_p50_ms": 55.2508625,
+      "speech_completion_p95_ms": 59.146817299999995,
+      "speech_completion_p99_ms": 62.002921019999995,
+      "speech_rps": 71.42743799630198
+    },
+    {
+      "arm": "go",
+      "transcriptions_completion_p50_ms": 59.569913,
+      "transcriptions_completion_p95_ms": 65.45613864999999,
+      "transcriptions_completion_p99_ms": 74.32486705999999,
+      "transcriptions_rps": 68.25591768834595,
+      "translations_completion_p50_ms": 59.9739785,
+      "translations_completion_p95_ms": 69.0035895,
+      "translations_completion_p99_ms": 73.98910111999999,
+      "translations_rps": 65.87908698543917,
+      "speech_completion_p50_ms": 55.0953075,
+      "speech_completion_p95_ms": 60.1123505,
+      "speech_completion_p99_ms": 60.69615079,
+      "speech_rps": 71.95337663137516
+    },
+    {
+      "arm": "python",
+      "transcriptions_completion_p50_ms": 54.904909,
+      "transcriptions_completion_p95_ms": 63.669600949999996,
+      "transcriptions_completion_p99_ms": 71.43971492,
+      "transcriptions_rps": 70.746410691355,
+      "translations_completion_p50_ms": 55.127987,
+      "translations_completion_p95_ms": 62.02248449999999,
+      "translations_completion_p99_ms": 71.96531681999997,
+      "translations_rps": 71.54272415285375,
+      "speech_completion_p50_ms": 51.3139465,
+      "speech_completion_p95_ms": 98.15976649999998,
+      "speech_completion_p99_ms": 117.45993469999992,
+      "speech_rps": 71.11928745852593
+    },
+    {
+      "arm": "python",
+      "transcriptions_completion_p50_ms": 54.813837,
+      "transcriptions_completion_p95_ms": 67.93743889999999,
+      "transcriptions_completion_p99_ms": 81.76873791999998,
+      "transcriptions_rps": 70.3345495378497,
+      "translations_completion_p50_ms": 54.754987,
+      "translations_completion_p95_ms": 61.50221574999998,
+      "translations_completion_p99_ms": 73.73244479999997,
+      "translations_rps": 71.02894332996709,
+      "speech_completion_p50_ms": 50.6006775,
+      "speech_completion_p95_ms": 127.19289619999991,
+      "speech_completion_p99_ms": 162.69497375999995,
+      "speech_rps": 68.47191926042915
+    },
+    {
+      "arm": "go",
+      "transcriptions_completion_p50_ms": 56.2864125,
+      "transcriptions_completion_p95_ms": 60.456254449999996,
+      "transcriptions_completion_p99_ms": 72.63054208999996,
+      "transcriptions_rps": 70.03736821894644,
+      "translations_completion_p50_ms": 57.438696,
+      "translations_completion_p95_ms": 65.06280145,
+      "translations_completion_p99_ms": 71.00552957,
+      "translations_rps": 69.28458177432334,
+      "speech_completion_p50_ms": 53.1855005,
+      "speech_completion_p95_ms": 56.7311605,
+      "speech_completion_p99_ms": 57.415433279999995,
+      "speech_rps": 74.29890462332271
+    }
+  ],
+  "median": {
+    "go": {
+      "transcriptions_completion_p50_ms": 59.569913,
+      "transcriptions_completion_p95_ms": 65.45613864999999,
+      "transcriptions_completion_p99_ms": 72.63054208999996,
+      "transcriptions_rps": 68.25591768834595,
+      "translations_completion_p50_ms": 59.7028045,
+      "translations_completion_p95_ms": 67.3371265,
+      "translations_completion_p99_ms": 71.00552957,
+      "translations_rps": 66.51968532430479,
+      "speech_completion_p50_ms": 55.0953075,
+      "speech_completion_p95_ms": 59.146817299999995,
+      "speech_completion_p99_ms": 60.69615079,
+      "speech_rps": 71.95337663137516
+    },
+    "python": {
+      "transcriptions_completion_p50_ms": 54.904909,
+      "transcriptions_completion_p95_ms": 65.6664298,
+      "transcriptions_completion_p99_ms": 71.43971492,
+      "transcriptions_rps": 70.3345495378497,
+      "translations_completion_p50_ms": 55.127987,
+      "translations_completion_p95_ms": 62.02248449999999,
+      "translations_completion_p99_ms": 73.73244479999997,
+      "translations_rps": 71.02894332996709,
+      "speech_completion_p50_ms": 51.3139465,
+      "speech_completion_p95_ms": 106.78921305,
+      "speech_completion_p99_ms": 134.94080921999995,
+      "speech_rps": 68.47191926042915
+    }
+  },
+  "settled": 1170,
+  "regressions": [],
+  "non_comparable": {
+    "speech": "The released reference returned different bytes or content type."
+  },
+  "images": {
+    "worker_fixture": "sha256:6201fcebddf2a68fafe9f7c033a8d31b506e428ded28d524501e2e56f90bc7d6",
+    "python_controller": "sha256:7e81260dbf747818ecad7374568ccd520cbd738b9076ded48ddced211ad55138",
+    "go_controller": "sha256:7dee556ae2ceafefb755fd88ae19fb73ac946333fd9f1021744b5f873cc39870"
+  },
+  "reference_source_trees": {
+    "logos-orchestrator/src": "d374657604871728bacaa977a7c8fd86bb697ad5",
+    "logos-workernode/logos_worker_node": "7cdc1d3fb235a6ee52a755f1276a2b7ae515c287"
+  },
+  "go_worker_sha256": "b19e40d4d990fd75d2b881e3f961b32c43ad6e04314390d65a6c965f1ca82d7f",
+  "aisim_sha256": "f71d0c69f632aeeccf7053e1fcea16e41e5f0b6dff0fc4aee2cbb272b900c391",
+  "lane_fixture_sha256": {
+    "fake_vllm/audio.py": "f85a6909eff773ef45ccee3c09d8a23cc7435aa33b3275beb290fd8986bf459c",
+    "fake_vllm/native.py": "56eeb0d0924e1719c9f0bc11f635e181e040ad38ea09351f00230e82f7307309",
+    "fake_vllm/structured.py": "6b011c16550e8db6523ec424135cfbf596056ad28a4f39d2b075ef1472dbef87",
+    "gpusim/server.py": "18c848832e1f2a9ad2ad3006d983f230ef55966a208be110eb6b1254113018cd"
+  },
+  "cpu_sets": {
+    "controller": "0,1",
+    "worker": "2",
+    "client": "3"
+  },
+  "concurrency": 4
+}

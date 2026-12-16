@@ -1,0 +1,395 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"maps"
+	"net/http"
+	"reflect"
+	"slices"
+	"time"
+)
+
+// A worker restart discards its lane runtimes. Spring owns the lock revision;
+// only restore_lanes is updated by the planner, under the same row lock as an unload.
+type lockRevision struct {
+	revision int64
+	held     bool
+}
+
+type restoreLock struct {
+	id       string
+	revision int64
+	record   map[string]map[string]any
+}
+type restoreWork struct {
+	id, model, command, lock string
+	revision                 int64
+	config                   map[string]any
+}
+type restoreStore interface {
+	captureLocked(context.Context, int64, []coldLane, map[string]time.Time) (*restoreWork, error)
+	restoreStillHeld(context.Context, int64, *restoreWork) (bool, error)
+	settleRestoreSleep(context.Context, int64, *restoreWork) error
+}
+
+func heldFor(holds []LaneHold, model, lane string) bool {
+	return slices.ContainsFunc(holds, func(h LaneHold) bool { return !h.ModelScoped || h.Model == "" || h.Model == model || h.Lane == lane })
+}
+func isUnloading(entry map[string]any) bool {
+	switch v := entry["unloading"].(type) {
+	case float64:
+		return true
+	case []any:
+		return len(v) > 0
+	}
+	return false
+}
+func recordedModel(entry map[string]any) string {
+	conf, _ := entry["lane_config"].(map[string]any)
+	model, _ := conf["model"].(string)
+	return model
+}
+func restoreIDs(entry map[string]any) []int {
+	conf, _ := entry["lane_config"].(map[string]any)
+	vllm, _ := conf["vllm_config"].(map[string]any)
+	env, _ := vllm["env_overrides"].(map[string]any)
+	if _, override := env["CUDA_VISIBLE_DEVICES"]; override {
+		return nil
+	}
+	raw, _ := conf["gpu_devices"].(string)
+	ids, _ := gpuSelector(raw)
+	return ids
+}
+func restoreOverlap(one, two []int) bool {
+	return one == nil || two == nil || slices.ContainsFunc(one, func(i int) bool { return slices.Contains(two, i) })
+}
+func prepareLocked(locks []restoreLock, lanes []coldLane, holds []LaneHold, retry map[string]time.Time, now time.Time) *restoreWork {
+	// Marks apply across both the worker-wide record and the lane-specific one.
+	present := make(map[string]coldLane, len(lanes))
+	unloading := map[string]bool{}
+	for _, l := range lanes {
+		present[l.ID] = l
+	}
+	for _, lock := range locks {
+		for id, entry := range lock.record {
+			if isUnloading(entry) {
+				unloading[id] = true
+			}
+		}
+	}
+	var unsettled [][]int
+	for _, lock := range locks {
+		for id, entry := range lock.record {
+			_, exists := present[id]
+			if unloading[id] && !exists || !isUnloading(entry) && recordedModel(entry) == "" {
+				delete(lock.record, id)
+			}
+		}
+		for _, l := range lanes {
+			if l.ID == "" || lock.id != "*" && lock.id != l.ID || unloading[l.ID] || l.Transition != "" || l.State == "stopped" || l.State == "error" || l.State == "cold" {
+				continue
+			}
+			model, _ := l.Config["model"].(string)
+			if model == "" || heldFor(holds, model, l.ID) {
+				continue
+			}
+			params := maps.Clone(l.Config)
+			params["lane_id"] = l.ID
+			asleep := l.Sleep == "sleeping" || l.State == "sleeping"
+			obs := map[string]any{"lane_config": params, "sleeping": asleep}
+			if lock.id == "*" && lock.record[l.ID]["resleep"] == true && !asleep {
+				obs["sleeping"], obs["resleep"] = true, true
+			}
+			lock.record[l.ID] = obs
+		}
+		if lock.id == "*" {
+			for id, entry := range lock.record {
+				_, exists := present[id]
+				if entry["sleeping"] == true && (!exists || entry["resleep"] == true) && !unloading[id] && !now.Before(retry[id]) {
+					unsettled = append(unsettled, restoreIDs(entry))
+				}
+			}
+		}
+	}
+	for _, stage := range []string{"resleep", "sleeper", "awake"} {
+		for _, lock := range locks {
+			for _, id := range slices.Sorted(maps.Keys(lock.record)) {
+				entry := lock.record[id]
+				model := recordedModel(entry)
+				if model == "" || unloading[id] || heldFor(holds, model, id) || now.Before(retry[id]) {
+					continue
+				}
+				l, exists := present[id]
+				cfg := entry["lane_config"].(map[string]any)
+				job := &restoreWork{id: id, model: model, lock: lock.id, revision: lock.revision, config: cfg}
+				if stage == "resleep" {
+					if lock.id == "*" && entry["resleep"] == true && exists && l.Transition == "" && (l.State == "loaded" || l.State == "running") {
+						job.command = "sleep_lane"
+						return job
+					}
+					continue
+				}
+				sleeper := lock.id == "*" && entry["sleeping"] == true
+				if exists || (stage == "sleeper") != sleeper {
+					continue
+				}
+				if !sleeper && slices.ContainsFunc(unsettled, func(ids []int) bool { return restoreOverlap(restoreIDs(entry), ids) }) {
+					continue
+				}
+				if sleeper {
+					entry["resleep"] = true
+				}
+				job.command = "add_lane"
+				return job
+			}
+		}
+	}
+	return nil
+}
+
+func (p Postgres) captureLocked(ctx context.Context, id int64, lanes []coldLane, retry map[string]time.Time) (*restoreWork, error) {
+	tx, e := p.DB.BeginTx(ctx, nil)
+	if e != nil {
+		return nil, e
+	}
+	defer tx.Rollback()
+	rows, e := tx.QueryContext(ctx, `SELECT lane_id,revision,coalesce(restore_lanes,'{}'::jsonb) FROM lane_locks WHERE provider_id=$1 AND locked ORDER BY lane_id FOR UPDATE`, id)
+	if e != nil {
+		return nil, e
+	}
+	var locks []restoreLock
+	var before [][]byte
+	for rows.Next() {
+		var l restoreLock
+		var raw []byte
+		if e = rows.Scan(&l.id, &l.revision, &raw); e != nil {
+			rows.Close()
+			return nil, e
+		}
+		var entries map[string]json.RawMessage
+		if e = json.Unmarshal(raw, &entries); e != nil {
+			rows.Close()
+			return nil, e
+		}
+		l.record = map[string]map[string]any{}
+		for key, b := range entries {
+			var entry map[string]any
+			if json.Unmarshal(b, &entry) == nil && entry != nil {
+				l.record[key] = entry
+			}
+		}
+		locks = append(locks, l)
+		before = append(before, raw)
+	}
+	e = rows.Err()
+	rows.Close()
+	if e != nil {
+		return nil, e
+	}
+	if len(locks) == 0 {
+		return nil, nil
+	}
+	holds, e := readLaneHolds(ctx, tx, id)
+	if e != nil {
+		return nil, e
+	}
+	job := prepareLocked(locks, lanes, holds, retry, time.Now())
+	for i, l := range locks {
+		var old map[string]any
+		if e = json.Unmarshal(before[i], &old); e != nil {
+			return nil, e
+		}
+		b, e := json.Marshal(l.record)
+		if e != nil {
+			return nil, e
+		}
+		var next map[string]any
+		if e = json.Unmarshal(b, &next); e != nil {
+			return nil, e
+		}
+		if reflect.DeepEqual(old, next) {
+			continue
+		}
+		if _, e = tx.ExecContext(ctx, `UPDATE lane_locks SET restore_lanes=$3::jsonb WHERE provider_id=$1 AND lane_id=$2`, id, l.id, string(b)); e != nil {
+			return nil, e
+		}
+	}
+	if e = tx.Commit(); e != nil {
+		return nil, e
+	}
+	return job, nil
+}
+
+func (p Postgres) restoreStillHeld(ctx context.Context, id int64, job *restoreWork) (bool, error) {
+	b, e := json.Marshal(job.config)
+	if e != nil {
+		return false, e
+	}
+	var ok bool
+	e = p.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM lane_locks WHERE provider_id=$1 AND lane_id=$2 AND locked AND revision=$3
+ AND (restore_lanes->$4::text)->'lane_config'=$5::jsonb AND (NOT $6 OR (restore_lanes->$4::text)->>'resleep'='true'))
+ AND NOT EXISTS (SELECT FROM lane_locks WHERE provider_id=$1 AND locked AND (restore_lanes->$4::text) ? 'unloading')
+ AND NOT EXISTS (SELECT FROM nightly_benchmarks WHERE recovery->>'provider_id'=$7 AND
+ (coalesce(recovery->>'model_scoped','false')!='true' OR coalesce(recovery->>'model','') IN ('',$8) OR recovery->>'lane_id'=$4::text))`, id, job.lock, job.revision, job.id, string(b), job.command == "sleep_lane", fmt.Sprint(id), job.model).Scan(&ok)
+	return ok, e
+}
+
+// A worker lock restores a sleeper with one sleep attempt. Clear the durable
+// intent only after a definite outcome, preserving newer revisions and unloads.
+func (p Postgres) settleRestoreSleep(ctx context.Context, id int64, job *restoreWork) error {
+	_, e := p.DB.ExecContext(ctx, `UPDATE lane_locks SET restore_lanes=restore_lanes #- ARRAY[$3::text,'resleep']
+ WHERE provider_id=$1 AND lane_id='*' AND locked AND revision=$2 AND (restore_lanes->$3::text)->>'resleep'='true'
+ AND NOT ((restore_lanes->$3::text) ? 'unloading')`, id, job.revision, job.id)
+	return e
+}
+
+// Pushes may arrive out of revision order. Every dispatch reads the committed
+// row; the notification only brings the next reconciliation forward.
+func (o Operations) lockChanged(w http.ResponseWriter, q *http.Request) {
+	var in struct {
+		Provider *int64  `json:"provider_id"`
+		Lane     *string `json:"lane_id"`
+		Revision *int64  `json:"revision"`
+		Locked   *bool   `json:"locked"`
+	}
+	if !o.read(w, q, &in) {
+		return
+	}
+	if in.Provider == nil || in.Lane == nil || in.Revision == nil || in.Locked == nil {
+		writeJSON(w, 422, map[string]string{"detail": "Invalid lane lock change"})
+		return
+	}
+	r := o.Registry
+	if r.coldDisabled || r.ColdGuards == nil {
+		writeJSON(w, 503, map[string]string{"detail": "Capacity planner not initialized"})
+		return
+	}
+	r.mu.Lock()
+	if s := r.sessions[*in.Provider]; s != nil {
+		if s.lockUpdates == nil {
+			s.lockUpdates = map[string]lockRevision{}
+		}
+		if previous, exists := s.lockUpdates[*in.Lane]; !exists || previous.revision < *in.Revision {
+			s.lockUpdates[*in.Lane] = lockRevision{*in.Revision, *in.Locked}
+		}
+		select {
+		case s.restoreWake <- struct{}{}:
+		default:
+		}
+	}
+	r.mu.Unlock()
+	writeJSON(w, 200, map[string]string{"status": "ok"})
+}
+
+func (r *Registry) reconcileLockedLanes(s *session) {
+	store, ok := r.ColdGuards.(restoreStore)
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	if !r.canPlan(s) || s.residency.action != nil || s.cold != nil || len(s.Runtime["lanes"]) == 0 {
+		r.mu.Unlock()
+		return
+	}
+	lanes := slices.Clone(s.residency.rows)
+	retry := maps.Clone(s.restoreRetry)
+	r.mu.Unlock()
+	ctx, cancel := context.WithTimeout(s.life, 5*time.Second)
+	defer cancel()
+	job, e := store.captureLocked(ctx, s.Provider, lanes, retry)
+	if e != nil {
+		log.Printf("worker %d reading locked lanes: %v", s.Provider, e)
+		return
+	}
+	if job == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	action := &residencyAction{model: job.model, lane: job.id, command: job.command}
+	if !r.canPlan(s) || s.residency.action != nil || s.cold != nil || !r.canRestore(s, job) {
+		return
+	}
+	s.residency.action = action
+	s.residency.draining = job.command == "sleep_lane"
+	r.wakeScheduler()
+	go r.restoreLane(store, s, action, job)
+}
+func (r *Registry) canRestore(s *session, job *restoreWork) bool {
+	if update, ok := s.lockUpdates[job.lock]; ok && (update.revision > job.revision || update.revision == job.revision && !update.held) {
+		return false
+	}
+	if r.benchmarkHeldLocked(s.Provider, job.model, job.id) || !s.actions[job.command] {
+		return false
+	}
+	l, found := s.residency.lane(job.id)
+	if job.command == "add_lane" {
+		return !found
+	}
+	return found && l.Model == job.model && l.Transition == "" && !busyLane(s, l)
+}
+func (r *Registry) restoreLane(store restoreStore, s *session, a *residencyAction, job *restoreWork) {
+	ctx, stop := context.WithTimeout(s.life, 30*time.Minute)
+	defer stop()
+	success := false
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if s.residency.action != a {
+			return
+		}
+		s.residency.action = nil
+		s.residency.draining = false
+		if !success {
+			if s.restoreRetry == nil {
+				s.restoreRetry = map[string]time.Time{}
+			}
+			now := time.Now()
+			maps.DeleteFunc(s.restoreRetry, func(_ string, t time.Time) bool { return !now.Before(t) })
+			s.restoreRetry[job.id] = now.Add(r.coldLoadDelay)
+		}
+		r.wakeScheduler()
+	}()
+	held, e := store.restoreStillHeld(ctx, s.Provider, job)
+	if e != nil || !held {
+		return
+	}
+	params := maps.Clone(job.config)
+	params["lane_id"] = job.id
+	if job.command == "sleep_lane" {
+		params = map[string]any{"lane_id": job.id, "level": 1, "mode": "wait"}
+	}
+	var at int
+	reply, e := r.commandGuarded(ctx, s.Provider, job.command, params, s, func() bool { at = s.statuses; return r.canPlan(s) && s.residency.action == a && r.canRestore(s, job) })
+	if e != nil {
+		return
+	}
+	if job.command == "sleep_lane" {
+		if e = store.settleRestoreSleep(ctx, s.Provider, job); e != nil {
+			log.Printf("worker %d settling locked sleeper: %v", s.Provider, e)
+		}
+	}
+	if !reply.Success {
+		return
+	}
+	for {
+		r.mu.Lock()
+		l, live := s.residency.lane(job.id)
+		settled := s.statuses > at && live && l.Model == job.model && l.Transition == ""
+		success = settled && ((job.command == "sleep_lane" && (l.Sleep == "sleeping" || l.State == "sleeping")) || (job.command == "add_lane" && (l.State == "running" || l.State == "loaded")))
+		failed := settled && l.State == "error"
+		changed := r.changeLocked()
+		r.mu.Unlock()
+		if success || failed {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+		}
+	}
+}

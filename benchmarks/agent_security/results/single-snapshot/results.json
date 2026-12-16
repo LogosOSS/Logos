@@ -1,0 +1,58 @@
+{
+  "baseline": "logos-relay-python:cfd5f149e",
+  "candidate": "logos-security-api:read-batch",
+  "image_ids": {
+    "logos-relay-python:cfd5f149e": "sha256:538336afbac90b54c19eef4362f34c9dc2619745aa7d4f28b46eb27efd2cbf13",
+    "logos-security-api:read-batch": "sha256:b46963cef6ab29ef44f8e1ce5850b320f3c4689921461d465ceca4f54621db2a"
+  },
+  "fixture_cpus": "10",
+  "api_cpus": "11",
+  "medians": {
+    "/security": {
+      "logos-relay-python:cfd5f149e": {
+        "p50_ms": 2.2824585,
+        "p95_ms": 3.062958,
+        "p99_ms": 3.39125,
+        "rps": 1666.503021793392
+      },
+      "logos-security-api:read-batch": {
+        "p50_ms": 1.0067085,
+        "p95_ms": 1.9465,
+        "p99_ms": 2.856542,
+        "rps": 3571.32065516513
+      }
+    },
+    "/security/fleet": {
+      "logos-relay-python:cfd5f149e": {
+        "p50_ms": 2.6810215,
+        "p95_ms": 3.672375,
+        "p99_ms": 4.485916,
+        "rps": 1419.4854384245148
+      },
+      "logos-security-api:read-batch": {
+        "p50_ms": 2.4929794999999997,
+        "p95_ms": 3.83925,
+        "p99_ms": 6.491833,
+        "rps": 1471.5794041568274
+      }
+    },
+    "/security/fleet/summary": {
+      "logos-relay-python:cfd5f149e": {
+        "p50_ms": 3.2370004999999997,
+        "p95_ms": 3.974,
+        "p99_ms": 5.700375,
+        "rps": 1193.3123216998813
+      },
+      "logos-security-api:read-batch": {
+        "p50_ms": 3.0801245,
+        "p95_ms": 5.033917,
+        "p99_ms": 6.395875,
+        "rps": 1143.222269681272
+      }
+    }
+  },
+  "regressions": [
+    "/security/fleet p99_ms",
+    "/security/fleet/summary p95_ms"
+  ]
+}

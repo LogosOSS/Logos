@@ -223,7 +223,7 @@ services:
       - ALL
     container_name: logos-orchestrator
     restart: unless-stopped
-    # The single uvicorn worker holds one open fd per in-flight client stream
+    # The orchestrator holds one open fd per in-flight client stream
     # plus DB/worker-websocket fds. The default soft nofile limit (1024) means
     # that under load (~1000 concurrent streams) accept() hits EMFILE, the
     # orchestrator stops accepting connections, and Traefik returns 502 for
@@ -233,11 +233,9 @@ services:
       nofile:
         soft: 262144
         hard: 262144
-    # Ready once uvicorn answers, which it does only after the startup has finished. Any HTTP answer counts: /health
-    # answers 503 while no worker is connected, and that is no reason to replace the orchestrator. The deployment of a
-    # core waits for this check, and rolls back when it does not pass.
+    # Liveness is independent of model and worker availability.
     healthcheck:
-      test: ["CMD", "curl", "-s", "-o", "/dev/null", "--max-time", "5", "http://127.0.0.1:8080/health"]
+      test: ["CMD", "/usr/local/bin/logos-orchestrator", "--healthcheck"]
       interval: 10s
       timeout: 6s
       retries: 3
@@ -245,9 +243,8 @@ services:
     depends_on:
       logos-db:
         condition: service_healthy
-    volumes:
-      - data_volume:/src/logos
     environment:
+      LOGOS_GATEWAY_PUBLIC_ORIGIN: "${LOGOS_GATEWAY_PUBLIC_ORIGIN:-https://${LOGOS_DOMAIN:-localhost}}"
       DB_PASSWORD: "${LOGOS_DB_PASSWORD:?LOGOS_DB_PASSWORD must be set}"
       LOGOS_REF_CACHE_TTL_S: "${LOGOS_REF_CACHE_TTL_S:-1}"
       LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS: "${LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}"
@@ -308,6 +305,7 @@ services:
       # host-mapped port — container-to-container DNS bypasses Traefik.
       LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
       LOGOS_WEBSERVICE_URL: "http://logos-webservice:8081"
+      LOGOS_AZURE_BATCH_PROBE_ENABLED: ${LOGOS_AZURE_BATCH_PROBE_ENABLED:-false}
       TZ: "${TZ:-Europe/Berlin}"
     expose:
       - "8080"
@@ -401,7 +399,7 @@ services:
     depends_on:
       logos-db:
         condition: service_healthy
-      logos-redis:
+      logos-valkey:
         condition: service_healthy
     environment:
       LOGOS_GATEWAY_PUBLIC_ORIGIN: "${LOGOS_GATEWAY_PUBLIC_ORIGIN:-https://${LOGOS_DOMAIN:-localhost}}"
@@ -410,7 +408,7 @@ services:
       DB_NAME: logosdb
       DB_USER: postgres
       DB_PASSWORD: "${LOGOS_DB_PASSWORD:?LOGOS_DB_PASSWORD must be set}"
-      REDIS_HOST: logos-redis
+      REDIS_HOST: logos-valkey
       REDIS_PASSWORD: "${LOGOS_REDIS_PASSWORD:?LOGOS_REDIS_PASSWORD must be set}"
       REDIS_PORT: 6379
       LOGOS_ORCHESTRATOR_URL: "http://logos-orchestrator:8080"
@@ -477,7 +475,7 @@ services:
     depends_on:
       logos-db:
         condition: service_healthy
-      logos-redis:
+      logos-valkey:
         condition: service_healthy
     environment:
       LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
@@ -486,7 +484,7 @@ services:
       DB_NAME: logosdb
       DB_USER: postgres
       DB_PASSWORD: "${LOGOS_DB_PASSWORD:?LOGOS_DB_PASSWORD must be set}"
-      REDIS_HOST: logos-redis
+      REDIS_HOST: logos-valkey
       REDIS_PASSWORD: "${LOGOS_REDIS_PASSWORD:?LOGOS_REDIS_PASSWORD must be set}"
       REDIS_PORT: 6379
       # Hikari pool per replica. Auth, admission and settlement each need a
@@ -651,14 +649,14 @@ services:
     networks:
       - internal
 
-  # Shared cloud RPM/TPM window for logos-webservice replicas. Ephemeral:
-  # a restart clears the sliding window (limits reset for up to 60 s).
-  # Keep the Compose service name and credential keys for in-place upgrades and rollback.
-  logos-redis:
+  # Valkey shares rate limits across gateway replicas and notifications across webservice replicas.
+  # A restart clears up to 60 seconds of rate-limit history.
+  # Keep the existing credential keys for upgrades and rollback.
+  logos-valkey:
     image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
     tmpfs:
       - /data
-    container_name: logos-redis
+    container_name: logos-valkey
     restart: unless-stopped
     environment:
       VALKEYCLI_AUTH: "${LOGOS_REDIS_PASSWORD:?LOGOS_REDIS_PASSWORD must be set}"
@@ -679,12 +677,14 @@ services:
       - internal
 
   logos-agent:
-    image: ${REGISTRY:-ghcr.io/logososs}/logos-agent:${IMAGE_TAG:-latest}
+    image: ${REGISTRY:-ghcr.io/logososs}/logos-agent-core:${IMAGE_TAG:-latest}
     security_opt:
       - no-new-privileges:true
+    user: "0:0"
+    read_only: true
     cap_drop:
       - ALL
-    # Historical artifacts may belong to a workspace UID.
+    # Historical artifacts and enrolled worker keys keep their original owners.
     cap_add: [DAC_OVERRIDE]
     container_name: logos-agent
     restart: unless-stopped
@@ -884,7 +884,6 @@ volumes:
   traefik-discovery:
   agent_model_local:
   agent_model_cloud:
-  data_volume:
   postgres_data:
   agent_artifacts:
   agent_state:

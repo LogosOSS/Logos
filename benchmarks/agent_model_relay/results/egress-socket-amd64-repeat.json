@@ -1,0 +1,600 @@
+{
+  "median_of_rounds": {
+    "egress/denied": {
+      "python": {
+        "elapsed_ms": {
+          "p50": 0.484,
+          "p95": 0.866,
+          "p99": 1.058
+        },
+        "requests_per_second": 5961.47,
+        "cpu_s_per_1000": 0.125,
+        "rss_mib": 29.27
+      },
+      "go": {
+        "elapsed_ms": {
+          "p50": 0.148,
+          "p95": 0.457,
+          "p99": 0.694
+        },
+        "requests_per_second": 15695.51,
+        "cpu_s_per_1000": 0.062,
+        "rss_mib": 10.32
+      }
+    },
+    "egress/connect": {
+      "python": {
+        "elapsed_ms": {
+          "p50": 2.093,
+          "p95": 2.62,
+          "p99": 3.476
+        },
+        "requests_per_second": 1840.24,
+        "cpu_s_per_1000": 0.563,
+        "rss_mib": 29.33
+      },
+      "go": {
+        "elapsed_ms": {
+          "p50": 0.435,
+          "p95": 0.981,
+          "p99": 1.389
+        },
+        "requests_per_second": 7425.28,
+        "cpu_s_per_1000": 0.188,
+        "rss_mib": 11.27
+      }
+    },
+    "egress/transfer": {
+      "python": {
+        "elapsed_ms": {
+          "p50": 2.16,
+          "p95": 3.41,
+          "p99": 4.23
+        },
+        "mib_per_second": 876.7,
+        "requests_per_second": 1753.41,
+        "cpu_s_per_1000": 0.518,
+        "rss_mib": 29.33
+      },
+      "go": {
+        "elapsed_ms": {
+          "p50": 2.183,
+          "p95": 3.557,
+          "p99": 4.587
+        },
+        "mib_per_second": 861.46,
+        "requests_per_second": 1722.92,
+        "cpu_s_per_1000": 0.483,
+        "rss_mib": 11.27
+      }
+    },
+    "egress/transfer-independent": {
+      "python": {
+        "elapsed_ms": {
+          "p50": 1.602,
+          "p95": 3.295,
+          "p99": 4.732
+        },
+        "mib_per_second": 1112.1,
+        "requests_per_second": 2224.19,
+        "cpu_s_per_1000": 0.435,
+        "rss_mib": 29.33
+      },
+      "go": {
+        "elapsed_ms": {
+          "p50": 1.38,
+          "p95": 4.341,
+          "p99": 5.29
+        },
+        "mib_per_second": 1102.42,
+        "requests_per_second": 2204.85,
+        "cpu_s_per_1000": 0.43,
+        "rss_mib": 11.27
+      }
+    }
+  },
+  "latency_regressions": [
+    "egress/transfer-independent/elapsed_ms/p95"
+  ],
+  "throughput_regressions": [],
+  "rounds": [
+    {
+      "arm": "go",
+      "round": 1,
+      "mode": "egress",
+      "image_id": "sha256:6afb787862e5af75d34cef287d62c20facbb2c291ff6e6bb3503ac2d78f93239",
+      "architecture": "amd64",
+      "relay_cpus": 2,
+      "relay_memory_mib": 256,
+      "service_cpuset": "2,3",
+      "fixture_cpuset": "0,1",
+      "docker_version": "28.0.4",
+      "fixture_go": "go version go1.26.11 linux/amd64",
+      "grant_transport": "unix",
+      "measurements": [
+        {
+          "scenario": "denied",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 9934,
+          "requests_per_second": 16106.3,
+          "cpu_s_per_1000": 0.125,
+          "rss_mib": 10.2,
+          "elapsed_ms": {
+            "p50": 0.148,
+            "p95": 0.478,
+            "p99": 0.647
+          }
+        },
+        {
+          "scenario": "connect",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 20568,
+          "requests_per_second": 7779.07,
+          "cpu_s_per_1000": 0.25,
+          "rss_mib": 11.03,
+          "elapsed_ms": {
+            "p50": 0.428,
+            "p95": 0.964,
+            "p99": 1.26
+          }
+        },
+        {
+          "scenario": "transfer",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 1183712,
+          "requests_per_second": 1730.15,
+          "cpu_s_per_1000": 0.483,
+          "rss_mib": 11.03,
+          "elapsed_ms": {
+            "p50": 2.161,
+            "p95": 3.678,
+            "p99": 4.347
+          },
+          "mib_per_second": 865.08,
+          "objects_per_tunnel": [
+            2048
+          ]
+        },
+        {
+          "scenario": "transfer-independent",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 942247,
+          "requests_per_second": 2173.53,
+          "cpu_s_per_1000": 0.43,
+          "rss_mib": 11.03,
+          "elapsed_ms": {
+            "p50": 1.387,
+            "p95": 4.338,
+            "p99": 5.674
+          },
+          "mib_per_second": 1086.76,
+          "objects_per_tunnel": [
+            512,
+            512,
+            512,
+            512
+          ]
+        }
+      ]
+    },
+    {
+      "arm": "go",
+      "round": 2,
+      "mode": "egress",
+      "image_id": "sha256:6afb787862e5af75d34cef287d62c20facbb2c291ff6e6bb3503ac2d78f93239",
+      "architecture": "amd64",
+      "relay_cpus": 2,
+      "relay_memory_mib": 256,
+      "service_cpuset": "2,3",
+      "fixture_cpuset": "0,1",
+      "docker_version": "28.0.4",
+      "fixture_go": "go version go1.26.11 linux/amd64",
+      "grant_transport": "unix",
+      "measurements": [
+        {
+          "scenario": "denied",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 10208,
+          "requests_per_second": 15673.98,
+          "cpu_s_per_1000": 0.062,
+          "rss_mib": 10.32,
+          "elapsed_ms": {
+            "p50": 0.153,
+            "p95": 0.457,
+            "p99": 0.694
+          }
+        },
+        {
+          "scenario": "connect",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 21548,
+          "requests_per_second": 7425.28,
+          "cpu_s_per_1000": 0.188,
+          "rss_mib": 11.27,
+          "elapsed_ms": {
+            "p50": 0.454,
+            "p95": 0.993,
+            "p99": 1.389
+          }
+        },
+        {
+          "scenario": "transfer",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 1209742,
+          "requests_per_second": 1692.92,
+          "cpu_s_per_1000": 0.488,
+          "rss_mib": 11.27,
+          "elapsed_ms": {
+            "p50": 2.291,
+            "p95": 3.557,
+            "p99": 4.587
+          },
+          "mib_per_second": 846.46,
+          "objects_per_tunnel": [
+            2048
+          ]
+        },
+        {
+          "scenario": "transfer-independent",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 928808,
+          "requests_per_second": 2204.98,
+          "cpu_s_per_1000": 0.43,
+          "rss_mib": 11.27,
+          "elapsed_ms": {
+            "p50": 1.345,
+            "p95": 4.341,
+            "p99": 5.027
+          },
+          "mib_per_second": 1102.49,
+          "objects_per_tunnel": [
+            512,
+            512,
+            512,
+            512
+          ]
+        }
+      ]
+    },
+    {
+      "arm": "go",
+      "round": 3,
+      "mode": "egress",
+      "image_id": "sha256:6afb787862e5af75d34cef287d62c20facbb2c291ff6e6bb3503ac2d78f93239",
+      "architecture": "amd64",
+      "relay_cpus": 2,
+      "relay_memory_mib": 256,
+      "service_cpuset": "2,3",
+      "fixture_cpuset": "0,1",
+      "docker_version": "28.0.4",
+      "fixture_go": "go version go1.26.11 linux/amd64",
+      "grant_transport": "unix",
+      "measurements": [
+        {
+          "scenario": "denied",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 10194,
+          "requests_per_second": 15695.51,
+          "cpu_s_per_1000": 0.062,
+          "rss_mib": 10.67,
+          "elapsed_ms": {
+            "p50": 0.148,
+            "p95": 0.405,
+            "p99": 0.848
+          }
+        },
+        {
+          "scenario": "connect",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 27715,
+          "requests_per_second": 5773.05,
+          "cpu_s_per_1000": 0.188,
+          "rss_mib": 11.53,
+          "elapsed_ms": {
+            "p50": 0.435,
+            "p95": 0.981,
+            "p99": 8.047
+          }
+        },
+        {
+          "scenario": "transfer",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 1188683,
+          "requests_per_second": 1722.92,
+          "cpu_s_per_1000": 0.483,
+          "rss_mib": 11.53,
+          "elapsed_ms": {
+            "p50": 2.183,
+            "p95": 3.521,
+            "p99": 4.666
+          },
+          "mib_per_second": 861.46,
+          "objects_per_tunnel": [
+            2048
+          ]
+        },
+        {
+          "scenario": "transfer-independent",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 928862,
+          "requests_per_second": 2204.85,
+          "cpu_s_per_1000": 0.435,
+          "rss_mib": 11.53,
+          "elapsed_ms": {
+            "p50": 1.38,
+            "p95": 4.351,
+            "p99": 5.29
+          },
+          "mib_per_second": 1102.42,
+          "objects_per_tunnel": [
+            512,
+            512,
+            512,
+            512
+          ]
+        }
+      ]
+    },
+    {
+      "arm": "python",
+      "round": 1,
+      "mode": "egress",
+      "image_id": "sha256:2c624565dd4afb7a757cf8695aefb11f1dd64194a9c044931f7ec8f79be5ba73",
+      "architecture": "amd64",
+      "relay_cpus": 2,
+      "relay_memory_mib": 256,
+      "service_cpuset": "2,3",
+      "fixture_cpuset": "0,1",
+      "docker_version": "28.0.4",
+      "fixture_go": "go version go1.26.11 linux/amd64",
+      "grant_transport": "unix",
+      "measurements": [
+        {
+          "scenario": "denied",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 26839,
+          "requests_per_second": 5961.47,
+          "cpu_s_per_1000": 0.125,
+          "rss_mib": 29.27,
+          "elapsed_ms": {
+            "p50": 0.484,
+            "p95": 0.866,
+            "p99": 1.039
+          }
+        },
+        {
+          "scenario": "connect",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 86945,
+          "requests_per_second": 1840.24,
+          "cpu_s_per_1000": 0.563,
+          "rss_mib": 29.33,
+          "elapsed_ms": {
+            "p50": 2.079,
+            "p95": 2.72,
+            "p99": 3.476
+          }
+        },
+        {
+          "scenario": "transfer",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 1169905,
+          "requests_per_second": 1750.57,
+          "cpu_s_per_1000": 0.522,
+          "rss_mib": 29.33,
+          "elapsed_ms": {
+            "p50": 2.176,
+            "p95": 3.41,
+            "p99": 4.115
+          },
+          "mib_per_second": 875.28,
+          "objects_per_tunnel": [
+            2048
+          ]
+        },
+        {
+          "scenario": "transfer-independent",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 934018,
+          "requests_per_second": 2192.68,
+          "cpu_s_per_1000": 0.439,
+          "rss_mib": 29.33,
+          "elapsed_ms": {
+            "p50": 1.569,
+            "p95": 3.979,
+            "p99": 4.732
+          },
+          "mib_per_second": 1096.34,
+          "objects_per_tunnel": [
+            512,
+            512,
+            512,
+            512
+          ]
+        }
+      ]
+    },
+    {
+      "arm": "python",
+      "round": 2,
+      "mode": "egress",
+      "image_id": "sha256:2c624565dd4afb7a757cf8695aefb11f1dd64194a9c044931f7ec8f79be5ba73",
+      "architecture": "amd64",
+      "relay_cpus": 2,
+      "relay_memory_mib": 256,
+      "service_cpuset": "2,3",
+      "fixture_cpuset": "0,1",
+      "docker_version": "28.0.4",
+      "fixture_go": "go version go1.26.11 linux/amd64",
+      "grant_transport": "unix",
+      "measurements": [
+        {
+          "scenario": "denied",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 24934,
+          "requests_per_second": 6416.94,
+          "cpu_s_per_1000": 0.125,
+          "rss_mib": 29.36,
+          "elapsed_ms": {
+            "p50": 0.461,
+            "p95": 0.864,
+            "p99": 1.126
+          }
+        },
+        {
+          "scenario": "connect",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 86729,
+          "requests_per_second": 1844.83,
+          "cpu_s_per_1000": 0.563,
+          "rss_mib": 29.42,
+          "elapsed_ms": {
+            "p50": 2.093,
+            "p95": 2.522,
+            "p99": 3.7
+          }
+        },
+        {
+          "scenario": "transfer",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 1168010,
+          "requests_per_second": 1753.41,
+          "cpu_s_per_1000": 0.518,
+          "rss_mib": 29.42,
+          "elapsed_ms": {
+            "p50": 2.16,
+            "p95": 3.517,
+            "p99": 4.46
+          },
+          "mib_per_second": 876.7,
+          "objects_per_tunnel": [
+            2048
+          ]
+        },
+        {
+          "scenario": "transfer-independent",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 920783,
+          "requests_per_second": 2224.19,
+          "cpu_s_per_1000": 0.435,
+          "rss_mib": 29.42,
+          "elapsed_ms": {
+            "p50": 1.602,
+            "p95": 3.295,
+            "p99": 4.828
+          },
+          "mib_per_second": 1112.1,
+          "objects_per_tunnel": [
+            512,
+            512,
+            512,
+            512
+          ]
+        }
+      ]
+    },
+    {
+      "arm": "python",
+      "round": 3,
+      "mode": "egress",
+      "image_id": "sha256:2c624565dd4afb7a757cf8695aefb11f1dd64194a9c044931f7ec8f79be5ba73",
+      "architecture": "amd64",
+      "relay_cpus": 2,
+      "relay_memory_mib": 256,
+      "service_cpuset": "2,3",
+      "fixture_cpuset": "0,1",
+      "docker_version": "28.0.4",
+      "fixture_go": "go version go1.26.11 linux/amd64",
+      "grant_transport": "unix",
+      "measurements": [
+        {
+          "scenario": "denied",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 27881,
+          "requests_per_second": 5738.68,
+          "cpu_s_per_1000": 0.125,
+          "rss_mib": 29.26,
+          "elapsed_ms": {
+            "p50": 0.504,
+            "p95": 0.888,
+            "p99": 1.058
+          }
+        },
+        {
+          "scenario": "connect",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 92270,
+          "requests_per_second": 1734.04,
+          "cpu_s_per_1000": 0.625,
+          "rss_mib": 29.3,
+          "elapsed_ms": {
+            "p50": 2.245,
+            "p95": 2.62,
+            "p99": 2.997
+          }
+        },
+        {
+          "scenario": "transfer",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 1137511,
+          "requests_per_second": 1800.42,
+          "cpu_s_per_1000": 0.503,
+          "rss_mib": 29.3,
+          "elapsed_ms": {
+            "p50": 2.119,
+            "p95": 3.352,
+            "p99": 4.23
+          },
+          "mib_per_second": 900.21,
+          "objects_per_tunnel": [
+            2048
+          ]
+        },
+        {
+          "scenario": "transfer-independent",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 920650,
+          "requests_per_second": 2224.52,
+          "cpu_s_per_1000": 0.435,
+          "rss_mib": 29.32,
+          "elapsed_ms": {
+            "p50": 1.64,
+            "p95": 3.064,
+            "p99": 4.582
+          },
+          "mib_per_second": 1112.26,
+          "objects_per_tunnel": [
+            512,
+            512,
+            512,
+            512
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -430,7 +430,20 @@ func (g *Gateway) serveMessageSearch(w http.ResponseWriter, r *http.Request, k g
 			return 400, nil
 		}
 		capture := &searchTurnResponse{headers: http.Header{}}
-		g.forwardNamed(capture, turnRequest, k, policy, d, parseObject(raw), raw, time.Now(), "messages")
+		if d.direct() {
+			g.forwardNamed(capture, turnRequest, k, policy, d, parseObject(raw), raw, time.Now(), "messages")
+		} else {
+			local := turnRequest.Clone(ctx)
+			local.Body = io.NopCloser(bytes.NewReader(raw))
+			local.ContentLength = int64(len(raw))
+			local.Header.Del("Content-Length")
+			local.Header.Set("Content-Type", "application/json")
+			if d.model != 0 {
+				g.proxySelectedLocal(capture, local, d)
+			} else {
+				g.proxyLocal(capture, local)
+			}
+		}
 		return capture.status, decodeDoc(capture.body.Bytes())
 	}
 	if !bodyStream(fields) {

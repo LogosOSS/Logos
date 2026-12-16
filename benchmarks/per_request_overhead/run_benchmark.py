@@ -5,9 +5,9 @@ Process layout (all on 127.0.0.1):
   postgres:17            pre-existing Docker container (Liquibase migration
                          + seed.sql must have been applied first)
   mock lane              uvicorn mock_lane:app on LOGOS_BENCH_LANE_PORT
-  worker under test      worker_under_test.py (real LaneManager + real
-                         LogosBridgeClient, one warm FakeLaneHandle)
-  orchestrator           uvicorn logos.main:app on LOGOS_BENCH_PORT
+  worker under test      Go release executable with simulated NVIDIA hardware
+                         and one static lane
+  orchestrator           Go release executable on LOGOS_BENCH_PORT
 
 Protocol:
   1. wait until /internal/provider_status reports the provider connected
@@ -19,10 +19,12 @@ Protocol:
      cancels in the pooled median
   4. report: overhead = median(Logos) - median(direct), phase table, verdict
 
-Environment (all optional, defaults in parentheses):
+Environment (both binaries required, defaults in parentheses):
   LOGOS_BENCH_DB_URL          (postgresql://postgres:root@127.0.0.1:5433/logosdb)
   LOGOS_BENCH_PORT            (8090)  orchestrator HTTP port
   LOGOS_BENCH_LANE_PORT       (11436) mock lane port
+  LOGOS_BENCH_WORKER_BIN      production Linux worker executable
+  LOGOS_BENCH_WORKER_IMAGE    nodesim image providing simulated NVIDIA tools
   LOGOS_BENCH_MODEL           (bench-local-model)
   LOGOS_BENCH_SHARED_KEY      (lg-worker-shared-0000)
   LOGOS_BENCH_API_KEY         (lg-bench-0000)
@@ -42,8 +44,7 @@ Environment (all optional, defaults in parentheses):
   LOGOS_LANE_STATUS_TTL_S     (forwarded to the worker; 0 forces a status rebuild
                                on every acquire so the sleep-probe regression is
                                deterministic)
-  LOGOS_BENCH_WORKER_PYTHON   (auto: <orchestrator>/.venv-worker/bin/python if
-                               it exists, else the orchestrator interpreter)
+  LOGOS_BENCH_ORCHESTRATOR_BIN  production orchestrator executable
   HF_HOME / HF_HUB_OFFLINE    (inherited; see CI workflow for the HF cache)
 """
 
@@ -60,11 +61,11 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 _HERE = Path(__file__).resolve().parent
-_REPO = _HERE.parents[2]  # .../Logos
 _ORCH = _HERE.parents[1] / "logos-orchestrator"  # .../logos/logos-orchestrator
 
 sys.path.insert(0, str(_HERE))
 
+from native_worker import native_command  # noqa: E402
 from report import FAIL_NS, GOAL_NS, P95_GOAL_NS, overall_verdict, write_reports  # noqa: E402
 from stats import merge_phase_totals, overhead_ns, summarize  # noqa: E402
 
@@ -118,10 +119,12 @@ class _Proc:
             return "<no log>"
 
 
-def _wait_http(client: httpx.Client, url: str, what: str, timeout_s: float = 120.0) -> None:
+def _wait_http(client: httpx.Client, url: str, what: str, timeout_s: float, proc: _Proc) -> None:
     deadline = time.monotonic() + timeout_s
     last_err = ""
     while time.monotonic() < deadline:
+        if not proc.alive():
+            raise RuntimeError(f"{proc.name} exited during startup: {proc.tail()}")
         try:
             client.get(url, timeout=5.0)
             print(f"  [{what}] up")
@@ -133,12 +136,14 @@ def _wait_http(client: httpx.Client, url: str, what: str, timeout_s: float = 120
 
 
 def _wait_worker_connected(
-    client: httpx.Client, orch: str, secret: str, provider_id: int, timeout_s: float = 180.0
+    client: httpx.Client, orch: str, secret: str, provider_id: int, proc: _Proc, timeout_s: float = 180.0
 ) -> None:
     """Poll /internal/provider_status until the bench worker is connected."""
     headers = {"Authorization": f"Bearer {secret}"}
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
+        if not proc.alive():
+            raise RuntimeError(f"{proc.name} exited before registration: {proc.tail()}")
         try:
             resp = client.get(f"{orch}/internal/provider_status", headers=headers, timeout=5.0)
             if resp.status_code == 200:
@@ -258,28 +263,20 @@ def run() -> int:
     lane_status_ttl_s = _env("LOGOS_LANE_STATUS_TTL_S", "1.0")
 
     python = sys.executable or "python3"
-    venv_python = _ORCH / ".venv" / "bin" / "python"
-    if venv_python.exists():
-        python = str(venv_python)
-
-    # The worker under test runs in its own venv (.venv-worker next to the
-    # orchestrator's) so its pinned dependencies from
-    # logos-workernode/requirements.txt cannot replace the orchestrator's
-    # locked versions in the shared environment. Falls back to the
-    # orchestrator interpreter when no worker venv is present.
-    worker_python = _env("LOGOS_BENCH_WORKER_PYTHON", "")
-    if not worker_python:
-        worker_venv_python = _ORCH / ".venv-worker" / "bin" / "python"
-        worker_python = str(worker_venv_python) if worker_venv_python.exists() else python
-    if worker_python == python:
-        print("  [worker] no .venv-worker present — sharing the orchestrator interpreter")
+    native_image = _env("LOGOS_BENCH_WORKER_IMAGE", "")
+    native_binary = _env("LOGOS_BENCH_WORKER_BIN", "")
+    native_orchestrator = _env("LOGOS_BENCH_ORCHESTRATOR_BIN", "")
+    if not native_orchestrator or not native_binary:
+        raise ValueError("Set LOGOS_BENCH_ORCHESTRATOR_BIN and LOGOS_BENCH_WORKER_BIN to the Go release binaries")
+    native_orchestrator = str(Path(native_orchestrator).resolve())
+    native_binary = str(Path(native_binary).resolve())
 
     orch = f"http://127.0.0.1:{orch_port}"
     lane = f"http://127.0.0.1:{lane_port}"
 
     work_dir = out_dir / "run"
     work_dir.mkdir(parents=True, exist_ok=True)
-    for log_name in ("mock_lane", "worker", "orchestrator"):
+    for log_name in ("worker", "orchestrator"):
         (work_dir / f"{log_name}.log").write_text("")
 
     base_env = dict(os.environ)
@@ -297,58 +294,17 @@ def run() -> int:
         }
     )
 
+    native_name = f"logos-overhead-worker-{os.getpid()}"
     procs: List[_Proc] = []
     result: Optional[Dict[str, Any]] = None
     try:
-        # -- 1. mock lane -----------------------------------------------------
-        mock = _Proc(
-            "mock-lane",
-            [
-                python,
-                "-m",
-                "uvicorn",
-                "mock_lane:app",
-                "--app-dir",
-                str(_HERE),
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(lane_port),
-                "--no-access-log",
-                "--log-level",
-                "warning",
-            ],
-            base_env,
-            str(_HERE),
-            work_dir / "mock_lane.log",
-        )
-        procs.append(mock)
-        with httpx.Client() as probe:
-            _wait_http(probe, f"{lane}/health", "mock-lane", 60.0)
-
-        # -- 2. worker under test --------------------------------------------
-        worker_env = dict(base_env)
-        if worker_python != python:
-            # Venv layout <venv>/bin/python. Deliberately no resolve(): the
-            # bin/python symlink points at the base interpreter, which would
-            # land the venv root outside the venv.
-            worker_env["VIRTUAL_ENV"] = str(Path(worker_python).parent.parent)
-        worker = _Proc(
-            "worker",
-            [worker_python, str(_HERE / "worker_under_test.py")],
-            worker_env,
-            str(_HERE),
-            work_dir / "worker.log",
-        )
+        command = native_command(native_image, native_binary, native_name, python, _HERE)
+        worker = _Proc("go-worker", command, base_env, str(_HERE), work_dir / "worker.log")
         procs.append(worker)
 
-        # -- 3. orchestrator --------------------------------------------------
         orch_env = dict(base_env)
         orch_env.update(
             {
-                # src/ holds the non-packaged grpclocal package (same layout as
-                # the Dockerfile: generated pb2 files live next to the proto).
-                "PYTHONPATH": str(_ORCH / "src") + os.pathsep + orch_env.get("PYTHONPATH", ""),
                 "LOGOS_DB_URL": db_url,
                 "LOGOS_NODE_DEV_ALLOW_INSECURE_HTTP": "true",
                 "LOGOS_PERF_TRACE": "1" if perf_enabled else "0",
@@ -356,30 +312,21 @@ def run() -> int:
                 "LOGOS_CAPACITY_PLANNER_ENABLED": "false",
             }
         )
+        orch_env["LOGOS_ORCHESTRATOR_LISTEN"] = f"127.0.0.1:{orch_port}"
+        command = [native_orchestrator]
         orchestrator = _Proc(
             "orchestrator",
-            [
-                python,
-                "-m",
-                "uvicorn",
-                "logos.main:app",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(orch_port),
-                "--no-access-log",
-                "--log-level",
-                "warning",
-            ],
+            command,
             orch_env,
             str(_ORCH),
             work_dir / "orchestrator.log",
         )
         procs.append(orchestrator)
         with httpx.Client() as probe:
-            _wait_http(probe, f"{orch}/docs", "orchestrator", 300.0)
+            _wait_http(probe, f"{orch}/docs", "orchestrator", 300.0, orchestrator)
         with httpx.Client() as probe:
-            _wait_worker_connected(probe, orch, secret, provider_id=1)
+            _wait_worker_connected(probe, orch, secret, provider_id=1, proc=worker)
+            _wait_http(probe, f"{lane}/health", "Go-managed mock lane", 90.0, worker)
 
         # -- 4. measurement ---------------------------------------------------
         payload = _bench_payload(model, stream=stream)
@@ -445,12 +392,18 @@ def run() -> int:
                     raise RuntimeError(f"warmup request {i} failed: {resp.status_code}")
             print(f"  [warmup] {warmup} requests OK")
             client.delete(f"{orch}/internal/perf_trace", headers=headers_trace)  # drop warmup traces
-            # Reset the sleep-probe counter after warmup so the regression
-            # check only counts measured acquires.
-            try:
-                client.post(f"{lane}/_bench/reset_is_sleeping_hits", timeout=2.0)
-            except Exception:  # noqa: BLE001
-                pass
+            probe_delay_ms = None
+            if is_sleeping_delay_ms:
+                # Validate the impairment independently of whether acquire needs a probe.
+                started = time.perf_counter_ns()
+                reply = client.get(f"{lane}/is_sleeping", timeout=5.0 + is_sleeping_delay_ms / 1000)
+                reply.raise_for_status()
+                probe_delay_ms = (time.perf_counter_ns() - started) / 1e6
+                if probe_delay_ms < is_sleeping_delay_ms or reply.json().get("is_sleeping") is not False:
+                    raise RuntimeError(
+                        f"Expected a {is_sleeping_delay_ms} ms sleep probe, observed {probe_delay_ms:.2f} ms"
+                    )
+                client.post(f"{lane}/_bench/reset_is_sleeping_hits", timeout=2.0).raise_for_status()
 
             for block in range(blocks):
                 # Interleave logos and direct within the block instead of
@@ -492,6 +445,7 @@ def run() -> int:
             sleep_probe_ok = ov["overhead_p50_ns"] < limit_ns
             sleep_probe_gate = {
                 "delay_ms": is_sleeping_delay_ms,
+                "observed_probe_ms": probe_delay_ms,
                 "limit_ns": limit_ns,
                 "overhead_p50_ns": ov["overhead_p50_ns"],
                 "ok": sleep_probe_ok,
@@ -522,7 +476,7 @@ def run() -> int:
             "sleep_probe_gate": sleep_probe_gate,
             "env": {
                 "python": python,
-                "worker_python": worker_python,
+                "worker_runtime": "Go",
                 "orchestrator": orch,
                 "mock_lane": lane,
                 "db_url_host": db_url.split("@")[-1] if "@" in db_url else db_url,
@@ -553,6 +507,8 @@ def run() -> int:
     finally:
         for proc in reversed(procs):
             proc.stop()
+        if native_image:
+            subprocess.run(["docker", "rm", "-f", native_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for proc in procs:
             if not proc.alive():
                 print(f"  [{proc.name}] exited rc={proc.proc.returncode} — last log lines:")

@@ -1,0 +1,120 @@
+package main
+
+import (
+	"errors"
+	"io"
+	"net"
+	"os"
+	"sync"
+	"time"
+)
+
+// Each direction owns two buffers. A buffer is either free, being read,
+// queued for the writer or still in use by the socket write.
+type tunnelQueue struct {
+	free, ready chan []byte
+}
+
+func newTunnelQueue() tunnelQueue {
+	q := tunnelQueue{make(chan []byte, 2), make(chan []byte, 2)}
+	for range cap(q.free) {
+		q.free <- make([]byte, 128<<10)
+	}
+	return q
+}
+
+func (q tunnelQueue) read(src net.Conn, reader io.Reader, idleTimeout time.Duration, stop <-chan struct{}) {
+	defer close(q.ready)
+	lastActivity := time.Now()
+	if src.SetReadDeadline(lastActivity.Add(idleTimeout)) != nil {
+		return
+	}
+	var data []byte
+	for {
+		if data == nil {
+			select {
+			case data = <-q.free:
+			case <-stop:
+				return
+			}
+		}
+		n, err := reader.Read(data)
+		if n > 0 {
+			// Taking a free buffer guarantees space in ready, even on shutdown.
+			q.ready <- data[:n]
+			data = nil
+			lastActivity = time.Now()
+		}
+		if err == nil {
+			continue
+		}
+		deadline := lastActivity.Add(idleTimeout)
+		if !errors.Is(err, os.ErrDeadlineExceeded) || time.Until(deadline) <= 0 || src.SetReadDeadline(deadline) != nil {
+			return
+		}
+		// A failed write can race with renewal of the idle deadline.
+		select {
+		case <-stop:
+			return
+		default:
+		}
+	}
+}
+
+// Combine two reads in one TCP writev when both are already queued.
+// Never wait for more bytes before sending a partial TLS record.
+func (q tunnelQueue) write(dst net.Conn) bool {
+	var pair [2][]byte
+	var pending net.Buffers
+	for first := range q.ready {
+		if len(q.ready) == 0 {
+			if n, err := dst.Write(first); err != nil || n != len(first) {
+				return false
+			}
+			q.free <- first[:cap(first)]
+			continue
+		}
+		second := <-q.ready
+		pair[0], pair[1] = first, second
+		pending = pair[:]
+		if n, err := pending.WriteTo(dst); err != nil || n != int64(len(first)+len(second)) {
+			return false
+		}
+		q.free <- first[:cap(first)]
+		q.free <- second[:cap(second)]
+	}
+	return true
+}
+
+func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duration) {
+	// Small requests and control packets do not need a bulk queue. Switch
+	// each direction independently once a read fills the initial buffer.
+	var first [4096]byte
+	for {
+		if src.SetReadDeadline(time.Now().Add(idleTimeout)) != nil {
+			return
+		}
+		n, readErr := reader.Read(first[:])
+		if n > 0 {
+			if written, err := dst.Write(first[:n]); err != nil || written != n {
+				return
+			}
+		}
+		if readErr != nil {
+			return
+		}
+		if n == len(first) {
+			break
+		}
+	}
+	q := newTunnelQueue()
+	stop := make(chan struct{})
+	var group sync.WaitGroup
+	group.Go(func() { q.read(src, reader, idleTimeout, stop) })
+	if !q.write(dst) {
+		close(stop)
+		// Interrupt only this direction. The peer may still send its response.
+		src.SetReadDeadline(time.Now())
+	}
+	group.Wait()
+}

@@ -103,6 +103,14 @@ ARG NCCL_PIP_SPEC=
 # ---------------------------------------------------------------------------
 FROM ghcr.io/astral-sh/uv:0.13.15 AS uv
 
+FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS control-build
+ARG TARGETOS TARGETARCH
+WORKDIR /src
+COPY control/go.mod control/go.sum ./
+RUN go mod download
+COPY control/ ./
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath -ldflags="-s -w" -o /worker .
+
 # ---------------------------------------------------------------------------
 # Final image
 #
@@ -112,7 +120,7 @@ FROM ghcr.io/astral-sh/uv:0.13.15 AS uv
 #   Python and fully supported by vLLM). All CUDA libraries, compilers and
 #   headers come from vLLM's pip dependency tree (see design notes above).
 # ---------------------------------------------------------------------------
-FROM ${BASE_IMAGE}
+FROM ${BASE_IMAGE} AS vllm-runtime
 
 # The apt packages come from the current Ubuntu archive without version pins:
 # the archive drops a superseded version from its indexes and its pool, and the
@@ -278,7 +286,18 @@ RUN set -e; \
 RUN /opt/venv/bin/python -c "from vllm.model_executor.layers.quantization import QUANTIZATION_METHODS; import json; json.dump(QUANTIZATION_METHODS, open('/opt/venv/bin/vllm_quantization_methods.json', 'w'))" \
     || echo "WARNING: could not bake vLLM quantization methods — the check will have nothing to compare against" >&2
 
-COPY logos_worker_node/ /app/logos_worker_node/
+# Only the short-lived vLLM helpers and their imports belong in the Linux runtime.
+COPY logos_worker_node/__init__.py \
+     logos_worker_node/_sharded_convert.py \
+     logos_worker_node/calibration.py \
+     logos_worker_node/flashinfer_warmup.py \
+     logos_worker_node/gpu_slice.py \
+     logos_worker_node/node_health.py \
+     logos_worker_node/vllm_compat.py \
+     logos_worker_node/vllm_launch.py \
+     logos_worker_node/vllm_probe.py /app/logos_worker_node/
+COPY logos_worker_node/fixtures/ /app/logos_worker_node/fixtures/
+RUN --network=none /opt/venv/bin/python -c "from logos_worker_node import vllm_probe, vllm_launch, flashinfer_warmup"
 COPY tools/ /app/tools/
 RUN mkdir -p /app/certs /app/data
 
@@ -311,4 +330,8 @@ ENV NCCL_DEBUG=WARN
 
 EXPOSE ${WORKER_PORT:-80}
 
-CMD ["python3", "-m", "logos_worker_node.main"]
+FROM vllm-runtime AS go-worker
+COPY --from=control-build /worker /usr/local/bin/logos-worker
+CMD ["/usr/local/bin/logos-worker"]
+
+FROM go-worker AS production

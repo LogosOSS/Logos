@@ -106,7 +106,9 @@ class DeploymentConfigurationTest(unittest.TestCase):
         for compose, config in self.stack_configs():
             with self.subTest(compose=compose):
                 services = config["services"]
-                store = services["logos-redis"]
+                store = services["logos-valkey"]
+                if not compose.startswith("e2e/"):
+                    self.assertEqual(store["container_name"], "logos-valkey")
                 images.add(store["image"])
                 self.assertRegex(store["image"], r"^valkey/valkey:\d+\.\d+\.\d+-alpine@sha256:[a-f0-9]{64}$")
                 self.assertEqual(store["command"][:5], ["valkey-server", "--save", "", "--appendonly", "no"])
@@ -114,8 +116,8 @@ class DeploymentConfigurationTest(unittest.TestCase):
                 self.assertNotIn("ports", store)
                 self.assertEqual(store["healthcheck"]["test"], ["CMD", "valkey-cli", "-e", "ping"])
                 for service in (services["logos-gateway"], services["logos-webservice"]):
-                    self.assertEqual(service["depends_on"]["logos-redis"]["condition"], "service_healthy")
-                    self.assertEqual(service["environment"]["REDIS_HOST"], "logos-redis")
+                    self.assertEqual(service["depends_on"]["logos-valkey"]["condition"], "service_healthy")
+                    self.assertEqual(service["environment"]["REDIS_HOST"], "logos-valkey")
                 if compose == "docker-compose.yaml":
                     password = "valkey-configuration-test"
                     self.assertEqual(store["command"][5:], ["--requirepass", password])

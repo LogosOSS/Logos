@@ -11,7 +11,7 @@ Do not auto-merge dependency updates.
 | Inputs | Update path |
 | --- | --- |
 | UI, documentation, Agent Workspace npm manifests | Dependabot npm updates the exact requirement and its committed lockfile. The checked-in documentation shim is reviewed as source, not as a registry package. |
-| Agent, node manager and orchestrator Python services | Dependabot uv updates the manifest and lockfile. The root Python configuration has lint settings, not an installable dependency manifest. |
+| Python reference environments for the agent, node manager and orchestrator | Dependabot uv updates the manifest and lockfile. The root Python configuration has lint settings, not an installable dependency manifest. |
 | Worker, end-to-end, benchmarks and pre-commit Python inputs | Dependabot pip proposes source pins. This repository's platform and hash lock generator is authoritative; CI rejects a stale lock and provides a patch. The two vLLM workflows coordinate coupled worker and accelerator updates. |
 | Webservice Maven | Dependabot Maven follows the POM. |
 | GitHub-hosted workflows and composite actions | Dependabot GitHub Actions updates action refs; keep immutable commit refs. |

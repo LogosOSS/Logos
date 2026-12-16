@@ -8,8 +8,6 @@ services:
     image: ${E2E_PERF_GATEWAY_IMAGE}
   logos-orchestrator:
     image: ${E2E_PERF_ORCHESTRATOR_IMAGE}
-    volumes:
-      - ../../../logos-orchestrator/src/logos:/app/src/logos:ro
     environment:
       LOGOS_CAPACITY_CYCLE_S: ${E2E_PERF_CYCLE_S}
       LOGOS_LANE_MIN_TENURE_S: ${E2E_PERF_TENURE_S}

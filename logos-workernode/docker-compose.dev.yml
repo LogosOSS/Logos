@@ -61,17 +61,16 @@ services:
       # Same model-volume resolution as production — see docker-compose.yml.
       - ${LOGOS_MODELS_MOUNT:-logos-models}:/usr/share/logos/models
       - ./certs:/app/certs:ro
-      - ./logos_worker_node:/app/logos_worker_node:ro
       # Same custom chat-template directory as production — see docker-compose.yml.
       - ./chat-templates:/opt/logos-workernode/chat-templates:ro
     healthcheck:
       test:
-        [
-          "CMD",
-          "python",
-          "-c",
-          "import os,socket; s=socket.create_connection(('127.0.0.1',int(os.environ.get('WORKER_PORT',80))),2); s.close()",
-        ]
+        - CMD
+        - /usr/bin/timeout
+        - "2"
+        - /bin/bash
+        - -ec
+        - 'exec 3<>"/dev/tcp/127.0.0.1/$${WORKER_PORT:-80}"'
       interval: 30s
       timeout: 5s
       retries: 3

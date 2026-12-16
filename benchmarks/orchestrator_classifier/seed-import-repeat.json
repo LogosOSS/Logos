@@ -1,0 +1,44 @@
+{
+  "reference": "619d1ed078fb87f2a2bc4b43a0d3bcc50572e635",
+  "os": "Darwin",
+  "arch": "arm64",
+  "metric": "process start to exit, including FP32 model load and import",
+  "cpu_threads": 2,
+  "runs": [
+    {
+      "arm": "python",
+      "elapsed_ns": 6231434167,
+      "stored": 24
+    },
+    {
+      "arm": "go",
+      "elapsed_ns": 549615250,
+      "stored": 24
+    },
+    {
+      "arm": "go",
+      "elapsed_ns": 114393959,
+      "stored": 24
+    },
+    {
+      "arm": "python",
+      "elapsed_ns": 3861648792,
+      "stored": 24
+    },
+    {
+      "arm": "python",
+      "elapsed_ns": 3893759833,
+      "stored": 24
+    },
+    {
+      "arm": "go",
+      "elapsed_ns": 114534667,
+      "stored": 24
+    }
+  ],
+  "median_ms": {
+    "python": 3893.759833,
+    "go": 114.534667
+  },
+  "minimum_embedding_cosine": 0.9999999999995148
+}

@@ -159,28 +159,11 @@ services:
       dockerfile: ./logos-orchestrator/Dockerfile
     container_name: logos-orchestrator
     restart: unless-stopped
-    command:
-      [
-        "uvicorn",
-        "logos.main:app",
-        "--host",
-        "0.0.0.0",
-        "--port",
-        "8080",
-        "--ws-ping-interval",
-        "60",
-        "--ws-ping-timeout",
-        "60",
-      ]
     depends_on:
       logos-db:
         condition: service_healthy
-    volumes:
-      - data_volume:/src/logos
-      - ./logos-orchestrator/src/logos/capacity:/app/src/logos/capacity:ro
-      - ./logos-orchestrator/src/logos/pipeline:/app/src/logos/pipeline:ro
-      - ./logos-orchestrator/src/logos/sdi:/app/src/logos/sdi:ro
     environment:
+      LOGOS_GATEWAY_PUBLIC_ORIGIN: "${LOGOS_GATEWAY_PUBLIC_ORIGIN:-http://${LOGOS_DOMAIN:-localhost}:${LOGOS_TRAEFIK_UI_PORT:-18081}}"
       DB_PASSWORD: root
       LOGOS_REF_CACHE_TTL_S: "${LOGOS_REF_CACHE_TTL_S:-1}"
       LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS: "${LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}"
@@ -215,6 +198,7 @@ services:
       # host-mapped port — container-to-container DNS bypasses Traefik.
       LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
       LOGOS_WEBSERVICE_URL: "http://logos-webservice:8081"
+      LOGOS_AZURE_BATCH_PROBE_ENABLED: ${LOGOS_AZURE_BATCH_PROBE_ENABLED:-false}
     expose:
       - "8080"
     ports:
@@ -290,7 +274,7 @@ services:
     depends_on:
       logos-db:
         condition: service_healthy
-      logos-redis:
+      logos-valkey:
         condition: service_healthy
     environment:
       LOGOS_GATEWAY_PUBLIC_ORIGIN: "${LOGOS_GATEWAY_PUBLIC_ORIGIN:-http://${LOGOS_DOMAIN:-localhost}:${LOGOS_TRAEFIK_UI_PORT:-18081}}"
@@ -299,7 +283,7 @@ services:
       DB_NAME: logosdb
       DB_USER: postgres
       DB_PASSWORD: root
-      REDIS_HOST: logos-redis
+      REDIS_HOST: logos-valkey
       REDIS_PORT: 6379
       LOGOS_ORCHESTRATOR_URL: "http://logos-orchestrator:8080"
       LOGOS_INTERNAL_SECRET: "${LOGOS_INTERNAL_SECRET:-logos-local-internal-secret}"
@@ -370,7 +354,7 @@ services:
     depends_on:
       logos-db:
         condition: service_healthy
-      logos-redis:
+      logos-valkey:
         condition: service_healthy
       keycloak:
         condition: service_healthy
@@ -381,7 +365,7 @@ services:
       DB_NAME: logosdb
       DB_USER: postgres
       DB_PASSWORD: root
-      REDIS_HOST: logos-redis
+      REDIS_HOST: logos-valkey
       REDIS_PORT: 6379
       LOGOS_ORCHESTRATOR_URL: "http://logos-orchestrator:8080"
       LOGOS_INTERNAL_SECRET: "${LOGOS_INTERNAL_SECRET:-logos-local-internal-secret}"
@@ -525,13 +509,13 @@ services:
     networks:
       - internal
 
-  # Shared cloud RPM/TPM window for logos-webservice replicas. Ephemeral:
-  # a restart clears the sliding window (limits reset for up to 60 s).
-  logos-redis:
+  # Valkey shares rate limits across gateway replicas and notifications across webservice replicas.
+  # A restart clears up to 60 seconds of rate-limit history.
+  logos-valkey:
     image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
     tmpfs:
       - /data
-    container_name: logos-redis
+    container_name: logos-valkey
     restart: unless-stopped
     command: ["valkey-server", "--save", "", "--appendonly", "no"]
     healthcheck:
@@ -568,10 +552,12 @@ services:
   # The worker requires trusted HTTPS in Dev. Terminate TLS in front of :18081.
   logos-agent:
     build:
-      context: .
-      dockerfile: logos-agent/Dockerfile
+      context: ./logos-agent/go
     profiles: [agent]
     security_opt: [no-new-privileges:true]
+    # Historical artifacts and enrolled worker keys keep their original owners.
+    user: "0:0"
+    read_only: true
     cap_drop: [ALL]
     cap_add: [DAC_OVERRIDE]
     restart: unless-stopped
@@ -661,7 +647,6 @@ volumes:
   agent_artifacts:
   agent_state:
     name: logos_agent_state
-  data_volume:
   postgres_data:
 
 networks:

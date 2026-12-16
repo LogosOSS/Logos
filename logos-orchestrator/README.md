@@ -1,6 +1,6 @@
 # logos-orchestrator
 
-Python FastAPI service — LLM gateway, proxy, scheduling, and capacity management.
+The Go orchestrator handles local GPU scheduling, automatic model selection, worker connections, request accounting and benchmark jobs. Its release image includes the external GuideLLM command for operator benchmarks.
 
 See the root [README](../README.md) for the full project overview.
 
@@ -13,6 +13,33 @@ change commits. Each process clears its cached lookup results when it receives
 the notification. If a notification is missed, the one-second limit still
 applies to the key. Set `LOGOS_REF_CACHE_TTL_S` to a shorter interval or use
 `0` to read on every request. Signed agent and batch credentials are validated on each use.
+
+## Simple scheduling and spare GPUs
+
+The `simple` planner gives the first lane for each queued model FIFO priority.
+It can then start a replica on separate, idle GPUs without evicting any model.
+Set `LOGOS_REPLICATE_ON_FREE_VRAM=false` to disable replication.
+
+Each scheduler entry counts once per eligible worker. Engine waiters count
+only when no compatible ready lane has an empty queue. A live booking supplies
+the allowed workers and requested context. Without a booking, an engine report
+can justify a replica only on that same worker.
+
+Concurrent streams can also slow down with an empty queue. The planner compares
+median time per output token for recent completions with the previous cumulative
+median. It estimates delayed requests as
+`(running - 1) × max(0, 1 - prior / recent) × busy / (busy + available)`.
+For each lane, the larger of running and accepted requests contributes to
+`busy`. The available dispatch budget discounts the estimate. A compatible
+peer with spare capacity suppresses it. A single stream cannot trigger it.
+
+Between fresh reports, the planner multiplies elapsed seconds by the smaller
+estimate and accumulates the result in request-seconds. Missing load, stale
+reports and changes in lanes or worker sessions reset the estimate. Counter
+updates alone earn no time. The planner picks the lowest ratio of activation
+time to accumulated delay up to a ratio of one, using learned times per worker
+and model, then calibration, then the scheduler estimate. After a wake or load
+it measures contention again before adding another copy.
 
 ## Model-provider benchmarks
 
@@ -48,13 +75,10 @@ path reuses the existing GuideLLM job, inference logging and result storage.
 
 | Module | Responsibility |
 |---|---|
-| `benchmarks/maintenance.py` | Shared admission and confirmed calibration completion |
-| `benchmarks/nightly.py` | Time policy, progress watchdog and fixed parameter plan |
-| `benchmarks/nightly_scheduler.py` | Pair rotation, worker preparation and restoration |
-| `benchmarks/nightly_store.py` | Persistent opt-in, daily quota, cluster lock and recovery journal |
-| `benchmarks/progress.py` | Measured response progress; excludes transport heartbeats |
-| `benchmarks/reservations.py` | Worker/model ownership and authenticated benchmark requests |
-| `routers/nightly_benchmarks.py` | Internal status and activation API |
+| `go/nightly/scheduler.go` and `window.go` | Scheduling and time policy |
+| `go/nightly/claims.go` and `recovery.go` | Persistent claims and restoration |
+| `go/nightly/manual_admission.go` and `manual_progress.go` | Admission and measured response progress |
+| `go/nightly/status.go` and `configure.go` | Operator status and configuration |
 
 See the [automatic benchmark guide](../docs/admin/automatic-benchmarks.md) for the complete
 policy, operator workflow and test commands. See

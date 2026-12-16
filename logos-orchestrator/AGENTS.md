@@ -1,49 +1,16 @@
 # AGENTS.md — logos-orchestrator
 
-Python 3.13 / FastAPI / Uvicorn service: the LLM proxy core — authentication, classification, scheduling, provider routing, request logging.
+The release container runs the Go HTTP and gRPC server in `go/`. The `go/inference`, `go/worker`, and `go/nightly` packages handle routing, GPU worker connections and operator benchmarks. PostgreSQL schema changes belong in `logos-webservice`. GuideLLM runs as a child process for benchmarks.
 
-- **Dependencies**: `uv` (lockfile `uv.lock`, committed). Requirements are declared in `[project].dependencies` (dev tools in the `dev` extra), which is the form both `uv` and Dependabot edit; `poetry-core` remains only as the build backend, so there is no `poetry.lock` — installs go through `uv sync --locked`, never a resolving `uv pip install`.
-- **DB**: PostgreSQL 17 via SQLAlchemy 2.x raw SQL (`text()`, NOT the ORM query API). Schema owned by `logos-webservice` (Liquibase) — this service has no migration tooling.
-- **Testing**: pytest + pytest-asyncio (`asyncio_mode = "auto"`).
-- **CI**: `.github/workflows/logos_test.yml` — orchestrator unit tests plus a `logos-workernode` test step in the same job; a change touching both needs both green.
+Run `go test -race ./...` from `go/`. Set `LOGOS_ORCHESTRATOR_TEST_DSN` to a disposable migrated PostgreSQL database to include integration tests. Build the production image from the repository root with `docker build -f logos-orchestrator/Dockerfile .`.
 
-## Where new code goes
+## Components
 
-`src/logos/main.py` owns the FastAPI `app`, exception handlers, middleware, and shared runtime helpers (pipeline startup, request execution). All route handlers live in `src/logos/routers/`, included at the bottom of `main.py`:
-
-- `monitoring.py` — `/health`, `/metrics`
-- `internal.py` — secret-gated `/internal/*` (Spring webservice)
-- `logosnode.py` — worker provider endpoints `/logosdb/providers/logosnode/*`
-- `admin.py` — `/logosdb/scheduler_state` (gated on `LOGOS_INTERNAL_SECRET`)
-- `user_facing.py` — public OpenAI-compatible API: models, audio, `/v1/{path:path}` catch-all, jobs — included **last**
-
-Rules:
-
-- **New endpoints** go in the matching router module — never into `main.py`.
-- **New helpers** go in a domain module (`live_stream.py`, `middleware.py`, ...) — never into `main.py`, unless several routers genuinely share them.
-- A module approaching ~1000 lines is a signal to split it (soft guideline; `capacity/capacity_planner.py` currently violates it).
-- **Route ordering matters**: the `/v1/{path:path}` catch-all in `user_facing.py` swallows all `/v1/*`. New `/v1/...` routes must be defined above it, and new routers must be `include_router`-ed in `main.py` before `user_facing`.
-- **Shared state**: routers import from `logos.main`, which works only because `main.py` imports routers at its very bottom. Globals that startup rebinds (`_pipeline`, `_queue_mgr`, `_logosnode_facade`, ...) must be read via `import logos.main as _main` + `_main.<name>` — a plain `from logos.main import <name>` freezes the pre-startup `None`.
-- Endpoint request models live in `dbutils/dbrequest.py`.
-
-`main.py` is still ~4000 lines — read sections and grep, don't read it whole.
-
-## Database pattern
-
-- `DBManager` (`dbutils/dbmanager.py`) is a context manager: `with DBManager() as db: ...`. Rolls back on an error and closes the session on exit; callers commit.
-- All queries use parameterized raw SQL via `sqlalchemy.text()` with `:param_name` syntax.
-- DB methods return `(result_dict, status_code)` tuples — **always unpack** and return `JSONResponse(content=result, status_code=status)` from endpoints, never raw tuples.
-- For tests, `DBManager` is mocked/monkeypatched — never connect to a real DB in unit tests.
-
-## Authentication
-
-Single entry point `auth.py: authenticate_api_key(headers)` → `AuthContext` dataclass; looks the key up via `db.get_api_key_by_value` (joins `users` for the caller role, `teams` for queue priority), 401 if missing/inactive. Keys arrive via `logos_key` header, `logos-key` header, or `Authorization:`.
-
-Role-based authorization is separate (`role_auth.py`, on `users.role`):
-
-- `require_logos_admin(request)`
-- `require_app_admin_or_above(request)`
-- `require_logos_admin_or_team_owner(team_id, request, db)`
+- HTTP startup and configuration live in `go/main.go`. Use the owning package for handlers and tests.
+- Keep the gRPC contract and its generated bindings together in `go/grpcapi/wire`.
+- `go/identity` authenticates public keys and signed service callers. Apply effective deployment grants to all routing and reuse paths.
+- Keep the model files and ONNX Runtime under `LOGOS_ENCODER_DIR`. `go/embeddings/fetch_runtime.py` is a build tool.
+- For release comparisons, build the previous Python images from the revision pinned in the benchmark workflow. Keep instrumented smoke runs separate from timed runs.
 
 ## Request flow
 
@@ -58,46 +25,12 @@ PROXY mode is not a scheduler bypass: it only skips classification (Laura). Priv
 
 `log_entry` rows are inserted at request arrival and updated later with routing, lifecycle timestamps, status, usage, and settled cost.
 
-## Adding a new API endpoint — checklist
-
-1. Route handler in the matching module under `src/logos/routers/` (not `main.py`).
-2. Pydantic request models in `src/logos/dbutils/dbrequest.py`.
-3. DB operations in `src/logos/dbutils/dbmanager.py`.
-4. Unit tests in `tests/unit/`.
-5. Schema change needed? That's a `logos-webservice` change (see its `AGENTS.md`) — then update `dbmanager.py`/`dbmodules.py` here to match.
-
-## Testing
-
-```bash
-cd logos-orchestrator
-uv sync --locked --extra dev --no-install-project --python 3.13   # matches CI
-source .venv/bin/activate
-
-./run_tests.sh unit          # unit tests only
-pytest tests/unit -v         # full suite
-pytest tests/unit/main/test_route_and_execute.py -v   # one file
-```
-
-Tests stub heavy dependencies (sentence_transformers, gRPC) via `tests/conftest.py`. `asyncio_mode = "auto"` — no `@pytest.mark.asyncio` decorators needed.
-
-## Conventions
-
-- Absolute imports from `logos.*` (`from logos.auth import authenticate_api_key`).
-- All route handlers are `async def`; `await` DB and HTTP operations.
-- Raise `HTTPException` with appropriate status codes.
-- Snake_case functions/variables, PascalCase classes, consistent type hints (typing + dataclasses).
-- Docstrings on public functions (params, returns, raises).
-- Provider types: `cloud` (Azure/OpenAI) and self-hosted GPU workers via `logos-workernode` (websocket bridge: `logosnode_registry.py`).
-- `api_keys.settings` JSONB: flexible per-key config (e.g. rate limits) — no migration needed for new keys.
-- Docker build: multi-stage with pinned `uv`; runtime uses slim Python with `VIRTUAL_ENV=/opt/venv`. **Python must stay 3.13** — 3.14 breaks tiktoken/PyO3 builds.
-
 ## Running
 
-```bash
-uvicorn logos.main:app --host 0.0.0.0 --port 8000        # local
-docker compose -f ../docker-compose.dev.yaml up --build   # full stack (from logos/)
-# Database at logos-db:5432/logosdb (user: postgres, pass: root)
-```
+Start the stack with `docker compose -f docker-compose.dev.yaml up --build` from the repository root.
+Run `./run_tests.sh` from this directory. The PostgreSQL contract tests require a disposable migrated fixture and the release encoder.
+Check both HTTP and streaming contracts when changing a protocol. The CI job for native inference exercises these with simulated GPUs.
+Use `logos-orchestrator seed-answers --help` for the answer importer.
 
 ## Testing a deployed API key with curl
 

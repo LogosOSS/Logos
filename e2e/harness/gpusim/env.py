@@ -78,7 +78,7 @@ class GpuSimEnv:
     @staticmethod
     def reset_arch_cache() -> None:
         try:
-            from logos_worker_node.vllm_process import reset_cuda_arch_cache  # noqa: PLC0415
+            from logos_worker_node.vllm_launch import reset_cuda_arch_cache  # noqa: PLC0415
         except ImportError:
             return
         reset_cuda_arch_cache()

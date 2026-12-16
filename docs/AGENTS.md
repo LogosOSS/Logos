@@ -222,17 +222,18 @@ For the Security incidents and Fleet security shots, run `logos-agent` with the
 poller and runner off, so that nothing queues or changes the seeded rows:
 
 ```bash
-cd logos-agent
+cd logos-agent/go
+LOGOS_AGENT_TRIGGERS_ENABLED=false LOGOS_AGENT_SECURITY_ENABLED=false \
 DB_HOST=127.0.0.1 DB_PORT=15432 DB_PASSWORD=root \
 KEYCLOAK_JWKS_URI=http://localhost:18085/realms/tum/protocol/openid-connect/certs \
 KEYCLOAK_ISSUER_URI=http://localhost:18085/realms/tum \
-.venv/bin/python -m uvicorn app.main:app --port 8082 --lifespan off
+go run -mod=readonly .
 ```
 
 Add `"/api/agent": {"target": "http://127.0.0.1:8082", "secure": false, "changeOrigin": true,
 "pathRewrite": {"^/api/agent": ""}}` before `/api` in the proxy configuration. Apply the
-seeds over TCP with `logos-agent/.venv/bin/python docs/seed/apply_sql.py <file>`, first
-`seed/security-incidents.sql`, then `seed/fleet-security.sql`. The capture of these shots
+seeds from the repository root with `PGPASSWORD=root psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 15432 -U postgres -d logosdb -f <file>`,
+first `docs/seed/security-incidents.sql`, then `docs/seed/fleet-security.sql`. The capture of these shots
 calls no `docker` command (see the comment at the top of `seed/capture-screenshots.cjs`).
 `fleet-security.sql` uses `example.org` hosts and the `CVE-2099-` range only. It also
 creates the team `Fleet intake` with a placeholder configuration repository. Start
@@ -300,10 +301,20 @@ the alias `local-default`, application-key requests sent with an alias, plus one
 
 Use the isolated screenshots stack for these images. After the seed, start
 `node docs/seed/nightly-worker.mjs` with Node.js 22 or later.
-For the fixed request workload, apply the illustrative example:
+Run the seed from the repository root against the screenshots database on local port 15432.
+The optional example uses the original benchmark calculations to reproduce the illustrated values.
+Extract their pinned source and environment into a temporary directory for this step.
 
 ```bash
-docker exec -i doks-orchestrator python - < docs/seed/request-workload-example.py
+docs_ref=$(mktemp -d)
+git archive 5316071d447d108f95ff00eb9c80be04de461089 logos-orchestrator/{src/logos/benchmarks,pyproject.toml,uv.lock} | tar -x -C "$docs_ref"
+uv sync --locked --project "$docs_ref/logos-orchestrator" --no-install-project --python 3.13.18
+docs_seed() {
+  LOGOS_DOCS_ENABLED=true LOGOS_DB_URL=postgresql://postgres:root@127.0.0.1:15432/logosdb \
+    PYTHONPATH="$docs_ref/logos-orchestrator/src" \
+    "$docs_ref/logos-orchestrator/.venv/bin/python" "$@"
+}
+docs_seed docs/seed/request-workload-example.py
 ```
 
 The example replaces documentation measurements with a saved request workload.
@@ -313,17 +324,17 @@ This example worker supplies telemetry for **Docs Local Worker** and
 the 3 example models. It reports 24 sequences and a batch-token limit of 8192.
 The saved benchmark uses 20 sequences and a batch-token limit of 4096.
 The seed adds illustrative baseline and variant measurements for 3 nights.
-To show a latency recheck, run the workload seed with `LOGOS_DOCS_LATENCY_RECHECK=true` in the documentation container:
+To show a latency recheck, run the workload seed with `LOGOS_DOCS_LATENCY_RECHECK=true` in the same shell:
 
 ```bash
-docker exec -i -e LOGOS_DOCS_LATENCY_RECHECK=true doks-orchestrator python - < docs/seed/request-workload-example.py
+LOGOS_DOCS_LATENCY_RECHECK=true docs_seed docs/seed/request-workload-example.py
 ```
 
 The first candidate has a higher p95. Its repeat passes the checks against the repeat baseline.
 For the completed notification and its linked variants, add the optional example after the workload seed:
 
 ```bash
-docker exec -i doks-orchestrator python - < docs/seed/baseline-notification.py
+docs_seed docs/seed/baseline-notification.py
 ```
 
 These are not GPU measurements.
@@ -337,7 +348,7 @@ Capture **Disabled**, select **Enable automatic benchmarks**,
 and then capture **Enabled** and the **Disable automatic benchmarks?** confirmation.
 Open **Benchmarks** for the manual benchmark setup shots.
 The example results are illustrative measurements, not a live GPU benchmark.
-For the running status card, run the seed with `LOGOS_DOCS_ACTIVE_BENCHMARK=true` inside the documentation container.
+For the running status card, run the seed with `LOGOS_DOCS_ACTIVE_BENCHMARK=true` with the same shell function.
 This flag adds a status row only. It does not execute inference.
 After capture, delete jobs whose `request_payload->>'purpose'` equals `docs-performance-status`.
 Disable the schedule after capture and stop the example worker with Ctrl+C.

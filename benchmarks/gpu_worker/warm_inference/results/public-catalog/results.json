@@ -1,0 +1,79 @@
+{
+  "base": "cfd5f149ea230b58c5611e14ed18e03e98bdb9b6",
+  "median": {
+    "python": {
+      "p50_ms": 10.7382285,
+      "p95_ms": 20.304880899999997,
+      "p99_ms": 22.613534999999995,
+      "reads_per_second": 378.88379594763813
+    },
+    "go": {
+      "p50_ms": 4.0436875,
+      "p95_ms": 5.36956425,
+      "p99_ms": 12.59998175,
+      "reads_per_second": 1393.9682380991426
+    }
+  },
+  "runs": [
+    {
+      "arm": "python",
+      "p50_ms": 10.5859795,
+      "p95_ms": 19.8649646,
+      "p99_ms": 21.36501783,
+      "reads_per_second": 387.53331146728294,
+      "checked_requests": 400
+    },
+    {
+      "arm": "go",
+      "p50_ms": 4.0436875,
+      "p95_ms": 5.0442777,
+      "p99_ms": 12.248197829999997,
+      "reads_per_second": 1426.111386429837,
+      "checked_requests": 400
+    },
+    {
+      "arm": "go",
+      "p50_ms": 4.1688535,
+      "p95_ms": 5.36956425,
+      "p99_ms": 23.809910329999987,
+      "reads_per_second": 1297.5462845058958,
+      "checked_requests": 400
+    },
+    {
+      "arm": "python",
+      "p50_ms": 11.103917,
+      "p95_ms": 21.15759405,
+      "p99_ms": 22.613534999999995,
+      "reads_per_second": 367.8831566306225,
+      "checked_requests": 400
+    },
+    {
+      "arm": "python",
+      "p50_ms": 10.7382285,
+      "p95_ms": 20.304880899999997,
+      "p99_ms": 22.895744079999997,
+      "reads_per_second": 378.88379594763813,
+      "checked_requests": 400
+    },
+    {
+      "arm": "go",
+      "p50_ms": 4.032479,
+      "p95_ms": 5.911666349999995,
+      "p99_ms": 12.59998175,
+      "reads_per_second": 1393.9682380991426,
+      "checked_requests": 400
+    }
+  ],
+  "regressions": [],
+  "cpu_sets": {
+    "controller": "12,13",
+    "worker": "6,7",
+    "client": "8,9"
+  },
+  "images": {
+    "python_controller": "sha256:96884ead0765c48a67ad5fe55cf77a50fccea6c279bc99f6c295986a71d711a6",
+    "go_controller": "sha256:21d5d900121d6b6cdf5f9148d25117661781f285cbe0d950f6e53832a9099263",
+    "worker_fixture": "sha256:08d75c29f0102b87b363a575c59c72a7d2c9ceea0ca9bffc594a96fcb1f93aa7"
+  },
+  "native_worker_sha256": "9d0ebeb801702da013a54c4bac0ed588d57a524cb4fdfc2e8e0c536c38a3f744"
+}

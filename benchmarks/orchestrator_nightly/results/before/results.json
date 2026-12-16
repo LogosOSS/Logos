@@ -1,0 +1,51 @@
+{
+  "base": "cfd5f149ea230b58c5611e14ed18e03e98bdb9b6",
+  "rounds": [
+    {
+      "arm": "python",
+      "window_completion_p50_ms": 1.691875,
+      "window_completion_p95_ms": 3.42506655,
+      "window_completion_p99_ms": 3.54088107,
+      "window_rps": 1776.0243730484806,
+      "snapshot_completion_p50_ms": 2.916792,
+      "snapshot_completion_p95_ms": 5.9658165499999996,
+      "snapshot_completion_p99_ms": 6.398250020000001,
+      "snapshot_rps": 1042.6771250006223
+    }
+  ],
+  "median": {
+    "python": {
+      "window_completion_p50_ms": 1.691875,
+      "window_completion_p95_ms": 3.42506655,
+      "window_completion_p99_ms": 3.54088107,
+      "window_rps": 1776.0243730484806,
+      "snapshot_completion_p50_ms": 2.916792,
+      "snapshot_completion_p95_ms": 5.9658165499999996,
+      "snapshot_completion_p99_ms": 6.398250020000001,
+      "snapshot_rps": 1042.6771250006223
+    }
+  },
+  "settled": 268,
+  "regressions": [],
+  "images": {
+    "worker_fixture": "sha256:08d75c29f0102b87b363a575c59c72a7d2c9ceea0ca9bffc594a96fcb1f93aa7",
+    "python_controller": "sha256:96884ead0765c48a67ad5fe55cf77a50fccea6c279bc99f6c295986a71d711a6"
+  },
+  "reference_source_trees": {
+    "logos-orchestrator/src": "e65278018d04740208041ca6a03ce7663b5a2027",
+    "logos-workernode/logos_worker_node": "176cf812ac012a3a0835e5183ff4649b3c525a7f"
+  },
+  "go_worker_sha256": null,
+  "aisim_sha256": "67b028a34714dc780a0924c7451bedf85f0ace0c6102e70ec98fb98ca501bf08",
+  "lane_fixture_sha256": {
+    "fake_vllm/native.py": "56eeb0d0924e1719c9f0bc11f635e181e040ad38ea09351f00230e82f7307309",
+    "fake_vllm/structured.py": "6b011c16550e8db6523ec424135cfbf596056ad28a4f39d2b075ef1472dbef87",
+    "gpusim/server.py": "2b29b51debe977caf61e9ce75d5e8b8e5602ed00e526a535b61e2feccea7529a"
+  },
+  "cpu_sets": {
+    "controller": "12,13",
+    "worker": "6,7",
+    "client": "8,9"
+  },
+  "concurrency": 4
+}

@@ -11,4 +11,5 @@ cat > /tmp/repos/acceptance.git/hooks/post-receive <<'HOOK'
 cat >> /tmp/accepted-pushes
 HOOK
 chmod +x /tmp/repos/acceptance.git/hooks/post-receive
+python3 /usr/local/lib/fixture_identity.py &
 exec git daemon --export-all --enable=receive-pack --listen=0.0.0.0 --base-path=/tmp/repos /tmp/repos

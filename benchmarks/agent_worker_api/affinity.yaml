@@ -1,0 +1,11 @@
+services:
+  db:
+    cpuset: "3-4"
+  fixture:
+    cpuset: "5"
+  baseline:
+    cpuset: "2"
+  candidate:
+    cpuset: "2"
+  replay:
+    cpuset: "5"
