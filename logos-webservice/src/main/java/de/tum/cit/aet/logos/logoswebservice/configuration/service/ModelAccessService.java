@@ -36,7 +36,7 @@ import de.tum.cit.aet.logos.logoswebservice.identity.repository.KeyProviderGrant
  * Builds the read-only access matrix for a single model: its hosting
  * providers, the team-level model/provider grants, and the custom-permission
  * API keys with grants touching the model. Effective access comes from the
- * same deployment pairs as inference, including automatic Azure grants.
+ * same deployment pairs as inference, including automatic cloud grants.
  */
 @Service
 public class ModelAccessService {
@@ -148,12 +148,17 @@ public class ModelAccessService {
 
         List<Integer> keyIds = keys.stream().map(CustomPermissionKeyProjection::getKeyId).toList();
         // Grouped by key; the query already restricts to hosting providers.
-        Map<Integer, Map<Integer, ProviderGrantDTO>> grantedProviders = apiKeyRepository.findProviderGrantsForKeys(keyIds, modelId)
+        var rows = apiKeyRepository.findProviderGrantsForKeys(keyIds, modelId);
+        var automatic = rows.stream().filter(row -> Boolean.TRUE.equals(row.getAutomatic()))
+            .collect(Collectors.groupingBy(KeyProviderGrantProjection::getApiKeyId,
+                Collectors.mapping(KeyProviderGrantProjection::getProviderId, Collectors.toList())));
+        Map<Integer, Map<Integer, ProviderGrantDTO>> grantedProviders = rows
             .stream()
             .collect(Collectors.groupingBy(KeyProviderGrantProjection::getApiKeyId,
                 Collectors.toMap(KeyProviderGrantProjection::getProviderId, grant -> new ProviderGrantDTO(
                     grant.getProviderId(), Boolean.TRUE.equals(grant.getGranted()),
-                    Boolean.TRUE.equals(grant.getEligible()), false, Boolean.TRUE.equals(grant.getReservedBlocked())))));
+                    Boolean.TRUE.equals(grant.getEligible()), Boolean.TRUE.equals(grant.getInheritedLocal()),
+                    Boolean.TRUE.equals(grant.getReservedBlocked())))));
 
         Set<Integer> effectiveKeyIds = Set.copyOf(apiKeyRepository.findEffectiveKeyIdsForModel(keyIds, modelId));
         Map<Integer, List<String>> aliasGrants = byOwner(aliasPermissionRepository.findKeyAliasGrantsForModel(modelId));
@@ -171,6 +176,7 @@ public class ModelAccessService {
                 modelGrant,
                 aliasGrants.getOrDefault(key.getKeyId(), List.of()),
                 grantsDTO,
+                automatic.getOrDefault(key.getKeyId(), List.of()),
                 effectiveKeyIds.contains(key.getKeyId()));
         }).toList();
     }

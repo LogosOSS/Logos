@@ -131,7 +131,8 @@ class DummyDB:
     def get_cloud_sync_providers(self):
         return DummyDB.providers
 
-    def sync_cloud_models(self, provider_id, model_names):
+    def sync_cloud_models(self, provider_id, model_names, *, provider_base_url):
+        self.synced_url = provider_base_url
         self.synced[provider_id] = list(model_names)
         return {"new_models": list(model_names), "changed": True}
 
@@ -207,6 +208,7 @@ async def test_sync_mirrors_models_and_stores_the_reported_windows(monkeypatch):
     assert seen["headers"]["Authorization"] == "Bearer lg-secret"
 
     db = DummyDB.instances[-1]
+    assert db.synced_url == _provider()["base_url"]
     assert db.synced[4] == ["Qwen/Qwen3.8-27B", "gpt-4.1-nano"]
     assert db.contexts[4]["Qwen/Qwen3.8-27B"]["current_min"] == 262144
     assert refreshed == {"rebuild_classifier": True}

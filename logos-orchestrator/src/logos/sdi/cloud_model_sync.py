@@ -425,7 +425,7 @@ class CloudModelSyncService:
 
         try:
             with DBManager() as db:
-                result = db.sync_cloud_models(pid, model_names)
+                result = db.sync_cloud_models(pid, model_names, provider_base_url=provider["base_url"])
                 context_changed = db.replace_cloud_model_context(pid, contexts)
                 self._note_logos_upstream(db, provider, looks_like_logos)
                 try:

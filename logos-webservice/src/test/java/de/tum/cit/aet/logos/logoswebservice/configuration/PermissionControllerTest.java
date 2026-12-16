@@ -1,5 +1,7 @@
 package de.tum.cit.aet.logos.logoswebservice.configuration;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -58,8 +60,77 @@ class PermissionControllerTest {
     @MockitoBean JwtDecoder jwtDecoder;
 
     @Test
-    void azureAutoAccessIsAdminOnlyAndRequiresAnEligibleGrantedAzureProvider() throws Exception {
-        String list = "/admin/teams/2001/azure-model-auto-access";
+    void customKeysFollowOnlyTheirSelectedCloudSyncAndKeepManualGrants() throws Exception {
+        jdbc.update("UPDATE api_keys SET team_id = 2001, use_custom_permissions = true WHERE id IN (3001, 3002)");
+        jdbc.update("""
+            INSERT INTO providers (id, name, base_url, provider_type, privacy_level, auth_name, auth_format)
+            VALUES (6002, 'second-cloud', 'https://second.invalid', 'cloud', 'LOCAL', '', '')
+            """);
+        jdbc.update("INSERT INTO model_provider (provider_id, model_id) VALUES (6002,5001), (6001,5002)");
+        String path = "/admin/api-keys/3002/custom-permissions";
+        String request = """
+            {"provider_ids":[6001,6002],"model_ids":[5002],"all_local_providers":false,"all_synced_model_provider_ids":[6001]}
+            """;
+        mvc.perform(put(path).with(TestJwt.adminUser()).contentType("application/json").content(request))
+            .andExpect(status().isNoContent());
+        mvc.perform(get(path).with(TestJwt.adminUser())).andExpect(status().isOk())
+            .andExpect(jsonPath("$.all_local_providers").value(false))
+            .andExpect(jsonPath("$.all_synced_model_provider_ids[0]").value(6001))
+            .andExpect(jsonPath("$.model_ids[0]").value(5002));
+        String query = "SELECT provider_id FROM allowed_key_model_deployments WHERE model_id = 5001 AND api_key_id IN (3001,3002)";
+        assertThat(jdbc.queryForList(query, Integer.class)).isEmpty();
+        jdbc.update("""
+            UPDATE model_provider mp SET cloud_synced_provider_url = p.base_url, cloud_synced_model_name = m.name
+            FROM providers p, models m WHERE p.id = mp.provider_id AND m.id = mp.model_id AND mp.model_id = 5001
+            """);
+        assertThat(jdbc.queryForList(query, Integer.class)).containsExactly(6001);
+        jdbc.update("UPDATE api_keys SET use_custom_permissions = false WHERE id = 3002");
+        assertThat(jdbc.queryForList(query, Integer.class)).isEmpty();
+        jdbc.update("UPDATE api_keys SET use_custom_permissions = true WHERE id = 3002");
+        mvc.perform(put(path).with(TestJwt.adminUser()).contentType("application/json").content(request.replace("[6001]", "[]")))
+            .andExpect(status().isNoContent());
+        assertThat(jdbc.queryForList(query, Integer.class)).isEmpty();
+        assertThat(jdbc.queryForList("SELECT model_id FROM allowed_key_model_deployments WHERE api_key_id = 3002", Integer.class))
+            .containsExactly(5002);
+    }
+
+    @Test
+    void developerKeyFollowsNewSharedLocalWorkersWithoutAddingModelsOrExplicitGrants() throws Exception {
+        jdbc.update("UPDATE api_keys SET use_custom_permissions = true WHERE id = 3001");
+        String path = "/admin/api-keys/3001/custom-permissions";
+        String request = """
+            {"provider_ids":[],"model_ids":[5001],"all_local_providers":true,"all_synced_model_provider_ids":[]}
+            """;
+        mvc.perform(put(path).with(TestJwt.adminUser()).contentType("application/json").content(request))
+            .andExpect(status().isNoContent());
+        jdbc.update("""
+            INSERT INTO providers (id, name, base_url, provider_type, privacy_level, reserved, auth_name, auth_format)
+            VALUES (6002, 'shared', '', 'logosnode', 'LOCAL', false, '', ''),
+                   (6003, 'reserved', '', 'logosnode', 'LOCAL', true, '', ''),
+                   (6004, 'external', '', 'logosnode', 'THIRD_PARTY_HARDWARE', false, '', '')
+            """);
+        jdbc.update("INSERT INTO model_provider (provider_id,model_id) VALUES (6002,5001),(6002,5002),(6003,5001),(6004,5001)");
+        mvc.perform(get(path).with(TestJwt.adminUser())).andExpect(status().isOk())
+            .andExpect(jsonPath("$.all_local_providers").value(true)).andExpect(jsonPath("$.provider_ids").isEmpty());
+        String query = "SELECT provider_id FROM allowed_key_model_deployments WHERE api_key_id = 3001";
+        assertThat(jdbc.queryForList(query, Integer.class)).containsExactly(6002);
+        mvc.perform(put(path).with(TestJwt.adminUser()).contentType("application/json").content(request.replace("[]", "[6002]")))
+            .andExpect(status().isBadRequest());
+        mvc.perform(put(path).with(TestJwt.forSeededUser(1006, "kcmember", "chair-member"))
+                .contentType("application/json").content(request)).andExpect(status().isForbidden());
+        jdbc.update("UPDATE providers SET reserved = true WHERE id = 6002");
+        assertThat(jdbc.queryForList(query, Integer.class)).isEmpty();
+        jdbc.update("UPDATE providers SET reserved = false WHERE id = 6002");
+        mvc.perform(put(path).with(TestJwt.adminUser()).contentType("application/json").content(request.replace("true", "false")))
+            .andExpect(status().isNoContent());
+        assertThat(jdbc.queryForList(query, Integer.class)).isEmpty();
+        assertThat(jdbc.queryForList("SELECT model_id FROM api_key_model_permissions WHERE api_key_id = 3001", Integer.class))
+            .containsExactly(5001);
+    }
+
+    @Test
+    void cloudAutoAccessIsAdminOnlyAndRequiresAnEligibleGrantedCloudProvider() throws Exception {
+        String list = "/admin/teams/2001/cloud-model-auto-access";
         String preference = list + "/6001";
         mvc.perform(get(list).with(TestJwt.adminUser())).andExpect(status().isForbidden());
         mvc.perform(put(preference).with(TestJwt.adminUser())
@@ -75,10 +146,15 @@ class PermissionControllerTest {
 
         mvc.perform(post("/admin/teams/2001/provider-permissions/6001").with(TestJwt.logosAdmin()))
             .andExpect(status().isOk());
-        mvc.perform(put(preference).with(TestJwt.logosAdmin())
+        jdbc.update("""
+            INSERT INTO providers (id, name, provider_type, privacy_level, auth_name, auth_format)
+            VALUES (6002, 'Local worker', 'logosnode', 'LOCAL', 'Authorization', 'Bearer {}')
+            """);
+        mvc.perform(post("/admin/teams/2001/provider-permissions/6002").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk());
+        mvc.perform(put(list + "/6002").with(TestJwt.logosAdmin())
                 .contentType("application/json").content("{\"enabled\":true}"))
             .andExpect(status().isBadRequest());
-        jdbc.update("UPDATE providers SET cloud_provider_type = 'azure' WHERE id = 6001");
         mvc.perform(get(list).with(TestJwt.logosAdmin()))
             .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
         mvc.perform(put(preference).with(TestJwt.logosAdmin())

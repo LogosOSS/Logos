@@ -57,6 +57,7 @@ export interface KeyAccess {
   /** Granted aliases that currently point at this model; access follows the alias. */
   alias_grants?: string[];
   provider_grants: ProviderGrant[];
+  automatic_provider_ids?: number[];
   effective_access: boolean;
 }
 

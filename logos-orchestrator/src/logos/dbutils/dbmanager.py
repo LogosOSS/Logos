@@ -1427,7 +1427,7 @@ class DBManager:
         )
         self.session.commit()
 
-    def sync_cloud_models(self, provider_id: int, model_names: list[str]) -> Dict[str, Any]:
+    def sync_cloud_models(self, provider_id: int, model_names: list[str], *, provider_base_url: str) -> Dict[str, Any]:
         """Mirror a cloud upstream's model list into ``models`` + ``model_provider``.
 
         The generic counterpart to :meth:`sync_azure_deployments`. The
@@ -1438,9 +1438,9 @@ class DBManager:
         whatever endpoint an operator set by hand.
 
         Links for models the upstream no longer lists are pruned, so the
-        catalogue mirrors the upstream. Team permissions are NOT granted
-        automatically — an admin assigns access per team via the models tab, so
-        a discovered model stays invisible to users until then.
+        catalogue mirrors the upstream. Record the URL and model name confirmed
+        by discovery for teams that opt in to automatic access on this provider.
+        Manual model grants are independent of discovery.
 
         Returns ``{"new_models": [...], "new_model_ids": [...], "changed": bool}`` with the same
         meaning as :meth:`sync_azure_deployments`.
@@ -1508,6 +1508,22 @@ class DBManager:
             )
             changed = True
 
+        # Confirm both new and pre-existing links. The listing verifies the
+        # default route only, never an operator's endpoint override. Use the
+        # URL we queried, even if the provider was edited during the fetch.
+        confirmed = self.session.execute(
+            text("""
+                UPDATE model_provider mp
+                SET cloud_synced_provider_url = :url, cloud_synced_model_name = m.name
+                FROM models m
+                WHERE mp.provider_id = :pid AND mp.model_id = m.id AND mp.endpoint IS NULL
+                  AND m.name = ANY(:names)
+                  AND (mp.cloud_synced_provider_url, mp.cloud_synced_model_name)
+                      IS DISTINCT FROM (:url, m.name)
+                """),
+            {"pid": pid, "url": provider_base_url, "names": sorted(desired)},
+        )
+        changed = changed or confirmed.rowcount > 0
         self._queue_discovery_notifications(newly_linked_ids)
         self.session.commit()
         return {"new_models": newly_inserted, "new_model_ids": newly_linked_ids, "changed": changed}

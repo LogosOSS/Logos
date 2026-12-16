@@ -151,20 +151,10 @@ public interface ModelRepository extends JpaRepository<Model, Integer> {
             JOIN team_members tm ON d.team_id = tm.team_id
             WHERE tm.user_id = :userId
             UNION
-            SELECT DISTINCT akmp.model_id
-            FROM api_key_model_permissions akmp
-            JOIN api_keys ak ON akmp.api_key_id = ak.id
-            JOIN model_provider mp ON akmp.model_id = mp.model_id
-            JOIN allowed_key_provider_grants akpp ON akpp.api_key_id = ak.id AND akpp.provider_id = mp.provider_id
-            WHERE ak.user_id = :userId AND ak.is_active = true AND ak.use_custom_permissions = true
-            UNION
-            SELECT DISTINCT alias.model_id
-            FROM api_key_alias_permissions akap
-            JOIN model_aliases alias ON alias.id = akap.alias_id
-            JOIN api_keys ak ON akap.api_key_id = ak.id
-            JOIN model_provider mp ON alias.model_id = mp.model_id
-            JOIN allowed_key_provider_grants akpp ON akpp.api_key_id = ak.id AND akpp.provider_id = mp.provider_id
-            WHERE ak.user_id = :userId AND ak.is_active = true AND ak.use_custom_permissions = true
+            SELECT d.model_id
+            FROM allowed_key_model_deployments d
+            JOIN api_keys ak ON ak.id = d.api_key_id
+            WHERE ak.user_id = :userId AND ak.use_custom_permissions
         )
         """;
 

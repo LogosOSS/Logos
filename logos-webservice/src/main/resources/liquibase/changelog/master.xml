@@ -136,4 +136,6 @@
     <include file="liquibase/changelog/141_automatic_benchmark_request_sample_size.xml"/>
     <include file="liquibase/changelog/142_deployment_audit_log.xml"/>
     <include file="liquibase/changelog/143_permission_audit_actor_name.xml"/>
+    <include file="liquibase/changelog/144_cloud_team_model_availability.xml"/>
+    <include file="liquibase/changelog/145_custom_key_provider_access.xml"/>
 </databaseChangeLog>
