@@ -19,6 +19,7 @@ const makeRequest = (overrides: Partial<ModelRequest> = {}): ModelRequest => ({
   first_requesting_team: null,
   license_status: 'pending',
   license_approved: false,
+  status: 'pending',
   ...overrides,
 });
 
@@ -63,6 +64,7 @@ describe('ModelRequests', () => {
   let recheckGated: ReturnType<typeof vi.fn>;
   let getLicense: ReturnType<typeof vi.fn>;
   let approveLicense: ReturnType<typeof vi.fn>;
+  let modelNames: ReturnType<typeof vi.fn>;
 
   const serviceMock = () => ({
     list,
@@ -71,10 +73,12 @@ describe('ModelRequests', () => {
     recheckGated,
     getLicense,
     approveLicense,
+    modelNames,
   });
 
   beforeEach(async () => {
     list = vi.fn().mockResolvedValue(listResponse([]));
+    modelNames = vi.fn().mockResolvedValue([]);
     vote = vi.fn().mockResolvedValue(makeRequest({ has_voted: true }));
     undoVote = vi.fn().mockResolvedValue(makeRequest({ request_count: 0, has_voted: false }));
     recheckGated = vi.fn().mockResolvedValue(undefined);
@@ -199,6 +203,57 @@ describe('ModelRequests', () => {
     expect(page.voteError()).not.toBeNull();
     page.closeVoteError();
     expect(page.voteError()).toBeNull();
+  });
+
+  it('maps each lifecycle status to its label and colour class', () => {
+    expect(page.statusLabel(makeRequest({ status: 'gated' }))).toBe('Gated');
+    expect(page.statusLabel(makeRequest({ status: 'pending' }))).toBe('License pending');
+    expect(page.statusLabel(makeRequest({ status: 'accepted' }))).toBe('License accepted');
+    expect(page.statusLabel(makeRequest({ status: 'calibration_running' }))).toBe('Calibration running');
+    expect(page.statusLabel(makeRequest({ status: 'calibration_failed' }))).toBe('Calibration failed');
+    expect(page.statusClass(makeRequest({ status: 'gated' }))).toBe('request-status request-status--gated');
+    expect(page.statusClass(makeRequest({ status: 'pending' }))).toBe('request-status request-status--pending');
+    expect(page.statusClass(makeRequest({ status: 'accepted' }))).toBe('request-status request-status--accepted');
+    expect(page.statusClass(makeRequest({ status: 'calibration_running' })))
+      .toBe('request-status request-status--calibration_running');
+    expect(page.statusClass(makeRequest({ status: 'calibration_failed' })))
+      .toBe('request-status request-status--calibration_failed');
+  });
+
+  it('suggests similar catalogue and requested names and inserts the picked one', async () => {
+    TestBed.resetTestingModule();
+    list.mockResolvedValue(listResponse([makeRequest({ name: 'acme/asked-model' })]));
+    modelNames.mockResolvedValue(['openai/gpt-5', 'meta-llama/llama-3']);
+    await TestBed.configureTestingModule({
+      providers: [
+        { provide: ModelRequestService, useValue: serviceMock() },
+        {
+          provide: AuthService,
+          useValue: { currentUser: signal(makeUser([])), role: signal('logos_admin') },
+        },
+      ],
+    });
+    const local = TestBed.runInInjectionContext(() => new ModelRequests());
+    await local.ngOnInit();
+
+    // Catalogue models and current requests both feed the suggestions.
+    local.onNameInput('gpt');
+    expect(local.suggestions()).toEqual(['openai/gpt-5']);
+    local.onNameInput('acme');
+    expect(local.suggestions()).toEqual(['acme/asked-model']);
+    local.onNameInput('llama');
+    expect(local.suggestions()).toEqual(['meta-llama/llama-3']);
+    // An exact match is not a "similar" suggestion.
+    local.onNameInput('openai/gpt-5');
+    expect(local.suggestions()).toEqual([]);
+
+    // Clicking a result inserts it into the field and closes the list.
+    local.onNameInput('gpt');
+    local.onNameFocus();
+    expect(local.suggestOpen()).toBe(true);
+    local.pickSuggestion('openai/gpt-5');
+    expect(local.name()).toBe('openai/gpt-5');
+    expect(local.suggestOpen()).toBe(false);
   });
 
   it('does nothing for a caller without teams', async () => {
@@ -480,6 +535,7 @@ describe('the license agreement column', () => {
     undoVote: vi.fn(),
     recheckGated: vi.fn().mockResolvedValue(undefined),
     getLicense: vi.fn(async (id: number) => LICENSES[id]),
+    modelNames: vi.fn().mockResolvedValue([]),
     approveLicense: vi.fn(async (id: number) => ({
       ...LICENSES[id],
       approved: true,
