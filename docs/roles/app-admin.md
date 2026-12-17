@@ -266,6 +266,22 @@ has Likert profile ratings, the tab shows a spider chart next to it.
 
 This tab shows which catalogue models the team can use.
 
+The **Team Models** table shows the models that have an individual grant.
+
+#### Auto-Allowed Models
+
+The **Auto-Allowed Models** section shows the models that the team can use without an individual grant.
+A Logos Admin selects [**Allow all synced models**](logos-admin.md#teams) for a cloud provider of the team.
+Then the section shows each model that Logos confirms in a sync with that provider.
+
+- The **Auto-Allowed on** column shows the cloud provider that gives the access. The access applies only on that provider.
+- If the provider gets a new synced model, then the section shows it. You do not change the team permissions.
+- You cannot remove a model in this section. A Logos Admin clears the option for the provider.
+- **Also granted individually** identifies a model that is also in the **Team Models** table.
+  This model stays available if a Logos Admin clears the option.
+
+If no cloud provider of the team has the option, then the tab does not show this section.
+
 #### Alias Grants
 
 The **Aliases** section is below the model list. An alias is a second name of a
@@ -287,7 +303,7 @@ applies at once.
   the team cannot use. You cannot grant this alias. You can revoke an existing
   grant.
 
-![Team detail — Models with the Aliases section](/img/roles/team-detail-models.png)
+![Team detail — Models with the Auto-Allowed Models and Aliases sections](/img/roles/team-detail-models.png)
 
 #### Model Requests
 
