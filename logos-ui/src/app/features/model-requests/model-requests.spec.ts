@@ -9,6 +9,7 @@ import {
   ModelRequestService,
 } from '../../core/services/model-request.service';
 import { AuthService } from '../../core/auth/services/auth.service';
+import { ModelManagementService } from '../../core/services/model-management.service';
 
 const makeRequest = (overrides: Partial<ModelRequest> = {}): ModelRequest => ({
   id: 1,
@@ -56,6 +57,11 @@ const makeUser = (teams: { id: number; name: string }[]) => ({
   teams,
 });
 
+/** The catalogue behind the name field's suggestions; empty unless a test sets names. */
+const modelServiceMock = (names: string[] = []) => ({
+  getModels: vi.fn().mockResolvedValue(names.map((name, index) => ({ id: index + 1, name }))),
+});
+
 describe('ModelRequests', () => {
   let page: ModelRequests;
   let list: ReturnType<typeof vi.fn>;
@@ -86,6 +92,7 @@ describe('ModelRequests', () => {
     TestBed.configureTestingModule({
       providers: [
         { provide: ModelRequestService, useValue: serviceMock() },
+        { provide: ModelManagementService, useValue: modelServiceMock() },
         {
           provide: AuthService,
           useValue: {
@@ -217,11 +224,48 @@ describe('ModelRequests', () => {
       .toBe('request-status request-status--calibration_failed');
   });
 
+  it('suggests similar catalogue and requested names and inserts the picked one', async () => {
+    TestBed.resetTestingModule();
+    list.mockResolvedValue(listResponse([makeRequest({ name: 'acme/asked-model' })]));
+    await TestBed.configureTestingModule({
+      providers: [
+        { provide: ModelRequestService, useValue: serviceMock() },
+        { provide: ModelManagementService, useValue: modelServiceMock(['openai/gpt-5', 'meta-llama/llama-3']) },
+        {
+          provide: AuthService,
+          useValue: { currentUser: signal(makeUser([])), role: signal('logos_admin') },
+        },
+      ],
+    });
+    const local = TestBed.runInInjectionContext(() => new ModelRequests());
+    await local.ngOnInit();
+
+    // Catalogue models and current requests both feed the suggestions.
+    local.onNameInput('gpt');
+    expect(local.suggestions()).toEqual(['openai/gpt-5']);
+    local.onNameInput('acme');
+    expect(local.suggestions()).toEqual(['acme/asked-model']);
+    local.onNameInput('llama');
+    expect(local.suggestions()).toEqual(['meta-llama/llama-3']);
+    // An exact match is not a "similar" suggestion.
+    local.onNameInput('openai/gpt-5');
+    expect(local.suggestions()).toEqual([]);
+
+    // Clicking a result inserts it into the field and closes the list.
+    local.onNameInput('gpt');
+    local.onNameFocus();
+    expect(local.suggestOpen()).toBe(true);
+    local.pickSuggestion('openai/gpt-5');
+    expect(local.name()).toBe('openai/gpt-5');
+    expect(local.suggestOpen()).toBe(false);
+  });
+
   it('does nothing for a caller without teams', async () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       providers: [
         { provide: ModelRequestService, useValue: serviceMock() },
+        { provide: ModelManagementService, useValue: modelServiceMock() },
         {
           provide: AuthService,
           useValue: {
@@ -347,6 +391,7 @@ describe('the gated model flag', () => {
     await TestBed.configureTestingModule({
       imports: [ModelRequests],
       providers: [
+        { provide: ModelManagementService, useValue: modelServiceMock() },
         {
           provide: ModelRequestService,
           useValue: {
@@ -510,6 +555,7 @@ describe('the license agreement column', () => {
       imports: [ModelRequests],
       providers: [
         { provide: ModelRequestService, useValue: service },
+        { provide: ModelManagementService, useValue: modelServiceMock() },
         {
           provide: AuthService,
           useValue: { currentUser: signal(makeUser([])), role: signal(role) },
@@ -745,6 +791,7 @@ describe('the reference-only license view (acceptance not required)', () => {
     await TestBed.configureTestingModule({
       imports: [ModelRequests],
       providers: [
+        { provide: ModelManagementService, useValue: modelServiceMock() },
         {
           provide: ModelRequestService,
           useValue: {

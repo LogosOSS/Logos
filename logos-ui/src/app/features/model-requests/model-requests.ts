@@ -9,6 +9,7 @@ import { ModalConfirmComponent } from '../../shared/components/modal/modal-confi
 import { ModalFormComponent } from '../../shared/components/modal/modal-form/modal-form';
 import { ErrorMessageComponent } from '../../shared/components/error-message/error-message';
 import { AuthService } from '../../core/auth/services/auth.service';
+import { ModelManagementService } from '../../core/services/model-management.service';
 
 /**
  * The model-request voting section, embedded in the Models page.
@@ -49,6 +50,7 @@ import { AuthService } from '../../core/auth/services/auth.service';
 export class ModelRequests implements OnInit {
   private service = inject(ModelRequestService);
   private auth = inject(AuthService);
+  private models = inject(ModelManagementService);
 
   requests = signal<ModelRequest[]>([]);
   loading = signal(false);
@@ -62,6 +64,27 @@ export class ModelRequests implements OnInit {
   notice = signal<string | null>(null);
   name = signal('');
   showHelpImage = signal(false);
+  /** The catalogue model names the name field suggests from. */
+  private catalogNames = signal<string[]>([]);
+  /** Whether the suggestion list under the name field is open. */
+  suggestOpen = signal(false);
+  /**
+   * Model names similar to what is typed — the models Logos serves plus the
+   * current requests — so a caller can see a model already exists or already
+   * was asked for before requesting it again.
+   */
+  readonly suggestions = computed<string[]>(() => {
+    const query = this.name().trim().toLocaleLowerCase();
+    if (query.length === 0) return [];
+    const candidates = new Set<string>([
+      ...this.catalogNames(),
+      ...this.requests().map((request) => request.name),
+    ]);
+    return [...candidates]
+      .filter((name) => name.toLocaleLowerCase().includes(query) && name.toLocaleLowerCase() !== query)
+      .sort((a, b) => a.localeCompare(b))
+      .slice(0, 10);
+  });
   /** The caller's teams — the only ones a request may name. */
   teams = computed(() => this.auth.currentUser()?.teams ?? []);
   /** The team the next request is for; null while none is (or can be) chosen. */
@@ -110,7 +133,36 @@ export class ModelRequests implements OnInit {
     // to make the choice; a member of several can still switch it.
     const first = this.teams()[0];
     if (first) this.teamId.set(first.id);
+    void this.loadCatalogNames();
     await this.refresh();
+  }
+
+  /** The catalogue names behind the suggestions; a failure only drops them. */
+  private async loadCatalogNames(): Promise<void> {
+    try {
+      this.catalogNames.set((await this.models.getModels()).map((model) => model.name));
+    } catch {
+      this.catalogNames.set([]);
+    }
+  }
+
+  onNameInput(value: string): void {
+    this.name.set(value);
+    this.suggestOpen.set(value.trim().length > 0);
+  }
+
+  onNameFocus(): void {
+    this.suggestOpen.set(this.name().trim().length > 0);
+  }
+
+  closeSuggestions(): void {
+    this.suggestOpen.set(false);
+  }
+
+  /** Insert a suggested name into the field (single selection, no toggle). */
+  pickSuggestion(name: string): void {
+    this.name.set(name);
+    this.suggestOpen.set(false);
   }
 
   /**
