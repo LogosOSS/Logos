@@ -2191,14 +2191,14 @@ def test_calibration_protects_awake_ram_until_the_cache_copy_lands(monkeypatch, 
     monkeypatch.setattr(worker_main, "_build_host_memory_summary", lambda: _host_memory(100_000.0))
     cache = _FakeCache(sizes={model: _mb(4_000)})
     cache.reserve_cache_use(model)
-    registry = _FakeRegistry({model: _FakeProfile(30_000.0, sleeping_mb=8_000.0, host_ram_mb=18_000.0)})
+    registry = _FakeRegistry({model: _FakeProfile(30_000.0, sleeping_mb=8_000.0, host_ram_mb=4_000.0)})
     handles = {"live": _FakeHandle("live", model, ProcessState.RUNNING)} if live else {}
     app = _app(cache, registry, _FakeLaneManager(handles), [model])
 
     # The idle capability's sleep reserve can cover part of the probe.
     # A running replica still needs its own sleep reserve.
     expected = margin + 18_000.0 + (8_000.0 if live else 0.0)
-    asyncio.run(worker_main._replan_ram_cache_once(app, calibration_model=model))
+    asyncio.run(worker_main._replan_ram_cache_once(app, calibration_model=model, calibration_ram_mb=18_000.0))
     assert cache.floor_mb == pytest.approx(expected)
     asyncio.run(worker_main._replan_ram_cache_once(app))
     assert cache.floor_mb == pytest.approx(expected)
@@ -2206,7 +2206,7 @@ def test_calibration_protects_awake_ram_until_the_cache_copy_lands(monkeypatch, 
     # An already cached model needs the same headroom at admission, but
     # later ticks during the probe must not double-charge the process.
     cache._cached.add(model)
-    asyncio.run(worker_main._replan_ram_cache_once(app, calibration_model=model))
+    asyncio.run(worker_main._replan_ram_cache_once(app, calibration_model=model, calibration_ram_mb=18_000.0))
     assert cache.floor_mb == pytest.approx(expected)
     asyncio.run(worker_main._replan_ram_cache_once(app))
     assert cache.floor_mb == pytest.approx(margin + 8_000.0)
@@ -2309,22 +2309,16 @@ def test_calibration_copy_admission_is_blocked_when_the_floor_escalation_fails()
 
 
 def test_tp_escalation_forwards_the_floor_callback_to_the_probe(monkeypatch, tmp_path) -> None:
-    """Regression: calibrate_with_tp_escalation always passes
-    establish_host_ram_floor through cal_kwargs into _try_calibrate — when
-    _try_calibrate does not accept and forward the keyword, EVERY
-    calibrate_with_tp_escalation() call (server-driven and boot, even with
-    the value None) raises TypeError at the call site — OUTSIDE _try_calibrate's
-    exception conversion — before any probe starts. Drives the public entry
-    point with the REAL _try_calibrate (only calibrate_model is faked) and
-    asserts the callback reaches the probe."""
+    """Each probe reserves its own TP footprint before copying and spawning."""
+    seen: list[float] = []
 
-    def sentinel() -> bool:
+    def sentinel(required_mb: float) -> bool:
+        seen.append(required_mb)
         return True
 
-    seen: list[Any] = []
-
     def fake_calibrate_model(plan: dict[str, Any], **kwargs: Any) -> calibration.CalibrationResult:
-        seen.append(kwargs.get("establish_host_ram_floor"))
+        assert kwargs["establish_host_ram_floor"]()
+        assert seen[-1] == plan["_host_ram_mb"]
         return calibration.CalibrationResult(
             model=plan["model"],
             tensor_parallel_size=int(plan.get("tensor_parallel_size", 1)),
@@ -2341,13 +2335,12 @@ def test_tp_escalation_forwards_the_floor_callback_to_the_probe(monkeypatch, tmp
         log_dir=tmp_path,
         sleep_level=0,
         ready_timeout_s=1.0,
-        available_gpus=1,
+        available_gpus=2,
+        host_ram_for_tp=lambda tp: {1: 4096.0, 2: 12288.0}[tp],
         establish_host_ram_floor=sentinel,
     )
     assert result.success
-    # available_gpus=1 pins the run to tp=1 (no binary search), so exactly
-    # one probe ran — and it saw the caller's callback, not a dropped None.
-    assert seen == [sentinel]
+    assert seen == [12288.0, 4096.0]
 
 
 @pytest.mark.parametrize(("available_mb", "awake_mb"), [(20_000.0, None), (40_000.0, 18_000.0)])

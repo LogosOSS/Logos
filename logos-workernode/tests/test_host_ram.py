@@ -93,11 +93,12 @@ def test_awake_calibration_does_not_report_a_missing_probe_as_free():
 
 
 def test_host_ram_pressure_after_caching_defers_probe_without_blacklisting_or_retrying_tp(tmp_path):
+    floor = MagicMock(return_value=True)
     cache = MagicMock(enabled=True, _cache_hub=tmp_path / "hub")
     cache.ensure_cached_sync.return_value = str(tmp_path)
 
     def available_mb():
-        return 1024.0 if cache.ensure_cached_sync.called else 4096.0
+        return 8192.0 if cache.ensure_cached_sync.called else 16384.0
 
     with (
         patch.object(calibration, "_kill_stale_vllm_workers"),
@@ -108,18 +109,21 @@ def test_host_ram_pressure_after_caching_defers_probe_without_blacklisting_or_re
         patch.object(calibration, "_record_failed_command") as blacklist,
     ):
         result = calibration.calibrate_with_tp_escalation(
-            {"model": "org/model", "_host_ram_mb": 2048.0},
+            {"model": "org/model"},
+            host_ram_for_tp=lambda tp: {1: 4096.0, 2: 12288.0}[tp],
+            establish_host_ram_floor=floor,
             vllm_binary="vllm",
             port=11499,
             log_dir=tmp_path,
             sleep_level=0,
             ready_timeout_s=60.0,
-            available_gpus=4,
+            available_gpus=2,
             model_cache=cache,
         )
 
     assert not result.success and result.retryable_fatal_reason == "host-ram-pressure"
-    assert "2048 MiB" in result.error and "1024 MiB" in result.error
+    floor.assert_called_once_with(12288.0)
+    assert "12288 MiB" in result.error and "8192 MiB" in result.error
     assert result.unsupported_reason is None and not result.capacity_oom
     spawn.assert_not_called()
     blacklist.assert_not_called()

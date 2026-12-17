@@ -8113,32 +8113,6 @@ class CapacityPlanner:
             )
         return ok
 
-    def _validate_host_ram_budget(self, actions: list[CapacityPlanAction]) -> list[CapacityPlanAction]:
-        """Check concurrent starts before crediting VRAM from their planned evictions."""
-        cumulative: dict[int, float] = {}
-        rejected: set[tuple[int, str]] = set()
-        for action in actions:
-            if action.action != "load":
-                continue
-            pid = action.provider_id
-            profile = self._safe_get_profiles(pid).get(action.model_name)
-            host_mb = self._load_host_ram_mb(action, profile)
-            if host_mb <= 0:
-                continue
-            total_mb = cumulative.get(pid, 0.0) + host_mb
-            if self._check_host_ram_headroom_for_cold_load(pid, action.model_name, total_mb)[0]:
-                cumulative[pid] = total_mb
-            else:
-                rejected.add((pid, action.lane_id))
-        if not rejected:
-            return actions
-        return [
-            action
-            for action in actions
-            if (action.provider_id, action.lane_id if action.action == "load" else action.reclaim_for_lane)
-            not in rejected
-        ]
-
     def _validate_vram_budget(self, actions: List[CapacityPlanAction]) -> List[CapacityPlanAction]:
         """Filter out actions that would exceed available VRAM or host RAM.
 
@@ -8197,7 +8171,7 @@ class CapacityPlanner:
                 kept_actions.append(action)
             actions = kept_actions
 
-        actions = self._validate_host_ram_budget(actions)
+        cumulative_host: dict[int, float] = {}
         validated_ids: set[int] = set()
         cumulative_vram: dict[int, float] = {}
         # Working per-GPU free after known same-batch eviction credits and after
@@ -8207,7 +8181,7 @@ class CapacityPlanner:
 
         def _ensure_working(pid: int) -> Optional[dict[int, float]]:
             if pid in working_free:
-                return working_free[pid]
+                return working_free[pid] or None
             # _get_per_gpu_free already subtracts in-flight ledger reservations —
             # copy once; do not apply get_gpu_effective_available_mb again.
             raw = self._get_per_gpu_free(pid)
@@ -8222,41 +8196,54 @@ class CapacityPlanner:
         consume_actions = [a for a in actions if a.action in ("wake", "load")]
         other_actions = [a for a in actions if a.action not in ("sleep_l1", "sleep_l2", "stop", "wake", "load")]
 
-        # Always allow sleep/stop and reconfigure actions
-        validated_ids.update(id(action) for action in free_actions)
+        # An eviction paired with a load is provisional. No other action may
+        # spend its credit until the target passes both host and VRAM checks.
+        paired: dict[tuple[int, str], list[CapacityPlanAction]] = {}
         validated_ids.update(id(action) for action in other_actions)
 
-        # Credit freed VRAM from sleep/stop — aggregate always; per-GPU only when
-        # the victim's placement is known. Unknown placement must not invent free
-        # VRAM on cards the victim may not occupy.
-        for action in free_actions:
-            try:
-                profiles = self._facade.get_model_profiles(action.provider_id)
-            except Exception:
-                profiles = {}
-            profile = profiles.get(action.model_name)
-            freed = self._estimate_freed_vram(action, profile)
+        def credit_vram(victim: CapacityPlanAction, free_map: dict[int, float] | None) -> float:
+            pid = victim.provider_id
+            profile = self._safe_get_profiles(pid).get(victim.model_name)
+            freed = self._estimate_freed_vram(victim, profile)
             if freed <= 0:
-                continue
-            cumulative_vram[action.provider_id] = cumulative_vram.get(action.provider_id, 0.0) - freed
-            gpu_ids = self._parse_gpu_device_ids(self._lane_gpu_devices_str(action.provider_id, action.lane_id))
-            if not gpu_ids:
-                continue
-            free_map = _ensure_working(action.provider_id)
-            if free_map is None:
-                continue
-            share = freed / float(len(gpu_ids))
-            for gpu_id in gpu_ids:
-                free_map[gpu_id] = float(free_map.get(gpu_id, 0.0)) + share
+                return 0.0
+            # Unknown placement contributes only to the aggregate.
+            if free_map is not None:
+                gpu_ids = self._parse_gpu_device_ids(self._lane_gpu_devices_str(pid, victim.lane_id))
+                for gpu_id in gpu_ids or ():
+                    free_map[gpu_id] = free_map.get(gpu_id, 0.0) + freed / len(gpu_ids)
+            return freed
 
-        # For consuming actions, check VRAM budget with cumulative per-GPU debits.
+        for action in free_actions:
+            pid = action.provider_id
+            if action.reclaim_for_lane:
+                paired.setdefault((pid, action.reclaim_for_lane), []).append(action)
+                continue
+            validated_ids.add(id(action))
+            freed = credit_vram(action, _ensure_working(pid))
+            cumulative_vram[pid] = cumulative_vram.get(pid, 0.0) - freed
+
         for action in consume_actions:
             provider_id = action.provider_id
+            profile = self._safe_get_profiles(provider_id).get(action.model_name)
+            host_mb = self._load_host_ram_mb(action, profile) if action.action == "load" else 0.0
+            total_host = cumulative_host.get(provider_id, 0.0) + host_mb
+            if (
+                host_mb > 0
+                and not self._check_host_ram_headroom_for_cold_load(provider_id, action.model_name, total_host)[0]
+            ):
+                continue
 
+            victims = paired.get((provider_id, action.lane_id), []) if action.action == "load" else []
+            free_map = _ensure_working(provider_id)
+            if victims and free_map is not None:
+                free_map = free_map.copy()
+            freed = sum(credit_vram(victim, free_map) for victim in victims)
             try:
                 capacity = self._facade.get_capacity_info(provider_id)
                 available = (
                     float(capacity.available_vram_mb)
+                    + freed
                     - cumulative_vram.get(provider_id, 0.0)
                     - self.get_pending_vram_mb(provider_id)
                 )
@@ -8268,12 +8255,6 @@ class CapacityPlanner:
                 )
                 continue
 
-            try:
-                profiles = self._facade.get_model_profiles(provider_id)
-            except Exception:
-                profiles = {}
-
-            profile = profiles.get(action.model_name)
             estimated_vram = self._estimate_action_vram(action, profile, capacity)
 
             if available < estimated_vram * self.VRAM_SAFETY_MARGIN:
@@ -8295,7 +8276,6 @@ class CapacityPlanner:
                 # The saved selector is the width of the lane being restored. A
                 # newer calibration may describe a different parallel topology.
                 tp = len(required_gpus)
-            free_map = _ensure_working(provider_id)
 
             if free_map is not None:
                 if action.action == "load":
@@ -8389,7 +8369,11 @@ class CapacityPlanner:
                 cumulative_vram.get(provider_id, 0.0),
             )
 
-            cumulative_vram[provider_id] = cumulative_vram.get(provider_id, 0.0) + estimated_vram
+            cumulative_host[provider_id] = total_host
+            cumulative_vram[provider_id] = cumulative_vram.get(provider_id, 0.0) + estimated_vram - freed
+            if free_map is not None:
+                working_free[provider_id] = free_map
+            validated_ids.update(id(victim) for victim in victims)
             validated_ids.add(id(action))
 
         return [action for action in actions if id(action) in validated_ids]

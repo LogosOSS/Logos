@@ -2485,12 +2485,6 @@ class LogosBridgeClient:
                 # (plan["model_kind"], via engines.vllm.model_overrides)
                 # takes precedence; see _calibrate_model_probe.
                 plan = {**plan, "_detected_model_kind": precheck["model_kind"]}
-                if not metal:
-                    # The first probe can already protect known CPU-resident
-                    # weights. A measured footprint includes those weights.
-                    plan["_host_ram_mb"] = model_profiles.host_ram_for_load_mb(model_name) or (
-                        (precheck.get("host_resident_bytes") or 0) / (1024 * 1024)
-                    )
                 if precheck["fit_tp_idle"] is not None:
                     plan = {
                         **plan,
@@ -2522,7 +2516,14 @@ class LogosBridgeClient:
                 # it every 2s and bails immediately.
                 loop = asyncio.get_running_loop()
 
-                def _establish_host_ram_floor_for_probe() -> bool:
+                def _host_ram_for_tp(tp: int) -> float:
+                    # Before the first measurement protect known CPU-resident
+                    # weights. Measured RAM already includes those weights.
+                    return model_profiles.host_ram_for_load_mb(model_name, tp) or (
+                        (precheck.get("host_resident_bytes") or 0) / (1024 * 1024)
+                    )
+
+                def _establish_host_ram_floor_for_probe(required_mb: float) -> bool:
                     # The probe reserves its tmpfs entry on the executor
                     # thread and immediately admits a synchronous copy, with
                     # no re-plan tick in between: run one re-plan pass for
@@ -2543,7 +2544,9 @@ class LogosBridgeClient:
                         from logos_worker_node.main import _replan_ram_cache_once  # noqa: PLC0415
 
                         fut = asyncio.run_coroutine_threadsafe(
-                            _replan_ram_cache_once(self._app, calibration_model=model_name),
+                            _replan_ram_cache_once(
+                                self._app, calibration_model=model_name, calibration_ram_mb=required_mb
+                            ),
                             loop,
                         )
                         fut.result(timeout=30.0)
@@ -2597,6 +2600,7 @@ class LogosBridgeClient:
                                 nccl_p2p_available=nccl_p2p,
                                 model_cache=_mc,
                                 cancel_event=session.cancel_event,
+                                host_ram_for_tp=_host_ram_for_tp,
                                 establish_host_ram_floor=_establish_host_ram_floor_for_probe,
                                 proc_callback=session.set_current_proc,
                             ),

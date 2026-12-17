@@ -4280,12 +4280,18 @@ def _try_calibrate(
     hf_home: str | None = None,
     model_cache: Any | None = None,
     cancel_event: threading.Event | None = None,
-    establish_host_ram_floor: Callable[[], bool] | None = None,
+    host_ram_for_tp: Callable[[int], float] | None = None,
+    establish_host_ram_floor: Callable[[float], bool] | None = None,
     proc_callback: Callable[[subprocess.Popen[str] | None], None] | None = None,
 ) -> CalibrationResult:
     """Call ``calibrate_model`` with exception → failure conversion."""
     model_name = plan["model"]
     try:
+        # The search can change TP on every attempt. Bind the same budget
+        # to both the tmpfs admission and the post-copy spawn guard.
+        if host_ram_for_tp is not None:
+            plan = {**plan, "_host_ram_mb": host_ram_for_tp(plan["tensor_parallel_size"])}
+        required_mb = plan.get("_host_ram_mb", 0.0)
         return calibrate_model(
             plan,
             vllm_binary=vllm_binary,
@@ -4297,7 +4303,9 @@ def _try_calibrate(
             hf_home=hf_home,
             model_cache=model_cache,
             cancel_event=cancel_event,
-            establish_host_ram_floor=establish_host_ram_floor,
+            establish_host_ram_floor=(
+                (lambda: establish_host_ram_floor(required_mb)) if establish_host_ram_floor is not None else None
+            ),
             proc_callback=proc_callback,
         )
     except Exception as exc:
@@ -4325,7 +4333,8 @@ def calibrate_with_tp_escalation(
     model_cache: Any | None = None,
     available_gpus: int | None = None,
     cancel_event: threading.Event | None = None,
-    establish_host_ram_floor: Callable[[], bool] | None = None,
+    host_ram_for_tp: Callable[[int], float] | None = None,
+    establish_host_ram_floor: Callable[[float], bool] | None = None,
     proc_callback: Callable[[subprocess.Popen[str] | None], None] | None = None,
 ) -> CalibrationResult:
     """Calibrate one model using a max-first, search-down TP strategy.
@@ -4388,6 +4397,7 @@ def calibrate_with_tp_escalation(
         nccl_p2p_available=nccl_p2p_available,
         model_cache=_mc,
         cancel_event=cancel_event,
+        host_ram_for_tp=host_ram_for_tp,
         establish_host_ram_floor=establish_host_ram_floor,
         proc_callback=proc_callback,
     )

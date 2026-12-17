@@ -1916,12 +1916,14 @@ async def test_cuda_session_budgets_the_previous_host_measurement_and_reports_th
     cfg = LogosConfig(enabled=True, logos_url="https://logos.example", shared_key="secret", configured_models=[model])
     client = LogosBridgeClient(app, cfg)
     app.state.model_profiles.record_host_ram(model, 2500.0)
+    app.state.model_profiles.get_profile(model).calibrations_by_tp = [{"tp": 2, "host_ram_mb": 12000.0}]
     replan = AsyncMock()
     monkeypatch.setattr("logos_worker_node.main._replan_ram_cache_once", replan)
 
     def probe(plan, **kwargs):
-        assert plan["_host_ram_mb"] == 2500.0
-        assert kwargs["establish_host_ram_floor"]()
+        assert kwargs["host_ram_for_tp"](1) == 2500.0
+        assert kwargs["host_ram_for_tp"](2) == 12000.0
+        assert kwargs["establish_host_ram_floor"](12000.0)
         return CalibrationResult(
             model=model,
             tensor_parallel_size=1,
@@ -1936,7 +1938,7 @@ async def test_cuda_session_budgets_the_previous_host_measurement_and_reports_th
     assert (await client._handle_start_calibration_session({"sleep_level": 0}))["ok"] is True
     await _drain_session(client)
 
-    replan.assert_awaited_once_with(app, calibration_model=model)
+    replan.assert_awaited_once_with(app, calibration_model=model, calibration_ram_mb=12000.0)
     assert app.state.model_profiles.get_profile(model).host_ram_mb == 3434.5
     logs = [json.loads(e.details) for e in app.state.lane_manager._event_log if e.event == "calibration_probe_log"]
     assert logs[0]["host_ram_mb"] == 3434.5
@@ -2169,6 +2171,7 @@ async def test_hf_precheck_narrows_plan_for_a_fitting_model(tmp_path, monkeypatc
     seen_plans: list[dict] = []
 
     def _fake_calibrate(plan, **kwargs):
+        assert kwargs["host_ram_for_tp"](1) == 2048.0
         seen_plans.append(plan)
         return CalibrationResult(
             model=plan["model"],
@@ -2188,7 +2191,6 @@ async def test_hf_precheck_narrows_plan_for_a_fitting_model(tmp_path, monkeypatc
 
     assert len(seen_plans) == 1
     assert seen_plans[0]["_hf_weight_bytes"] == 4 * 1024 * 1024 * 1024
-    assert seen_plans[0]["_host_ram_mb"] == 2048.0
     assert seen_plans[0]["_hf_max_tp_ceiling"] == 1
     # No pipeline_tag/architectures on this HfModelMetadata —
     # classify_model_kind defaults to "generative".

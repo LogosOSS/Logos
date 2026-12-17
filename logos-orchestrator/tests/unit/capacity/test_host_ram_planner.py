@@ -115,6 +115,28 @@ def test_planning_checks_combined_host_ram_on_the_worker_without_recharging_wake
     assert planner.get_pending_host_ram_mb(1) == 0
 
 
+@pytest.mark.parametrize("per_gpu", [False, True])
+def test_infeasible_restore_leaves_host_headroom_for_a_later_load(per_gpu):
+    planner = _load_planner(16_096, footprint=8_000)
+    first = CapacityPlanAction("load", 1, "one", "a", restore=True)
+    second = CapacityPlanAction("load", 1, "two", "b")
+    planner._estimate_action_vram = MagicMock(side_effect=[64_000, 4_000])
+    if per_gpu:
+        planner._facade.get_capacity_info.return_value.available_vram_mb = 80_000
+        planner._get_per_gpu_free = MagicMock(return_value={0: 12_000})
+    assert planner._validate_vram_budget([first, second]) == [second]
+
+
+def test_rejected_load_does_not_lend_its_eviction_credit_to_other_loads():
+    planner = _load_planner(16_096, footprint=8_000)
+    victim = CapacityPlanAction("stop", 1, "victim", "c", reclaim_for_lane="one")
+    first = CapacityPlanAction("load", 1, "one", "a")
+    second = CapacityPlanAction("load", 1, "two", "b")
+    planner._estimate_freed_vram = MagicMock(return_value=20_000)
+    planner._estimate_action_vram = MagicMock(side_effect=[80_000, 50_000])
+    assert planner._validate_vram_budget([victim, first, second]) == []
+
+
 def test_only_host_resident_shards_count_before_a_process_measurement():
     planner = _load_planner(10_096, footprint=None)
     profile = planner._safe_get_profiles(1)["a"]

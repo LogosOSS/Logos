@@ -658,7 +658,7 @@ def _pending_host_ram_mb(
     candidates: list[CacheCandidate],
     reserve_replicas: dict[str, int],
     pending_lanes: list[tuple[str, LaneConfig]],
-    probes: set[str],
+    probes: dict[str, float],
 ) -> float:
     """Extra RAM a tmpfs copy must leave free until the new processes start.
 
@@ -672,20 +672,23 @@ def _pending_host_ram_mb(
     sleeping = {c.name: c.sleeping_host_ram_mb for c in candidates if c.can_sleep}
     idle = sleeping.keys() - reserve_replicas.keys()
 
-    def extra_mb(name: str, tp: int | None, sleepable: bool) -> float:
-        awake = model_profiles.host_ram_for_load_mb(name, tp)
+    def extra_mb(name: str, awake: float, sleepable: bool) -> float:
         covered = sleeping.get(name, 0.0) if sleepable or name in idle else 0.0
         idle.discard(name)
         return max(0.0, awake - covered)
 
     pending_mb = sum(
         extra_mb(
-            lane.model, lane.vllm_config.tensor_parallel_size if lane.vllm_config else None, _lane_can_sleep(cfg, lane)
+            lane.model,
+            model_profiles.host_ram_for_load_mb(
+                lane.model, lane.vllm_config.tensor_parallel_size if lane.vllm_config else None
+            ),
+            _lane_can_sleep(cfg, lane),
         )
         for _, lane in pending_lanes
         if lane.vllm
     )
-    return pending_mb + sum(extra_mb(name, None, False) for name in probes)
+    return pending_mb + sum(extra_mb(name, awake, False) for name, awake in probes.items())
 
 
 async def _apply_ram_cache_plan(
@@ -810,7 +813,9 @@ def _init_ram_cache_replan_state(
     app.state.ram_cache_in_plan_since: dict[str, float] = {}
 
 
-async def _replan_ram_cache_once(app: FastAPI, *, calibration_model: str | None = None) -> None:
+async def _replan_ram_cache_once(
+    app: FastAPI, *, calibration_model: str | None = None, calibration_ram_mb: float | None = None
+) -> None:
     """Re-derive and apply the host-RAM-aware cache plan from live data.
 
     This is the single entry point for every re-plan trigger:
@@ -831,10 +836,12 @@ async def _replan_ram_cache_once(app: FastAPI, *, calibration_model: str | None 
     first still keeps).
     """
     async with app.state.ram_cache_replan_lock:
-        await _run_ram_cache_replan(app, calibration_model=calibration_model)
+        await _run_ram_cache_replan(app, calibration_model=calibration_model, calibration_ram_mb=calibration_ram_mb)
 
 
-async def _run_ram_cache_replan(app: FastAPI, *, calibration_model: str | None = None) -> None:
+async def _run_ram_cache_replan(
+    app: FastAPI, *, calibration_model: str | None = None, calibration_ram_mb: float | None = None
+) -> None:
     """The re-plan arithmetic itself — see ``_replan_ram_cache_once``.
 
     The startup plan is a snapshot. In the hours since, lanes were put to
@@ -918,9 +925,21 @@ async def _run_ram_cache_replan(app: FastAPI, *, calibration_model: str | None =
     # A probe keeps its cache reservation until it exits. Reserve its awake
     # RAM at admission (even for an existing copy) and during long copies,
     # then let MemAvailable account for the running process on later ticks.
-    probes = {name for name in model_cache.cache_use_reservations() if not model_cache.is_cached(name)}
+    # Periodic replans during a long copy must preserve the actual probe's
+    # budget. Forget it once the copy lands or the reservation goes away.
+    previous = getattr(app.state, "calibration_probe_ram_mb", {})
+    probes = {
+        name: previous[name] if name in previous else model_profiles.host_ram_for_load_mb(name)
+        for name in model_cache.cache_use_reservations()
+        if not model_cache.is_cached(name)
+    }
     if calibration_model:
-        probes.add(calibration_model)
+        probes[calibration_model] = (
+            calibration_ram_mb
+            if calibration_ram_mb is not None
+            else model_profiles.host_ram_for_load_mb(calibration_model)
+        )
+    app.state.calibration_probe_ram_mb = probes
     plan = plan_cache_order(
         candidates,
         # A zero here is a real maximum-pressure reading (the unavailable
