@@ -275,6 +275,20 @@ public class RequestedModelService {
     }
 
     /**
+     * Every model name Logos serves, regardless of the caller's team — the
+     * same source the "already available" availability check reads — so the
+     * request form's suggestions can point at a model that already exists even
+     * when the caller's team cannot use it.
+     */
+    @Transactional(readOnly = true)
+    public List<String> catalogModelNames() {
+        return modelRepository.findAll().stream()
+            .map(model -> model.getName())
+            .sorted()
+            .toList();
+    }
+
+    /**
      * Cast the user's vote for a model.
      *
      * The name must be a Hugging Face-style {@code provider/model} identifier

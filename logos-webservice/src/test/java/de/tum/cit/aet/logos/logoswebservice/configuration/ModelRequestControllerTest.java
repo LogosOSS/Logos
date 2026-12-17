@@ -130,6 +130,24 @@ class ModelRequestControllerTest {
     }
 
     @Test
+    void getModelNamesReturnsTheWholeCatalogueNotJustTheTeamsModels() throws Exception {
+        // A model the caller's team has no grant for: a team-scoped listing
+        // would hide it, the suggestions must see it.
+        jdbc.update("INSERT INTO models (id, name, weight_latency, weight_accuracy, weight_cost, weight_quality, tags, description) "
+            + "VALUES (5999, 'acme/hidden-model', 0, 0, 0, 0, NULL, NULL)");
+        try {
+            mvc.perform(post("/logosdb/get_model_names")
+                    .with(TestJwt.testUser())
+                    .contentType("application/json")
+                    .content("{}"))
+               .andExpect(status().isOk())
+               .andExpect(jsonPath("$[?(@ == 'acme/hidden-model')]").exists());
+        } finally {
+            jdbc.update("DELETE FROM models WHERE id = 5999");
+        }
+    }
+
+    @Test
     void modelRequestsReportTheLifecycleStatus() throws Exception {
         Mockito.when(hfReachabilityClient.check("acme/status-gated"))
             .thenReturn(new HfReachabilityResult(

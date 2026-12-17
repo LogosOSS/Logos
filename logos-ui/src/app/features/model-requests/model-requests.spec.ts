@@ -9,7 +9,6 @@ import {
   ModelRequestService,
 } from '../../core/services/model-request.service';
 import { AuthService } from '../../core/auth/services/auth.service';
-import { ModelManagementService } from '../../core/services/model-management.service';
 
 const makeRequest = (overrides: Partial<ModelRequest> = {}): ModelRequest => ({
   id: 1,
@@ -57,11 +56,6 @@ const makeUser = (teams: { id: number; name: string }[]) => ({
   teams,
 });
 
-/** The catalogue behind the name field's suggestions; empty unless a test sets names. */
-const modelServiceMock = (names: string[] = []) => ({
-  getModels: vi.fn().mockResolvedValue(names.map((name, index) => ({ id: index + 1, name }))),
-});
-
 describe('ModelRequests', () => {
   let page: ModelRequests;
   let list: ReturnType<typeof vi.fn>;
@@ -70,6 +64,7 @@ describe('ModelRequests', () => {
   let recheckGated: ReturnType<typeof vi.fn>;
   let getLicense: ReturnType<typeof vi.fn>;
   let approveLicense: ReturnType<typeof vi.fn>;
+  let modelNames: ReturnType<typeof vi.fn>;
 
   const serviceMock = () => ({
     list,
@@ -78,10 +73,12 @@ describe('ModelRequests', () => {
     recheckGated,
     getLicense,
     approveLicense,
+    modelNames,
   });
 
   beforeEach(async () => {
     list = vi.fn().mockResolvedValue(listResponse([]));
+    modelNames = vi.fn().mockResolvedValue([]);
     vote = vi.fn().mockResolvedValue(makeRequest({ has_voted: true }));
     undoVote = vi.fn().mockResolvedValue(makeRequest({ request_count: 0, has_voted: false }));
     recheckGated = vi.fn().mockResolvedValue(undefined);
@@ -92,7 +89,6 @@ describe('ModelRequests', () => {
     TestBed.configureTestingModule({
       providers: [
         { provide: ModelRequestService, useValue: serviceMock() },
-        { provide: ModelManagementService, useValue: modelServiceMock() },
         {
           provide: AuthService,
           useValue: {
@@ -227,10 +223,10 @@ describe('ModelRequests', () => {
   it('suggests similar catalogue and requested names and inserts the picked one', async () => {
     TestBed.resetTestingModule();
     list.mockResolvedValue(listResponse([makeRequest({ name: 'acme/asked-model' })]));
+    modelNames.mockResolvedValue(['openai/gpt-5', 'meta-llama/llama-3']);
     await TestBed.configureTestingModule({
       providers: [
         { provide: ModelRequestService, useValue: serviceMock() },
-        { provide: ModelManagementService, useValue: modelServiceMock(['openai/gpt-5', 'meta-llama/llama-3']) },
         {
           provide: AuthService,
           useValue: { currentUser: signal(makeUser([])), role: signal('logos_admin') },
@@ -265,7 +261,6 @@ describe('ModelRequests', () => {
     TestBed.configureTestingModule({
       providers: [
         { provide: ModelRequestService, useValue: serviceMock() },
-        { provide: ModelManagementService, useValue: modelServiceMock() },
         {
           provide: AuthService,
           useValue: {
@@ -391,7 +386,6 @@ describe('the gated model flag', () => {
     await TestBed.configureTestingModule({
       imports: [ModelRequests],
       providers: [
-        { provide: ModelManagementService, useValue: modelServiceMock() },
         {
           provide: ModelRequestService,
           useValue: {
@@ -541,6 +535,7 @@ describe('the license agreement column', () => {
     undoVote: vi.fn(),
     recheckGated: vi.fn().mockResolvedValue(undefined),
     getLicense: vi.fn(async (id: number) => LICENSES[id]),
+    modelNames: vi.fn().mockResolvedValue([]),
     approveLicense: vi.fn(async (id: number) => ({
       ...LICENSES[id],
       approved: true,
@@ -555,7 +550,6 @@ describe('the license agreement column', () => {
       imports: [ModelRequests],
       providers: [
         { provide: ModelRequestService, useValue: service },
-        { provide: ModelManagementService, useValue: modelServiceMock() },
         {
           provide: AuthService,
           useValue: { currentUser: signal(makeUser([])), role: signal(role) },
@@ -791,7 +785,6 @@ describe('the reference-only license view (acceptance not required)', () => {
     await TestBed.configureTestingModule({
       imports: [ModelRequests],
       providers: [
-        { provide: ModelManagementService, useValue: modelServiceMock() },
         {
           provide: ModelRequestService,
           useValue: {

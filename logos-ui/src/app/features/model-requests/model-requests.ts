@@ -9,7 +9,6 @@ import { ModalConfirmComponent } from '../../shared/components/modal/modal-confi
 import { ModalFormComponent } from '../../shared/components/modal/modal-form/modal-form';
 import { ErrorMessageComponent } from '../../shared/components/error-message/error-message';
 import { AuthService } from '../../core/auth/services/auth.service';
-import { ModelManagementService } from '../../core/services/model-management.service';
 
 /**
  * The model-request voting section, embedded in the Models page.
@@ -50,7 +49,6 @@ import { ModelManagementService } from '../../core/services/model-management.ser
 export class ModelRequests implements OnInit {
   private service = inject(ModelRequestService);
   private auth = inject(AuthService);
-  private models = inject(ModelManagementService);
 
   requests = signal<ModelRequest[]>([]);
   loading = signal(false);
@@ -140,7 +138,7 @@ export class ModelRequests implements OnInit {
   /** The catalogue names behind the suggestions; a failure only drops them. */
   private async loadCatalogNames(): Promise<void> {
     try {
-      this.catalogNames.set((await this.models.getModels()).map((model) => model.name));
+      this.catalogNames.set(await this.service.modelNames());
     } catch {
       this.catalogNames.set([]);
     }

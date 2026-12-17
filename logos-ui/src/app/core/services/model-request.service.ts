@@ -133,6 +133,14 @@ export class ModelRequestService {
   }
 
   /**
+   * Every model name Logos serves — the whole catalogue, not just the
+   * caller's team's models — for the name field's suggestions.
+   */
+  modelNames(): Promise<string[]> {
+    return firstValueFrom(this.http.post<string[]>('/api/logosdb/get_model_names', {}));
+  }
+
+  /**
    * Re-verify every flagged model against Hugging Face so a license accepted
    * since the flag was set clears it. Call it before {@link list} on a
    * refresh; a failure there must not prevent the list from loading.
