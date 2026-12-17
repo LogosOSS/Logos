@@ -184,7 +184,11 @@ class ProviderControllerTest {
             jdbc.update("INSERT INTO model_provider (provider_id, model_id, endpoint) VALUES (6002, 5001, ?), (6002, 5002, ?)",
                 secondUrl + "/openai/deployments/example-chat-two/responses",
                 secondUrl + "/openai/deployments/example-image/images/generations");
-            jdbc.update("UPDATE teams SET default_cloud_rpm_limit = 0, default_cloud_tpm_limit = 0 WHERE id = 2001");
+            jdbc.update("""
+                UPDATE teams SET default_cloud_rpm_limit = 0, default_cloud_tpm_limit = 0,
+                    default_monthly_budget_micro_cents = 100000000
+                WHERE id = 2001
+                """);
             jdbc.update("INSERT INTO team_provider_permissions (team_id, provider_id) VALUES (2001, 6001), (2001, 6002)");
             jdbc.update("INSERT INTO team_model_permissions (team_id, model_id) VALUES (2001, 5001), (2001, 5002)");
             jdbc.update("UPDATE models SET name = 'example-image' WHERE id = 5002");
