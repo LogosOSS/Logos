@@ -89,6 +89,7 @@
           <tr>
             <th>Model</th>
             <th>Votes</th>
+            <th>Status</th>
             @if (isLogosAdmin()) {
               <th>{{ requireAdminApproval() ? 'License agreement status' : 'License agreement' }}</th>
             }
@@ -115,6 +116,11 @@
               <td>
                 {{ request.request_count }}
                 {{ request.request_count === 1 ? 'vote' : 'votes' }}
+              </td>
+              <td>
+                <span [class]="statusClass(request)" [attr.title]="statusLabel(request)">
+                  {{ statusLabel(request) }}
+                </span>
               </td>
               @if (isLogosAdmin()) {
                 <td class="row-action row-action--license">

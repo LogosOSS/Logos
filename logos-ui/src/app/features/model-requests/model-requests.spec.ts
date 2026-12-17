@@ -19,6 +19,7 @@ const makeRequest = (overrides: Partial<ModelRequest> = {}): ModelRequest => ({
   first_requesting_team: null,
   license_status: 'pending',
   license_approved: false,
+  status: 'pending',
   ...overrides,
 });
 
@@ -199,6 +200,21 @@ describe('ModelRequests', () => {
     expect(page.voteError()).not.toBeNull();
     page.closeVoteError();
     expect(page.voteError()).toBeNull();
+  });
+
+  it('maps each lifecycle status to its label and colour class', () => {
+    expect(page.statusLabel(makeRequest({ status: 'gated' }))).toBe('Gated');
+    expect(page.statusLabel(makeRequest({ status: 'pending' }))).toBe('License pending');
+    expect(page.statusLabel(makeRequest({ status: 'accepted' }))).toBe('License accepted');
+    expect(page.statusLabel(makeRequest({ status: 'calibration_running' }))).toBe('Calibration running');
+    expect(page.statusLabel(makeRequest({ status: 'calibration_failed' }))).toBe('Calibration failed');
+    expect(page.statusClass(makeRequest({ status: 'gated' }))).toBe('request-status request-status--gated');
+    expect(page.statusClass(makeRequest({ status: 'pending' }))).toBe('request-status request-status--pending');
+    expect(page.statusClass(makeRequest({ status: 'accepted' }))).toBe('request-status request-status--accepted');
+    expect(page.statusClass(makeRequest({ status: 'calibration_running' })))
+      .toBe('request-status request-status--calibration_running');
+    expect(page.statusClass(makeRequest({ status: 'calibration_failed' })))
+      .toBe('request-status request-status--calibration_failed');
   });
 
   it('does nothing for a caller without teams', async () => {

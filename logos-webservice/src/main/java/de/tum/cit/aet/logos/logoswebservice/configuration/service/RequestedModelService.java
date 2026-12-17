@@ -158,6 +158,17 @@ public class RequestedModelService {
     /** The repository carries no license information at all. */
     public static final String LICENSE_STATUS_NO_LICENSE = "no_license";
 
+    /** Lifecycle status of the model-request table's status column: gated. */
+    public static final String STATUS_GATED = "gated";
+    /** The agreement is not accepted yet (or the license is not fetched). */
+    public static final String STATUS_PENDING = "pending";
+    /** Accepted by the Logos admin and the requesting team's app admin. */
+    public static final String STATUS_ACCEPTED = "accepted";
+    /** Reserved: a calibration run for the model is in progress. */
+    public static final String STATUS_CALIBRATION_RUNNING = "calibration_running";
+    /** Reserved: the model's last calibration run did not succeed. */
+    public static final String STATUS_CALIBRATION_FAILED = "calibration_failed";
+
     private final RequestedModelRepository requestedModelRepository;
     private final RequestedModelVoteRepository voteRepository;
     private final ModelRepository modelRepository;
@@ -231,18 +242,31 @@ public class RequestedModelService {
             .filter(approval -> approval.getTeamId() == null)
             .map(ModelLicenseApproval::getRequestedModelId)
             .collect(Collectors.toSet());
+        // The teams that accepted each model, so the status column can tell an
+        // accepted agreement (Logos admin and app admin) from a pending one.
+        Map<Integer, Set<Integer>> teamApprovalsByModel = licenseApprovalRepository.findAll().stream()
+            .filter(approval -> approval.getTeamId() != null)
+            .collect(Collectors.groupingBy(ModelLicenseApproval::getRequestedModelId,
+                Collectors.mapping(ModelLicenseApproval::getTeamId, Collectors.toSet())));
 
         List<RequestedModelResponse> models = requestedModelRepository.findAll().stream()
             .filter(model -> !available.contains(model.getName().toLowerCase(Locale.ROOT)))
-            .map(model -> new RequestedModelResponse(
-                model.getId(),
-                model.getName(),
-                voteCounts.getOrDefault(model.getId(), 0L).intValue(),
-                myVotedModelIds.contains(model.getId()),
-                model.getIsGated(),
-                model.getFirstRequestingTeam(),
-                licenseStatusOf(model),
-                licensedModelIds.contains(model.getId())))
+            .map(model -> {
+                boolean globalApproved = licensedModelIds.contains(model.getId());
+                Integer firstTeam = model.getFirstRequestingTeam();
+                boolean teamApproved = firstTeam != null
+                    && teamApprovalsByModel.getOrDefault(model.getId(), Set.of()).contains(firstTeam);
+                return new RequestedModelResponse(
+                    model.getId(),
+                    model.getName(),
+                    voteCounts.getOrDefault(model.getId(), 0L).intValue(),
+                    myVotedModelIds.contains(model.getId()),
+                    model.getIsGated(),
+                    firstTeam,
+                    licenseStatusOf(model),
+                    globalApproved,
+                    statusOf(model, globalApproved, teamApproved));
+            })
             .sorted(Comparator
                 .comparingInt(RequestedModelResponse::requestCount).reversed()
                 .thenComparing(RequestedModelResponse::name, String.CASE_INSENSITIVE_ORDER))
@@ -456,7 +480,8 @@ public class RequestedModelService {
         RequestedModel model = requestedModelRepository.findByNameIgnoreCase(normalized).orElse(null);
         if (model == null) {
             // No row: nothing was requested, so no license state either.
-            return new RequestedModelResponse(null, normalized, 0, false, null, null, LICENSE_STATUS_PENDING, false);
+            return new RequestedModelResponse(
+                null, normalized, 0, false, null, null, LICENSE_STATUS_PENDING, false, STATUS_PENDING);
         }
         voteRepository.findByRequestedModelIdAndUserId(model.getId(), userId)
             .ifPresent(voteRepository::delete);
@@ -467,9 +492,10 @@ public class RequestedModelService {
             // them while the model is still readable, history preserved.
             notificationService.resolveLicenseReviewsForModel(model.getName());
             requestedModelRepository.delete(model);
+            // The acceptances go with the row, so nothing is accepted anymore.
             return new RequestedModelResponse(
                 model.getId(), model.getName(), 0, false, model.getIsGated(), model.getFirstRequestingTeam(),
-                licenseStatusOf(model), false);
+                licenseStatusOf(model), false, statusOf(model, false, false));
         }
         return toResponse(model, (int) voteRepository.countByRequestedModelId(model.getId()), false);
     }
@@ -519,12 +545,32 @@ public class RequestedModelService {
     }
 
     private RequestedModelResponse toResponse(RequestedModel model, int count, boolean hasVoted) {
+        boolean globalApproved = model.getId() != null
+            && licenseApprovalRepository.existsByRequestedModelIdAndTeamIdIsNull(model.getId());
+        Integer firstTeam = model.getFirstRequestingTeam();
+        boolean teamApproved = model.getId() != null && firstTeam != null
+            && licenseApprovalRepository.existsByRequestedModelIdAndTeamId(model.getId(), firstTeam);
         return new RequestedModelResponse(
-            model.getId(), model.getName(), count, hasVoted, model.getIsGated(), model.getFirstRequestingTeam(),
-            licenseStatusOf(model),
-            model.getId() == null
-                ? false
-                : licenseApprovalRepository.existsByRequestedModelIdAndTeamIdIsNull(model.getId()));
+            model.getId(), model.getName(), count, hasVoted, model.getIsGated(), firstTeam,
+            licenseStatusOf(model), globalApproved, statusOf(model, globalApproved, teamApproved));
+    }
+
+    /**
+     * The lifecycle status for the model-request table's status column: gated
+     * while the repository blocks the central token, accepted once the
+     * agreement is accepted by the Logos admin and the requesting team's app
+     * admin, and pending until then. The two calibration statuses are
+     * reserved — no requested model has a calibration record yet — so they are
+     * not emitted today.
+     */
+    private String statusOf(RequestedModel model, boolean globalApproved, boolean teamApproved) {
+        if (Boolean.TRUE.equals(model.getIsGated())) {
+            return STATUS_GATED;
+        }
+        if (teamApproved && (!requireAdminLicenseApproval || globalApproved)) {
+            return STATUS_ACCEPTED;
+        }
+        return STATUS_PENDING;
     }
 
     /**

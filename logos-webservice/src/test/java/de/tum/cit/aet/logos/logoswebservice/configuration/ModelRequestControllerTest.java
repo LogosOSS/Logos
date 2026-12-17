@@ -130,6 +130,31 @@ class ModelRequestControllerTest {
     }
 
     @Test
+    void modelRequestsReportTheLifecycleStatus() throws Exception {
+        Mockito.when(hfReachabilityClient.check("acme/status-gated"))
+            .thenReturn(new HfReachabilityResult(
+                HfReachabilityResult.STATUS_REJECTED, HfReachabilityResult.REASON_MODEL_GATED, null));
+        voteFor("acme/status-gated", TestJwt.testUser());
+        voteFor("acme/status-pending", TestJwt.testUser());
+        int accepted = voteFor("acme/status-accepted", TestJwt.testUser());
+        jdbc.update("INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at) "
+            + "VALUES (?, NULL, 1003, now()), (?, 2001, 1002, now())", accepted, accepted);
+
+        // One vote each, so the list sorts by name: accepted, gated, pending.
+        mvc.perform(post("/logosdb/get_model_requests")
+                .with(TestJwt.testUser())
+                .contentType("application/json")
+                .content("{}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.models[0].name").value("acme/status-accepted"))
+           .andExpect(jsonPath("$.models[0].status").value("accepted"))
+           .andExpect(jsonPath("$.models[1].name").value("acme/status-gated"))
+           .andExpect(jsonPath("$.models[1].status").value("gated"))
+           .andExpect(jsonPath("$.models[2].name").value("acme/status-pending"))
+           .andExpect(jsonPath("$.models[2].status").value("pending"));
+    }
+
+    @Test
     void vote_createsModelAndCountsOne() throws Exception {
         mvc.perform(post("/logosdb/add_model_request")
                 .with(TestJwt.testUser())

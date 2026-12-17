@@ -274,6 +274,35 @@ table {
   }
 }
 
+// The lifecycle status badge of the request table: yellow while gated or the
+// license is pending, green once accepted (or a calibration run is in
+// progress), red when a calibration run did not succeed.
+.request-status {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+
+  &--gated,
+  &--pending {
+    color: rgb(var(--color-warning));
+    background: rgb(var(--color-warning) / var(--opacity-soft));
+  }
+
+  &--accepted,
+  &--calibration_running {
+    color: rgb(var(--color-success));
+    background: rgb(var(--color-success) / var(--opacity-soft));
+  }
+
+  &--calibration_failed {
+    color: rgb(var(--color-danger-500));
+    background: rgb(var(--color-danger-500) / var(--opacity-soft));
+  }
+}
+
 // Body notes of the license dialog (explanatory, secondary text).
 .license-note {
   margin: 0 0 8px;

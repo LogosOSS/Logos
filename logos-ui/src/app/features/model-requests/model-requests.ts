@@ -241,6 +241,27 @@ export class ModelRequests implements OnInit {
       : 'The license has not been fetched yet';
   }
 
+  /** The row's lifecycle status as its badge text. */
+  statusLabel(request: ModelRequest): string {
+    switch (request.status) {
+      case 'gated':
+        return 'Gated';
+      case 'accepted':
+        return 'License accepted';
+      case 'calibration_running':
+        return 'Calibration running';
+      case 'calibration_failed':
+        return 'Calibration failed';
+      default:
+        return 'License pending';
+    }
+  }
+
+  /** The badge class that carries the status colour. */
+  statusClass(request: ModelRequest): string {
+    return 'request-status request-status--' + (request.status ?? 'pending');
+  }
+
   /** Open the license dialog for a row and load its stored license. */
   openLicenseDialog(request: ModelRequest): void {
     this.licenseGeneration++;
