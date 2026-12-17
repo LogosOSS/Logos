@@ -24,11 +24,11 @@ public class Team {
     public String getPrivacyScope() { return privacyScope; }
     public void setPrivacyScope(String value) { privacyScope = value; }
 
-    private Integer defaultCloudRpmLimit = 5;
-    private Integer defaultCloudTpmLimit = 10000;
-    private Integer defaultLocalRpmLimit = 5;
-    private Integer defaultLocalTpmLimit = 10000;
-    private Long defaultMonthlyBudgetMicroCents = 100000000L;
+    private Integer defaultCloudRpmLimit = 60;
+    private Integer defaultCloudTpmLimit = 100000;
+    private Integer defaultLocalRpmLimit = 60;
+    private Integer defaultLocalTpmLimit = 100000;
+    private Long defaultMonthlyBudgetMicroCents = 0L;
     private Long teamMonthlyBudgetMicroCents = 500000000L;
 
     // Queue priority of the team's traffic (1..10, same scale as

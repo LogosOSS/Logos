@@ -718,7 +718,8 @@ class GatewayCloudAccountingTest {
         }
 
         int teamId = jdbc.queryForObject(
-            "INSERT INTO teams (name) VALUES (?) RETURNING id",
+            "INSERT INTO teams (name, default_monthly_budget_micro_cents) "
+            + "VALUES (?, 100000000) RETURNING id",
             Integer.class, "t-" + SEQ.getAndIncrement());
         int apiKeyId = jdbc.queryForObject(
             "INSERT INTO api_keys (key_value, name, team_id, log) "
