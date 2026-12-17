@@ -135,7 +135,7 @@ func (g *Gateway) processBatch(w *batchAudit, r *http.Request, k gatewayKey, pol
 		if !supportedBatchEndpoint(endpoint) {
 			return batchFail(400, "unsupported_batch_endpoint", "Unsupported batch endpoint")
 		}
-		if err = verifyBatchInput(ctx, g, p, owner, ds, endpoint); err != nil {
+		if err = verifyBatchInput(ctx, g, p, &owner, ds, endpoint); err != nil {
 			return err
 		}
 		w.summary = body
@@ -233,6 +233,7 @@ func (g *Gateway) processBatch(w *batchAudit, r *http.Request, k gatewayKey, pol
 			b.models = u.models
 		} else {
 			b.inputFile = owner.upstream
+			b.billing = owner.billing
 			b.level = batchConsent(r.Header)
 		}
 		// A client disconnect must not leave an upstream object without an owner.
@@ -278,7 +279,7 @@ func (g *Gateway) processBatch(w *batchAudit, r *http.Request, k gatewayKey, pol
 	return sendBatchJSON(w, resp.StatusCode, raw)
 }
 
-func verifyBatchInput(ctx context.Context, g *Gateway, p batchProvider, b batchOwner, ds []batchModel, endpoint string) error {
+func verifyBatchInput(ctx context.Context, g *Gateway, p batchProvider, b *batchOwner, ds []batchModel, endpoint string) error {
 	catalog := batchCatalog(ds, p.id)
 	if err := permitBatch(b.models, catalog); err != nil {
 		return err
@@ -296,6 +297,7 @@ func verifyBatchInput(ctx context.Context, g *Gateway, p batchProvider, b batchO
 			byDeployment[strings.ToLower(m.azureName)] = m
 		}
 	}
+	b.billing = make(map[string]batchRequestUsage)
 	_, err = inspectBatchLines(raw, func(line, body object, name, path string) error {
 		if err := validateBatchLine(line, path, endpoint); err != nil {
 			return err
@@ -303,7 +305,16 @@ func verifyBatchInput(ctx context.Context, g *Gateway, p batchProvider, b batchO
 		if _, ok := byDeployment[strings.ToLower(name)]; !ok {
 			return batchFail(403, "model_not_permitted", "The input file requests a model this key may no longer run")
 		}
-		return permitBatch(imageModels(body), catalog)
+		id := batchText(line["custom_id"])
+		if strings.ContainsRune(id, 0) {
+			return batchFail(400, "invalid_batch_line", "A custom_id cannot contain a null character")
+		}
+		meta := batchRequestMetadata(line)
+		if err := permitBatch(meta.ImageModels, catalog); err != nil {
+			return err
+		}
+		b.billing[id] = meta
+		return nil
 	})
 	return err
 }

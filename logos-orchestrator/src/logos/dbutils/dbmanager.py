@@ -3545,6 +3545,7 @@ class DBManager:
         models: Optional[List[str]] = None,
         provider_object_id: Optional[str] = None,
         log_level: Optional[str] = None,
+        request_metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Record who owns an object the provider just minted.
 
@@ -3573,10 +3574,10 @@ class DBManager:
                 INSERT INTO batch_objects
                     (kind, upstream_id, provider_id, api_key_id, team_id, user_id,
                      input_file_id, status, models, provider_object_id, log_level,
-                     created_at, updated_at)
+                     request_metadata, created_at, updated_at)
                 VALUES (:kind, :upstream_id, :provider_id, :api_key_id, :team_id, :user_id,
                         :input_file_id, :status, CAST(:models AS JSONB), :provider_object_id,
-                        CAST(:log_level AS logging_enum), :now, :now)
+                        CAST(:log_level AS logging_enum), CAST(:request_metadata AS JSONB), :now, :now)
                 -- The upsert only takes the row of the provider that minted
                 -- the id: when another provider already holds it the DO
                 -- UPDATE matches nothing (rowcount 0), and the caller turns
@@ -3603,12 +3604,32 @@ class DBManager:
                 "models": _json_for_jsonb(models) if models else None,
                 "provider_object_id": provider_object_id,
                 "log_level": log_level,
+                "request_metadata": _json_for_jsonb(request_metadata) if request_metadata is not None else None,
                 "now": datetime.datetime.now(datetime.timezone.utc),
             },
         )
         if result.rowcount == 0:
             raise RuntimeError(f"batch object id {upstream_id!r} is already held by another provider")
         self.session.commit()
+
+    # Polls and lists must not fetch every provider batch's per-line billing data.
+    _BATCH_OBJECT_FIELDS = """
+        id, kind, execution, upstream_id, provider_id, provider_object_id,
+        api_key_id, team_id, user_id, input_file_id, status, models, log_level, settled_at,
+        filename, size_bytes, endpoint, completion_window, output_file_id, error_file_id,
+        total_requests, completed_requests, failed_requests, created_at, updated_at, started_at, finished_at,
+        CASE WHEN execution = 'logos' THEN request_metadata END AS request_metadata
+    """
+
+    def get_batch_billing_inputs(self, batch_object_id: int) -> Optional[Dict[str, Any]]:
+        """Load the provider's per-line pricing inputs only after taking the settlement lease."""
+        return self.session.execute(
+            text("""
+                SELECT request_metadata->'billing' FROM batch_objects
+                WHERE id = :id AND execution = 'provider' AND kind = 'batch'
+                """),
+            {"id": int(batch_object_id)},
+        ).scalar_one_or_none()
 
     def get_batch_object(self, kind: str, upstream_id: str) -> Optional[Dict[str, Any]]:
         """The ownership row for one id, or None when Logos never minted it.
@@ -3620,7 +3641,10 @@ class DBManager:
         """
         row = (
             self.session.execute(
-                text("SELECT * FROM batch_objects WHERE kind = :kind AND upstream_id = :upstream_id"),
+                text(f"""
+                    SELECT {self._BATCH_OBJECT_FIELDS} FROM batch_objects
+                    WHERE kind = :kind AND upstream_id = :upstream_id
+                    """),
                 {"kind": kind, "upstream_id": upstream_id},
             )
             .mappings()
@@ -3662,7 +3686,7 @@ class DBManager:
             params = {"kind": kind, "api_key_id": int(api_key_id), "limit": int(limit)}
         row_set = self.session.execute(
             text(f"""
-                SELECT * FROM batch_objects
+                SELECT {self._BATCH_OBJECT_FIELDS} FROM batch_objects
                 WHERE {where}
                 ORDER BY created_at DESC
                 LIMIT :limit
@@ -3801,7 +3825,8 @@ class DBManager:
         self.session.execute(
             text("""
                 UPDATE batch_objects
-                SET settled_at = :now, settlement_lease_expires_at = NULL, updated_at = :now
+                SET settled_at = :now, settlement_lease_expires_at = NULL, updated_at = :now,
+                    request_metadata = CASE WHEN execution = 'provider' THEN NULL ELSE request_metadata END
                 WHERE id = :id
                 """),
             {"id": int(batch_object_id), "now": datetime.datetime.now(datetime.timezone.utc)},

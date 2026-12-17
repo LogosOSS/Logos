@@ -812,7 +812,7 @@ async def _download_file(provider: Dict[str, Any], file_id: str) -> Optional[byt
     return resp.content
 
 
-def _model_index(db: DBManager, provider: Dict[str, Any]) -> Dict[str, int]:
+def _model_index(db: DBManager, provider: Dict[str, Any]) -> tuple[dict[str, int], dict[int, str]]:
     """Every spelling of a model on this provider, mapped to its model id.
 
     The output rows name what the provider ran — an Azure deployment id, or the
@@ -820,15 +820,17 @@ def _model_index(db: DBManager, provider: Dict[str, Any]) -> Dict[str, int]:
     prices apply.
     """
     index: Dict[str, int] = {}
+    canonical: dict[int, str] = {}
     for row in db.get_provider_model_deployments(int(provider["id"])):
         model_id = int(row["model_id"])
-        index[str(row["model_name"]).lower()] = model_id
+        canonical[model_id] = str(row["model_name"])
+        index[canonical[model_id].lower()] = model_id
         deployment = extract_azure_deployment_name(row.get("endpoint") or "")
         if deployment:
             index[deployment.lower()] = model_id
         if row.get("batch_deployment"):
             index[str(row["batch_deployment"]).lower()] = model_id
-    return index
+    return index, canonical
 
 
 def _model_id_for(index: Dict[str, int], name: Any) -> Optional[int]:
@@ -852,6 +854,7 @@ def _usage_rows_from_output(
     model_index: Dict[str, int],
     input_models: Dict[str, Dict[str, Any]],
     logging_context: Dict[str, Any],
+    canonical: dict[int, str] | None = None,
 ) -> List[Dict[str, Any]]:
     """Turn a batch output file into one usage row per finished request.
 
@@ -886,10 +889,17 @@ def _usage_rows_from_output(
         request_id = f"{batch_scope}{custom_id}" if isinstance(custom_id, str) else f"{batch_scope}line-{line_number}"
 
         request = input_models.get(custom_id, {}) if isinstance(custom_id, str) else {}
-        usage, _ = finalize_billing_inputs(request, body, request.get("url", ""))
         model_id = _model_id_for(model_index, body.get("model"))
         if model_id is None and isinstance(custom_id, str):
             model_id = _model_id_for(model_index, request.get("model"))
+        # Token fallback rules depend on the canonical family. A deployment
+        # name in the provider file need not identify that family.
+        if canonical and model_id in canonical:
+            request = {**request, "model": canonical[model_id]}
+        if request.get("image_models"):
+            tools = [{"type": "image_generation", "model": name} for name in request["image_models"]]
+            request = {**request, "tools": tools}
+        usage, _ = finalize_billing_inputs(request, body, request.get("url", ""))
 
         failed = record.get("error") is not None or (isinstance(status_code, int) and status_code >= 400)
         if request.get("url") == "images/generations" and (failed or not isinstance(body.get("data"), list)):
@@ -942,8 +952,9 @@ def _input_model_map(content: Optional[bytes]) -> Dict[str, Dict[str, Any]]:
             mapping[custom_id] = {
                 "model": body["model"],
                 "url": _request_endpoint(line.get("url")),
-                "tools": [{"type": "image_generation", "model": model} for model in requested_image_models(body)],
             }
+            if models := requested_image_models(body):
+                mapping[custom_id]["image_models"] = models
             size = body.get("size")
             if isinstance(size, str) and re.fullmatch(r"[1-9][0-9]{0,4}x[1-9][0-9]{0,4}", size):
                 mapping[custom_id]["size"] = size
@@ -982,7 +993,7 @@ async def settle_batch(provider: Dict[str, Any], owner: Dict[str, Any], batch_bo
             if hasattr(recorded, "value"):
                 recorded = recorded.value
             logging_context = {**logging_context, "log_level": recorded}
-        model_index = _model_index(db, provider)
+        model_index, canonical = _model_index(db, provider)
 
     if not output_file_id:
         # A batch that failed before producing any output still costs nothing;
@@ -996,12 +1007,14 @@ async def settle_batch(provider: Dict[str, Any], owner: Dict[str, Any], batch_bo
         output = await _download_file(provider, str(output_file_id))
         if output is None:
             raise RuntimeError("output file unreadable")
-        input_models = _input_model_map(
-            await _download_file(provider, str(batch_body.get("input_file_id") or owner.get("input_file_id") or ""))
-            if (batch_body.get("input_file_id") or owner.get("input_file_id"))
-            else None
-        )
-        rows = _usage_rows_from_output(output, owner, provider, model_index, input_models, logging_context)
+        # Provider input files may already have expired or been deleted.
+        # Only batches created before snapshots need another download.
+        with DBManager() as db:
+            input_models = db.get_batch_billing_inputs(int(owner["id"]))
+        if input_models is None:
+            file_id = batch_body.get("input_file_id") or owner.get("input_file_id")
+            input_models = _input_model_map(await _download_file(provider, str(file_id)) if file_id else None)
+        rows = _usage_rows_from_output(output, owner, provider, model_index, input_models, logging_context, canonical)
         with DBManager() as db:
             written = db.record_batch_usage(rows)
             # Only now is the batch settled: the rows above are durably in the
@@ -1555,7 +1568,7 @@ def _local_batch_contract(content: bytes, json_body: Dict[str, Any]) -> str:
 
 async def _verify_provider_input_file(
     provider: Dict[str, Any], input_file_id: str, db: Optional[DBManager] = None, auth: Optional[AuthContext] = None
-) -> None:
+) -> dict[str, dict[str, Any]]:
     """Check the provider-held input file again before a batch runs it.
 
     Lines are checked at upload; a file uploaded before those checks existed
@@ -1570,12 +1583,12 @@ async def _verify_provider_input_file(
         )
     reject_stateful_batch_lines(content)
     if db is None or auth is None:
-        return
+        return _input_model_map(content)
     image_models = set()
     for line in parse_request_lines(content):
         image_models.update(requested_image_models(line.get("body")))
     if not image_models:
-        return
+        return _input_model_map(content)
     permitted = {
         str(row["model_name"]).lower()
         for row in db.get_batch_model_deployments(auth.api_key_id, provider_id=int(provider["id"]))
@@ -1588,6 +1601,7 @@ async def _verify_provider_input_file(
             "tools ask for image models the key may not run on this provider.",
             code="model_not_permitted",
         )
+    return _input_model_map(content)
 
 
 async def _handle_batch_creation(
@@ -1608,8 +1622,8 @@ async def _handle_batch_creation(
         if provider is None:
             raise_openai_error(502, "The provider holding this file is gone.", code="batch_upstream_unreachable")
         _assert_still_permitted(db, auth, provider, input_file)
-        await _verify_provider_input_file(provider, input_file_id, db, auth)
-        return None, provider
+        billing = await _verify_provider_input_file(provider, input_file_id, db, auth)
+        return None, provider, billing
 
     content = db.get_local_batch_file_content(int(input_file["id"])) or b""
     endpoint = _local_batch_contract(content, json_body)
@@ -1628,7 +1642,7 @@ async def _handle_batch_creation(
     )
     created = db.get_local_batch(batch_id)
     _start_local_batch(created)
-    return JSONResponse(content=local_batch_object(created)), None
+    return JSONResponse(content=local_batch_object(created)), None, None
 
 
 def _deployment_name_map(provider: Dict[str, Any]) -> Dict[str, str]:
@@ -1751,6 +1765,7 @@ async def handle_batch_api_request(request: Request) -> Response:
     owner: Optional[Dict[str, Any]] = None
     upload: Optional[Dict[str, Any]] = None
     json_body: Optional[Dict[str, Any]] = None
+    billing: dict[str, dict[str, Any]] | None = None
     log_payload: Dict[str, Any] = {}
     response: Optional[Response] = None
 
@@ -1771,7 +1786,7 @@ async def handle_batch_api_request(request: Request) -> Response:
             elif operation.is_batch_creation:
                 json_body = await _read_json_body(request)
                 log_payload = dict(json_body)
-                response, provider = await _handle_batch_creation(json_body, auth, db, consent_level)
+                response, provider, billing = await _handle_batch_creation(json_body, auth, db, consent_level)
             elif operation.is_listing:
                 response = _listing_response(db, auth, operation)
             elif owner is not None and owner.get("execution") == "logos":
@@ -1829,6 +1844,7 @@ async def handle_batch_api_request(request: Request) -> Response:
                 auth,
                 owner,
                 file_models=log_payload.get("models"),
+                billing=billing,
                 consent_level=consent_level,
             )
             # A mapped result file was addressed upstream by the provider's
@@ -2046,6 +2062,7 @@ async def _register_upstream_object(
     owner: Optional[Dict[str, Any]],
     file_models: Optional[List[str]] = None,
     consent_level: Optional[str] = None,
+    billing: dict[str, dict[str, Any]] | None = None,
 ) -> Response:
     """Record what the provider just minted, and settle a batch that finished.
 
@@ -2096,6 +2113,7 @@ async def _register_upstream_object(
             team_id=auth.team_id,
             user_id=auth.user_id,
             input_file_id=payload.get("input_file_id"),
+            request_metadata={"billing": billing} if billing is not None else None,
             status=payload.get("status"),
             log_level=consent_level,
         )

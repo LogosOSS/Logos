@@ -212,8 +212,10 @@ func batchUsage(body object) usage {
 
 // Retain only request metadata required for pricing a result line.
 type batchRequestUsage struct {
-	model, op, size string
-	imageModels     []string
+	Model       string   `json:"model"`
+	Op          string   `json:"url"`
+	Size        string   `json:"size,omitempty"`
+	ImageModels []string `json:"image_models,omitempty"`
 }
 
 func batchRequestMetadata(row object) batchRequestUsage {
@@ -224,7 +226,10 @@ func batchRequestMetadata(row object) batchRequestUsage {
 	if isImageOperation(op) {
 		size = textOf(body["size"])
 	}
-	return batchRequestUsage{model: textOf(body["model"]), op: op, size: size, imageModels: imageModels(body)}
+	if imagePixels(size) == 0 {
+		size = ""
+	}
+	return batchRequestUsage{Model: textOf(body["model"]), Op: op, Size: size, ImageModels: imageModels(body)}
 }
 
 type batchUsageLine struct {
@@ -258,7 +263,7 @@ func batchOutputLine(raw []byte, line int, owner int, models batchModels, input 
 	}
 	custom := batchText(rec["custom_id"])
 	meta := input[custom]
-	resp := batchResponseMetadata(rec["response"], meta.op)
+	resp := batchResponseMetadata(rec["response"], meta.Op)
 	body := parseObject(resp["body"])
 	rid := custom
 	if custom == "" {
@@ -266,7 +271,7 @@ func batchOutputLine(raw []byte, line int, owner int, models batchModels, input 
 	}
 	model := batchModelID(models.primary, batchText(body["model"]))
 	if model == 0 {
-		model = batchModelID(models.primary, meta.model)
+		model = batchModelID(models.primary, meta.Model)
 	}
 	status := "success"
 	message := ""
@@ -278,17 +283,17 @@ func batchOutputLine(raw []byte, line int, owner int, models batchModels, input 
 		}
 	}
 	row := batchUsageLine{Request: fmt.Sprintf("batch-%d-%s", owner, rid), Model: model, Status: status, Error: message, Counts: batchUsage(body)}
-	if isImageOperation(meta.op) && body["data"] != nil {
-		request := imageBilling{direct: true, modelName: firstText(models.canonical[model], meta.model, textOf(body["model"])), size: meta.size}
+	if isImageOperation(meta.Op) && body["data"] != nil {
+		request := imageBilling{direct: true, modelName: firstText(models.canonical[model], meta.Model, textOf(body["model"])), size: meta.Size}
 		for name, n := range request.observe(body).main {
 			row.Counts[name] = n
 		}
 	} else {
-		names := meta.imageModels
+		names := meta.ImageModels
 		if len(names) == 0 {
 			names = imageModels(body)
 		}
-		request := imageBilling{size: meta.size}
+		request := imageBilling{size: meta.Size}
 		if len(names) == 1 {
 			request.toolModel = models.image[strings.ToLower(names[0])]
 		}
@@ -351,8 +356,9 @@ func (g *Gateway) settleBatch(parent context.Context, p batchProvider, b batchOw
 	ctx, cancel := context.WithTimeout(parent, time.Duration(leaseSeconds)*time.Second)
 	defer cancel()
 	var lease time.Time
+	var billing []byte
 	err = g.db.QueryRowContext(ctx, `UPDATE batch_objects SET settlement_lease_expires_at=now()+make_interval(secs=>$2)
- WHERE id=$1 AND settled_at IS NULL AND (settlement_lease_expires_at IS NULL OR settlement_lease_expires_at<=now()) RETURNING settlement_lease_expires_at`, b.id, leaseSeconds).Scan(&lease)
+ WHERE id=$1 AND settled_at IS NULL AND (settlement_lease_expires_at IS NULL OR settlement_lease_expires_at<=now()) RETURNING settlement_lease_expires_at,request_metadata->'billing'`, b.id, leaseSeconds).Scan(&lease, &billing)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -371,11 +377,16 @@ func (g *Gateway) settleBatch(parent context.Context, p batchProvider, b batchOw
 		id = batchText(payload["error_file_id"])
 	}
 	if id != "" {
+		if len(billing) > 0 {
+			if err = json.Unmarshal(billing, &b.billing); err != nil {
+				return err
+			}
+		}
 		if err = g.readBatchOutput(ctx, p, b, payload, id); err != nil {
 			return err
 		}
 	}
-	_, err = g.db.ExecContext(ctx, "UPDATE batch_objects SET settled_at=now(),updated_at=now(),settlement_lease_expires_at=NULL WHERE id=$1 AND settlement_lease_expires_at=$2", b.id, lease)
+	_, err = g.db.ExecContext(ctx, "UPDATE batch_objects SET settled_at=now(),updated_at=now(),settlement_lease_expires_at=NULL,request_metadata=NULL WHERE id=$1 AND settlement_lease_expires_at=$2", b.id, lease)
 	return err
 }
 func (g *Gateway) readBatchOutput(ctx context.Context, p batchProvider, b batchOwner, body object, output string) error {
@@ -383,18 +394,19 @@ func (g *Gateway) readBatchOutput(ctx context.Context, p batchProvider, b batchO
 	if err != nil {
 		return err
 	}
-	input := map[string]batchRequestUsage{}
+	input := b.billing
 	file := batchText(body["input_file_id"])
 	if file == "" {
 		file = b.inputFile
 	}
-	if file != "" {
-		raw, err := g.batchContent(ctx, p, file)
+	if input == nil && file != "" {
+		// Legacy batches predate the snapshot. If the file is gone, text
+		// responses still carry their own model and usage. Retry transient errors.
+		raw, err := g.batchInputContent(ctx, p, file, true)
 		if err != nil {
-			// Image responses can omit both model and size. Retry settlement
-			// instead of permanently booking a line without its input metadata.
 			return err
 		}
+		input = make(map[string]batchRequestUsage)
 		for line := range bytes.SplitSeq(raw, []byte{'\n'}) {
 			row := parseObject(line)
 			if id := batchText(row["custom_id"]); id != "" {

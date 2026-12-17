@@ -275,6 +275,11 @@ output file once. Logos books **one usage row for each result line**, with the
 owning key, team, model and provider. The batch spend therefore shows in the
 same budget, statistics and export surfaces as all other spend.
 
+For each request, Logos keeps the `custom_id`, endpoint and model names until
+settlement. For image requests, it also keeps the specified image dimensions.
+These data exclude prompts and image content. If you delete the input file,
+then Logos can still calculate the cost from the results.
+
 These rows have `service_tier = 'batch'`. This makes the price lookup use the
 batch rate of the provider. Logos imports this rate from the `*_batches` prices
 of the model catalogue. If a model has no published batch rate, Logos uses
@@ -389,9 +394,9 @@ refuses a key that is not yours.
 - **No rate-limit accounting.** A batch uses the separate enqueued-token quota of
   the provider. Logos does not model this quota. The provider refuses an
   oversized batch, and Logos passes this error through.
-- **Derived billable quantities** (image counts, search queries) are not
-  reconstructed from batch results. Logos takes the token usage from the result
-  rows.
+- **Image counts** include only the images that the provider delivers.
+  If the result and the request both omit the image dimensions, then Logos
+  cannot calculate the pixel count.
 - **`purpose` values other than `batch`** are refused. You cannot use the Files
   API as general storage through Logos.
 

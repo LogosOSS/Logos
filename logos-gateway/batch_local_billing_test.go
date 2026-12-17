@@ -38,7 +38,7 @@ func TestManagedBatchCloudBilling(t *testing.T) {
 					http.Error(w, "try later", http.StatusServiceUnavailable)
 					return
 				}
-				fmt.Fprintln(w, `{"custom_id":"img","url":"/images/generations","body":{"model":"fixture-image-batch","size":"64x32","prompt":"a lighthouse"}}`)
+				fmt.Fprintln(w, `{"custom_id":"img","method":"POST","url":"/images/generations","body":{"model":"fixture-image-batch","size":"64x32","prompt":"a lighthouse"}}`)
 			case "/openai/v1/files/output/content":
 				fmt.Fprintln(w, `{"custom_id":"img","response":{"status_code":200,"body":`+imageResponse+`}}`)
 			default:
@@ -288,10 +288,33 @@ func TestManagedBatchCloudBilling(t *testing.T) {
 			t.Fatal("settlement must retry if the image input file is unavailable")
 		}
 		inputAvailable.Store(true)
+		file := batchOwner{upstream: "input"}
+		catalog := []batchModel{{id: imageID, provider: providerID, name: imageName, azureName: "fixture-image-batch"}}
+		if err := verifyBatchInput(ctx, &g, p, &file, catalog, "images/generations"); err != nil {
+			t.Fatal(err)
+		}
+		inputAvailable.Store(false)
+		owner.kind, owner.upstream, owner.billing = "batch", queueID("image-batch"), file.billing
+		if err := g.registerMinted(ctx, owner, "completed"); err != nil {
+			t.Fatal(err)
+		}
+		var snapshot string
+		if err := db.QueryRow("SELECT id, request_metadata::text FROM batch_objects WHERE upstream_id=$1", owner.upstream).Scan(&owner.id, &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { exec(t, "DELETE FROM batch_objects WHERE id=$1", owner.id) })
+		if strings.Contains(snapshot, "lighthouse") || !strings.Contains(snapshot, "64x32") {
+			t.Fatal("expected only pricing metadata")
+		}
+		owner.billing = nil // a later process settles from the durable snapshot
 		for range 2 {
-			if err := g.readBatchOutput(ctx, p, owner, nil, "output"); err != nil {
+			if err := g.settleBatch(ctx, p, owner, parseObject([]byte(`{"output_file_id":"output"}`))); err != nil {
 				t.Fatal(err)
 			}
+		}
+		var cleared bool
+		if err := db.QueryRow("SELECT settled_at IS NOT NULL AND request_metadata IS NULL FROM batch_objects WHERE id=$1", owner.id).Scan(&cleared); err != nil || !cleared {
+			t.Fatalf("settled snapshot cleared=%v, err=%v", cleared, err)
 		}
 		var importedID int
 		if err := db.QueryRow(`SELECT min(id) FROM log_entry WHERE provider_id=$1 AND model_id=$2 AND service_tier='batch'

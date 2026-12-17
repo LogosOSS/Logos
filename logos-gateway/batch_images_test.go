@@ -192,6 +192,13 @@ func checkDirectImageBatches(t *testing.T, g *Gateway, key gatewayKey, policy ad
 	if b := create("image-input", imagePath, "provider", 200); batchText(b["logos_execution"]) != "provider" {
 		t.Fatal(b)
 	}
+	var snapshot string
+	if err := g.db.QueryRowContext(ctx, "SELECT request_metadata::text FROM batch_objects WHERE upstream_id='image-batch'").Scan(&snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(snapshot, "lighthouse") || !strings.Contains(snapshot, "batch-image") {
+		t.Fatal("missing or overbroad provider billing metadata")
+	}
 	rejectUpload.Store(true)
 	fallback := upload("auto", 200)
 	if batchText(fallback["logos_execution"]) != "logos" {

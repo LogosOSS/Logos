@@ -57,7 +57,7 @@ func TestBatchSettlesImageMeasurementsAndKeepsUnknownPrice(t *testing.T) {
 				"usage":{"input_tokens":1},"output":[{"type":"image_generation_call"}],
 				"tool_usage":{"image_gen":` + tc.tool + `}}}}`)
 			models := batchModels{primary: map[string]int{"chat": model}, image: map[string]int{"tool": model}}
-			input := map[string]batchRequestUsage{id: {op: "responses", imageModels: []string{"tool"}}}
+			input := map[string]batchRequestUsage{id: {Op: "responses", ImageModels: []string{"tool"}}}
 			line, ok := batchOutputLine(raw, 1, 1, models, input)
 			if !ok {
 				t.Fatal("invalid provider result")
