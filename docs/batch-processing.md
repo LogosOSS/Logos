@@ -92,6 +92,33 @@ while batch.status not in ("completed", "failed", "expired", "cancelled"):
     batch = client.batches.retrieve(batch.id)
 ```
 
+### Direct image generation
+
+Use an image model directly if each request has its own prompt.
+You need access to the image model only. The [submission role](#permission-ownership-and-budget-checks) still applies.
+
+1. Replace `example-image` with an image model that your key can use.
+2. Write 1 JSON object per line. Give each line a unique `custom_id`.
+
+   ```json
+   {"custom_id":"coast-1","method":"POST","url":"/v1/images/generations","body":{"model":"example-image","prompt":"A lighthouse at sunset","size":"1024x1024","n":1}}
+   ```
+
+3. Upload the file to `POST /v1/files` with `purpose=batch`.
+4. Send the file ID to `POST /v1/batches`.
+
+   ```json
+   {"input_file_id":"file-example","endpoint":"/v1/images/generations","completion_window":"24h"}
+   ```
+
+5. Check `logos_execution` on the batch. If Logos runs the batch, then the standard rate applies.
+6. Poll `GET /v1/batches/{batch_id}`. Download the result from `GET /v1/files/{output_file_id}/content`.
+7. Match each result to its `custom_id`. The output order can differ from the input order.
+   For base64 output, decode `response.body.data[0].b64_json`.
+
+If you require provider execution, then send `X-Logos-Batch-Execution: provider` with the upload and with the batch request.
+Check the provider tariff for your model. An asynchronous job under `/jobs/` uses the ordinary request rate.
+
 ## Execution at the Provider or in Logos
 
 Logos decides where a batch runs when you upload the **input file**. The file
@@ -121,15 +148,15 @@ On Azure, each model needs its own Global-Batch deployment. A model that exists
 only as a Standard deployment cannot be batched there, although the resource
 serves the Batch API.
 
-**Azure: Logos checks each deployment before any batch.** The deployment list
-that Logos can read with the resource key does not show the deployment type. The
-Azure deployment sync therefore probes every deployment once: it creates a
-one-line batch for the deployment and cancels it right away if Azure accepts it.
-Azure refuses a Standard deployment at once, before anything runs. Logos stores
-the answer per model, together with the deployment that accepted the batch. A
-model is probed again when one of its deployments changes, or after
-`LOGOS_AZURE_BATCH_PROBE_TTL_DAYS` (default 7). Set
-`LOGOS_AZURE_BATCH_PROBE_ENABLED=false` to turn the probe off.
+**Azure deployment checks.** The deployment list that Logos can read with the resource key does not show the deployment type.
+During each sync, Logos checks new or changed deployments with a 1-line batch.
+Logos requests cancellation after the check. It repeats the check after `LOGOS_AZURE_BATCH_PROBE_TTL_DAYS` (default 7 days).
+Set `LOGOS_AZURE_BATCH_PROBE_ENABLED=false` to disable these checks.
+
+The image check omits the prompt to prevent a charge for a test image.
+If Azure still validates the file, then Logos checks the status once before it requests cancellation.
+An incomplete check or a missing prompt error does not confirm batch support.
+For a new model without confirmation, Logos runs the batch at the standard rate in `auto` mode.
 
 On Azure, a batch goes to the provider **only** for a model with a confirmed
 batch deployment. Logos never sends any other model to the Azure Batch API: in
@@ -207,7 +234,7 @@ provider can do. Logos therefore does not pass requests through without checks:
   model permissions of the key on the target provider. If a line names a model
   that the key cannot use, then the upload fails with `403 model_not_permitted`
   and the line number. A line can address only `/v1/chat/completions`,
-  `/v1/responses` and `/v1/embeddings`.
+  `/v1/responses`, `/v1/embeddings` and `/v1/images/generations`.
 - **Ownership.** File ids and batch ids stay in use for hours after the call that
   created them. Every key that can use the provider shares one provider
   credential. Logos therefore records each id with its owner. The owner is the
@@ -247,6 +274,11 @@ it (`LOGOS_BATCH_RECONCILE_INTERVAL_S`, default 300 s). Then Logos reads the
 output file once. Logos books **one usage row for each result line**, with the
 owning key, team, model and provider. The batch spend therefore shows in the
 same budget, statistics and export surfaces as all other spend.
+
+For each request, Logos keeps the `custom_id`, endpoint and model names until
+settlement. For image requests, it also keeps the specified image dimensions.
+These data exclude prompts and image content. If you delete the input file,
+then Logos can still calculate the cost from the results.
 
 These rows have `service_tier = 'batch'`. This makes the price lookup use the
 batch rate of the provider. Logos imports this rate from the `*_batches` prices
@@ -362,9 +394,9 @@ refuses a key that is not yours.
 - **No rate-limit accounting.** A batch uses the separate enqueued-token quota of
   the provider. Logos does not model this quota. The provider refuses an
   oversized batch, and Logos passes this error through.
-- **Derived billable quantities** (image counts, search queries) are not
-  reconstructed from batch results. Logos takes the token usage from the result
-  rows.
+- **Image counts** include only the images that the provider delivers.
+  If the result and the request both omit the image dimensions, then Logos
+  cannot calculate the pixel count.
 - **`purpose` values other than `batch`** are refused. You cannot use the Files
   API as general storage through Logos.
 

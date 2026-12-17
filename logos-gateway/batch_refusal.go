@@ -12,8 +12,20 @@ import (
 	"github.com/lib/pq"
 )
 
+func batchRefusalDetail(entry object) string {
+	switch code := strings.ToLower(batchText(entry["code"])); code {
+	case "invalid_deployment_type", "unsupported_batch_endpoint", "unsupported_endpoint":
+		return truncateError(strings.TrimSpace(code + " " + batchText(entry["message"])))
+	}
+	return ""
+}
+
 func refusalReason(body object) string {
-	message := batchText(parseObject(body["error"])["message"])
+	entry := parseObject(body["error"])
+	if detail := batchRefusalDetail(entry); detail != "" {
+		return detail
+	}
+	message := batchText(entry["message"])
 	if message == "" {
 		raw := body["errors"]
 		if envelope := parseObject(raw); envelope != nil {
@@ -25,7 +37,11 @@ func refusalReason(body object) string {
 		for _, e := range entries {
 			m := batchText(e)
 			if m == "" {
-				m = batchText(parseObject(e)["message"])
+				item := parseObject(e)
+				if detail := batchRefusalDetail(item); detail != "" {
+					return detail
+				}
+				m = batchText(item["message"])
 			}
 			if m != "" {
 				all = append(all, m)
@@ -81,6 +97,10 @@ func (g *Gateway) learnFailedPoll(ctx context.Context, p batchProvider, b batchO
 	}
 }
 
+func providerRequired(h http.Header) bool {
+	return strings.EqualFold(strings.TrimSpace(h.Get("X-Logos-Batch-Execution")), "provider") || strings.TrimSpace(h.Get("X-Logos-Provider")) != ""
+}
+
 func (g *Gateway) recoverBatchRefusal(w http.ResponseWriter, r *http.Request, k gatewayKey, policy admissionPolicy,
 	arrived time.Time, p batchProvider, file batchOwner, reason string, creation []byte) (bool, error) {
 	ctx := r.Context()
@@ -99,8 +119,7 @@ func (g *Gateway) recoverBatchRefusal(w http.ResponseWriter, r *http.Request, k 
 		}
 	}
 	g.learnBatchRefusal(ctx, p, file, reason)
-	mode := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Logos-Batch-Execution")))
-	if mode == "provider" || strings.TrimSpace(r.Header.Get("X-Logos-Provider")) != "" {
+	if providerRequired(r.Header) {
 		return false, nil
 	}
 	raw, err := g.batchContent(ctx, p, file.upstream)
