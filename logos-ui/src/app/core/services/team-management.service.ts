@@ -20,6 +20,14 @@ export interface PermissionCatalogProvider {
   models: { model_id: number; model_name: string }[];
 }
 
+/** One synced cloud deployment that automatic access adds to the team defaults. */
+export interface AutoAllowedModel {
+  model_id: number;
+  model_name: string;
+  provider_id: number;
+  provider_name: string;
+}
+
 export interface CustomKeyPermissions {
   provider_ids: number[];
   model_ids: number[];
@@ -294,6 +302,11 @@ export class TeamManagementService {
 
   getTeamCloudAutoAccess(teamId: number): Promise<number[]> {
     return firstValueFrom(this.http.get<number[]>(`/api/admin/teams/${teamId}/cloud-model-auto-access`));
+  }
+
+  /** Models the team defaults include through **Allow all synced models**, without an individual grant. */
+  getTeamAutoAllowedModels(teamId: number): Promise<AutoAllowedModel[]> {
+    return firstValueFrom(this.http.get<AutoAllowedModel[]>(`/api/admin/teams/${teamId}/auto-allowed-models`));
   }
 
   setTeamCloudAutoAccess(teamId: number, providerId: number, enabled: boolean): Promise<void> {
