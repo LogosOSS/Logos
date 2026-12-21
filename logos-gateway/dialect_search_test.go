@@ -142,7 +142,7 @@ func TestMessageSearchModelTurnThroughCloudRelay(t *testing.T) {
 				d := deployment{model: 1, provider: 2, name: "unit", kind: "cloud", cloudKind: "anthropic", base: "https://provider.test"}
 				r := httptest.NewRequest("POST", "/v1/messages", nil)
 				w := httptest.NewRecorder()
-				if !g.serveMessageSearch(w, r, gatewayKey{id: 1}, admissionPolicy{}, d, parseObject(body), body, time.Now()) {
+				if !g.serveMessageSearch(w, r, gatewayKey{id: 1}, admissionPolicy{}, d, parseObject(body), body, nil) {
 					t.Fatal("request went unhandled")
 				}
 				if status == 429 {
@@ -227,7 +227,7 @@ func TestLocalSearchDelegatesScopedTurns(t *testing.T) {
 				r.Header.Set("Authorization", "Bearer fixture")
 				r.Header.Set(localDeploymentHeader, "bogus")
 				w := httptest.NewRecorder()
-				if !g.serveMessageSearch(w, r, gatewayKey{id: 1}, admissionPolicy{}, d, parseObject(body), body, time.Now()) || w.Code != 200 || turns != 2 || !strings.Contains(w.Body.String(), "Local answer") || !strings.Contains(w.Body.String(), `"web_search_requests":1`) || stream != strings.Contains(w.Body.String(), "event: message_stop") {
+				if !g.serveMessageSearch(w, r, gatewayKey{id: 1}, admissionPolicy{}, d, parseObject(body), body, nil) || w.Code != 200 || turns != 2 || !strings.Contains(w.Body.String(), "Local answer") || !strings.Contains(w.Body.String(), `"web_search_requests":1`) || stream != strings.Contains(w.Body.String(), "event: message_stop") {
 					t.Fatalf("local turns=%d, HTTP %d: %s", turns, w.Code, w.Body)
 				}
 			})

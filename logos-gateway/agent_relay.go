@@ -195,22 +195,44 @@ func (g *Gateway) serveLocalAgentSearch(w http.ResponseWriter, r *http.Request, 
 		return false
 	}
 	id, valid := credentials.VerifyAgent(token, secret, time.Now())
-	if valid {
-		err := g.db.QueryRowContext(r.Context(), `SELECT EXISTS (SELECT 1 FROM api_keys
-            WHERE id=$1 AND is_active AND internal_service='agent')`, id).Scan(&valid)
-		if err != nil {
-			reject(w, "Agent identity database unavailable", http.StatusServiceUnavailable)
-			return true
-		}
-	}
 	if !valid {
 		reject(w, "Invalid agent inference authorization", http.StatusUnauthorized)
+		return true
+	}
+	if denied := g.checkSearchAgent(r.Context(), id); denied != nil {
+		reject(w, denied.message, denied.status)
 		return true
 	}
 	if g.serveWebSearch(w, r, body) {
 		return true
 	}
-	return g.serveMessageSearch(w, r, gatewayKey{}, admissionPolicy{}, deployment{name: jsonText(fields["model"])}, fields, body, time.Now())
+	// The local model and search may outlive the short-lived relay token.
+	// Revalidate the admitted identity before issuing each continuation.
+	renew := func(turn *http.Request) *admissionFailure {
+		if denied := g.checkSearchAgent(turn.Context(), id); denied != nil {
+			return denied
+		}
+		bearer, err := credentials.IssueAgent(id, secret, time.Now())
+		if err != nil {
+			return &admissionFailure{http.StatusServiceUnavailable, "Agent credentials unavailable", err}
+		}
+		turn.Header.Set("Authorization", "Bearer "+bearer)
+		return nil
+	}
+	return g.serveMessageSearch(w, r, gatewayKey{}, admissionPolicy{}, deployment{name: jsonText(fields["model"])}, fields, body, renew)
+}
+
+func (g *Gateway) checkSearchAgent(ctx context.Context, id int) *admissionFailure {
+	var active bool
+	err := g.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM api_keys
+        WHERE id=$1 AND is_active AND internal_service='agent')`, id).Scan(&active)
+	if err != nil {
+		return &admissionFailure{http.StatusServiceUnavailable, "Agent identity database unavailable", err}
+	}
+	if !active {
+		return &admissionFailure{http.StatusUnauthorized, "Invalid agent inference authorization", nil}
+	}
+	return nil
 }
 
 func (g *Gateway) acquireAgentRelay(w http.ResponseWriter) bool {

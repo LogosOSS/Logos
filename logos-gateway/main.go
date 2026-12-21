@@ -455,7 +455,7 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, k gatewayKe
 	}
 	model := strings.TrimSpace(jsonText(fields["model"]))
 	if model == "" || orchestratorModel(model) {
-		if op == "messages" && g.serveMessageSearch(w, r, k, policy, deployment{name: model}, fields, body, arrived) {
+		if op == "messages" && g.serveMessageSearch(w, r, k, policy, deployment{name: model}, fields, body, nil) {
 			return
 		}
 		g.proxyLocal(w, r)
@@ -469,7 +469,7 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, k gatewayKe
 	if model != d.name {
 		d.requestModel = d.name
 	}
-	if op == "messages" && g.serveMessageSearch(w, r, k, policy, d, fields, body, arrived) {
+	if op == "messages" && g.serveMessageSearch(w, r, k, policy, d, fields, body, nil) {
 		return
 	}
 	if !d.direct() {

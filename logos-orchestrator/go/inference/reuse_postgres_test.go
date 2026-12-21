@@ -25,7 +25,18 @@ func (fixtureEncoder) Encode(context.Context, string) ([]float32, error) {
 	return v, nil
 }
 
-func TestCacheAndVirtualRoutingUseCurrentDeploymentGrants(t *testing.T) {
+type routingFixture struct {
+	candidates      *sql.Stmt
+	db              *sql.DB
+	name            string
+	model, provider int
+	key             identity.Caller
+	insert          func(string, ...any) int
+	exec            func(string, ...any)
+}
+
+func newRoutingFixture(t *testing.T) routingFixture {
+	t.Helper()
 	dsn := os.Getenv("LOGOS_ORCHESTRATOR_TEST_DSN")
 	if dsn == "" {
 		t.Skip("requires a migrated orchestrator test database")
@@ -34,7 +45,7 @@ func TestCacheAndVirtualRoutingUseCurrentDeploymentGrants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	var database string
 	if err := db.QueryRow("SELECT current_database()").Scan(&database); err != nil || database != "logos_orchestrator_test" {
 		t.Fatal(database, err)
@@ -56,19 +67,31 @@ func TestCacheAndVirtualRoutingUseCurrentDeploymentGrants(t *testing.T) {
 		}
 	}
 	team := insert("INSERT INTO teams(name) VALUES($1) RETURNING id", name)
-	defer db.Exec("DELETE FROM teams WHERE id=$1", team)
+	t.Cleanup(func() { db.Exec("DELETE FROM teams WHERE id=$1", team) })
 	key := identity.Caller{Team: &team, LogLevel: "BILLING", ID: insert("INSERT INTO api_keys(name,key_value,team_id,use_custom_permissions) VALUES($1,$1,$2,true) RETURNING id", name, team)}
-	defer db.Exec("DELETE FROM api_keys WHERE id=$1", key.ID)
+	t.Cleanup(func() { db.Exec("DELETE FROM api_keys WHERE id=$1", key.ID) })
 	model := insert("INSERT INTO models(name) VALUES($1) RETURNING id", name)
-	defer db.Exec("DELETE FROM models WHERE id=$1", model)
+	t.Cleanup(func() { db.Exec("DELETE FROM models WHERE id=$1", model) })
 	provider := insert("INSERT INTO providers(name,auth_name,auth_format,provider_type,privacy_level) VALUES($1,'','{}','logosnode','LOCAL') RETURNING id", name)
-	defer db.Exec("DELETE FROM providers WHERE id=$1", provider)
+	t.Cleanup(func() { db.Exec("DELETE FROM providers WHERE id=$1", provider) })
 	exec("INSERT INTO model_provider(model_id,provider_id) VALUES($1,$2)", model, provider)
 	exec("INSERT INTO api_key_model_permissions(api_key_id,model_id) VALUES($1,$2)", key.ID, model)
 	exec("INSERT INTO api_key_provider_permissions(api_key_id,provider_id) VALUES($1,$2)", key.ID, provider)
+	t.Cleanup(func() { db.Exec("DELETE FROM log_entry WHERE api_key_id=$1", key.ID) })
+	candidates, err := db.PrepareContext(t.Context(), string(identity.InferenceCandidates))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { candidates.Close() })
+	return routingFixture{db: db, candidates: candidates, name: name, model: model, provider: provider, key: key, insert: insert, exec: exec}
+}
+
+func TestCacheAndVirtualRoutingUseCurrentDeploymentGrants(t *testing.T) {
+	f := newRoutingFixture(t)
+	db, name, model, provider, key := f.db, f.name, f.model, f.provider, f.key
+	insert, exec, team := f.insert, f.exec, *key.Team
 	scope := fmt.Sprintf("team:%d:help", team)
-	defer db.Exec("DELETE FROM answer_cache WHERE context_id=$1", scope)
-	defer db.Exec("DELETE FROM log_entry WHERE api_key_id=$1", key.ID)
+	t.Cleanup(func() { db.Exec("DELETE FROM answer_cache WHERE context_id=$1", scope) })
 	seed := func(question string) {
 		exec(`INSERT INTO answer_cache(context_id,question_raw,question_normalized,embedding,intent,answer_template,source)
 VALUES($1,$2,$2,array_prepend(1::real,array_fill(0::real,ARRAY[383])),'help','stored answer','seed')`, scope, question)
@@ -76,12 +99,7 @@ VALUES($1,$2,$2,array_prepend(1::real,array_fill(0::real,ARRAY[383])),'help','st
 	for _, q := range []string{"question", "another question"} {
 		seed(q)
 	}
-	candidates, err := db.PrepareContext(t.Context(), string(identity.InferenceCandidates))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer candidates.Close()
-	a := API{DB: db, Candidates: candidates, Workers: worker.NewRegistry(time.Minute), Classifier: &classification.LiveCatalog{DB: db, Encoder: fixtureEncoder{}}}
+	a := API{DB: db, Candidates: f.candidates, Workers: worker.NewRegistry(time.Minute), Classifier: &classification.LiveCatalog{DB: db, Encoder: fixtureEncoder{}}}
 	raw, _ := json.Marshal(map[string]any{"model": name, "messages": []any{map[string]string{"role": "user", "content": "question"}}})
 	request := func(h http.Header, modelName string, hit bool) {
 		t.Helper()

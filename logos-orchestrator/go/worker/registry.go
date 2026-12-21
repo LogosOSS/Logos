@@ -529,22 +529,7 @@ func (r *Registry) commandObserved(ctx context.Context, provider int64, action s
 	}
 	select {
 	case frame := <-result:
-		// A transport-successful reply may still be a rejected worker action.
-		if frame.Success && len(frame.Result) > 0 {
-			var rejection struct {
-				OK     *bool    `json:"ok"`
-				Error  string   `json:"error"`
-				Errors []string `json:"errors"`
-				Reason string   `json:"reason_code"`
-			}
-			if json.Unmarshal(frame.Result, &rejection) == nil && rejection.OK != nil && !*rejection.OK {
-				frame.rejected = true
-				frame.Success, frame.Error, frame.Errors, frame.Reason = false, rejection.Error, rejection.Errors, rejection.Reason
-				if frame.Error == "" {
-					frame.Error = "worker refused '" + action + "'"
-				}
-			}
-		}
+		frame.checkCommandResult(action)
 		if !frame.Success {
 			undoStart()
 		}
@@ -561,6 +546,36 @@ func (r *Registry) commandObserved(ctx context.Context, provider int64, action s
 			go r.cancelCommand(s, id)
 		}
 		return Frame{}, ctx.Err()
+	}
+}
+
+// The outer success flag acknowledges delivery. A rejected lane replacement
+// reports its own outcome alongside the resulting lanes and rollback details.
+func (f *Frame) checkCommandResult(action string) {
+	if !f.Success || len(f.Result) == 0 {
+		return
+	}
+	var result struct {
+		OK      *bool    `json:"ok"`
+		Success *bool    `json:"success"`
+		Error   string   `json:"error"`
+		Errors  []string `json:"errors"`
+		Reason  string   `json:"reason_code"`
+	}
+	if json.Unmarshal(f.Result, &result) != nil {
+		return
+	}
+	applyFailed := action == "apply_lanes" && result.Success != nil && !*result.Success
+	if !applyFailed && (result.OK == nil || *result.OK) {
+		return
+	}
+	f.rejected = true
+	f.Success, f.Error, f.Errors, f.Reason = false, result.Error, result.Errors, result.Reason
+	if applyFailed && f.Error == "" {
+		f.Error = strings.Join(f.Errors, "; ")
+	}
+	if f.Error == "" {
+		f.Error = "worker refused '" + action + "'"
 	}
 }
 

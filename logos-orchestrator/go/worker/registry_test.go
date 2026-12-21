@@ -142,6 +142,16 @@ func TestWebSocketSessionAndCommands(t *testing.T) {
 		t.Fatalf("%+v", f)
 	}
 
+	rollback := json.RawMessage(`{"success":false,"errors":["load failed","restore failed"],"rolled_back":false,"lanes":[],"actions":[]}`)
+	go func() { result, _ := r.Command(ctx, 3, "apply_lanes", nil); replies <- result }()
+	if err := wsjson.Read(ctx, c, &cmd); err != nil || cmd["action"] != "apply_lanes" {
+		t.Fatal(cmd, err)
+	}
+	send(map[string]any{"type": "command_result", "cmd_id": cmd["cmd_id"], "success": true, "result": rollback})
+	if f := <-replies; f.Success || !f.rejected || len(f.Errors) != 2 || !strings.Contains(f.Error, "load failed") || string(f.Result) != string(rollback) {
+		t.Fatalf("lost lane failure details: %+v", f)
+	}
+
 	aborted, stop := context.WithCancel(ctx)
 	errCh := make(chan error, 1)
 	go func() { _, err := r.Command(aborted, 3, "inference", nil); errCh <- err }()

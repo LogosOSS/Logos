@@ -61,6 +61,17 @@ func TestLaneCommandValidatesAndForwardsWorkerOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.CloseNow()
+	// The HTTP upgrade can finish before Serve registers the worker.
+	for {
+		if _, err := reg.Snapshot(17); err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(time.Millisecond):
+		}
+	}
 	receive := make(chan error, 1)
 	go func() {
 		for i := 0; i < 2; i++ {

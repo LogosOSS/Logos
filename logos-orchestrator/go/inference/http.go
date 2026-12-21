@@ -455,19 +455,25 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	}
 	if err != nil {
 		reason = err.Error()
-		if !sent {
-			var provider *worker.StreamError
-			if errors.As(err, &provider) && provider.Status >= 400 && provider.Status <= 599 {
-				code, body := providerFailure(provider.Status, provider.Body)
-				if outcome.full {
-					outcome.response = body
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(code)
-				_, _ = w.Write(body)
-			} else {
-				identity.PublicError(w, 502, "GPU stream failed before the first event")
+		if sent {
+			// A terminal provider error was already delivered in the stream.
+			// Abort truncated bodies so clients can distinguish them from EOF.
+			if !errors.Is(err, errTerminalProviderEvent) {
+				panic(http.ErrAbortHandler)
 			}
+			return
+		}
+		var provider *worker.StreamError
+		if errors.As(err, &provider) && provider.Status >= 400 && provider.Status <= 599 {
+			code, body := providerFailure(provider.Status, provider.Body)
+			if outcome.full {
+				outcome.response = body
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(code)
+			_, _ = w.Write(body)
+		} else {
+			identity.PublicError(w, 502, "GPU stream failed before the first event")
 		}
 		return
 	}

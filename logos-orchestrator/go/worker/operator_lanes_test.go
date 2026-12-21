@@ -319,9 +319,14 @@ func TestOperatorCalibrationSelectsConfiguredModelAndConfirmsStop(t *testing.T) 
 }
 
 func TestManualLoadValidatesCacheAndReportsWorkerRefusal(t *testing.T) {
+	t.Run("add_lane", func(t *testing.T) { checkManualLoadRefusal(t, false) })
+	t.Run("apply_lanes", func(t *testing.T) { checkManualLoadRefusal(t, true) })
+}
+
+func checkManualLoadRefusal(t *testing.T, replace bool) {
 	r := NewRegistry(time.Minute)
 	r.ColdGuards = coldGuardsFunc(func(context.Context, int64, string, string, bool) (bool, error) { return true, nil })
-	r.coldApply = false
+	r.coldApply = replace
 	ctx, peer := coldPeer(t, r)
 	call := operatorRequest(ctx, Operations{Registry: r, Store: &laneOpsFixture{}, Secret: "ops"})
 	for {
@@ -348,13 +353,23 @@ func TestManualLoadValidatesCacheAndReportsWorkerRefusal(t *testing.T) {
 		t.Fatal(w.Code, w.Body)
 	}
 	var cmd operatorCommand
-	if err := wsjson.Read(ctx, peer, &cmd); err != nil || cmd.Action != "add_lane" || cmd.Params["gpu_devices"] != "1,2" {
-		t.Fatal(cmd, err)
+	if err := wsjson.Read(ctx, peer, &cmd); err != nil {
+		t.Fatal(err)
+	}
+	reply := map[string]any{"type": "command_result", "cmd_id": cmd.ID, "success": false, "error": "no free memory"}
+	if replace {
+		if cmd.Action != "apply_lanes" {
+			t.Fatal(cmd)
+		}
+		result := map[string]any{"success": false, "errors": []string{"no free memory"}, "rolled_back": true}
+		reply = map[string]any{"type": "command_result", "cmd_id": cmd.ID, "success": true, "result": result}
+	} else if cmd.Action != "add_lane" || cmd.Params["gpu_devices"] != "1,2" {
+		t.Fatal(cmd)
 	}
 	if w := call("lanes/add", add); w.Code != 409 {
 		t.Fatal(w.Code, w.Body)
 	}
-	if err := wsjson.Write(ctx, peer, map[string]any{"type": "command_result", "cmd_id": cmd.ID, "success": false, "error": "no free memory"}); err != nil {
+	if err := wsjson.Write(ctx, peer, reply); err != nil {
 		t.Fatal(err)
 	}
 	for {
@@ -370,6 +385,11 @@ func TestManualLoadValidatesCacheAndReportsWorkerRefusal(t *testing.T) {
 			t.Fatal(ctx.Err(), w.Body)
 		case <-time.After(time.Millisecond):
 		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s := r.sessions[7]; s == nil || s.cold != nil {
+		t.Fatal("manual load left a reservation")
 	}
 }
 

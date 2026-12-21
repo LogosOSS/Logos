@@ -37,7 +37,7 @@ func coldPeer(t *testing.T, r *Registry) (context.Context, *websocket.Conn) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.CloseNow() })
-	if err = wsjson.Write(ctx, c, map[string]any{"type": "hello", "actions": []string{"add_lane", "wake_lane"}, "capabilities_models": []string{"org/model"}}); err != nil {
+	if err = wsjson.Write(ctx, c, map[string]any{"type": "hello", "actions": []string{"add_lane", "apply_lanes", "wake_lane"}, "capabilities_models": []string{"org/model"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err = wsjson.Write(ctx, c, map[string]any{"type": "status", "runtime": coldFixture()}); err != nil {
@@ -173,5 +173,36 @@ func TestColdWorkerRejectionDoesNotGenerateReplicas(t *testing.T) {
 	defer stop()
 	if err := wsjson.Read(readCtx, peer, &cmd); err == nil {
 		t.Fatal("spawned a new lane after persistent failure")
+	}
+}
+
+func TestColdApplyRollbackReleasesReservation(t *testing.T) {
+	t.Setenv("LOGOS_USE_ADDITIVE_LOADS", "false")
+	r := NewRegistry(time.Minute)
+	r.ColdGuards = coldGuardsFunc(func(context.Context, int64, string, string, bool) (bool, error) { return true, nil })
+	ctx, peer := coldPeer(t, r)
+	request, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() { _, _ = r.AcquireWarm(request, []int64{7}, "org/model", 1) }()
+	var cmd operatorCommand
+	if err := wsjson.Read(ctx, peer, &cmd); err != nil || cmd.Action != "apply_lanes" {
+		t.Fatal(cmd, err)
+	}
+	r.mu.Lock()
+	changed := r.changeLocked()
+	r.mu.Unlock()
+	result := map[string]any{"success": false, "errors": []string{"GPU busy"}, "rolled_back": true}
+	if err := wsjson.Write(ctx, peer, map[string]any{"type": "command_result", "cmd_id": cmd.ID, "success": true, "result": result}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+		t.Fatal("rolled-back load waited for a serving lane")
+	case <-changed:
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s := r.sessions[7]; s == nil || s.cold != nil || r.coldCooldown[coldKey{7, "org/model"}].IsZero() {
+		t.Fatal("rollback must release the worker and back off this model")
 	}
 }

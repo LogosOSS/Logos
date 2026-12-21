@@ -261,6 +261,9 @@ func (t *tracking) feed(raw []byte) error {
 		}
 	}
 }
+
+var errTerminalProviderEvent = errors.New("GPU worker reported a provider stream error")
+
 func (t *tracking) end(ctx context.Context, transferErr error) error {
 	// A client may close after receiving the protocol terminator but before
 	// the worker sends its separate stream_end acknowledgement.
@@ -292,7 +295,7 @@ func (t *tracking) end(ctx context.Context, transferErr error) error {
 		t.response, _ = json.Marshal(data)
 	}
 	if t.failed {
-		return errors.New("GPU worker reported a provider stream error")
+		return errTerminalProviderEvent
 	}
 	if !t.terminal {
 		return errors.New("GPU stream ended without a final event")

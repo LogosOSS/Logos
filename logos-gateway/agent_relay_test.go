@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"logos.local/gateway/credentials"
@@ -111,6 +112,62 @@ func TestLocalAgentServerSearch(t *testing.T) {
 	send("/v1/web-search", token, `{}`, 401)
 	if g.localRequests.Load() != 3 || g.cloudRequests.Load() != 0 {
 		t.Fatal("unexpected model requests")
+	}
+}
+
+func TestLocalAgentSearchAcrossTokenExpiry(t *testing.T) {
+	for _, revoke := range []bool{false, true} {
+		t.Run(fmt.Sprintf("revoked=%t", revoke), func(t *testing.T) {
+			const secret = "test-internal-secret"
+			t.Setenv("LOGOS_INTERNAL_SECRET", secret)
+			mockSearchTransport(t, func(*http.Request) (*http.Response, error) { return searchHTTPReply(200, searchPage), nil })
+			synctest.Test(t, func(t *testing.T) {
+				token, err := credentials.IssueAgent(42, secret, time.Now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				store := &agentSearchDB{active: true}
+				db := sql.OpenDB(store)
+				defer db.Close()
+				proxy, err := orchestratorProxy("http://orchestrator.test")
+				if err != nil {
+					t.Fatal(err)
+				}
+				turns := 0
+				proxy.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+					turns++
+					bearer := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
+					if id, ok := credentials.VerifyAgent(bearer, secret, time.Now()); !ok || id != 42 {
+						t.Errorf("invalid agent credential on turn %d", turns)
+					}
+					if turns == 1 {
+						time.Sleep(credentials.AgentLifetime + time.Second)
+						store.active = !revoke
+						return searchHTTPReply(200, `{"type":"message","content":[{"type":"tool_use","id":"fixture","name":"web_search","input":{"query":"term"}}],"stop_reason":"tool_use"}`), nil
+					}
+					if bearer == token {
+						t.Error("expired bearer reused")
+					}
+					return searchHTTPReply(200, `{"type":"message","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"}`), nil
+				})
+				g := &Gateway{db: db, local: proxy}
+				r := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"test-local","tools":[{"type":"web_search_20250305"}],"messages":[{"role":"user","content":"hello"}]}`))
+				r.Header.Set("X-Logos-Agent-Inference", "local")
+				r.Header.Set("X-Logos-Agent-Relay-Secret", secret)
+				r.Header.Set("X-Logos-Client-Tag", "agent:192.0.2.1")
+				r.Header.Set("Authorization", "Bearer "+token)
+				r.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				g.ServeHTTP(w, r)
+				if revoke {
+					if w.Code != 401 || turns != 1 {
+						t.Fatalf("revoked agent got %d after %d turns", w.Code, turns)
+					}
+				} else if w.Code != 200 || turns != 2 || !strings.Contains(w.Body.String(), "done") {
+					t.Fatalf("status %d after %d turns: %s", w.Code, turns, w.Body.String())
+				}
+			})
+		})
 	}
 }
 
