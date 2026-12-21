@@ -310,7 +310,7 @@ func (r *Registry) reconcileLockedLanes(s *session) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	action := &residencyAction{model: job.model, lane: job.id, command: job.command}
-	if !r.canPlan(s) || s.residency.mutating() || s.cold != nil || !r.canRestore(s, job) {
+	if !r.canPlan(s) || s.residency.mutating() || s.cold != nil || !r.canRestore(s, job, action) {
 		return
 	}
 	s.residency.action = action
@@ -318,7 +318,7 @@ func (r *Registry) reconcileLockedLanes(s *session) {
 	r.wakeScheduler()
 	go r.restoreLane(store, s, action, job)
 }
-func (r *Registry) canRestore(s *session, job *restoreWork) bool {
+func (r *Registry) canRestore(s *session, job *restoreWork, action *residencyAction) bool {
 	if update, ok := s.lockUpdates[job.lock]; ok && (update.revision > job.revision || update.revision == job.revision && !update.held) {
 		return false
 	}
@@ -327,7 +327,9 @@ func (r *Registry) canRestore(s *session, job *restoreWork) bool {
 	}
 	l, found := s.residency.lane(job.id)
 	if job.command == "add_lane" {
-		return !found
+		profile := s.residency.profiles[job.model]
+		action.hostMB = max(action.hostMB, profile.hostFootprint(job.model, s.residency.rows, job.restoreTP(), false))
+		return !found && hostFits(s.Runtime, action.hostMB, 0)
 	}
 	return found && l.Model == job.model && l.Transition == "" && !busyLane(s, l)
 }
@@ -363,7 +365,10 @@ func (r *Registry) restoreLane(store restoreStore, s *session, a *residencyActio
 		params = map[string]any{"lane_id": job.id, "level": 1, "mode": "wait"}
 	}
 	var at int
-	reply, e := r.commandGuarded(ctx, s.Provider, job.command, params, s, func() bool { at = s.statuses; return r.canPlan(s) && s.residency.action == a && r.canRestore(s, job) })
+	reply, e := r.commandGuarded(ctx, s.Provider, job.command, params, s, func() bool {
+		at = s.statuses
+		return r.canPlan(s) && s.residency.action == a && r.canRestore(s, job, a)
+	})
 	if e != nil {
 		return
 	}

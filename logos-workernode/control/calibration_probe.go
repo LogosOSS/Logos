@@ -36,6 +36,9 @@ func runVLLMProbe(ctx context.Context, plan map[string]any, level int, p2p bool,
 			cmd.Env = append(cmd.Env, v)
 		}
 	}
+	if home := stringField(plan, "_probe_hf_home"); home != "" {
+		cmd.Env = append(cmd.Env, "HF_HOME="+home, "HF_HUB_CACHE="+filepath.Join(home, "hub"))
+	}
 	cmd.Stdin = bytes.NewReader(data)
 	cmd.Stderr = os.Stderr
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
@@ -51,6 +54,39 @@ func runVLLMProbe(ctx context.Context, plan map[string]any, level int, p2p bool,
 		return result, fmt.Errorf("vLLM probe returned no verdict")
 	}
 	return result, nil
+}
+
+// A TP change can alter the entire host footprint. Use one budget for the
+// cache copy and the pre-spawn checks inside the vLLM measurement process.
+func (e *laneEngine) budgetedProbe(measure measurePosition, check map[string]any, memory func() map[string]any, disk func(string) map[string]any) measurePosition {
+	return func(ctx context.Context, plan map[string]any, level int, p2p bool, dir string) (probeMeasurement, error) {
+		name := stringField(plan, "model")
+		tp, _ := nodeInt(plan["tensor_parallel_size"])
+		e.mu.Lock()
+		required := e.hostRAMForLoadLocked(name, tp)
+		e.mu.Unlock()
+		if required == 0 {
+			resident, _ := nodeInt(check["host_resident_bytes"])
+			required = float64(max(0, resident)) / mib
+		}
+		plan = maps.Clone(plan)
+		plan["_host_ram_mb"] = required
+		plan["_probe_hf_home"] = e.prepareProbeCache(ctx, name, required, memory, disk)
+		if err := ctx.Err(); err != nil {
+			return probeMeasurement{}, err
+		}
+		if required > 0 {
+			mem := memory()
+			if available, ok := finiteNumber(mem["available_mb"]); ok && mem["source"] != "unavailable" && available < required {
+				return probeMeasurement{Result: map[string]any{
+					"success": false, "retryable_fatal_reason": "host-ram-pressure",
+					"error":                fmt.Sprintf("Insufficient host RAM for calibration. Need %.0f MiB, only %.0f MiB available.", required, available),
+					"tensor_parallel_size": tp, "gpu_devices": plan["gpu_devices"],
+				}}, nil
+			}
+		}
+		return measure(ctx, plan, level, p2p, dir)
+	}
 }
 
 func logDirectory() string {

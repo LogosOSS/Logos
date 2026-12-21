@@ -189,6 +189,75 @@ func effectiveOverrides(cfg *settings.Config, name string) map[string]any {
 	return result
 }
 
+// Each TP measurement covers the entire process tree, including host-resident shards.
+func probeHostRAM(p map[string]any, tp int) float64 {
+	if tp <= 0 {
+		tp, _ = nodeInt(p["tensor_parallel_size"])
+	}
+	entries, _ := p["calibrations_by_tp"].([]any)
+	for _, entry := range entries {
+		run, _ := entry.(map[string]any)
+		if n, ok := nodeInt(run["tp"]); ok && n > 0 && n == tp {
+			if mb, valid := finiteNumber(run["host_ram_mb"]); valid && mb > 0 {
+				return mb
+			}
+		}
+	}
+	return 0
+}
+
+func (e *laneEngine) hostRAMForLoadLocked(name string, tp int) float64 {
+	p := e.profiles[name]
+	if value, set := effectiveOverrides(&e.cfg, name)["host_ram_mb"]; set {
+		if mb, ok := finiteNumber(value); ok {
+			return max(0, mb)
+		}
+	}
+	mb, _ := finiteNumber(p["host_ram_mb"])
+	if measured := max(mb, probeHostRAM(p, tp)); measured > 0 {
+		return measured
+	}
+	resident, _ := nodeInt(p["host_resident_bytes"])
+	return float64(max(0, resident)) / mib
+}
+
+func importHostRAM(p map[string]any) {
+	// Shared calibrations carry only the per-TP samples. The worker's own high-water mark may be larger.
+	mb, valid := finiteNumber(p["host_ram_mb"])
+	if !valid || mb <= 0 {
+		mb = 0
+		delete(p, "host_ram_mb")
+	}
+	if awake := max(mb, probeHostRAM(p, 0)); awake > 0 {
+		p["host_ram_mb"] = awake
+	}
+	if bytes, ok := nodeInt(p["host_resident_bytes"]); ok && bytes > 0 {
+		p["host_resident_bytes"] = bytes
+	} else {
+		delete(p, "host_resident_bytes")
+	}
+}
+
+func mergeMeasurement(profile, measured map[string]any) {
+	stale := profile["calibration_stale"] == true
+	for k, v := range measured {
+		if v == nil && k != "sleeping_residual_mb" {
+			continue
+		}
+		if k == "host_ram_mb" {
+			sample, ok := finiteNumber(v)
+			if !ok || sample <= 0 {
+				continue
+			}
+			if !stale {
+				sample = max(sample, number(profile[k]))
+			}
+			v = sample
+		}
+		profile[k] = v
+	}
+}
+
 func (e *laneEngine) overlayLocked(name string) {
 	p := e.profiles[name]
 	if p == nil {
@@ -246,8 +315,9 @@ func (e *laneEngine) syncProfilesLocked(rows map[string]any) []string {
 				continue
 			}
 		} else {
-			e.central.stored[name] = maps.Clone(incoming)
 			record = maps.Clone(incoming)
+			importHostRAM(record)
+			e.central.stored[name] = maps.Clone(record)
 			if record["residency_source"] == "calibrated" && record["enforce_eager_at_calibration"] == nil {
 				record["enforce_eager_at_calibration"] = true
 			}
@@ -393,7 +463,9 @@ func (e *laneEngine) fetchRemovedOverrides(ctx context.Context, entries []settin
 		if err != nil || record == nil {
 			delete(e.central.stored, name)
 		} else if incoming >= current {
-			e.central.stored[name] = maps.Clone(record)
+			refreshed := maps.Clone(record)
+			importHostRAM(refreshed)
+			e.central.stored[name] = refreshed
 		}
 	}
 }

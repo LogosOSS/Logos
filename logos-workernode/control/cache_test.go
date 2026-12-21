@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -179,6 +180,26 @@ func TestRAMCacheRevisionAndEviction(t *testing.T) {
 	if entry, ok := cacheInventory(src); !ok || entry.revision != second {
 		t.Fatal("disk source changed during eviction")
 	}
+	// A cold probe checks the remaining headroom after the tmpfs copy has landed.
+	available = 16000
+	e.profiles[name]["host_ram_mb"] = 5000
+	memoryAfterCopy := func() map[string]any {
+		if _, ok := e.ram.entries[name]; ok {
+			available = 4096
+		}
+		return memory()
+	}
+	probe := e.budgetedProbe(func(context.Context, map[string]any, int, bool, string) (probeMeasurement, error) {
+		t.Fatal("probe spawned after memory pressure")
+		return probeMeasurement{}, nil
+	}, nil, memoryAfterCopy, diskSpace)
+	got, err := probe(t.Context(), map[string]any{"model": name, "tensor_parallel_size": 1}, 1, true, "")
+	if err != nil || got.Result["retryable_fatal_reason"] != "host-ram-pressure" || e.ram.probe != "" {
+		t.Fatal(err, got)
+	}
+	check(second)
+	plan()
+	check("")
 }
 
 func TestRAMCacheLiveLaneProtectsItsOwnWeights(t *testing.T) {

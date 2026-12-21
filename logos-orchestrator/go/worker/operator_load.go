@@ -53,8 +53,13 @@ func (r *Registry) manualRejection(s *session, model string) string {
 	if json.Unmarshal(s.Runtime["devices"], &d) != nil || d.Telemetry != nil && !*d.Telemetry || len(d.Devices) == 0 {
 		return "No capacity information for this provider yet; its free VRAM is unknown."
 	}
-	if p := s.residency.profiles[model]; p.Source != "calibrated" {
+	p := s.residency.profiles[model]
+	if p.Source != "calibrated" {
 		return fmt.Sprintf("Model '%s' has never been calibrated on this provider; calibrate it before loading.", model)
+	}
+	required := p.hostFootprint(model, s.residency.rows, p.TP, false)
+	if available, ok := hostHeadroom(s.Runtime, s.pendingHost(model)); ok && required > available {
+		return fmt.Sprintf("Not enough host RAM to load the model: %.0f MiB required, %.0f MiB available after reservations.", required, available)
 	}
 	return ""
 }
@@ -244,7 +249,7 @@ func manualPlan(s *session, model string, kv int64) *coldProposal {
 		runtime["configured_vllm_by_model"], _ = json.Marshal(overrides)
 		p.Pairs = []coldKV{{MB: float64(kv), Context: ctx}}
 	}
-	proposal := d.loadPlan(runtime, model, p, mem)
+	proposal := d.loadPlan(runtime, s.residency.rows, model, p, mem, false)
 	if proposal == nil {
 		return nil
 	}
@@ -346,7 +351,7 @@ func (o Operations) runManual(s *session, k coldKey, m *manualLoad) {
 				return false
 			}
 		}
-		return r.manualRejection(s, k.model) == "" && s.cold == plan && reflect.DeepEqual(manualPlan(s, k.model, m.kv), plan)
+		return r.manualRejection(s, k.model) == "" && s.cold == plan && s.recheckLoad(plan, manualPlan(s, k.model, m.kv))
 	})
 	if e != nil {
 		err = e

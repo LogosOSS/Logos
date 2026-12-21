@@ -292,6 +292,7 @@ COPY logos_worker_node/__init__.py \
      logos_worker_node/calibration.py \
      logos_worker_node/flashinfer_warmup.py \
      logos_worker_node/gpu_slice.py \
+     logos_worker_node/host_ram.py \
      logos_worker_node/node_health.py \
      logos_worker_node/vllm_compat.py \
      logos_worker_node/vllm_launch.py \

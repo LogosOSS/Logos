@@ -183,7 +183,7 @@ func calibrationKey(cfg *settings.Config, entry settings.ModelEntry, hw device.S
 			sleep = flag
 		}
 	}
-	key := map[string]any{"schema": 1, "backend": "cuda", "gpus": classes, "vllm_version": version, "nccl_p2p_available": cfg.Engines.VLLM.NCCLP2P, "sleep_enabled": sleep && !cfg.Engines.VLLM.DisableSleep, "plan_hash": digest(relevant)}
+	key := map[string]any{"schema": 2, "backend": "cuda", "gpus": classes, "vllm_version": version, "nccl_p2p_available": cfg.Engines.VLLM.NCCLP2P, "sleep_enabled": sleep && !cfg.Engines.VLLM.DisableSleep, "plan_hash": digest(relevant)}
 	args, _ := textList(plan["extra_args"])
 	if attention := lane.AttentionBackend(stringField(plan, "attention_backend"), args, hw.CUDAArch()); attention != "" {
 		key["attention_backend"] = attention

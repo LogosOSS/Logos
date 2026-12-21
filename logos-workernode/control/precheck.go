@@ -46,7 +46,7 @@ func (e *laneEngine) compatibilityPrecheck(ctx context.Context, name string, pla
 	m := e.hfMetadata.get(ctx, name, planRevision(args))
 	arches, _ := textList(m["architectures"])
 	out := map[string]any{"model": name, "hf_source": m["source"], "model_kind": classifyModel(stringField(m, "pipeline_tag"), arches, stringField(m, "model_type"))}
-	for _, k := range []string{"weight_bytes", "kv_per_token_bytes", "max_context_length", "quantization_method", "per_gpu_total_mb", "per_gpu_free_mb", "hardware_max_tp", "fit_tp_idle", "fit_tp_current", "unsupported_reason"} {
+	for _, k := range []string{"weight_bytes", "host_resident_bytes", "kv_per_token_bytes", "max_context_length", "quantization_method", "per_gpu_total_mb", "per_gpu_free_mb", "hardware_max_tp", "fit_tp_idle", "fit_tp_current", "unsupported_reason"} {
 		out[k] = m[k]
 	}
 	if src := stringField(m, "source"); src == "error:model-not-found-or-unauthorized" || src == "error:model-gated" {
@@ -114,6 +114,7 @@ func (e *laneEngine) compatibilityPrecheck(ctx context.Context, name string, pla
 	defer e.mu.Unlock()
 	e.overlayLocked(name)
 	p := e.profiles[name]
+	p["host_resident_bytes"] = m["host_resident_bytes"]
 	ov := effectiveOverrides(&e.cfg, name)
 	if _, set := ov["disk_size_bytes"]; !set {
 		p["disk_size_bytes"] = diskBytes

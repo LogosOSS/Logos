@@ -59,9 +59,6 @@ func (e *laneEngine) recordProfileLocked(l *managedLane) {
 	for _, v := range l.observation.usage.VRAM {
 		vram += v
 	}
-	if vram <= 0 {
-		return
-	}
 	if e.profiles[model] == nil {
 		e.overlayLocked(model)
 	}
@@ -72,10 +69,13 @@ func (e *laneEngine) recordProfileLocked(l *managedLane) {
 	if sleeping {
 		host = "host_ram_residual_mb"
 	}
-	if mb := l.observation.usage.Host; mb > number(p[host]) {
+	if mb := l.observation.usage.Host; mb > number(p[host]) && effectiveOverrides(&e.cfg, model)[host] == nil {
 		p[host] = mb
 	}
 	p["last_measured_epoch"] = float64(l.observation.at.UnixNano()) / 1e9
+	if vram <= 0 {
+		return
+	}
 	if knownTP && p["residency_source"] == "calibrated" && tp != oldTP {
 		return
 	}

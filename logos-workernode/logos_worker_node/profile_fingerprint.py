@@ -24,7 +24,10 @@ from logos_worker_node.vllm_launch import SELECTION_KEYS
 
 logger = logging.getLogger(__name__)
 
-_KEY_SCHEMA = 1
+# CUDA probes also measure the awake process tree. Refresh older snapshots once,
+# even on hosts where the process counters turn out to be unreadable.
+_CUDA_KEY_SCHEMA = 2
+_METAL_KEY_SCHEMA = 1
 # Launch-contract revision for CUDA probes with prefix caching disabled.
 # These profiles are valid only when the negative CLI flag is explicit;
 # unaffected default/true and Metal plans retain their existing keys.
@@ -105,7 +108,7 @@ def compute_calibration_key(
     model_name = str(plan.get("model") or "")
     metal = is_metal_backend()
     key = {
-        "schema": _KEY_SCHEMA,
+        "schema": _METAL_KEY_SCHEMA if metal else _CUDA_KEY_SCHEMA,
         "backend": "metal" if metal else "cuda",
         "gpus": gpu_classes(calibration_devices(plan, devices)),
         "vllm_version": vllm_version,

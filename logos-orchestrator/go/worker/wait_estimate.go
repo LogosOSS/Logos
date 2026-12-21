@@ -61,6 +61,9 @@ func (r *Registry) Estimate(provider int64, model string, prompt int) (Readiness
 		return Readiness{}, false
 	}
 	p := s.coldPlan(model)
+	if p != nil && !hostFits(s.Runtime, p.hostMB, s.pendingHost(model)) {
+		return Readiness{}, false
+	}
 	if p == nil {
 		proposal := r.reclaim(s, model, time.Now(), true)
 		if proposal == nil {

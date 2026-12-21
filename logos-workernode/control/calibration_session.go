@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"logos.local/worker/device"
 	"logos.local/worker/lane"
 )
 
@@ -306,7 +307,8 @@ func (e *laneEngine) calibrate(ctx context.Context, s *activeCalibration, measur
 		}
 		e.calibrationEvent("calibration_model_started", name, fmt.Sprintf("sleep_level=%d", level))
 		started := time.Now()
-		r, err := sweepTP(ctx, plan, len(strings.Split(pin, ",")), level, p2p, logDirectory(), measure)
+		probe := e.budgetedProbe(measure, check, device.HostMemory, device.Disk)
+		r, err := sweepTP(ctx, plan, len(strings.Split(pin, ",")), level, p2p, logDirectory(), probe)
 		if ctx.Err() != nil {
 			e.calibrationEvent("calibration_model_cancelled", name, "")
 			return
@@ -319,11 +321,8 @@ func (e *laneEngine) calibrate(ctx context.Context, s *activeCalibration, measur
 		e.mu.Lock()
 		profile := e.profiles[name]
 		if success {
-			for k, v := range r.Profile {
-				if v != nil || k == "sleeping_residual_mb" {
-					profile[k] = v
-				}
-			}
+			mergeMeasurement(profile, r.Profile)
+			r.Result["host_ram_mb"] = r.Profile["host_ram_mb"]
 			key := e.central.keys[name]
 			profile["calibration_id"] = nil
 			profile["calibration_origin"] = "local"

@@ -70,6 +70,12 @@ func TestColdDispatchSharesFlightAndRequiresServingStatus(t *testing.T) {
 		t.Fatal("command acceptance exposed an unconfirmed lane")
 	case <-time.After(15 * time.Millisecond):
 	}
+	r.mu.Lock()
+	pending := r.sessions[7].pendingHost("other")
+	r.mu.Unlock()
+	if pending != 2048 {
+		t.Fatalf("expected one reservation through serving confirmation, got %.0f MiB", pending)
+	}
 	fixture := coldFixture()
 	fixture["lanes"] = []any{map[string]any{"lane_id": "planner-org_model", "model": "org/model", "runtime_state": "loaded", "num_parallel": 3}}
 	if err := wsjson.Write(ctx, peer, map[string]any{"type": "status", "runtime": fixture}); err != nil {

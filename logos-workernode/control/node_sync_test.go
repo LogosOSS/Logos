@@ -20,7 +20,7 @@ func TestCalibrationKeyMatchesExistingCUDAWorkers(t *testing.T) {
 	m := settings.ModelEntry{Name: "m", Capability: map[string]any{"extra_args": []any{"--mock", "ø✈𐀀<&>"}, "weight": json.Number("1.0"), "small": json.Number("1e-5"), "enable_prefix_caching": false, "gpu_devices": "1", "nightly_ngram": true}, Overrides: map[string]any{"tensor_parallel_size": 2}}
 	s := device.ParseNvidia("0, gpu-a, different, 0, 16384, 0, 40, 100, 8.0\n1, gpu-b, fixture, 0, 24560, 0, 40, 100, 8.0")
 	k := calibrationKey(&c, m, s, "0.23.1")
-	if k.Hash != "be4a31833774cb5ffbf98c8165815ae7555add369aae350615ab76afa07b3876" || k.Fingerprint != "8584a5728316135b3cd23270a63ef7e3b2c652ebd84b4c6b85868ffb562e7679" || k.GPUCount != 1 {
+	if k.Hash != "41fcccbcdb514727dd8a21f2711acd7b3868c02d4fb6aff0b94558fce703b1cd" || k.Fingerprint != "8584a5728316135b3cd23270a63ef7e3b2c652ebd84b4c6b85868ffb562e7679" || k.GPUCount != 1 {
 		t.Fatalf("key %v, hash %s fingerprint %s count %d", k.Key, k.Hash, k.Fingerprint, k.GPUCount)
 	}
 }

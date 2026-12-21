@@ -39,6 +39,14 @@ def test_the_key_is_deterministic():
     assert _key(plan, [_gpu(0), _gpu(1)]) == _key(dict(plan), [_gpu(0), _gpu(1)])
 
 
+def test_awake_host_ram_refreshes_older_cuda_calibrations_only(monkeypatch):
+    plan = {"model": "org/model"}
+    cuda = compute_calibration_key(AppConfig(), plan, [_gpu(0)], "0.30.0")
+    assert key_hash(cuda) != key_hash({**cuda, "schema": 1})
+    monkeypatch.setenv("LOGOS_WORKER_BACKEND", "metal")
+    assert compute_calibration_key(AppConfig(), plan, [_gpu(0)], "0.30.0")["schema"] == 1
+
+
 def test_node_layout_and_bookkeeping_do_not_change_the_plan_hash():
     base = {"model": "org/m", "dtype": "auto"}
     assert plan_hash(base) == plan_hash({**base, "gpu_devices": "0,1", "_detected_model_kind": "chat"})

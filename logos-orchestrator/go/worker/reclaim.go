@@ -145,7 +145,7 @@ func (r *Registry) reclaim(s *session, target string, now time.Time, assumeWaiti
 			rt["devices"], _ = json.Marshal(summary)
 			snap := s.Snapshot
 			snap.Runtime = rt
-			if planCold(&session{Snapshot: snap}, target) != nil {
+			if plan := planCold(&session{Snapshot: snap}, target); plan != nil && hostFits(s.Runtime, plan.hostMB, s.pendingHost(target)) {
 				return first
 			}
 		}

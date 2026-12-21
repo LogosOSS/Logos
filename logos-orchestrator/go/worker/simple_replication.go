@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"maps"
-	"reflect"
 	"slices"
 	"time"
 )
@@ -128,7 +127,7 @@ func (p *placement) replicaLoad(s *session, model string, tokens int) *coldPropo
 	if limit > 0 && len(p.rows) >= limit {
 		return nil
 	}
-	proposal := p.summary.loadPlan(s.Runtime, model, p.profile, p.mem)
+	proposal := p.summary.loadPlan(s.Runtime, p.rows, model, p.profile, p.mem, true)
 	if proposal == nil {
 		return nil
 	}
@@ -200,5 +199,5 @@ func (r *Registry) stillWantsSimple(s *session, p *coldProposal) bool {
 	}
 	live.seconds = window.previous[s.Provider].seconds
 	current := r.simpleOption(s, p.model, live, now)
-	return reflect.DeepEqual(current.plan, p)
+	return s.recheckLoad(p, current.plan)
 }

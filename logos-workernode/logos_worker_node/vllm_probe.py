@@ -72,6 +72,7 @@ def main() -> None:
         "kv_cache_sent_mb",
         "base_residency_mb",
         "loaded_vram_mb",
+        "host_ram_mb",
         "sleeping_residual_mb",
         "min_kv_cache_mb",
         "max_kv_cache_mb",

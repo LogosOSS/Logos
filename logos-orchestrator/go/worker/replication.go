@@ -3,7 +3,6 @@ package worker
 import (
 	"cmp"
 	"maps"
-	"reflect"
 	"slices"
 	"time"
 )
@@ -95,5 +94,5 @@ func (r *Registry) stillWantsReplica(s *session, p *coldProposal) bool {
 	if r.planner.mode == "simple" {
 		return s.extra == p && r.stillWantsSimple(s, p)
 	}
-	return s.extra == p && reflect.DeepEqual(r.replicaPlan(s, p.model, time.Now()), p)
+	return s.extra == p && s.recheckLoad(p, r.replicaPlan(s, p.model, time.Now()))
 }

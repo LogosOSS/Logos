@@ -12,31 +12,35 @@ import (
 type coldProposal struct {
 	action, model, lane string
 	params              map[string]any
+	hostMB              float64
 }
 
 type coldProfile struct {
-	ColdSeconds  float64  `json:"cold_load_time_s"`
-	WakeSeconds  float64  `json:"wake_from_sleep_time_s"`
-	SleepL1      *float64 `json:"sleep_l1_transient_host_ram_mb"`
-	SleepL2      *float64 `json:"sleep_l2_transient_host_ram_mb"`
-	HostResidual float64  `json:"host_ram_residual_mb"`
-	Source       string   `json:"residency_source"`
-	Engine       string   `json:"engine"`
-	Base         float64  `json:"base_residency_mb"`
-	Loaded       float64  `json:"loaded_vram_mb"`
-	Residual     float64  `json:"sleeping_residual_mb"`
-	Host         float64  `json:"host_ram_mb"`
-	Disk         int64    `json:"disk_size_bytes"`
-	TP           int      `json:"tensor_parallel_size"`
-	Eager        *bool    `json:"enforce_eager_at_calibration"`
-	MinGMU       float64  `json:"min_gpu_memory_utilization_to_load"`
-	GMU          float64  `json:"gpu_memory_utilization"`
-	KV           float64  `json:"kv_budget_mb"`
-	MinKV        float64  `json:"min_kv_cache_mb"`
-	MaxKV        float64  `json:"max_kv_cache_mb"`
-	MaxContext   int      `json:"max_context_length"`
-	ContextFloor float64  `json:"min_context_fraction"`
-	Pairs        []coldKV `json:"kv_cache_to_max_model_len_pairs"`
+	CalibrationsByTP  []hostCalibration `json:"calibrations_by_tp"`
+	OverriddenFields  []string          `json:"overridden_fields"`
+	HostResidentBytes int64             `json:"host_resident_bytes"`
+	ColdSeconds       float64           `json:"cold_load_time_s"`
+	WakeSeconds       float64           `json:"wake_from_sleep_time_s"`
+	SleepL1           *float64          `json:"sleep_l1_transient_host_ram_mb"`
+	SleepL2           *float64          `json:"sleep_l2_transient_host_ram_mb"`
+	HostResidual      float64           `json:"host_ram_residual_mb"`
+	Source            string            `json:"residency_source"`
+	Engine            string            `json:"engine"`
+	Base              float64           `json:"base_residency_mb"`
+	Loaded            float64           `json:"loaded_vram_mb"`
+	Residual          float64           `json:"sleeping_residual_mb"`
+	Host              float64           `json:"host_ram_mb"`
+	Disk              int64             `json:"disk_size_bytes"`
+	TP                int               `json:"tensor_parallel_size"`
+	Eager             *bool             `json:"enforce_eager_at_calibration"`
+	MinGMU            float64           `json:"min_gpu_memory_utilization_to_load"`
+	GMU               float64           `json:"gpu_memory_utilization"`
+	KV                float64           `json:"kv_budget_mb"`
+	MinKV             float64           `json:"min_kv_cache_mb"`
+	MaxKV             float64           `json:"max_kv_cache_mb"`
+	MaxContext        int               `json:"max_context_length"`
+	ContextFloor      float64           `json:"min_context_fraction"`
+	Pairs             []coldKV          `json:"kv_cache_to_max_model_len_pairs"`
 }
 type coldKV struct {
 	MB       float64 `json:"kv_mb"`
@@ -155,7 +159,7 @@ func availablePlacement(runtime map[string]json.RawMessage, summary coldDevices,
 	if limit > 0 && len(rows) >= limit {
 		return nil
 	}
-	p := summary.loadPlan(runtime, model, profile, mem)
+	p := summary.loadPlan(runtime, rows, model, profile, mem, !replica)
 	if p != nil && replica && same {
 		assignReplicaID(p, rows)
 		return p
@@ -194,18 +198,12 @@ func (summary coldDevices) wakePlan(model string, rows []coldLane, profile coldP
 			return nil
 		}
 	}
-	return &coldProposal{"wake_lane", model, l.ID, map[string]any{"lane_id": l.ID}}
+	return &coldProposal{action: "wake_lane", model: model, lane: l.ID, params: map[string]any{"lane_id": l.ID}}
 }
 
-func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, model string, profile coldProfile, mem float64) *coldProposal {
-
-	var host struct {
-		Source    string  `json:"source"`
-		Available float64 `json:"available_mb"`
-	}
-	_ = json.Unmarshal(runtime["host_memory"], &host)
-	hostRequired := cmp.Or(profile.Host, float64(profile.Disk)/(1<<20))
-	if hostRequired > 0 && host.Source != "" && host.Source != "unavailable" && hostRequired > host.Available-4096 {
+func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, rows []coldLane, model string, profile coldProfile, mem float64, diskFallback bool) *coldProposal {
+	required := profile.hostFootprint(model, rows, profile.TP, diskFallback)
+	if !hostFits(runtime, required, 0) {
 		return nil
 	}
 	var selector string
@@ -284,7 +282,7 @@ func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, model st
 		devices[i] = strconv.Itoa(id)
 	}
 	id := "planner-" + laneIDSuffix(model)
-	return &coldProposal{"add_lane", model, id, map[string]any{"model": model, "lane_id": id, "vllm": true, "gpu_devices": strings.Join(devices, ","), "vllm_config": kv}}
+	return &coldProposal{action: "add_lane", model: model, lane: id, hostMB: required, params: map[string]any{"model": model, "lane_id": id, "vllm": true, "gpu_devices": strings.Join(devices, ","), "vllm_config": kv}}
 }
 
 func pinnedKV(raw json.RawMessage) (float64, bool) {

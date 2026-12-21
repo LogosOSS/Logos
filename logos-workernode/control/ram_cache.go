@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"logos.local/worker/device"
@@ -22,7 +23,12 @@ type cacheEntry struct {
 	size     int64
 	revision string
 }
+type incomingLoad struct {
+	awake float64
+	sleep bool
+}
 type cacheCandidate struct {
+	incoming         []incomingLoad
 	name             string
 	size             int64
 	sleep            bool
@@ -30,11 +36,39 @@ type cacheCandidate struct {
 	resident         float64
 }
 type workerRAMCache struct {
+	planning     sync.Mutex
+	probe        string
+	probeMB      float64
 	home, source string
 	entries      map[string]cacheEntry
 	since        map[string]time.Time
 	first        bool
 }
+
+// A pending lane can reuse its own sleep allowance. A probe or a non-sleeping
+// lane can reuse one idle allowance, never the allowance of a live replica.
+func (c cacheCandidate) reserveMB() float64 {
+	resident := c.resident
+	if resident <= 0 {
+		resident = float64(c.size) / mib
+	}
+	reserved := 0.0
+	idle := c.sleep && c.replicas == 0
+	if c.sleep {
+		reserved = float64(max(0, max(1, c.replicas)-c.asleep)) * resident
+	}
+	for _, load := range c.incoming {
+		extra := load.awake
+		if idle || load.sleep {
+			extra = max(0, extra-resident)
+		}
+		reserved += extra
+		idle = false
+	}
+	return reserved
+}
+
+func ramMargin(total float64) float64 { return max(8192, min(32768, .05*total)) }
 
 func planRAM(candidates []cacheCandidate, available, total, held float64) ([]cacheCandidate, float64) {
 	entries := slices.Clone(candidates)
@@ -50,16 +84,17 @@ func planRAM(candidates []cacheCandidate, available, total, held float64) ([]cac
 		}
 		return cmp.Compare(a.name, b.name)
 	})
-	floor := max(8192, min(32768, .05*total))
+	floor := ramMargin(total)
 	for _, c := range entries {
-		if c.sleep {
-			floor += float64(max(0, c.replicas-c.asleep)) * c.resident
-		}
+		floor += c.reserveMB()
 	}
 	budget := max(0, available+held-floor)
 	out := make([]cacheCandidate, 0, len(entries))
 	for _, c := range entries {
 		size := float64(c.size) / mib
+		if c.size <= 0 {
+			continue
+		}
 		if !c.sleep {
 			out = append(out, c)
 		} else if size <= budget {
@@ -217,38 +252,60 @@ func copyRAMSnapshot(ctx context.Context, src, dst string, room func() bool) err
 	})
 }
 
+func (e *laneEngine) ramCandidateLocked(name string) cacheCandidate {
+	p := e.profiles[name]
+	return cacheCandidate{name: name, resident: cmp.Or(number(p["host_ram_residual_mb"]), number(p["host_ram_mb"]), number(p["disk_size_bytes"])/mib)}
+}
+
 func (e *laneEngine) ramCandidatesLocked() map[string]cacheCandidate {
 	out := map[string]cacheCandidate{}
 	for _, name := range e.cfg.Logos.Configured {
-		p := e.profiles[name]
-		if number(p["base_residency_mb"]) <= 0 {
+		if number(e.profiles[name]["base_residency_mb"]) <= 0 {
 			continue
 		}
-		sleep := !e.cfg.Engines.VLLM.DisableSleep
+		c := e.ramCandidateLocked(name)
+		c.sleep = !e.cfg.Engines.VLLM.DisableSleep
 		if b, ok := e.cfg.Engines.VLLM.Overrides[name]["enable_sleep_mode"].(bool); ok {
-			sleep = sleep && b
+			c.sleep = c.sleep && b
 		} else if b, ok := e.cfg.Logos.Overrides[name]["enable_sleep_mode"].(bool); ok {
-			sleep = sleep && b
+			c.sleep = c.sleep && b
 		}
-		out[name] = cacheCandidate{name: name, sleep: sleep, resident: cmp.Or(number(p["host_ram_residual_mb"]), number(p["host_ram_mb"]), number(p["disk_size_bytes"])/mib)}
+		out[name] = c
 	}
 	for _, l := range e.lanes {
-		c := out[l.config.Model]
-		c.name = l.config.Model
-		if l.config.Engine.Sleep {
+		if l.exitCode != nil || l.state == "error" || l.transition == "stopping" {
+			continue
+		}
+		name := l.config.Model
+		c, ok := out[name]
+		if !ok {
+			c = e.ramCandidateLocked(name)
+		}
+		sleep := l.config.Engine.Sleep && !e.cfg.Engines.VLLM.DisableSleep
+		if sleep {
 			c.sleep = true
 			c.replicas++
 			if l.sleeping == "sleeping" {
 				c.asleep++
 			}
 		}
+		// Once the process starts its pages are already out of MemAvailable.
+		if l.state == "starting" && l.process == nil {
+			c.incoming = append(c.incoming, incomingLoad{e.hostRAMForLoadLocked(name, l.config.Engine.TP), sleep})
+		}
+		out[name] = c
+	}
+	if r := e.ram; r != nil && r.probe != "" {
+		c := out[r.probe]
+		c.name = r.probe
+		c.incoming = append(c.incoming, incomingLoad{awake: r.probeMB})
 		out[c.name] = c
 	}
 	return out
 }
 
 func (e *laneEngine) usesRAMLocked(name string) bool {
-	if e.calibratingModel == name {
+	if e.calibratingModel == name || (e.ram != nil && e.ram.probe == name) {
 		return true
 	}
 	for _, l := range e.lanes {
@@ -259,32 +316,84 @@ func (e *laneEngine) usesRAMLocked(name string) bool {
 	return false
 }
 
-func (e *laneEngine) replanRAM(ctx context.Context, memory func() map[string]any, diskSpace func(string) map[string]any) {
+// A probe reserves its actual TP footprint during admission and throughout
+// the copy. Later ticks see the live process in MemAvailable instead.
+func (e *laneEngine) prepareProbeCache(ctx context.Context, name string, required float64, memory func() map[string]any, diskSpace func(string) map[string]any) string {
 	e.mu.Lock()
 	r := e.ram
 	if r == nil {
 		e.mu.Unlock()
+		return ""
+	}
+	r.probe, r.probeMB = name, required
+	e.mu.Unlock()
+	e.refreshRAM(ctx, memory, diskSpace, name)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	r.probe, r.probeMB = "", 0
+	if _, ok := r.entries[name]; ok {
+		return r.home
+	}
+	return ""
+}
+
+func (e *laneEngine) replanRAM(ctx context.Context, memory func() map[string]any, diskSpace func(string) map[string]any) {
+	e.refreshRAM(ctx, memory, diskSpace, "")
+}
+
+// Reserve space for entries that cannot be evicted before fitting the rest
+// against the cumulative budget, including non-sleeping models.
+func (e *laneEngine) fitRAMLocked(order []cacheCandidate, budget float64) map[string]bool {
+	keep := map[string]bool{}
+	for name, entry := range e.ram.entries {
+		if e.usesRAMLocked(name) {
+			keep[name] = true
+			budget -= float64(entry.size) / mib
+		}
+	}
+	for _, c := range order {
+		size := float64(c.size) / mib
+		if !keep[c.name] && size <= budget {
+			keep[c.name] = true
+			budget -= size
+		}
+	}
+	return keep
+}
+
+func (e *laneEngine) liveRAMFloor(total float64, source map[string]cacheEntry) float64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	floor := ramMargin(total)
+	for name, c := range e.ramCandidatesLocked() {
+		c.size = source[name].size
+		floor += c.reserveMB()
+	}
+	return floor
+}
+
+func (e *laneEngine) refreshRAM(ctx context.Context, memory func() map[string]any, diskSpace func(string) map[string]any, requested string) {
+	r := e.ram
+	if r == nil {
 		return
 	}
+	// Foreground probes and periodic replans share the same inventory and copy path.
+	r.planning.Lock()
+	defer r.planning.Unlock()
+	e.mu.Lock()
 	candidates := e.ramCandidatesLocked()
 	e.mu.Unlock()
 	var cs []cacheCandidate
 	source := map[string]cacheEntry{}
 	for name, c := range candidates {
-		if _, err := modelHubPath(name); err != nil {
-			continue
+		if _, err := modelHubPath(name); err == nil {
+			if entry, ok := cacheInventory(cacheModelDir(r.source, name)); ok {
+				source[name] = entry
+				c.size = entry.size
+			}
 		}
-		entry, ok := cacheInventory(cacheModelDir(r.source, name))
-		if !ok {
-			continue
-		}
-		c.size = entry.size
-		c.replicas = max(1, c.replicas)
-		if c.resident <= 0 {
-			c.resident = float64(entry.size) / mib
-		}
+		// A lane loading from disk still needs its host footprint.
 		cs = append(cs, c)
-		source[name] = entry
 	}
 	e.mu.Lock()
 	var held float64
@@ -298,11 +407,8 @@ func (e *laneEngine) replanRAM(ctx context.Context, memory func() map[string]any
 		return
 	}
 	order, floor := planRAM(cs, available, total, held)
-	keep := map[string]bool{}
-	for _, c := range order {
-		keep[c.name] = true
-	}
 	e.mu.Lock()
+	keep := e.fitRAMLocked(order, available+held-floor)
 	for name := range r.since {
 		if !keep[name] {
 			delete(r.since, name)
@@ -329,17 +435,23 @@ func (e *laneEngine) replanRAM(ctx context.Context, memory func() map[string]any
 		e.mu.Lock()
 	}
 	first := r.first
-	r.first = false
+	if requested == "" {
+		r.first = false
+	}
 	e.mu.Unlock()
 	room := func() bool {
 		free := diskSpace(r.home)
-		return number(memory()["available_mb"]) > floor && number(free["free_mb"]) > number(free["total_mb"])*.1
+		return number(memory()["available_mb"]) > e.liveRAMFloor(total, source) && number(free["free_mb"]) > number(free["total_mb"])*.1
 	}
 	for _, c := range order {
 		if ctx.Err() != nil {
 			return
 		}
 		e.mu.Lock()
+		if !keep[c.name] || (requested != "" && c.name != requested) || (requested == "" && r.probe != "") {
+			e.mu.Unlock()
+			continue
+		}
 		_, exists := r.entries[c.name]
 		now := time.Now()
 		since, ok := r.since[c.name]
@@ -348,7 +460,7 @@ func (e *laneEngine) replanRAM(ctx context.Context, memory func() map[string]any
 			r.since[c.name] = since
 		}
 		e.mu.Unlock()
-		if exists || (!first && now.Sub(since) < 180*time.Second) {
+		if exists || (requested == "" && !first && now.Sub(since) < 180*time.Second) {
 			continue
 		}
 		disk := diskSpace(r.home)
@@ -360,6 +472,9 @@ func (e *laneEngine) replanRAM(ctx context.Context, memory func() map[string]any
 			return
 		}
 		err = copyRAMSnapshot(ctx, cacheModelDir(r.source, c.name), tmp, room)
+		if err == nil && !room() {
+			err = errors.New("host memory or tmpfs has reached its reserve")
+		}
 		if err == nil {
 			if info, ok := cacheInventory(tmp); !ok || info.revision != source[c.name].revision {
 				err = errors.New("source changed during copy")

@@ -106,7 +106,7 @@ func (r *Registry) stillNeedsCold(s *session, p *coldProposal) bool {
 	}) {
 		return false
 	}
-	return reflect.DeepEqual(s.coldPlan(p.model), p)
+	return s.recheckLoad(p, s.coldPlan(p.model))
 }
 
 func (r *Registry) runCold(s *session, p *coldProposal) {

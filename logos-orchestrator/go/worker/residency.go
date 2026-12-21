@@ -52,6 +52,7 @@ type laneAge struct {
 type residencyAction struct {
 	model, lane, target, command string
 	level                        int
+	hostMB                       float64
 }
 type residencyState struct {
 	restarting map[string]bool
