@@ -474,7 +474,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `team-detail-repositories.png` | owner or `logos_admin` | `/teams/<id>` — **Repositories** | same |
 | `team-detail-repository-agent.png` | same | `/teams/<id>` — **Repositories → Edit**, coding agent enabled and automatic workflow analysis off | `roles/app-admin.md#enable-the-coding-agent` |
 | `team-detail-workflows.png` | owner or `logos_admin` | `/teams/<id>` — **Workflows** | same |
-| `team-detail-models.png` | owner or `logos_admin` | `/teams/<id>` — **Models**, full page with **Aliases** (`local-default` granted) and the **Model requests** section | `roles/app-admin.md#alias-grants` |
+| `team-detail-models.png` | owner or `logos_admin` | `/teams/<id>` — **Models**, full page with **Auto-Allowed Models** (the synced model of the role seed), **Aliases** (`local-default` granted) and the **Model requests** section | `roles/app-admin.md#models` |
 | `team-detail-models-requests-license.png` | `alexandra.szuminska` (owner) | **License agreement** of an open model request | `roles/app-admin.md#model-requests` |
 | `team-detail-activity.png` | owner or `logos_admin` | `/teams/<id>` — **Activity**, one requester selected by name | same |
 | `team-detail-cloud-usage.png` | owner or `logos_admin` | `/teams/<id>` — **Cloud Usage** | same |
