@@ -42,6 +42,7 @@ import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ReplaceCloudKeyReq
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ReleaseCalibrationClaimRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ReleaseRecoveryRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ReleaseNodeMaintenanceRequestDTO;
+import de.tum.cit.aet.logos.logoswebservice.configuration.dto.RestartLaneRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.UnlockLaneRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.service.LaneLockService;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.GetProviderModelsRequestDTO;
@@ -485,6 +486,20 @@ public class ProviderController {
             return ResponseEntity.badRequest().body(Map.of("error", "provider_id and lane_id are required"));
         try {
             return workerAdminClient.drainLane(req.providerId(), req.laneId());
+        } catch (RestClientResponseException e) {
+            return ResponseEntity.status(e.getStatusCode()).body(parseOrWrap(e.getResponseBodyAsString()));
+        } catch (Exception e) {
+            return ResponseEntity.status(503).body(errorBody(e));
+        }
+    }
+
+    @PostMapping("/providers/logosnode/lanes/restart")
+    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
+    public ResponseEntity<?> restartLane(@RequestBody RestartLaneRequestDTO req) {
+        if (req.providerId() == null || req.laneId() == null)
+            return ResponseEntity.badRequest().body(Map.of("error", "provider_id and lane_id are required"));
+        try {
+            return workerAdminClient.restartLane(req.providerId(), req.laneId().trim());
         } catch (RestClientResponseException e) {
             return ResponseEntity.status(e.getStatusCode()).body(parseOrWrap(e.getResponseBodyAsString()));
         } catch (Exception e) {

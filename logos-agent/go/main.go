@@ -52,7 +52,7 @@ type store interface {
 	PingContext(context.Context) error
 	registered(context.Context, string, string, string) (bool, error)
 	grant(context.Context, string, int64) (egressGrant, error)
-	pendingVolumes(context.Context) ([]volumeCleanup, error)
+	pendingVolumes(context.Context, int64) ([]volumeCleanup, error)
 	removeVolume(context.Context, int64) error
 	heartbeat(context.Context, identity, heartbeat) (time.Time, error)
 }
@@ -284,12 +284,7 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case reply:
 		a.commands.reply(w, r, worker.name, replyID)
 	case route == "volumes/pending":
-		rows, err := a.store.pendingVolumes(r.Context())
-		if err != nil {
-			http.Error(w, "Internal Server Error", 500)
-			return
-		}
-		respond(w, 200, rows)
+		a.pendingVolumes(w, r)
 	case volumeRemoved:
 		id, err := sessionID(json.RawMessage(strconv.Quote(volumeKey)))
 		if err != nil {

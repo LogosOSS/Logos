@@ -297,6 +297,22 @@ the alias `local-default`, application-key requests sent with an alias, plus one
 
 4. Soft-refresh the UI (or re-login) after seeding so caches pick up the data.
 
+### Team budget example
+
+On the isolated demo stack, open **Settings** for the seeded **Logos** team.
+Set **Monthly Member Budget (USD)** to `0` and select **Save Team Limit**.
+For **Default Key Budget (USD)**, select **Unlimited**, then **Save Default Limits**.
+Capture **Overview**, **Settings**, **Members**, **Application Keys** and the key permissions dialog with these limits.
+
+### Team access to cloud models
+
+Use the disposable database. Apply `seed/team-cloud-access.sql` after the role seed for
+`team-detail-providers.png` and `logos-admin-model-details-access.png`.
+The example adds 2 cloud providers for the same model. Only 1 of these providers gives automatic access.
+The custom key automatically includes shared local workers and the other cloud provider’s synced models.
+The second team uses the local worker. For `team-detail-key-permissions.png`, use the same seed.
+The capture selects both options on the default application key and leaves the dialog unsaved.
+
 ### Nightly benchmark example
 
 Use the isolated screenshots stack for these images. After the seed, start
@@ -376,8 +392,15 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `account-settings-add-passkey.png` | same | `/settings` — **Add passkey** dialog | same |
 | `account-settings-remove-passkey.png` | same | `/settings` — **Remove passkey?** confirmation | same |
 | `logos-admin-maintenance-window.png` | `tobias.wasner` | `/statistics?tab=maintenance` — daily window and **Typical hourly request load** | `roles/logos-admin.md#maintenance-status` |
+| `logos-admin-deployments.png` | `tobias.wasner` | **Deployments**, with the MLX worker in **Deployers** after `seed/deployments.sql` | `roles/logos-admin.md#deployments` |
+| `logos-admin-deployments-picker.png` | `tobias.wasner` | **New deployment** with the build list open | `roles/logos-admin.md#start-a-deployment` |
+| `logos-admin-deployments-confirm.png` | `tobias.wasner` | Protected deployment confirmation with MLX worker count | `roles/logos-admin.md#start-a-deployment` |
+| `logos-admin-deployments-refused.png` | `tobias.wasner` | Protected deployment refusing an older build | `roles/logos-admin.md#start-a-deployment` |
+| `logos-admin-deployments-running.png` | `tobias.wasner` | Current deployment with GPU worker draining and MLX worker downloading | `roles/logos-admin.md#follow-a-deployment` |
+| `logos-admin-deployment-rolled-back.png` | `tobias.wasner` | **View details** after rollback on a GPU worker and a Mac | `roles/logos-admin.md#read-the-result` |
+| `logos-admin-deployer-key.png` | `tobias.wasner` | One-time key for a disposable core deployer | `roles/logos-admin.md#add-a-core-or-agent-worker-deployer` |
 | `logos-admin-deployer-agent-worker.png` | `tobias.wasner` | **Deployments → Add a deployer** with **Agent worker** selected | `roles/logos-admin.md#add-a-core-or-agent-worker-deployer` |
-| `logos-admin-deployment-detail.png` | `tobias.wasner` | **Deployments → View details**, with completed core and agent worker verification | `roles/logos-admin.md#read-the-result` |
+| `logos-admin-deployment-detail.png` | `tobias.wasner` | **Deployments → View details**, with completed core, agent and MLX worker verification | `roles/logos-admin.md#read-the-result` |
 | `logos-admin-deployment-notification.png` | `tobias.wasner` | `/deployments` — open **Notifications** after applying `seed/deployment-notices.sql` | `roles/logos-admin.md#read-the-notification-of-a-deployment` |
 | `logos-admin-node-maintenance.png` | `tobias.wasner` | `/statistics?tab=maintenance` — example node deployment lease | `roles/logos-admin.md#release-a-node-deployment-lease` |
 | `logos-admin-node-maintenance-release.png` | `tobias.wasner` | `/statistics?tab=maintenance` — **Release node lease** confirmation | `roles/logos-admin.md#release-a-node-deployment-lease` |
@@ -464,17 +487,18 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `team-detail-overview.png` | owner or `logos_admin` | `/teams/<id>` — **Overview** | `roles/app-admin.md#teams` |
 | `team-members-csv.png` | `alexandra.szuminska` | **Members → Import CSV**, file mapped and existing team selected | `roles/app-admin.md#members` |
 | `team-detail-members.png` | same | `/teams/<id>` — **Members** | same |
+| `team-detail-key-permissions.png` | team owner | **Application Keys → Edit key → Override Team Permissions** with automatic cloud and local access and an individual model | same |
 | `team-detail-application-keys.png` | owner or `logos_admin` | `/teams/<id>` — **Application Keys**, **Show permissions** for a default key | same |
 | `team-detail-repositories.png` | owner or `logos_admin` | `/teams/<id>` — **Repositories** | same |
 | `team-detail-repository-agent.png` | same | `/teams/<id>` — **Repositories → Edit**, coding agent enabled and automatic workflow analysis off | `roles/app-admin.md#enable-the-coding-agent` |
 | `team-detail-workflows.png` | owner or `logos_admin` | `/teams/<id>` — **Workflows** | same |
-| `team-detail-models.png` | owner or `logos_admin` | `/teams/<id>` — **Models**, full page with **Aliases** (`local-default` granted) and the **Model requests** section | `roles/app-admin.md#alias-grants` |
+| `team-detail-models.png` | owner or `logos_admin` | `/teams/<id>` — **Models**, full page with **Auto-Allowed Models** (the synced model of the role seed), **Aliases** (`local-default` granted) and the **Model requests** section | `roles/app-admin.md#models` |
 | `team-detail-models-requests-license.png` | `alexandra.szuminska` (owner) | **License agreement** of an open model request | `roles/app-admin.md#model-requests` |
 | `team-detail-activity.png` | owner or `logos_admin` | `/teams/<id>` — **Activity**, one requester selected by name | same |
 | `team-detail-cloud-usage.png` | owner or `logos_admin` | `/teams/<id>` — **Cloud Usage** | same |
 | `team-detail-settings.png` | owner or `logos_admin` | `/teams/<id>` — **Settings** | same |
 | `team-detail-providers.png` | `tobias.wasner` (`logos_admin` only) | `/teams/<id>` — **Providers** | `roles/logos-admin.md#teams` |
-| `logos-admin-model-details-access.png` | `tobias.wasner` (`logos_admin` only) | `/models/<id>/details?tab=access` — **Access**, with the Azure auto provider label | `roles/logos-admin.md#access` |
+| `logos-admin-model-details-access.png` | `tobias.wasner` (`logos_admin` only) | `/models/<id>/details?tab=access` — **Access**, with the Auto-allowed provider label | `roles/logos-admin.md#access` |
 | `app-admin-my-workspace.png` | `alexandra.szuminska` | `/my-workspace` | `roles/app-admin.md` |
 | `batches.png` | `alexandra.szuminska` | `/batches` — sample file loaded, cost estimates and warning visible | `roles/app-admin.md#batches` (Logos Admin links) |
 | `app-developer-models.png` | `henriette.huhn` | `/models` | `roles/app-developer.md` |

@@ -47,7 +47,7 @@ func (o Operations) Routes(m *http.ServeMux) {
 		m.HandleFunc(operatorNode+path, func(w http.ResponseWriter, q *http.Request) { o.calibrate(w, q, path) })
 	}
 	m.HandleFunc("POST /internal/lane_lock_changed", o.lockChanged)
-	for path, cmd := range map[string]string{"sleep": "sleep_lane", "wake": "wake_lane", "delete": "delete_lane", "drain": "drain"} {
+	for path, cmd := range map[string]string{"sleep": "sleep_lane", "wake": "wake_lane", "delete": "delete_lane", "drain": "drain", "restart": "restart"} {
 		m.HandleFunc(operatorNode+"lanes/"+path, func(w http.ResponseWriter, r *http.Request) { o.laneCall(w, r, cmd) })
 	}
 	for _, kind := range []string{"node_config", "node_settings"} {

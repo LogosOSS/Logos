@@ -26,7 +26,8 @@ public final class DeployerApi {
         @JsonProperty("wait_s") Double waitS,
         String kind,
         String version,
-        @JsonProperty("known_prefetch") String knownPrefetch
+        @JsonProperty("known_prefetch") String knownPrefetch,
+        @JsonProperty("native_mlx") Boolean nativeMlx
     ) {}
 
     /**

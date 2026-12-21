@@ -136,6 +136,10 @@
     <include file="liquibase/changelog/141_automatic_benchmark_request_sample_size.xml"/>
     <include file="liquibase/changelog/142_deployment_audit_log.xml"/>
     <include file="liquibase/changelog/143_permission_audit_actor_name.xml"/>
-    <include file="liquibase/changelog/144_local_inference_jobs.xml"/>
-    <include file="liquibase/changelog/145_orchestrator_request_owner.xml"/>
+    <include file="liquibase/changelog/144_cloud_team_model_availability.xml"/>
+    <include file="liquibase/changelog/145_custom_key_provider_access.xml"/>
+    <include file="liquibase/changelog/146_native_mlx_deployers.xml"/>
+    <include file="liquibase/changelog/147_default_team_limits_budget.xml"/>
+    <include file="liquibase/changelog/148_local_inference_jobs.xml"/>
+    <include file="liquibase/changelog/149_orchestrator_request_owner.xml"/>
 </databaseChangeLog>

@@ -4506,7 +4506,9 @@ async def test_reconfigure_passes_explicit_restart_to_lane_manager():
     manager = SimpleNamespace(reconfigure_lane=AsyncMock(return_value=_make_lane_status()))
     client._app.state.lane_manager = manager
     await client._execute_command("reconfigure_lane", {"lane_id": "lane-a", "updates": {}, "force_restart": True})
-    manager.reconfigure_lane.assert_awaited_once_with("lane-a", {}, require_idle=True, force_restart=True)
+    manager.reconfigure_lane.assert_awaited_once_with(
+        "lane-a", {}, require_idle=True, force_restart=True, from_node_config=False
+    )
 
 
 @pytest.mark.asyncio

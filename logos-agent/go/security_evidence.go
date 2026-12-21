@@ -254,6 +254,7 @@ func (s *secTransaction) syncPairs() int {
 			requeued++
 		}
 	}
+	s.syncFleetPriorities(locked, evidence)
 	return requeued
 }
 

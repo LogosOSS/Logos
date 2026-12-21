@@ -123,7 +123,7 @@ func (b *BenchmarkReservation) WaitDrained(ctx context.Context) error {
 			b.r.mu.Unlock()
 			return ErrBenchmarkOwner
 		}
-		busy := s.bookedModels[b.model] > 0 || b.model == "*" && len(s.bookedModels) > 0
+		busy := len(s.residency.restarting) > 0 || s.bookedModels[b.model] > 0 || b.model == "*" && len(s.bookedModels) > 0
 		if p := s.cold; p != nil && (b.model == "*" || p.model == b.model || b.lane != "" && p.lane == b.lane) {
 			busy = true
 		}

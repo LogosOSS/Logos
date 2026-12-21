@@ -290,7 +290,7 @@ func (r *Registry) reconcileLockedLanes(s *session) {
 		return
 	}
 	r.mu.Lock()
-	if !r.canPlan(s) || s.residency.action != nil || s.cold != nil || len(s.Runtime["lanes"]) == 0 {
+	if !r.canPlan(s) || s.residency.mutating() || s.cold != nil || len(s.Runtime["lanes"]) == 0 {
 		r.mu.Unlock()
 		return
 	}
@@ -310,7 +310,7 @@ func (r *Registry) reconcileLockedLanes(s *session) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	action := &residencyAction{model: job.model, lane: job.id, command: job.command}
-	if !r.canPlan(s) || s.residency.action != nil || s.cold != nil || !r.canRestore(s, job) {
+	if !r.canPlan(s) || s.residency.mutating() || s.cold != nil || !r.canRestore(s, job) {
 		return
 	}
 	s.residency.action = action

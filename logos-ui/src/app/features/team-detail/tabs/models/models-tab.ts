@@ -57,6 +57,16 @@ export class ModelsTabComponent implements OnInit {
     return [...this.modelMap.values()].filter((m) => ids.has(m.id));
   }
 
+  // ── Auto-allowed models ────────────────────────────────────────────────────
+  // Synced cloud models the team defaults include because a Logos Admin
+  // selected Allow all synced models on the provider. They carry no individual
+  // grant, so they are listed read-only and apart from the Team Models table.
+  autoAllowed = signal<ModelRow[]>([]);
+
+  isIndividuallyGranted(id: number): boolean {
+    return this.assignedIds().has(id);
+  }
+
   get available(): ModelRow[] {
     const ids = this.assignedIds();
     return [...this.modelMap.values()].filter((m) => !ids.has(m.id));
@@ -195,13 +205,27 @@ export class ModelsTabComponent implements OnInit {
 
   async ngOnInit(): Promise<void> {
     try {
-      const [modelIds, providerIds, providers, aliases, aliasIds] = await Promise.all([
+      const [modelIds, providerIds, providers, aliases, aliasIds, autoAllowed] = await Promise.all([
         this.teamService.getTeamModelPermissions(this.teamId),
         this.teamService.getTeamProviderPermissions(this.teamId, true),
         this.teamService.getAllProviders(),
         this.teamService.getTeamAliasCatalog(this.teamId),
         this.teamService.getTeamAliasPermissions(this.teamId),
+        this.teamService.getTeamAutoAllowedModels(this.teamId),
       ]);
+      const autoRows = new Map<number, ModelRow>();
+      for (const entry of autoAllowed) {
+        const row = autoRows.get(entry.model_id);
+        if (row) row.provider_names.push(entry.provider_name);
+        else {
+          autoRows.set(entry.model_id, {
+            id: entry.model_id,
+            model_name: entry.model_name,
+            provider_names: [entry.provider_name],
+          });
+        }
+      }
+      this.autoAllowed.set([...autoRows.values()]);
       this.aliases.set(aliases);
       this.grantedAliasIds.set(new Set(aliasIds));
 

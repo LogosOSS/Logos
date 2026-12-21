@@ -98,6 +98,12 @@ describe('writing a placement', () => {
 });
 
 describe('what a failed save means', () => {
+  it('reads the message of an error object, as the orchestrator answers for an unknown route', () => {
+    const failure = saveFailure({ status: 404, error: { error: { message: 'Not Found', type: 'invalid_request_error' } } });
+    expect(failure).toEqual({ kind: 'other', message: 'Not Found', items: [] });
+    expect(typeof saveFailure({ status: 500, error: { error: { code: 1 } }, message: 'Http failure' }).message).toBe('string');
+  });
+
   it('tells a conflict, a rejection, an unreachable worker and anything else apart', () => {
     expect(saveFailure({ status: 409, error: { error: 'revision 5' } })).toEqual({
       kind: 'conflict',

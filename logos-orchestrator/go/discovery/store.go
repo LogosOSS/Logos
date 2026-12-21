@@ -142,6 +142,20 @@ func persist(ctx context.Context, tx *sql.Tx, p provider, c catalog) error {
 			}
 		}
 	}
+	if !azure {
+		// Discovery confirms the default route for both new and existing links.
+		// Operator-defined endpoints have not been verified by this listing.
+		_, e = tx.ExecContext(ctx, `UPDATE model_provider mp
+            SET cloud_synced_provider_url=$2, cloud_synced_model_name=m.name
+            FROM models m
+            WHERE mp.provider_id=$1 AND mp.model_id=m.id AND mp.endpoint IS NULL
+              AND m.name=ANY($3::text[])
+              AND (mp.cloud_synced_provider_url,mp.cloud_synced_model_name) IS DISTINCT FROM ($2,m.name)`,
+			p.ID, p.URL, pq.Array(names))
+		if e != nil {
+			return e
+		}
+	}
 	if c.Logos && p.Kind == "" {
 		if _, e = tx.ExecContext(ctx, `UPDATE providers SET cloud_provider_type='logos' WHERE id=$1 AND cloud_provider_type IS NULL`, p.ID); e != nil {
 			return e

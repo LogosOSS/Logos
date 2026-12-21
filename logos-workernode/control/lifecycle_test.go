@@ -190,6 +190,19 @@ func TestExplicitLaneSettingsSurviveRestartsAndModelDefaultChanges(t *testing.T)
 	status = e.laneStatusLocked(restored)
 	e.mu.Unlock()
 	check(status, nil, 128)
+	reload := map[string]any{"force_restart": true, "from_node_config": true}
+	e.cfg.Engines.VLLM.Overrides[c.Model] = map[string]any{"extra_args": []string{"fail-model"}}
+	if _, err = e.reconfigure(ctx, laneID, reload); err == nil {
+		t.Fatal("unlaunchable node settings succeeded")
+	}
+	e.cfg.Engines.VLLM.Overrides[c.Model] = map[string]any{"max_num_seqs": 192}
+	status, err = e.reconfigure(ctx, laneID, map[string]any{"force_restart": true})
+	check(status, err, 128)
+	status, err = e.reconfigure(ctx, laneID, reload)
+	check(status, err, 192)
+	e.cfg.Engines.VLLM.Overrides[c.Model] = map[string]any{"max_num_seqs": 220}
+	status, err = e.reconfigure(ctx, laneID, map[string]any{"force_restart": true})
+	check(status, err, 220)
 	trial["updates"] = map[string]any{"vllm_config": map[string]any{"max_num_seqs": 256}}
 	status, err = e.reconfigure(ctx, laneID, trial)
 	check(status, err, 256)
@@ -343,5 +356,13 @@ func TestDynamicLayoutReplansGPUSelection(t *testing.T) {
 	got := status["lane_config"].(lane.Config)
 	if got.GPUs != "0,1" || got.Engine.TP != 2 || got.AutoTP {
 		t.Fatalf("incorrect placement: %s TP=%d", got.GPUs, got.Engine.TP)
+	}
+	status, err = e.reconfigure(ctx, id, map[string]any{"force_restart": true, "from_node_config": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = status["lane_config"].(lane.Config)
+	if len(lane.Indices(got.GPUs, nil)) != 1 || got.Engine.TP != 1 || !got.AutoTP || status["restarted"] != true {
+		t.Fatalf("reload did not restore profile placement: %s TP=%d auto=%v", got.GPUs, got.Engine.TP, got.AutoTP)
 	}
 }

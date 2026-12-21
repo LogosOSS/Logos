@@ -4,11 +4,13 @@ import {
   Output,
   EventEmitter,
   signal,
+  computed,
   inject,
   OnChanges,
   SimpleChanges,
   ChangeDetectionStrategy,
 } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ModalConfirmComponent } from '../../../../shared/components/modal/modal-confirm/modal-confirm';
 import { TeamManagementService } from '../../../../core/services/team-management.service';
@@ -22,30 +24,20 @@ import {
 } from '../../../../shared/models/team.model';
 import { ErrorMessageComponent } from '../../../../shared/components/error-message/error-message';
 import { errorDetail } from '../../../../shared/utils/error-detail';
+import { budgetAmount, formatBudget, parseBudgetAmount } from '../budget';
 
-const MICRO = 100_000_000;
+type LimitSection = 'team' | 'defaults';
+type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
-function mcToDollars(mc: number | null): string {
-  if (mc == null) return '';
-  return (mc / MICRO).toString();
-}
+class BudgetDraft {
+  readonly amount = signal('');
+  readonly unlimited = signal(false);
+  readonly value = computed(() => this.unlimited() ? null : parseBudgetAmount(this.amount()));
 
-function dollarsToMc(s: string): number | null {
-  const v = Number.parseFloat(s.trim().replace(',', '.'));
-  return Number.isNaN(v) ? null : Math.round(v * MICRO);
-}
-
-/**
- * A provider cap as typed: blank is no cap (null), a non-negative dollar
- * amount is a cap, and anything else is rejected (undefined) rather than read
- * as "no cap".
- */
-export function parseProviderCap(s: string): number | null | undefined {
-  const trimmed = s.trim();
-  if (trimmed === '') return null;
-  if (!/^\d+([.,]\d+)?$/.test(trimmed)) return undefined;
-  const mc = Math.round(Number(trimmed.replace(',', '.')) * MICRO);
-  return Number.isSafeInteger(mc) ? mc : undefined;
+  reset(limit: number | null): void {
+    this.amount.set(budgetAmount(limit));
+    this.unlimited.set(limit == null);
+  }
 }
 
 function strToIntOrNull(s: string): number | null {
@@ -56,7 +48,7 @@ function strToIntOrNull(s: string): number | null {
 @Component({
   selector: 'app-settings-tab',
   standalone: true,
-  imports: [FormsModule, ModalConfirmComponent, ErrorMessageComponent],
+  imports: [FormsModule, NgTemplateOutlet, ModalConfirmComponent, ErrorMessageComponent],
   templateUrl: './settings-tab.html',
   changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './settings-tab.scss',
@@ -68,12 +60,12 @@ export class SettingsTabComponent implements OnChanges {
   @Input() canManagePrivacy = false;
   @Output() refresh = new EventEmitter<void>();
   @Output() teamDeleted = new EventEmitter<void>();
-  @Output() publicStatsSaved = new EventEmitter<Pick<TeamDetail, 'show_on_public_stats' | 'public_category'>>();
+  @Output() settingsSaved = new EventEmitter<Partial<TeamDetail>>();
 
   private teamService = inject(TeamManagementService);
 
-  teamBudget = signal('');
-  defaultBudget = signal('');
+  readonly teamBudget = new BudgetDraft();
+  readonly defaultBudget = new BudgetDraft();
   cloudRpm = signal('');
   cloudTpm = signal('');
   localRpm = signal('');
@@ -94,13 +86,14 @@ export class SettingsTabComponent implements OnChanges {
   providerBudgets = signal<TeamProviderBudget[]>([]);
   cloudProviders = signal<ProviderItem[]>([]);
   newProviderId = signal('');
-  newProviderBudget = signal('');
+  readonly newProviderBudget = new BudgetDraft();
   providerBudgetLoading = signal(false);
   providerBudgetError = signal('');
 
-  saveLoading = signal(false);
-  saveError = signal('');
-  saveSuccess = signal(false);
+  readonly saveState = {
+    team: signal<SaveState>('idle'),
+    defaults: signal<SaveState>('idle'),
+  };
 
   deleteOpen = signal(false);
   deleteLoading = signal(false);
@@ -112,7 +105,7 @@ export class SettingsTabComponent implements OnChanges {
   privacyError = signal('');
 
   ngOnChanges(changes: SimpleChanges): void {
-    if (this.team) this.resetForm(changes['team']?.previousValue);
+    if (this.team && changes['team']) this.resetForm(changes['team']?.previousValue);
     if (this.teamId && changes['teamId']) void this.loadProviderBudgets();
     if (this.canEdit && !this.publicCategoriesRequested) {
       this.publicCategoriesRequested = true;
@@ -123,10 +116,10 @@ export class SettingsTabComponent implements OnChanges {
   private resetForm(previous?: TeamDetail): void {
     if (previous?.id !== this.team.id) previous = undefined;
     if (!previous || previous.team_monthly_budget_micro_cents !== this.team.team_monthly_budget_micro_cents) {
-      this.teamBudget.set(mcToDollars(this.team.team_monthly_budget_micro_cents));
+      this.teamBudget.reset(this.team.team_monthly_budget_micro_cents);
     }
     if (!previous || previous.default_monthly_budget_micro_cents !== this.team.default_monthly_budget_micro_cents) {
-      this.defaultBudget.set(mcToDollars(this.team.default_monthly_budget_micro_cents));
+      this.defaultBudget.reset(this.team.default_monthly_budget_micro_cents);
     }
     if (!previous || previous.default_cloud_rpm_limit !== this.team.default_cloud_rpm_limit) {
       this.cloudRpm.set(this.team.default_cloud_rpm_limit?.toString() ?? '');
@@ -205,7 +198,7 @@ export class SettingsTabComponent implements OnChanges {
       this.savedPublicStats = { show: payload.show_on_public_stats, category: payload.public_category };
       this.publicStatsSuccess.set(true);
       // Update the parent model without unmounting the tab or clearing budget drafts.
-      this.publicStatsSaved.emit({ ...payload, public_category: payload.public_category || null });
+      this.settingsSaved.emit({ ...payload, public_category: payload.public_category || null });
     } catch (err) {
       this.publicStatsError.set(errorDetail(err) ?? 'Failed to save public stats settings. Please try again.');
     } finally {
@@ -247,7 +240,7 @@ export class SettingsTabComponent implements OnChanges {
   }
 
   budgetLabel(mc: number | null): string {
-    return mc == null ? 'Unlimited' : `$${mcToDollars(mc)}`;
+    return mc == null ? 'Unlimited' : formatBudget(mc);
   }
 
   async addProviderBudget(): Promise<void> {
@@ -257,10 +250,10 @@ export class SettingsTabComponent implements OnChanges {
       this.providerBudgetError.set('Select a cloud provider.');
       return;
     }
-    const cap = parseProviderCap(this.newProviderBudget());
+    const cap = this.newProviderBudget.value();
     if (cap === undefined) {
       this.providerBudgetError.set(
-        'Enter a dollar amount such as 50 or 12.50, or leave it blank for unlimited.',
+        'Enter a non-negative dollar amount or select Unlimited.',
       );
       return;
     }
@@ -269,7 +262,8 @@ export class SettingsTabComponent implements OnChanges {
     try {
       await this.teamService.upsertTeamProviderBudget(this.teamId, providerId, cap);
       this.newProviderId.set('');
-      this.newProviderBudget.set('');
+      this.newProviderBudget.amount.set('');
+      this.newProviderBudget.unlimited.set(false);
       await this.loadProviderBudgets();
     } catch {
       this.providerBudgetError.set('Failed to save provider budget.');
@@ -292,30 +286,45 @@ export class SettingsTabComponent implements OnChanges {
     }
   }
 
-  async saveSettings(): Promise<void> {
-    if (this.saveLoading()) return;
-    this.saveLoading.set(true);
-    this.saveError.set('');
-    this.saveSuccess.set(false);
+  // Send only changed fields. A null budget explicitly removes that limit.
+  private limitChanges(section: LimitSection): TeamLimitsPayload | undefined {
+    const budget = section === 'team' ? this.teamBudget.value() : this.defaultBudget.value();
+    if (budget === undefined) return undefined;
+    const changes: TeamLimitsPayload = {};
+    if (section === 'team') {
+      if (budget !== this.team.team_monthly_budget_micro_cents) changes.team_monthly_budget_micro_cents = budget;
+    } else {
+      if (budget !== this.team.default_monthly_budget_micro_cents) changes.default_monthly_budget_micro_cents = budget;
+      const rates = {
+        default_cloud_rpm_limit: this.cloudRpm(),
+        default_cloud_tpm_limit: this.cloudTpm(),
+        default_local_rpm_limit: this.localRpm(),
+        default_local_tpm_limit: this.localTpm(),
+      };
+      for (const field of Object.keys(rates) as (keyof typeof rates)[]) {
+        const value = strToIntOrNull(rates[field]);
+        if (value != null && value !== this.team[field]) changes[field] = value;
+      }
+    }
+    return Object.keys(changes).length ? changes : undefined;
+  }
 
-    const payload: TeamLimitsPayload = {
-      team_monthly_budget_micro_cents: dollarsToMc(this.teamBudget()),
-      default_monthly_budget_micro_cents: dollarsToMc(this.defaultBudget()),
-      default_cloud_rpm_limit: strToIntOrNull(this.cloudRpm()),
-      default_cloud_tpm_limit: strToIntOrNull(this.cloudTpm()),
-      default_local_rpm_limit: strToIntOrNull(this.localRpm()),
-      default_local_tpm_limit: strToIntOrNull(this.localTpm()),
-    };
+  canSaveLimits(section: LimitSection): boolean {
+    return this.canEdit && this.saveState[section]() !== 'saving' && !!this.limitChanges(section);
+  }
 
+  async saveLimits(section: LimitSection): Promise<void> {
+    const state = this.saveState[section];
+    if (!this.canEdit || state() === 'saving') return;
+    const changes = this.limitChanges(section);
+    if (!changes) return;
+    state.set('saving');
     try {
-      await this.teamService.updateTeamLimits(this.teamId, payload);
-      this.saveSuccess.set(true);
-      this.refresh.emit();
-      setTimeout(() => this.saveSuccess.set(false), 3000);
+      await this.teamService.updateTeamLimits(this.teamId, changes);
+      this.settingsSaved.emit(changes);
+      state.set('saved');
     } catch {
-      this.saveError.set('Failed to save settings, please try again.');
-    } finally {
-      this.saveLoading.set(false);
+      state.set('error');
     }
   }
 

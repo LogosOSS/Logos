@@ -75,7 +75,7 @@ func (r *Registry) hasReadyCopy(w *warmWaiter, model string) bool {
 }
 
 func (r *Registry) simpleTarget(s *session, model string, now time.Time) bool {
-	if s == nil || !r.canPlan(s) || s.cold != nil && s.cold != s.extra || s.residency.action != nil || s.lockUpdates["*"].held {
+	if s == nil || !r.canPlan(s) || s.cold != nil && s.cold != s.extra || s.residency.mutating() || s.lockUpdates["*"].held {
 		return false
 	}
 	if engineTime(s, now).IsZero() || now.Before(r.coldCooldown[coldKey{s.Provider, model}]) || r.benchmarkHeldLocked(s.Provider, model, "") {

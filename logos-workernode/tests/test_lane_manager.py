@@ -4097,6 +4097,104 @@ async def test_a_forced_restart_without_new_values_picks_up_the_node_overrides()
     assert manager._restart_lane_unlocked.await_args.args[1].vllm_config.quantization == "awq"
 
 
+def _explicit_lane(restart: AsyncMock | None = None) -> LaneManager:
+    engine = VllmEngineConfig(model_overrides={"org/model": {"quantization": "awq"}})
+    manager = LaneManager(WorkerConfig(), engine, lane_port_start=15100, lane_port_end=15110)
+    current = LaneConfig(model="org/model", vllm=True, vllm_config=VllmConfig())
+    manager._handles["benchmark-lane"] = _StubHandle(current)
+    manager._explicit_lanes.add("benchmark-lane")
+    manager._restart_lane_unlocked = restart or AsyncMock()
+    manager._get_status_unlocked = AsyncMock()
+    manager._validate_vllm_runtime_requirements = MagicMock()
+    return manager
+
+
+@pytest.mark.asyncio
+async def test_a_forced_restart_keeps_the_explicit_values_of_a_lane_by_default() -> None:
+    manager = _explicit_lane()
+
+    await manager.reconfigure_lane("benchmark-lane", {}, force_restart=True)
+
+    assert manager._restart_lane_unlocked.await_args.args[1].vllm_config.quantization == ""
+    assert "benchmark-lane" in manager._explicit_lanes
+
+
+@pytest.mark.asyncio
+async def test_a_restart_from_the_node_config_replaces_the_explicit_values_of_a_lane() -> None:
+    manager = _explicit_lane()
+
+    await manager.reconfigure_lane("benchmark-lane", {}, force_restart=True, from_node_config=True)
+
+    assert manager._restart_lane_unlocked.await_args.args[1].vllm_config.quantization == "awq"
+    assert "benchmark-lane" not in manager._explicit_lanes
+
+
+def _manually_split_lane(restart: AsyncMock) -> LaneManager:
+    """A lane an earlier reconfiguration set to TP 2, while the saved profile says TP 1."""
+    from logos_worker_node.model_profiles import ModelProfileRecord, ModelProfileRegistry
+
+    profiles = ModelProfileRegistry()
+    profiles._profiles["org/model"] = ModelProfileRecord(
+        base_residency_mb=20_000.0, engine="vllm", tensor_parallel_size=1, residency_source="calibrated"
+    )
+    manager = LaneManager(
+        WorkerConfig(),
+        VllmEngineConfig(),
+        lane_port_start=15100,
+        lane_port_end=15110,
+        gpu_device_count=lambda: 2,
+        per_gpu_vram_mb=lambda: 50_000.0,
+        model_profiles=profiles,
+    )
+    current = LaneConfig(
+        model="org/model",
+        vllm=True,
+        vllm_config=VllmConfig(tensor_parallel_size=2),
+        auto_tensor_parallel=False,
+        gpu_devices="0,1",
+    )
+    manager._handles["benchmark-lane"] = _StubHandle(current)
+    manager._explicit_lanes.add("benchmark-lane")
+    manager._restart_lane_unlocked = restart
+    manager._get_status_unlocked = AsyncMock()
+    manager._validate_vllm_runtime_requirements = MagicMock()
+    return manager
+
+
+@pytest.mark.asyncio
+async def test_a_restart_from_the_node_config_takes_the_saved_tp_over_an_earlier_manual_one() -> None:
+    manager = _manually_split_lane(AsyncMock())
+
+    await manager.reconfigure_lane("benchmark-lane", {}, force_restart=True, from_node_config=True)
+
+    restarted = manager._restart_lane_unlocked.await_args.args[1]
+    assert restarted.vllm_config.tensor_parallel_size == 1
+    # The manual selection is superseded, and the placement of the old topology is chosen anew.
+    assert restarted.auto_tensor_parallel is True
+    assert restarted.gpu_devices == ""
+
+
+@pytest.mark.asyncio
+async def test_a_plain_forced_restart_keeps_the_manual_tp_of_the_lane() -> None:
+    manager = _manually_split_lane(AsyncMock())
+
+    await manager.reconfigure_lane("benchmark-lane", {}, force_restart=True)
+
+    restarted = manager._restart_lane_unlocked.await_args.args[1]
+    assert restarted.vllm_config.tensor_parallel_size == 2
+    assert restarted.auto_tensor_parallel is False
+
+
+@pytest.mark.asyncio
+async def test_a_failed_restart_from_the_node_config_keeps_the_explicit_mark() -> None:
+    manager = _explicit_lane(AsyncMock(side_effect=RuntimeError("spawn failed")))
+
+    with pytest.raises(RuntimeError, match="spawn failed"):
+        await manager.reconfigure_lane("benchmark-lane", {}, force_restart=True, from_node_config=True)
+
+    assert "benchmark-lane" in manager._explicit_lanes
+
+
 @pytest.mark.asyncio
 async def test_benchmark_reconfigure_unchanged_settings_allow_active_requests() -> None:
     manager = LaneManager(WorkerConfig(), lane_port_start=15100, lane_port_end=15110)

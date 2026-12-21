@@ -4547,6 +4547,23 @@
     "/worker/v1/volumes/pending": {
       "post": {
         "operationId": "pending_volumes_worker_v1_volumes_pending_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "after": {
+                    "default": 0,
+                    "description": "Return up to 100 pending entries with IDs greater than this value.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -4562,6 +4579,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Invalid volume cursor"
           }
         },
         "summary": "Pending Volumes"

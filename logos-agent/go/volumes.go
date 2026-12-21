@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
 	"strings"
 )
 
@@ -17,13 +20,38 @@ func removedVolumeRoute(path string) (string, bool) {
 	return key, haveVolumes && removed && key != "" && !strings.Contains(key, "/")
 }
 
-func (d database) pendingVolumes(ctx context.Context) ([]volumeCleanup, error) {
-	rows, err := d.QueryContext(ctx, "SELECT id, volume_name, cache_name FROM agent_worker_cleanup ORDER BY id LIMIT 10")
+func (a *agentAPI) pendingVolumes(w http.ResponseWriter, r *http.Request) {
+	var after int64
+	if r.ContentLength != 0 {
+		var page map[string]*int64
+		dec := json.NewDecoder(r.Body)
+		if dec.Decode(&page) != nil || page == nil || dec.Decode(new(any)) != io.EOF {
+			reject(w, 422, "Invalid volume cursor")
+			return
+		}
+		if n, set := page["after"]; set {
+			if n == nil || *n < 0 {
+				reject(w, 422, "Invalid volume cursor")
+				return
+			}
+			after = *n
+		}
+	}
+	rows, err := a.store.pendingVolumes(r.Context(), after)
+	if err != nil {
+		http.Error(w, "Internal Server Error", 500)
+		return
+	}
+	respond(w, 200, rows)
+}
+
+func (d database) pendingVolumes(ctx context.Context, after int64) ([]volumeCleanup, error) {
+	rows, err := d.QueryContext(ctx, "SELECT id, volume_name, cache_name FROM agent_worker_cleanup WHERE id > $1 ORDER BY id LIMIT 100", after)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	cleanup := make([]volumeCleanup, 0, 10)
+	cleanup := make([]volumeCleanup, 0)
 	for rows.Next() {
 		var row volumeCleanup
 		if err := rows.Scan(&row.ID, &row.VolumeName, &row.CacheName); err != nil {

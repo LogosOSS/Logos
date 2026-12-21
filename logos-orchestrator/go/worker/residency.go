@@ -54,16 +54,22 @@ type residencyAction struct {
 	level                        int
 }
 type residencyState struct {
-	draining bool
-	rows     []coldLane
-	profiles map[string]coldProfile
-	ages     map[string]*laneAge
-	retry    map[string]time.Time
-	action   *residencyAction
+	restarting map[string]bool
+	draining   bool
+	rows       []coldLane
+	profiles   map[string]coldProfile
+	ages       map[string]*laneAge
+	retry      map[string]time.Time
+	action     *residencyAction
 }
 
+// A restart excludes the affected lane from serving. Other lanes can still
+// serve while planner changes to the node's GPU placement wait for the outcome.
+func (s *residencyState) mutating() bool {
+	return s.action != nil || len(s.restarting) > 0
+}
 func (s *residencyState) blocked(lane string) bool {
-	return s.draining && s.action != nil && s.action.lane == lane
+	return s.restarting[lane] || s.draining && s.action != nil && s.action.lane == lane
 }
 func (s *residencyState) observe(owner *session, now time.Time) {
 	s.rows = nil
@@ -177,7 +183,7 @@ func (r *Registry) residencyLoop(s *session) {
 	}
 }
 func (r *Registry) residencyCycle(s *session, now time.Time) {
-	if !r.canPlan(s) || s.cold != nil || s.residency.action != nil {
+	if !r.canPlan(s) || s.cold != nil || s.residency.mutating() {
 		return
 	}
 	maps.DeleteFunc(r.demand, func(_ string, d *modelDemand) bool {

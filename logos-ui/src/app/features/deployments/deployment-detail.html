@@ -66,11 +66,33 @@
             <div class="card__head">
               <div>
                 <div class="card__title">{{ step.deployer_name }}</div>
-                <div class="card__kind">{{ nodeKindLabel(step.kind) }}</div>
+                <div class="card__kind">{{ nodeKindLabel(step.kind, step.native_mlx) }}</div>
               </div>
               <div class="card__status">{{ stepStatusText(step, p.tag) }}</div>
             </div>
-            <app-phase-bar [states]="phaseStates(step)" />
+            <app-phase-bar [states]="phaseStates(step)" [nativeMlx]="!!step.native_mlx" />
+            @if (step.native_mlx) {
+              <div class="lg-hint" [class.lg-hint--warn]="step.status === 'failed' || step.status === 'rolled_back'">
+                <i class="pi pi-apple" aria-hidden="true"></i>
+                <span>
+                  @if (step.failure === 'rollback_failed') {
+                    Automatic recovery failed. Check <code>logs/update.log</code> and the saved backup on the Mac.
+                  } @else if (step.status === 'rolled_back') {
+                    The Mac restored the previous build and verified that it reconnected.
+                  } @else if (step.status === 'failed') {
+                    Check the Mac’s connection to the deployment API and <code>logs/update.log</code>.
+                  } @else if (step.status === 'succeeded') {
+                    The Mac reconnected and reported the expected build.
+                  } @else if (step.status === 'running' && step.phase === 'rolling_back') {
+                    The Mac checks for active requests before it restores the previous build.
+                  } @else if (step.status === 'waiting' || step.status === 'ordered' || step.status === 'running') {
+                    The native updater installs the build on macOS after active requests finish.
+                  } @else {
+                    Native macOS updater
+                  }
+                </span>
+              </div>
+            }
             @if (earlyDownloadProblem(step); as problem) {
               <div class="lg-alert lg-alert--warning lg-alert--compact">
                 <i class="pi pi-exclamation-triangle lg-alert__icon" aria-hidden="true"></i>
@@ -85,7 +107,7 @@
                 @for (event of step.events; track $index) {
                   <li>
                     <span class="timeline__time">{{ clockTime(event.at) }}</span>
-                    <span class="timeline__title">{{ eventTitle(event.phase, step.status) }}</span>
+                    <span class="timeline__title">{{ eventTitle(event.phase, step.status, step.native_mlx) }}</span>
                     <span class="timeline__note">{{ event.note }}</span>
                   </li>
                 }

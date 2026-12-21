@@ -133,6 +133,7 @@ func run(ctx context.Context) error {
 	api.Registry.Settings = pg
 	api.Registry.ShareProfiles = api.ShareProfiles
 	api.Registry.Capabilities = pg
+	api.Registry.MLXWorkerKey = pg.MLXWorkerKey
 	api.Registry.ColdGuards = pg
 	api.Registry.CalibrationDB = db
 	if err := api.Registry.LoadLatency(ctx, db); err != nil {

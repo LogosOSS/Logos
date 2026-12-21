@@ -184,7 +184,11 @@ class ProviderControllerTest {
             jdbc.update("INSERT INTO model_provider (provider_id, model_id, endpoint) VALUES (6002, 5001, ?), (6002, 5002, ?)",
                 secondUrl + "/openai/deployments/example-chat-two/responses",
                 secondUrl + "/openai/deployments/example-image/images/generations");
-            jdbc.update("UPDATE teams SET default_cloud_rpm_limit = 0, default_cloud_tpm_limit = 0 WHERE id = 2001");
+            jdbc.update("""
+                UPDATE teams SET default_cloud_rpm_limit = 0, default_cloud_tpm_limit = 0,
+                    default_monthly_budget_micro_cents = 100000000
+                WHERE id = 2001
+                """);
             jdbc.update("INSERT INTO team_provider_permissions (team_id, provider_id) VALUES (2001, 6001), (2001, 6002)");
             jdbc.update("INSERT INTO team_model_permissions (team_id, model_id) VALUES (2001, 5001), (2001, 5002)");
             jdbc.update("UPDATE models SET name = 'example-image' WHERE id = 5002");
@@ -947,6 +951,40 @@ class ProviderControllerTest {
            .andExpect(jsonPath("$.status").value("slept"));
 
         verify(workerAdminClient).drainLane(6001, "planner-Qwen_Qwen3.8-27B");
+    }
+
+    @Test
+    void restartLane_rejectsNonAdmin() throws Exception {
+        mvc.perform(post("/logosdb/providers/logosnode/lanes/restart")
+                .with(TestJwt.testUser())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"lane_id\":\"lane-1\"}"))
+           .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void restartLane_requiresProviderAndLane() throws Exception {
+        mvc.perform(post("/logosdb/providers/logosnode/lanes/restart")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001}"))
+           .andExpect(status().isBadRequest())
+           .andExpect(jsonPath("$.error").value("provider_id and lane_id are required"));
+    }
+
+    @Test
+    void restartLane_forwardsTheLaneToWorkerAdminClient() throws Exception {
+        when(workerAdminClient.restartLane(6001, "lane-1"))
+            .thenReturn(ResponseEntity.ok(Map.of("restarted", true)));
+
+        mvc.perform(post("/logosdb/providers/logosnode/lanes/restart")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"lane_id\":\"lane-1\"}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.restarted").value(true));
+
+        verify(workerAdminClient).restartLane(6001, "lane-1");
     }
 
     @Test

@@ -30,6 +30,7 @@ except Exception:  # noqa: BLE001
         pass
 
 
+from logos_worker_node import mlx_update
 from logos_worker_node import perf_trace as worker_perf
 from logos_worker_node import prometheus_metrics as prom
 from logos_worker_node.asyncio_tasks import cancel_and_wait, finish_shielded
@@ -714,6 +715,7 @@ class LogosBridgeClient:
                     # behaviour instead of being sent a command it would
                     # answer with "Unsupported bridge command".
                     "cancel_command",
+                    *([mlx_update.ACTION] if mlx_update.supported(self._cfg) else []),
                     "get_runtime",
                     "get_lanes",
                     "apply_lanes",
@@ -1169,6 +1171,17 @@ class LogosBridgeClient:
             return await self._execute_infer_command(params)
         if action == "get_calibration_status":
             return {"calibrating": self._calibration_session_is_live()}
+        if action == mlx_update.ACTION:
+            if not mlx_update.supported(self._cfg) or params:
+                return {
+                    "ok": False,
+                    "error": "MLX updates require a native Mac worker over HTTPS and take no parameters.",
+                }
+            try:
+                await asyncio.to_thread(mlx_update.wake_updater, self._cfg)
+            except (OSError, subprocess.SubprocessError, httpx.HTTPError, ValueError, KeyError):
+                return {"ok": False, "error": "Could not start the MLX update agent."}
+            return {"ok": True}
         if action == "get_runtime":
             runtime = await build_runtime_status(self._app)
             return runtime.model_dump(mode="json")
@@ -1228,7 +1241,13 @@ class LogosBridgeClient:
                 )
                 return {**status.model_dump(mode="json"), **({"restarted": True} if force else {})}
             if params.get("force_restart"):
-                status = await lane_manager.reconfigure_lane(lane_id, updates, require_idle=True, force_restart=True)
+                status = await lane_manager.reconfigure_lane(
+                    lane_id,
+                    updates,
+                    require_idle=True,
+                    force_restart=True,
+                    from_node_config=params.get("from_node_config") is True,
+                )
                 return {**status.model_dump(mode="json"), "restarted": True}
             elif params.get("require_idle"):
                 status = await lane_manager.reconfigure_lane(lane_id, updates, require_idle=True)

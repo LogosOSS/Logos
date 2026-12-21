@@ -363,7 +363,7 @@ func (r *Registry) CalibrationTick(ctx context.Context, inWindow bool, limit int
 		if eligible {
 			info = r.calibrationInfoLocked(s)
 			eligible = slices.ContainsFunc(info.needing, func(m string) bool { return !slices.Contains(info.skip, m) })
-			busy = calibrationBusy(s) || s.residency.action != nil || s.cold != nil
+			busy = calibrationBusy(s) || s.residency.mutating() || s.cold != nil
 		}
 		r.mu.Unlock()
 		if !eligible {
@@ -382,7 +382,7 @@ func (r *Registry) CalibrationTick(ctx context.Context, inWindow bool, limit int
 		}
 		call, stop := context.WithTimeout(ctx, 30*time.Second)
 		frame, e := r.calibrationCommand(call, id, "start_calibration_session", calibrationParams(info.skip, nil), s, func() bool {
-			return !r.cordonedLocked(id) && !r.benchmarkHeldLocked(id, "", "") && !s.calibrating && s.cold == nil && s.residency.action == nil && !calibrationBusy(s)
+			return !r.cordonedLocked(id) && !r.benchmarkHeldLocked(id, "", "") && !s.calibrating && s.cold == nil && !s.residency.mutating() && !calibrationBusy(s)
 		}, true, limit)
 		stop()
 		if e == nil && frame.Reason != "maintenance_busy" {

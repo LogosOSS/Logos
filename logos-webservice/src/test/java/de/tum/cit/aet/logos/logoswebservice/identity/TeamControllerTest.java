@@ -2,6 +2,8 @@ package de.tum.cit.aet.logos.logoswebservice.identity;
 
 import static org.hamcrest.Matchers.contains;
 
+import com.jayway.jsonpath.JsonPath;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -99,6 +101,26 @@ class TeamControllerTest {
            .andExpect(jsonPath("$.name").value("new-team"));
     }
 
+    // A team created through the API defaults to 60 rpm / 100000 tpm for both
+    // cloud and local, and a zero default key budget.
+    @Test
+    void createTeam_applies_default_limits_and_zero_budget() throws Exception {
+        String response = mvc.perform(post("/teams")
+                .with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"name\":\"default-limits-team\",\"privacy_scope\":\"LOCAL\"}"))
+           .andExpect(status().isOk())
+           .andReturn().getResponse().getContentAsString();
+        int teamId = JsonPath.read(response, "$.id");
+        mvc.perform(get("/teams/" + teamId + "/members").with(TestJwt.adminUser()))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.team.default_cloud_rpm_limit").value(60))
+           .andExpect(jsonPath("$.team.default_cloud_tpm_limit").value(100000))
+           .andExpect(jsonPath("$.team.default_local_rpm_limit").value(60))
+           .andExpect(jsonPath("$.team.default_local_tpm_limit").value(100000))
+           .andExpect(jsonPath("$.team.default_monthly_budget_micro_cents").value(0));
+    }
+
     @Test
     void getTeamMembers_returns_team_detail() throws Exception {
         mvc.perform(get("/teams/2001/members").with(TestJwt.adminUser()))
@@ -142,6 +164,58 @@ class TeamControllerTest {
                 .contentType("application/json")
                 .content("{\"default_cloud_rpm_limit\":100}"))
            .andExpect(status().isOk());
+    }
+
+    @Test
+    void budgetPatchDistinguishesZeroUnlimitedAndOmittedFields() throws Exception {
+        patchLimits("""
+            {"team_monthly_budget_micro_cents":0,"default_monthly_budget_micro_cents":0}
+            """);
+        patchLimits("""
+            {"show_on_public_stats":true}
+            """);
+        assertBudgets(0, 0);
+
+        patchLimits("""
+            {"team_monthly_budget_micro_cents":null}
+            """);
+        assertBudgets(null, 0);
+        patchLimits("""
+            {"team_monthly_budget_micro_cents":500,"default_monthly_budget_micro_cents":null}
+            """);
+        assertBudgets(500, null);
+        patchLimits("""
+            {"default_monthly_budget_micro_cents":125}
+            """);
+        assertBudgets(500, 125);
+    }
+
+    @Test
+    void invalidBudgetsCannotClearLimits() throws Exception {
+        patchLimits("""
+            {"team_monthly_budget_micro_cents":500,"default_monthly_budget_micro_cents":125}
+            """);
+        for (String invalid : new String[]{"-1", "0.5", "\"\"", "\"null\"", "9223372036854775808"}) {
+            mvc.perform(patch("/teams/2001").with(TestJwt.adminUser()).contentType("application/json")
+                    .content("{\"default_monthly_budget_micro_cents\":null,\"team_monthly_budget_micro_cents\":" + invalid + "}"))
+                .andExpect(status().isBadRequest());
+        }
+        mvc.perform(patch("/teams/2001").with(TestJwt.adminUser()).contentType("application/json")
+                .content("{\"default_monthly_budget_micro_cents\":-1}"))
+            .andExpect(status().isBadRequest());
+        assertBudgets(500, 125);
+    }
+
+    private void patchLimits(String body) throws Exception {
+        mvc.perform(patch("/teams/2001").with(TestJwt.adminUser()).contentType("application/json").content(body))
+            .andExpect(status().isOk());
+    }
+
+    private void assertBudgets(Integer teamBudget, Integer defaultBudget) throws Exception {
+        mvc.perform(get("/teams/2001/members").with(TestJwt.adminUser()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.team.team_monthly_budget_micro_cents").value(teamBudget))
+            .andExpect(jsonPath("$.team.default_monthly_budget_micro_cents").value(defaultBudget));
     }
 
     @Test

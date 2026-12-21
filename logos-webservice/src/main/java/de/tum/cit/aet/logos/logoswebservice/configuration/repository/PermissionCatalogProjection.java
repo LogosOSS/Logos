@@ -9,6 +9,8 @@ public interface PermissionCatalogProjection {
     Integer getProviderId();
     String getProviderName();
     boolean getReserved();
+    boolean getCloud();
+    boolean getSharedLocal();
     Integer getModelId();
     String getModelName();
 }

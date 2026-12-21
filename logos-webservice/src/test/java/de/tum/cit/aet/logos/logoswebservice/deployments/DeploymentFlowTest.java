@@ -353,6 +353,30 @@ class DeploymentFlowTest {
     // ------------------------------------------------------------------ workers
 
     @Test
+    void nativeMlxIsWorkerOnlyAndPlansKeepTheMethodAfterAChangeOfInstaller() throws Exception {
+        String[] keys = coreAndWorker();
+        for (String key : keys) {
+            mvc.perform(post("/deployments/deployer/poll").header("Authorization", "Bearer " + key)
+                    .contentType("application/json").content("""
+                        {"kind":"worker","native_mlx":true,"wait_s":0,"version":"test-build"}
+                        """)).andExpect(status().isOk());
+        }
+        mvc.perform(get("/deployments/deployers").with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$[0].native_mlx").value(false))
+            .andExpect(jsonPath("$[1].native_mlx").value(true))
+            .andExpect(jsonPath("$[1].version").value("test-build"));
+        JsonNode started = body(rawStart("1.0.2").andExpect(status().isCreated()));
+        JsonNode worker = step(started, "dev-worker");
+        assertThat(worker.get("kind").asText()).isEqualTo("worker");
+        assertThat(worker.get("native_mlx").asBoolean()).isTrue();
+        assertThat(worker.get("status").asText()).isEqualTo("waiting");
+        poll(WORKER_KEY);
+        mvc.perform(get("/deployments/deployers").with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$[1].native_mlx").value(false));
+        assertThat(step(plan(started.get("id").asText()), "dev-worker").get("native_mlx").asBoolean()).isTrue();
+    }
+
+    @Test
     void aWorkerNeedsNoKeyOfItsOwnAndItsRowIsMadeAtTheFirstContact() throws Exception {
         provider(WORKER_PROVIDER, "dev-worker", "logosnode", WORKER_KEY);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM deployers", Integer.class)).isZero();

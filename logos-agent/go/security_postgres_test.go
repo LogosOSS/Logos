@@ -531,3 +531,91 @@ func testRescan(t *testing.T, d database, pair secPair, digest string) {
 		t.Fatal("changed distribution was ignored", n, s.err)
 	}
 }
+
+func TestFleetQueuePriorities(t *testing.T) {
+	d := securityDatabase(t)
+	ctx := t.Context()
+	t.Setenv("LOGOS_AGENT_FLEET_ASSESS_SEVERITIES", "CRITICAL,HIGH")
+	exec := func(q string) {
+		t.Helper()
+		if _, err := d.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS model text, ADD COLUMN IF NOT EXISTS branch_name text,
+            ADD COLUMN IF NOT EXISTS memory_override_mb integer, ADD COLUMN IF NOT EXISTS inference_provider_id integer,
+            ADD COLUMN IF NOT EXISTS inference_model_id integer, ADD COLUMN IF NOT EXISTS created_at timestamptz DEFAULT now(),
+            ADD COLUMN IF NOT EXISTS reply_target jsonb, ADD COLUMN IF NOT EXISTS reaction_target jsonb;
+        INSERT INTO security_fleet_sources(source) VALUES ('fixture');
+        INSERT INTO security_fleet_hosts(key,source,kind,display_name) VALUES ('host','fixture','vm','Host');
+        INSERT INTO security_fleet_containers(host_key,name,image_id)
+            VALUES ('host','first','one'), ('host','second','two');
+        INSERT INTO security_fleet_findings(subject_kind,subject_key,advisory_id,package,installed_version,severity)
+            VALUES ('image','one','shared','package','1','HIGH'),
+                   ('image','two','shared','package','1','CRITICAL'),
+                   ('host','host','host-only','package','1','CRITICAL'),
+                   ('image','one','normal','package','1','HIGH'),
+                   ('image','one','other','package','1','HIGH'),
+                   ('image','two','manual','package','1','HIGH');`)
+	fill := func(ceiling, want int) {
+		t.Helper()
+		_, err := d.secDo(ctx, func(s *secTransaction) any {
+			s.syncPairs()
+			batches := s.dueBatches(ceiling)
+			if len(batches) != want {
+				t.Errorf("got %d batches, want %d", len(batches), want)
+			}
+			for _, batch := range batches {
+				s.queueBatch(batch)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(advisory string, id, priority int, reason string) {
+		t.Helper()
+		var match bool
+		err := d.QueryRow(`SELECT s.id=$2 AND s.priority=$3 AND s.priority_reason=$4 FROM agent_sessions s
+            JOIN security_fleet_assessments a ON a.session_id=s.id WHERE a.advisory_id=$1`,
+			advisory, id, priority, reason).Scan(&match)
+		if err != nil || !match {
+			t.Fatalf("unexpected session for %s, expected %d at priority %d: %v", advisory, id, priority, err)
+		}
+	}
+	next := func(want int) {
+		t.Helper()
+		raw, err := d.peek(ctx, nil)
+		var row struct{ ID int }
+		if err != nil || json.Unmarshal(raw, &row) != nil || row.ID != want {
+			t.Fatalf("next session: %s, want %d: %v", raw, want, err)
+		}
+	}
+
+	// Only the second image has the critical finding. The shared pair still gets its own first slot.
+	fill(1, 1)
+	check("shared", 1, 90, "Critical fleet security assessment")
+	fill(1, 0)
+	exec("UPDATE agent_sessions SET status='running' WHERE id=1")
+	fill(3, 3)
+	check("host-only", 2, 90, "Critical fleet security assessment")
+	check("normal", 3, 75, "Fleet security assessment")
+	check("other", 3, 75, "Fleet security assessment")
+	check("manual", 4, 75, "Fleet security assessment")
+	next(2)
+
+	// The full waiting queue still tracks severity, including mixed batches.
+	exec(`UPDATE agent_sessions SET created_at='2025-01-01'::timestamptz + id*interval '1 second';
+        UPDATE agent_sessions SET priority_reason='moved in queue' WHERE id=4;
+        UPDATE security_fleet_findings SET severity=CASE WHEN advisory_id IN ('normal','manual') THEN 'CRITICAL' ELSE 'HIGH' END;`)
+	fill(3, 0)
+	check("shared", 1, 90, "Critical fleet security assessment")
+	check("host-only", 2, 75, "Fleet security assessment")
+	check("other", 3, 90, "Critical fleet security assessment")
+	check("manual", 4, 75, "moved in queue")
+	next(3)
+	exec("UPDATE security_fleet_findings SET severity='HIGH' WHERE advisory_id='normal'")
+	fill(3, 0)
+	next(2)
+}

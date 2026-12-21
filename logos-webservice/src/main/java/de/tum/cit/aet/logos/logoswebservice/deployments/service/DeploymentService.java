@@ -160,6 +160,7 @@ public class DeploymentService {
             step.setPlanId(plan.getId());
             step.setPosition(deployer.getKind() == DeployerKind.core ? 0 : ++position);
             step.setKind(deployer.getKind());
+            step.setNativeMlx(deployer.isNativeMlx());
             step.setDeployerId(deployer.getId());
             step.setDeployerName(deployer.getName());
             step.setStatus(deployer.getKind() == DeployerKind.core ? StepStatus.ordered : StepStatus.waiting);

@@ -46,6 +46,7 @@ type Snapshot struct {
 }
 
 type Registry struct {
+	MLXWorkerKey                 func(context.Context, int64) (string, error)
 	pressure                     map[string]*pressureWindow
 	latencyDB                    *sql.DB
 	latency                      map[latencyKey]latencyValue
@@ -122,8 +123,11 @@ type session struct {
 }
 
 type Frame struct {
-	MetricsText json.RawMessage `json:"metrics_text"`
-	ContentType string          `json:"content_type"`
+	LifecycleRevision *int64 `json:"lifecycle_revision,omitempty"`
+	statusesBefore    int
+	rejected          bool
+	MetricsText       json.RawMessage `json:"metrics_text"`
+	ContentType       string          `json:"content_type"`
 	profiles.Report
 	Replay           bool                       `json:"replay"`
 	CalibratingModel string                     `json:"calibrating_model"`
@@ -276,7 +280,13 @@ func (r *Registry) Serve(ctx context.Context, conn *websocket.Conn, a Admission)
 		conn.Close(websocket.StatusPolicyViolation, "Conflicting worker session")
 		return err
 	}
-	defer r.detach(s)
+	var mlxDone <-chan struct{}
+	defer func() {
+		r.detach(s)
+		if mlxDone != nil {
+			<-mlxDone
+		}
+	}()
 	if r.ColdGuards != nil && !r.coldDisabled {
 		go r.residencyLoop(s)
 	}
@@ -298,6 +308,9 @@ func (r *Registry) Serve(ctx context.Context, conn *websocket.Conn, a Admission)
 		if err := r.receive(s, frame); err != nil {
 			s.stop(err)
 			return err
+		}
+		if frame.Type == "hello" && mlxDone == nil && slices.Contains(frame.Actions, mlxAction) {
+			mlxDone = r.startMLXRelay(s)
 		}
 		if frame.Type == "event" && r.ProbeLogs != nil {
 			if err := captureProbe(s.life, r.ProbeLogs, s.Provider, frame.Event); err != nil && s.life.Err() == nil {
@@ -402,6 +415,9 @@ func (r *Registry) receive(s *session, f Frame) error {
 	case "command_result":
 		if result := s.pending[f.ID]; result != nil {
 			delete(s.pending, f.ID)
+			// Older workers have no lifecycle revision. Count statuses when the answer arrives,
+			// even if the command goroutine is not scheduled again until after the next status.
+			f.statusesBefore = s.statuses
 			result <- f
 		}
 	default:
@@ -498,6 +514,7 @@ func (r *Registry) commandObserved(ctx context.Context, provider int64, action s
 				Reason string   `json:"reason_code"`
 			}
 			if json.Unmarshal(frame.Result, &rejection) == nil && rejection.OK != nil && !*rejection.OK {
+				frame.rejected = true
 				frame.Success, frame.Error, frame.Errors, frame.Reason = false, rejection.Error, rejection.Errors, rejection.Reason
 				if frame.Error == "" {
 					frame.Error = "worker refused '" + action + "'"

@@ -2,7 +2,7 @@ import { SimpleChange } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { TeamManagementService } from '../../../core/services/team-management.service';
-import { TeamApiKey } from '../../../shared/models/team.model';
+import { TeamApiKey, TeamDetail } from '../../../shared/models/team.model';
 import { ApiKeyModalComponent } from './api-key-modal';
 
 describe('ApiKeyModalComponent', () => {
@@ -10,12 +10,10 @@ describe('ApiKeyModalComponent', () => {
   let component: ApiKeyModalComponent;
   let teamService: {
     updateApiKey: ReturnType<typeof vi.fn>;
-    setApiKeyProviderPermissions: ReturnType<typeof vi.fn>;
-    setApiKeyModelPermissions: ReturnType<typeof vi.fn>;
+    setCustomKeyPermissions: ReturnType<typeof vi.fn>;
     rotateApiKey: ReturnType<typeof vi.fn>;
     getApiKeyPermissionCatalog: ReturnType<typeof vi.fn>;
-    getApiKeyProviderPermissions: ReturnType<typeof vi.fn>;
-    getApiKeyModelPermissions: ReturnType<typeof vi.fn>;
+    getCustomKeyPermissions: ReturnType<typeof vi.fn>;
     getTeamProviderPermissions: ReturnType<typeof vi.fn>;
     getTeamModelPermissions: ReturnType<typeof vi.fn>;
     getApiKeyAliasCatalog: ReturnType<typeof vi.fn>;
@@ -38,22 +36,22 @@ describe('ApiKeyModalComponent', () => {
   beforeEach(async () => {
     teamService = {
       updateApiKey: vi.fn().mockResolvedValue(undefined),
-      setApiKeyProviderPermissions: vi.fn().mockResolvedValue(undefined),
-      setApiKeyModelPermissions: vi.fn().mockResolvedValue(undefined),
+      setCustomKeyPermissions: vi.fn().mockResolvedValue(undefined),
       rotateApiKey: vi.fn().mockResolvedValue({ result: 'ok', api_key: 'lg-rotated-123' }),
       getApiKeyPermissionCatalog: vi.fn().mockResolvedValue([
-        { id: 10, name: 'team-provider', models: [{ model_id: 20, model_name: 'team-model' }] },
+        { id: 10, name: 'team-provider', shared_local: true, models: [{ model_id: 20, model_name: 'team-model' }] },
         {
           id: 11,
-          name: 'other-provider',
+          name: 'other-provider', cloud: true,
           models: [
             { model_id: 21, model_name: 'other-model' },
             { model_id: 20, model_name: 'team-model' },
           ],
         },
       ]),
-      getApiKeyProviderPermissions: vi.fn().mockResolvedValue([]),
-      getApiKeyModelPermissions: vi.fn().mockResolvedValue([]),
+      getCustomKeyPermissions: vi.fn().mockResolvedValue({
+        provider_ids: [], model_ids: [], all_local_providers: false, all_synced_model_provider_ids: [],
+      }),
       getTeamProviderPermissions: vi.fn().mockResolvedValue([10]),
       getTeamModelPermissions: vi.fn().mockResolvedValue([20]),
       getApiKeyAliasCatalog: vi.fn().mockResolvedValue([
@@ -81,6 +79,26 @@ describe('ApiKeyModalComponent', () => {
     // into an overlay appended to document.body, not the fixture's own DOM
     // subtree; whenStable() flushes that effect before tests query the DOM.
     await fixture.whenStable();
+  });
+
+  it('distinguishes zero from an unlimited team default and preserves small overrides', async () => {
+    component.team = { default_monthly_budget_micro_cents: 0 } as TeamDetail;
+    expect(component.budgetLabel()).toBe('$0.00');
+    component.team.default_monthly_budget_micro_cents = null;
+    expect(component.budgetLabel()).toBe('Unlimited');
+    component.key = { ...key, settings: { budget_limit_micro_cents: 1 } };
+    component.ngOnChanges({ visible: new SimpleChange(false, true, false) });
+    await fixture.whenStable();
+    expect(component.budgetLabel()).toBe('$0.00000001');
+    await component.save();
+    expect(teamService.updateApiKey).toHaveBeenCalledWith(42, expect.objectContaining({ budget_limit_micro_cents: 1 }));
+  });
+
+  it('does not turn a malformed budget into an inherited limit', async () => {
+    component.fBudget.set('abc');
+    await component.save();
+    expect(teamService.updateApiKey).not.toHaveBeenCalled();
+    expect(component.saveError()).toContain('dollar amount');
   });
 
   it('allows an editor to enable custom permissions', () => {
@@ -115,8 +133,48 @@ describe('ApiKeyModalComponent', () => {
 
     await component.save();
 
-    expect(teamService.setApiKeyProviderPermissions).toHaveBeenCalledWith(42, [10]);
-    expect(teamService.setApiKeyModelPermissions).toHaveBeenCalledWith(42, [20]);
+    expect(teamService.setCustomKeyPermissions).toHaveBeenCalledWith(42, {
+      provider_ids: [10], model_ids: [20], all_local_providers: false, all_synced_model_provider_ids: [],
+    });
+  });
+
+  it.each(['application', 'developer'] as const)('loads and saves automatic grants for a %s key', async (type) => {
+    component.key = { ...key, key_type: type, use_custom_permissions: true };
+    const custom = {
+      provider_ids: [11], model_ids: [20], all_local_providers: true, all_synced_model_provider_ids: [11],
+    };
+    teamService.getCustomKeyPermissions.mockResolvedValue(custom);
+    component.ngOnChanges({ visible: new SimpleChange(false, true, false) });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const local = document.querySelector<HTMLInputElement>('.perm-local input')!;
+    const synced = document.querySelector<HTMLInputElement>('.perm-synced input')!;
+    expect(local.checked).toBe(true);
+    expect(synced.checked).toBe(true);
+    expect(component.isProviderSelected(10)).toBe(true);
+    expect(component.selectedProviderIds().has(10)).toBe(false);
+    await component.save();
+    expect(teamService.setCustomKeyPermissions).toHaveBeenCalledWith(42, custom);
+    local.click();
+    synced.click();
+    expect(component.isProviderSelected(10)).toBe(false);
+    expect(component.syncedProviders().size).toBe(0);
+    expect(component.isModelSelected(20)).toBe(true);
+    component.toggleSyncedModels(11);
+    component.toggleProvider(11);
+    component.toggleProvider(11);
+    expect(component.syncedProviders().size).toBe(0);
+  });
+
+  it('refuses to overwrite a key when its permissions did not load', async () => {
+    teamService.getCustomKeyPermissions.mockRejectedValue(new Error('offline'));
+    component.ngOnChanges({ visible: new SimpleChange(false, true, false) });
+    await fixture.whenStable();
+    component.fCustom.set(true);
+    await component.save();
+    expect(component.permsFailed()).toBe(true);
+    expect(teamService.setCustomKeyPermissions).not.toHaveBeenCalled();
+    expect(teamService.updateApiKey).not.toHaveBeenCalled();
   });
 
   describe('alias grants', () => {

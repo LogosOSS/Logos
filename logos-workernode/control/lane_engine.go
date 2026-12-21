@@ -13,7 +13,7 @@ import (
 )
 
 // New lanes inherit per-model defaults. A deliberate reconfiguration takes
-// ownership of the effective engine settings until that lane is removed.
+// ownership until removal or a successful reload from the node configuration.
 type laneStart struct {
 	lane.Config
 	inherited *lane.Options

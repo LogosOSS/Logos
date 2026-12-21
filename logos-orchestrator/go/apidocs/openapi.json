@@ -1488,6 +1488,52 @@
         }
       }
     },
+    "/internal/logosnode/lanes/restart": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Restart a lane from node configuration",
+        "description": "Drain one lane and restart it with its current node configuration. The lane stays out of rotation until the worker reports the outcome.",
+        "operationId": "internal_logosnode_restart_lane_internal_logosnode_lanes_restart_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalRestartLaneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The worker is still restarting the lane"
+          },
+          "409": {
+            "description": "The lane or worker is busy"
+          }
+        }
+      }
+    },
     "/internal/logosnode/lanes/drain": {
       "post": {
         "tags": [
@@ -4541,6 +4587,24 @@
           "model"
         ],
         "title": "InternalRetryCalibrationRequest"
+      },
+      "InternalRestartLaneRequest": {
+        "properties": {
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "lane_id": {
+            "type": "string",
+            "title": "Lane Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id",
+          "lane_id"
+        ],
+        "title": "InternalRestartLaneRequest"
       },
       "InternalSleepLaneRequest": {
         "properties": {

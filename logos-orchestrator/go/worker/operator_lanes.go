@@ -28,6 +28,10 @@ func (o Operations) laneCall(w http.ResponseWriter, r *http.Request, action stri
 		opError(w, 503, "Worker not connected")
 		return
 	}
+	if action == "restart" {
+		o.restartLane(w, r, s, lane, 30*time.Second, 100*time.Second)
+		return
+	}
 	o.Registry.mu.Lock()
 	if o.Registry.benchmarkLaneHeld(s, lane) {
 		o.Registry.mu.Unlock()
@@ -137,7 +141,7 @@ func (o Operations) drain(ctx context.Context, s *session, id string) (int, map[
 			r.mu.Unlock()
 			return failed(502, "Worker disconnected during drain")
 		}
-		if s.residency.action == nil && s.cold == nil {
+		if !s.residency.mutating() && s.cold == nil {
 			s.residency.action = action
 			s.residency.draining = true
 			r.wakeScheduler()

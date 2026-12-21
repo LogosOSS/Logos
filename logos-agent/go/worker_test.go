@@ -93,7 +93,10 @@ func (s fixtureStore) heartbeat(ctx context.Context, w identity, body heartbeat)
 	return time.Unix(1600000000, 0).UTC(), s.check
 }
 
-func (s fixtureStore) pendingVolumes(context.Context) ([]volumeCleanup, error) {
+func (s fixtureStore) pendingVolumes(_ context.Context, after int64) ([]volumeCleanup, error) {
+	if after >= 1 {
+		return []volumeCleanup{}, s.check
+	}
 	return []volumeCleanup{{ID: 1, VolumeName: "logos_agent_ws_test", CacheName: "logos_agent_cache_test"}}, s.check
 }
 
@@ -292,6 +295,25 @@ func TestModelRouteRestrictionsAndUnavailableGateway(t *testing.T) {
 	}
 }
 
+func TestPendingVolumesAfter(t *testing.T) {
+	api := setup(t, fixtureStore{}, "/unused")
+	for _, tc := range []struct {
+		body   string
+		status int
+		rows   int
+	}{
+		{`{}`, 200, 1}, {`{"after":0}`, 200, 1}, {`{"after":1}`, 200, 0},
+		{`{"after":null}`, 422, 0}, {`null`, 422, 0}, {`{"after":-1}`, 422, 0}, {`{"after":1.5}`, 422, 0}, {`{} {}`, 422, 0},
+	} {
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, request("/worker/v1/volumes/pending", tc.body))
+		var rows []volumeCleanup
+		if w.Code != tc.status || (tc.status == 200 && (json.Unmarshal(w.Body.Bytes(), &rows) != nil || len(rows) != tc.rows)) {
+			t.Errorf("%s got %d %s", tc.body, w.Code, w.Body)
+		}
+	}
+}
+
 func TestExistingDatabaseGrantsAndWorkerBinding(t *testing.T) {
 	dsn := os.Getenv("LOGOS_AGENT_TEST_DSN")
 	if dsn == "" {
@@ -308,7 +330,7 @@ func TestExistingDatabaseGrantsAndWorkerBinding(t *testing.T) {
 	_, err = db.Exec(`CREATE TEMP TABLE agent_worker_registry(worker_id text, environment text, installation_id uuid,
 		singleton bool PRIMARY KEY DEFAULT true, last_contact timestamptz, ready bool, resources jsonb);
 		CREATE TEMP TABLE agent_worker_cleanup(id bigint, volume_name text, cache_name text);
-		INSERT INTO agent_worker_cleanup SELECT id, 'logos_agent_ws_'||id, 'logos_agent_cache_'||id FROM generate_series(13,1,-1) AS id;
+		INSERT INTO agent_worker_cleanup SELECT id, 'logos_agent_ws_'||id, 'logos_agent_cache_'||id FROM generate_series(103,1,-1) AS id;
 		CREATE TEMP TABLE agent_sessions(id bigint, worker_id text, status text, egress_token_hash text,
 		    team_repository_id bigint, repo_slug text,pr_url text);
 		CREATE TEMP TABLE team_repositories(id bigint, agent_enabled bool, repo_slug text,
@@ -321,17 +343,21 @@ func TestExistingDatabaseGrantsAndWorkerBinding(t *testing.T) {
 	}
 	storage := database{db}
 	ctx := t.Context()
-	volumes, err := storage.pendingVolumes(ctx)
-	if err != nil || len(volumes) != 10 || volumes[0].ID != 1 || volumes[9].ID != 10 {
+	volumes, err := storage.pendingVolumes(ctx, 0)
+	if err != nil || len(volumes) != 100 || volumes[0].ID != 1 || volumes[99].ID != 100 {
 		t.Fatalf("cleanup queue: %v %v", volumes, err)
+	}
+	volumes, err = storage.pendingVolumes(ctx, volumes[99].ID)
+	if err != nil || len(volumes) != 3 || volumes[0].ID != 101 || volumes[2].ID != 103 {
+		t.Fatalf("cleanup queue tail: %v %v", volumes, err)
 	}
 	for range 2 {
 		if err := storage.removeVolume(ctx, 1); err != nil {
 			t.Fatal(err)
 		}
 	}
-	volumes, err = storage.pendingVolumes(ctx)
-	if err != nil || len(volumes) != 10 || volumes[0].ID != 2 || volumes[9].CacheName != "logos_agent_cache_11" {
+	volumes, err = storage.pendingVolumes(ctx, 0)
+	if err != nil || len(volumes) != 100 || volumes[0].ID != 2 || volumes[99].CacheName != "logos_agent_cache_101" {
 		t.Fatalf("acknowledged queue: %v %v", volumes, err)
 	}
 	id := "11111111-2222-4333-8444-555555555555"

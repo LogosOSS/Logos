@@ -24,6 +24,7 @@ import {
 } from '@angular/cdk/drag-drop';
 import { ErrorMessageComponent } from '../../../../shared/components/error-message/error-message';
 import { KeyPermissionExpansion } from '../key-permission-expansion';
+import { KeyBudgetCellComponent } from '../key-budget-cell';
 import { isInteractiveClick } from '../../../../shared/utils/interactive-click';
 import {
   KeySlo,
@@ -38,14 +39,14 @@ import {
   sloRank,
 } from '../key-slo';
 import { loadKeyOrder, orderRank, saveKeyOrder } from './key-order';
-
-const MICRO = 100_000_000;
+import { formatBudget, parseBudgetAmount } from '../budget';
 
 @Component({
   selector: 'app-app-keys-tab',
   standalone: true,
   imports: [
     DataTableComponent,
+    KeyBudgetCellComponent,
     ApiKeyModalComponent,
     ModalFormComponent,
     ModalConfirmComponent,
@@ -246,16 +247,9 @@ export class AppKeysTabComponent {
     this.modalOpen.set(true);
   }
 
-  private readonly MICRO = 100_000_000;
-
-  defaultBudgetPlaceholder = computed(() => {
+  defaultBudgetPlaceholder(): string {
     const mc = this.team?.default_monthly_budget_micro_cents;
-    return mc ? `Default: $${(mc / this.MICRO).toFixed(2)}` : 'Unlimited';
-  });
-
-  private parseMc(s: string): number | null {
-    const v = Number.parseFloat(s.trim().replace(',', '.'));
-    return Number.isNaN(v) || v < 0 ? null : Math.round(v * this.MICRO);
+    return `Team default: ${mc == null ? 'Unlimited' : formatBudget(mc)}`;
   }
 
   private parseLimit(s: string): number | null {
@@ -277,6 +271,13 @@ export class AppKeysTabComponent {
   async submitCreate(): Promise<void> {
     const env = this.cEnv().trim();
     if (!env || this.createLoading()) return;
+    const budget = this.cBudget().trim() ? parseBudgetAmount(this.cBudget()) : null;
+    if (budget === undefined) {
+      this.createError.set(
+        'Enter a non-negative monthly budget with up to 8 decimal places or leave it blank for the team default.',
+      );
+      return;
+    }
     this.createLoading.set(true);
     this.createError.set('');
 
@@ -287,7 +288,7 @@ export class AppKeysTabComponent {
       default_priority: SLO_PRIORITY[this.cSlo()],
       log: 'BILLING',
       settings: {
-        budget_limit_micro_cents: this.parseMc(this.cBudget()),
+        budget_limit_micro_cents: budget,
         cloud_rpm_limit: this.parseLimit(this.cCloudRpm()),
         cloud_tpm_limit: this.parseLimit(this.cCloudTpm()),
         local_rpm_limit: this.parseLimit(this.cLocalRpm()),
@@ -307,6 +308,7 @@ export class AppKeysTabComponent {
         environment: payload.environment,
         default_priority: payload.default_priority,
         log: payload.log,
+        settings: payload.settings,
         monthly_budget_micro_cents: payload.settings.budget_limit_micro_cents,
         cloud_rpm_limit: payload.settings.cloud_rpm_limit,
         cloud_tpm_limit: payload.settings.cloud_tpm_limit,
@@ -354,36 +356,6 @@ export class AppKeysTabComponent {
   }
 
   // ── Effective values (key override → team default → null) ─────────────────
-  effectiveBudget(key: TeamApiKey): number | null {
-    const sv = key.settings?.budget_limit_micro_cents;
-    if (sv != null && sv >= 0) return sv;
-    const kv = key.monthly_budget_micro_cents;
-    if (kv != null && kv >= 0) return kv;
-    return this.team?.default_monthly_budget_micro_cents ?? null;
-  }
-
-  // ── Budget usage (current month spend vs. effective limit) ─────────────────
-  budgetUsed(key: TeamApiKey): number {
-    return key.used_micro_cents ?? 0;
-  }
-
-  hasBudgetLimit(key: TeamApiKey): boolean {
-    const limit = this.effectiveBudget(key);
-    return limit != null && limit >= 0;
-  }
-
-  budgetPct(key: TeamApiKey): number {
-    const limit = this.effectiveBudget(key);
-    if (limit == null || limit <= 0) return 0;
-    return Math.min((this.budgetUsed(key) / limit) * 100, 100);
-  }
-
-  budgetBarColor(key: TeamApiKey): string {
-    return this.budgetPct(key) >= 90
-      ? 'rgb(var(--color-error))'
-      : 'rgb(var(--color-primary-500))';
-  }
-
   effectiveCloudRpm(key: TeamApiKey): number | null {
     const v = key.settings?.cloud_rpm_limit ?? key.cloud_rpm_limit;
     if (v != null && v > 0) return v;
@@ -413,12 +385,5 @@ export class AppKeysTabComponent {
     if (v === null || v === undefined || v < 0) return '∞';
     if (v >= 1000) return `${(v / 1000).toFixed(0)}k`;
     return `${v}`;
-  }
-
-  formatBudget(mc: number | null): string {
-    if (mc === null || mc === undefined || mc < 0) return '∞';
-    return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(
-      mc / MICRO,
-    );
   }
 }

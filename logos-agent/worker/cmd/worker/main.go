@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -123,31 +122,6 @@ func (w *worker) heartbeat(ctx context.Context) error {
 	}
 	for _, command := range commands {
 		w.replies.Go(func() { w.reply(ctx, command) })
-	}
-	return nil
-}
-func (w *worker) cleanup(ctx context.Context) error {
-	var rows []struct {
-		ID       int64
-		Checkout string `json:"volume_name"`
-		Cache    string `json:"cache_name"`
-	}
-	if err := w.core.call(ctx, "volumes/pending", record{}, &rows); err != nil {
-		return err
-	}
-	for _, r := range rows {
-		if r.ID <= 0 || !strings.HasPrefix(r.Checkout, "logos_agent_ws_") || !strings.HasPrefix(r.Cache, "logos_agent_cache_") || strings.ContainsAny(r.Checkout+r.Cache, "/\\") {
-			return errors.New("invalid managed volume cleanup request")
-		}
-		for _, name := range []string{r.Checkout, r.Cache} {
-			err := w.engine.request(ctx, "DELETE", "/volumes/"+url.PathEscape(name)+"?force=false", nil, nil)
-			if err != nil && !statusIs(err, 404) {
-				return err
-			}
-		}
-		if err := w.core.call(ctx, fmt.Sprintf("volumes/%d/removed", r.ID), record{}, nil); err != nil {
-			return err
-		}
 	}
 	return nil
 }

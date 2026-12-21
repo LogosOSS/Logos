@@ -289,7 +289,7 @@ func (o Operations) runManual(s *session, k coldKey, m *manualLoad) {
 			err = errors.New(reason)
 			return
 		}
-		if s.cold == nil && s.residency.action == nil {
+		if s.cold == nil && !s.residency.mutating() {
 			plan = manualPlan(s, k.model, m.kv)
 			if plan != nil {
 				s.cold = plan

@@ -15,6 +15,7 @@ import (
 
 type secBatch struct {
 	kind, key string
+	critical  bool
 	ids       []int64
 }
 type secClaim struct {
@@ -147,6 +148,50 @@ func shownEvidence(checkout secMap, claim secClaim) secMap {
 	n := sort.Search(len(notes), func(i int) bool { return !fits(i + 1) })
 	return keeping(n)
 }
+func criticalEvidence(evidence secMap) bool {
+	for _, subject := range evidence["subjects"].([]secMap) {
+		for _, finding := range subject["findings"].([]secMap) {
+			if finding["severity"] == "CRITICAL" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func fleetPriority(critical bool) triggerUrgency {
+	if critical {
+		return triggerUrgency{value: 90, reason: "Critical fleet security assessment"}
+	}
+	return triggerUrgency{value: 75, reason: "Fleet security assessment"}
+}
+
+// Older sessions can cover several severities. Only change the automatic priority of waiting sessions.
+func (s *secTransaction) syncFleetPriorities(rows []secMap, evidence map[secPair]secMap) {
+	critical := map[int64]bool{}
+	for _, r := range rows {
+		if id, ok := r["session_id"].(int64); ok && r["status"] == "analyzing" {
+			critical[id] = critical[id] || criticalEvidence(evidence[pairOf(r)])
+		}
+	}
+	groups := map[bool][]int64{}
+	for id, urgent := range critical {
+		groups[urgent] = append(groups[urgent], id)
+	}
+	for _, urgent := range []bool{true, false} {
+		ids := groups[urgent]
+		if len(ids) == 0 {
+			continue
+		}
+		slices.Sort(ids)
+		previous, target := fleetPriority(!urgent), fleetPriority(urgent)
+		s.exec(sqlSyncFleetPriority, secMap{
+			"ids": pq.Array(ids), "priority": target.value, "reason": target.reason,
+			"previous": previous.value, "previous_reason": previous.reason,
+		})
+	}
+}
+
 func (s *secTransaction) dueBatches(ceiling int) []secBatch {
 	// Each queued session owns a workspace and a snapshot. Leave the remaining backlog on the pairs.
 	waiting := s.one(`SELECT count(*) AS waiting FROM agent_sessions WHERE trigger_kind='security-fleet' AND status='queued'`, nil)
@@ -162,10 +207,11 @@ func (s *secTransaction) dueBatches(ceiling int) []secBatch {
 	for _, row := range s.rows(sqlDueFleetBatches, nil) {
 		kind, key := secString(row["subject_kind"]), secString(row["subject_key"])
 		id := row["id"].(int64)
+		critical := row["critical"] == true
 		queued := row["status"] == "queued"
 		if queued && current >= 0 {
 			last := &result[current]
-			if last.kind == kind && last.key == key && len(last.ids) < 25 {
+			if last.critical == critical && last.kind == kind && last.key == key && len(last.ids) < 25 {
 				last.ids = append(last.ids, id)
 				continue
 			}
@@ -173,7 +219,7 @@ func (s *secTransaction) dueBatches(ceiling int) []secBatch {
 		if len(result) == room {
 			continue
 		}
-		result = append(result, secBatch{kind, key, []int64{id}})
+		result = append(result, secBatch{kind, key, critical, []int64{id}})
 		if queued {
 			current = len(result) - 1
 		}
@@ -236,7 +282,14 @@ func (s *secTransaction) queueBatch(batch secBatch) {
 			link = repo["repo_url"]
 		}
 	}
-	s.exec(sqlMakeFleetSession, secMap{"session": sid, "workspace": work["id"], "task": secBatchTask(checkout, shown), "by": by, "kind": "security-fleet", "ref": ref, "url": link, "slug": repo["repo_slug"], "team_repo": repo["id"], "verification_command": repo["verification_command"]})
+	// Claims can shrink after locking or fitting the task. Use the actual evidence we claimed.
+	priority := fleetPriority(slices.ContainsFunc(claims, func(c secClaim) bool { return criticalEvidence(c.e) }))
+	s.exec(sqlMakeFleetSession, secMap{
+		"priority": priority.value, "reason": priority.reason,
+		"session": sid, "workspace": work["id"], "task": secBatchTask(checkout, shown),
+		"by": by, "kind": "security-fleet", "ref": ref, "url": link, "slug": repo["repo_slug"],
+		"team_repo": repo["id"], "verification_command": repo["verification_command"],
+	})
 	for i, c := range claims {
 		s.exec(sqlAssignFleetSession, secMap{"id": c.id, "session": sid, "fp": secFingerprint(c.e), "hosts": secJSON(secAffected(c.e))})
 		detail := secMap{"session_id": sid}

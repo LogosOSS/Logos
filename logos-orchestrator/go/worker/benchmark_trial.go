@@ -89,7 +89,7 @@ func (b *BenchmarkReservation) HoldTemporaryLoad() (func(), error) {
 	if r.sessions[s.Provider] != s || s.benchmark != b || b.owner >= 0 || b.lane == "" {
 		return nil, ErrBenchmarkOwner
 	}
-	if s.cold != nil || s.residency.action != nil {
+	if s.cold != nil || s.residency.mutating() {
 		return nil, ErrBenchmarkBusy
 	}
 	claim := &coldProposal{action: "add_lane", model: b.model, lane: b.lane}

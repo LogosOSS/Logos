@@ -71,7 +71,7 @@ func (r *Registry) startColdLocked(model string, w *warmWaiter) {
 	var chosen *session
 	for _, id := range w.providers {
 		s, err := r.active(id)
-		if err != nil || !s.HasStatus || s.cold != nil || s.residency.action != nil || s.calibrating || !slices.Contains(s.Capabilities, model) || !s.warm.healthy || r.cordonedLocked(id) || time.Now().Before(r.coldCooldown[coldKey{id, model}]) {
+		if err != nil || !s.HasStatus || s.cold != nil || s.residency.mutating() || s.calibrating || !slices.Contains(s.Capabilities, model) || !s.warm.healthy || r.cordonedLocked(id) || time.Now().Before(r.coldCooldown[coldKey{id, model}]) {
 			continue
 		}
 		p := s.coldPlan(model)

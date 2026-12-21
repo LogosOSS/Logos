@@ -281,11 +281,15 @@ Select it to open **Gated model**. Select **Go to Hugging Face** to request acce
 #### Access
 
 Open **Model Details → Access** to see which teams and custom keys can use the model.
-The **Model** column shows manual grants. **via alias** in this column names an alias grant of the team or key that gives access to the model now. **Azure auto** marks the hosting provider that makes the model available even without a manual grant.
+The **Model** column shows manual grants. **via alias** in this column names an alias grant of the team or key that gives access to the model now. **Auto-allowed** identifies the cloud provider that gives the team or key automatic access to this model. **All local** marks workers included by the corresponding team or [key setting](app-admin.md#api-key-model-permissions).
 Select **Model** to grant the model separately from its providers.
 Use a provider checkbox to grant or revoke that provider.
 A lock in a provider cell identifies the team privacy rule that prevents the grant.
 Use the same controls for keys with custom permissions. A custom key can use a **Reserved** worker only after its team has an explicit grant for it. An error appears in the row that you change.
+
+In this example, **Research key** gets the model from a different cloud provider
+than its team. It includes local workers, but the model has no individual grant
+on that key.
 
 ![Model Details Access with local coverage, privacy restrictions and editable custom keys](/img/roles/logos-admin-model-details-access.png)
 
@@ -856,7 +860,7 @@ If no deployer is set up, the page says so, and the button **Deploy** is off.
 The page has these parts:
 
 * **Current deployment.** The deployment that runs now, with one row for each
-  node. Each row shows how far the node is: Pull, Drain, Swap and Verify. A node
+  node. The third phase is **Install** on a Mac and **Swap** on other hosts. A node
   is *Waiting for the core*, *Waiting for the deployer*, *Running*,
   *Succeeded*, *Unchanged*, *Rolled back*, *Failed* or *Not started*. Click
   **View details** to open the page of the deployment. Click **Abandon deployment**
@@ -875,8 +879,11 @@ The page has these parts:
   it. The page shows the status, the events of each node and, for a
   failed part, the end of the container log. A running deployment updates itself.
 * **Deployers.** The deployers of this Logos, when each was seen, and its
-  version. A GPU worker appears in this list when its node manager asks Logos for
-  orders for the first time. It uses its worker key. Click **Add a deployer** and choose **Core node** or **Agent worker**. Logos shows its key once.
+  version. GPU workers register when their node managers first ask for orders.
+  A Mac running a [compatible native worker](../deployment.md#remote-updates-on-the-mac)
+  registers automatically over HTTPS. Look for **MLX worker** and the short
+  commit hash in **Version**. Both kinds of worker use their provider key.
+  Use **Add a deployer** only for a **Core node** or **Agent worker**.
 
 ### Start a deployment
 
@@ -886,8 +893,10 @@ The page has these parts:
    the builds of open pull requests, with their numbers. To search, type a part of
    the title, the commit hash or the number. To read the list again, click the
    refresh button.
-2. Click **Deploy**.
-3. On a protected Logos, a dialog asks you to confirm. Click **Deploy** in the
+2. Check **Native MLX updates** for the number of Macs in the plan. This
+   section appears when at least one Mac is registered. An offline Mac stays
+   in the plan. Check its connection before you click **Deploy**.
+3. On a protected Logos, check the worker count in the confirmation dialog. Click **Deploy** in the
    dialog to start. Click **Cancel** to not start. Dev and Test show the dialog
    only if the check of the tag has a warning.
 4. Logos opens the page of the new deployment.
@@ -908,13 +917,17 @@ that runs, and the page says why. Dev and Test warn instead. See
 
 ### Follow a deployment
 
-The core goes first. If the core succeeded, all GPU workers start. The
-orchestrator keeps only one worker out of service at a time. The bar of a node
-has four parts: **Pull**, **Drain**, **Swap** and **Verify**. The bar shows how
-far the node is.
+The core goes first. Once it succeeds, workers can update. The orchestrator
+drains one worker at a time.
 
-A worker downloads its new image while it waits for the core. The part **Pull**
-and the second line of the status show this download:
+On an **MLX worker**, **Pull** downloads and checks the image on the Mac.
+During **Drain**, the updater waits for its turn and for active requests to
+finish. **Install** replaces the local worker. **Verify** checks that the new
+worker reconnects and reports the expected build. If the download fails,
+the update stops and the current worker keeps serving requests.
+
+A containerized GPU worker can download its image while it waits for the core.
+The **Pull** bar and the second line of the status show this early download.
 
 | State of the download | Part **Pull** | Second line of the status |
 |---|---|---|
@@ -922,14 +935,14 @@ and the second line of the status show this download:
 | The image is on the host | Full | *image downloaded* |
 | The download failed | Empty | *early download failed* |
 
-If the download failed, the node also shows a warning with the reason. A failed
-download does not stop the deployment. The worker downloads the image again when
+If the early download fails, the node shows a warning with the reason.
+The worker downloads the image again when
 its own part of the deployment starts.
 
 ![Current deployment with a worker that drains](../static/img/roles/logos-admin-deployments-running.png)
 
-In the figure, the core succeeded. The worker waits in the part **Drain** until
-the requests of its node end. The page updates itself.
+In the figure, the core succeeded. The GPU worker is draining while the Mac
+checks its download. The page updates automatically.
 
 Click **Abandon deployment** to stop the steps that did not start. A host that
 got its order finishes it. A node that runs the new image keeps it.
@@ -942,7 +955,7 @@ happened.
 
 ![Page of a deployment that succeeded](../static/img/roles/logos-admin-deployment-detail.png)
 
-The **Agent worker** row records the update of its runner and workspace image. Read the Verify events to see which checks passed.
+The **Agent worker** row records the update of its runner and workspace image. Read the Verify events to see which checks passed. The **MLX worker** row confirms that the Mac reconnected and reported the selected build.
 
 If the node takes its compose file from the image of the tag, the first event
 names the file. The next events show the pull, the drain, the swap and the
@@ -952,6 +965,10 @@ requests.
 If the new container of a worker does not come up, the node manager starts the
 previous version again. The node then has the status **Rolled back**. The page
 shows the reason and the end of the container log of the new container.
+
+On a Mac, **Rolled back** means the previous build was restored and reconnected.
+If automatic recovery fails, open the **MLX worker** row and check
+`logs/update.log` and the saved backup on the Mac before you retry.
 
 ![Page of a deployment that was rolled back](../static/img/roles/logos-admin-deployment-rolled-back.png)
 
@@ -997,8 +1014,7 @@ Choose **Agent worker** for the host that runs agent sessions. Use the resulting
 ![Dialog with the key of a new core deployer](../static/img/roles/logos-admin-deployer-key.png)
 
 Store the key as `LOGOS_DEPLOYER_KEY` in the `.env` file of the selected host. When the agent deployer comes online, each deployment updates its runner and workspace images after Core succeeds. Open **View details** to see its progress. If you lose a
-key, click **New key** for the deployer. The old key stops at once. A GPU worker uses its provider key. It appears in the list when its node manager asks Logos for
-orders.
+key, click **New key** for the deployer. The old key stops at once. GPU and MLX workers use their provider keys and register automatically.
 
 
 
@@ -1066,10 +1082,15 @@ Reserved workers, third-party workers and cloud providers are not included. Sele
 Select individual models in **Models**. This setting does not grant all models or change keys with custom permissions.
 Clear the option to remove the automatic coverage. Explicit provider grants and model grants remain.
 
-For an assigned Azure provider, select **Auto-allow synced Azure models** to give default team keys access to its synced deployments.
-The option is off by default. It applies only to this team and provider.
+For each assigned cloud provider, select **Allow all synced models** to include its models in the team defaults.
+The option is off by default. It applies to current models and models that Logos discovers later.
+Only models that Logos confirms during a sync with this provider qualify.
 The team privacy setting still applies. The option does not change custom key permissions.
-Clear the option to remove automatic access. Manually granted models keep their access.
+Clear the option to remove automatic access. Manual model grants and alias grants remain in effect.
+The **Models** tab of the team shows these models in the [**Auto-Allowed Models**](app-admin.md#auto-allowed-models) section, not in the **Team Models** table.
+
+In this example, the team allows all synced models from 2 cloud providers.
+For the third cloud provider, select individual models or aliases in **Models**.
 
 ![Team detail — Providers](/img/roles/team-detail-providers.png)
 

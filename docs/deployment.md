@@ -446,9 +446,9 @@ For all limits, see the README of the node manager.
 ## Deployments from Logos
 
 The page **Deployments** lets a Logos admin deploy Logos from Logos itself. A
-program on each host, the *deployer*, takes the orders. The deployer is the node
-manager. Logos never calls a host. The deployer asks Logos for orders and tells
-Logos how they go.
+program on each host, the *deployer*, takes the orders and reports the result.
+Compose hosts use the node manager. [Apple Silicon workers](#apple-silicon-mlx-worker-nodes)
+use their existing WebSocket connection and a native update program.
 
 A deployment has two stages:
 
@@ -460,7 +460,7 @@ A deployment has two stages:
 
 A registered dedicated agent worker updates the runner, workspace image and relays from the same build. Its node manager reports the outcome on **Deployments**. See [Deploy a build from Logos](admin/agent-worker.md#deploy-a-build-from-logos) for enrollment and upgrades.
 
-During stage 1, each GPU worker already downloads the new image. The page
+During stage 1, each GPU worker with a node manager downloads the new image. The page
 **Deployments** shows this download in the part **Pull** of the worker. The
 download does not change the worker that runs. Then stage 2 is shorter. The core
 and the node manager of the worker need a version that can do this. If one of
@@ -931,12 +931,37 @@ chmod +x bootstrap-macos.sh
 The script installs the missing prerequisites (Homebrew, git, uv and
 `python@3.13`), the worker and vllm-metal, and the launchd agent.
 
-To update to a new version, run the bootstrap script on the node again. Do not
-use `docker compose pull`. The script is idempotent and keeps `config.yml`,
-`.env` and `data/`.
+For a manual update, run the bootstrap script on the Mac again.
+The script keeps `config.yml`, `.env`, `data/` and the model cache.
 
-The orchestrator treats these nodes as ordinary vLLM workers. The protocol did
-not change. Sleep/wake is not available, because it needs CUDA virtual memory.
+### Remote updates on the Mac
+
+Native MLX workers automatically join deployment plans when they connect to Logos over HTTPS.
+Connect the Mac only to an instance whose admins you trust to install programs with your macOS account.
+
+1. On older installations, install a compatible worker once with the bootstrap script above.
+   Use `bash bootstrap-macos.sh --no-deps --no-power-settings`.
+2. In **Deployments → Deployers**, check that the Mac appears as **MLX worker**
+   with the expected version. **New deployment → Native MLX updates** lists
+   how many Macs are included and flags any that are offline.
+
+After the core succeeds, the orchestrator sends the `update_mlx` command.
+The Mac gets its order from the deployment API over HTTPS.
+The local bootstrap script downloads the MLX image for the selected tag.
+If the Mac cannot reach the API or download the image, the step fails.
+The worker continues to serve requests.
+
+The Mac waits for active requests to end before it replaces the worker.
+Open **View details** to follow **Pull**, **Drain**, **Install** and **Verify**.
+Logos checks the commit of the new worker after it connects.
+
+If installation or verification fails, the Mac checks the maintenance lease and the active requests again.
+If the check succeeds, the Mac restores the previous version.
+If the check fails, the Mac keeps the backup for manual recovery.
+The Mac retries the saved result until Logos acknowledges it, including after a restart.
+Check `logs/update.log` for details.
+
+The orchestrator treats these nodes as ordinary vLLM workers. Sleep/wake is not available, because it needs CUDA virtual memory.
 The server therefore frees memory when it stops and restarts lanes.
 
 Full setup, sizing and troubleshooting:

@@ -225,7 +225,7 @@ const sqlCreatePairs = `INSERT INTO security_fleet_assessments (advisory_id, pac
                         VALUES (:a, :p, :v) ON CONFLICT DO NOTHING`
 
 const sqlLockPairs = `SELECT a.id, a.advisory_id, a.package, a.installed_version, a.status, a.override,
-                                   a.answers, a.evidence_fingerprint, a.rated_fingerprint
+                                   a.answers, a.evidence_fingerprint, a.rated_fingerprint, a.session_id
                             FROM security_fleet_assessments a JOIN unnest(CAST(:advisories AS text[]), CAST(:packages AS text[]), CAST(:versions AS text[]))
             AS w(advisory_id, package, installed_version)
                                 ON w.advisory_id = a.advisory_id AND w.package = a.package
@@ -396,18 +396,22 @@ const sqlFinishAssessment = `UPDATE security_assessments SET status=:status, rep
 WHERE id=:id AND status=:previous AND session_id IS NOT DISTINCT FROM :session
 RETURNING id`
 
+const sqlSyncFleetPriority = `UPDATE agent_sessions SET priority=:priority, priority_reason=:reason
+    WHERE id=ANY(:ids) AND trigger_kind='security-fleet' AND status='queued'
+      AND priority=:previous AND priority_reason=:previous_reason`
+
 const sqlDueFleetBatches = `WITH ` + secPresent + `,
                 firsts AS (
-                    SELECT DISTINCT ON (a.id) a.id, p.subject_kind, p.subject_key
+                    SELECT DISTINCT ON (a.id) a.id, p.subject_kind, p.subject_key, a.status,
+                           bool_or(p.severity = 'CRITICAL') OVER (PARTITION BY a.id) AS critical
                     FROM security_fleet_assessments a
                     JOIN present p ON p.advisory_id = a.advisory_id AND p.package = a.package
                         AND p.installed_version = a.installed_version
                     WHERE (a.status = 'queued' OR (a.status = 'failed' AND a.updated_at < now() - interval '6 hours'))
                     ORDER BY a.id, p.subject_kind = 'image' DESC, p.subject_key
                 )
-                SELECT f.id, f.subject_kind, f.subject_key, a.status FROM firsts f
-                JOIN security_fleet_assessments a ON a.id = f.id
-                ORDER BY f.subject_kind = 'image' DESC, f.subject_key, f.id`
+                SELECT id, subject_kind, subject_key, status, critical FROM firsts
+                ORDER BY critical DESC, subject_kind = 'image' DESC, subject_key, id`
 
 const sqlClaimBatch = `SELECT a.id, a.advisory_id, a.package, a.installed_version, a.answers
                             FROM security_fleet_assessments a WHERE a.id = ANY(:ids) AND (a.status = 'queued' OR (a.status = 'failed' AND a.updated_at < now() - interval '6 hours'))
@@ -429,7 +433,7 @@ const sqlMakeFleetSession = `INSERT INTO agent_sessions (id, workspace_id, task,
                         open_pull_request, deploy_to_dev, screenshot_paths, no_push, trigger_kind,
                         trigger_ref, priority, priority_reason, repo_url, repo_slug, verification_command, team_repository_id)
                     VALUES (:session, :workspace, :task, 'queued', :by, false, false, '[]', true, :kind,
-                        :ref, 75, 'Fleet security assessment', :url, :slug, :verification_command, :team_repo)`
+                        :ref, :priority, :reason, :url, :slug, :verification_command, :team_repo)`
 
 const sqlAssignFleetSession = `UPDATE security_fleet_assessments SET status = 'analyzing', session_id = :session,
                         claimed_fingerprint = :fp, claimed_hosts = CAST(:hosts AS jsonb), error = NULL,

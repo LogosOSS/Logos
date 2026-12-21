@@ -15,6 +15,7 @@ import { ModalFormComponent } from '../../../shared/components/modal/modal-form/
 import { TeamApiKey, TeamDetail, ApiKeyUpdatePayload } from '../../../shared/models/team.model';
 import {
   AliasCatalogEntry,
+  PermissionCatalogProvider,
   TeamManagementService,
 } from '../../../core/services/team-management.service';
 import { SearchInputComponent } from '../../../shared/components/search-input/search-input';
@@ -31,18 +32,7 @@ import {
   sloOfPriority,
 } from '../tabs/key-slo';
 import { CopyButton } from '../../../shared/components/copy-button/copy-button';
-
-const MICRO = 100_000_000;
-
-function mcToDollars(mc: number | null | undefined): string {
-  if (mc == null || mc < 0) return '';
-  return (mc / MICRO).toFixed(2);
-}
-
-function dollarsToMc(s: string): number | null {
-  const v = Number.parseFloat(s.trim().replace(',', '.'));
-  return Number.isNaN(v) || v < 0 ? null : Math.round(v * MICRO);
-}
+import { budgetAmount, formatBudget, parseBudgetAmount } from '../tabs/budget';
 
 function intOrMinus1(s: string): number {
   const v = Number.parseInt(s.trim(), 10);
@@ -92,7 +82,18 @@ export class ApiKeyModalComponent implements OnChanges {
   fCustom = signal(false);
 
   // ── data ──────────────────────────────────────────────────────────────────
-  allProviders = signal<{ id: number; name: string }[]>([]);
+  allProviders = signal<PermissionCatalogProvider[]>([]);
+  allLocalProviders = signal(false);
+  syncedProviders = signal<Set<number>>(new Set());
+  permsFailed = signal(false);
+  private loadVersion = 0;
+  readonly effectiveProviders = computed(() => {
+    const ids = new Set(this.selectedProviderIds());
+    if (this.allLocalProviders()) {
+      for (const p of this.allProviders()) if (p.shared_local) ids.add(p.id);
+    }
+    return ids;
+  });
   providerModelMap = signal<Record<string, number[]>>({});
   allModels = signal<{ id: number; name: string }[]>([]);
 
@@ -129,7 +130,7 @@ export class ApiKeyModalComponent implements OnChanges {
 
   filteredModels = computed(() => {
     const q = this.modelSearch().toLowerCase();
-    const activeProviders = this.fCustom() ? this.selectedProviderIds() : this.teamProviderIds();
+    const activeProviders = this.fCustom() ? this.effectiveProviders() : this.teamProviderIds();
     const allowedModelIds = new Set<number>();
     for (const pid of activeProviders) {
       (this.providerModelMap()[pid] ?? []).forEach((mid) => allowedModelIds.add(mid));
@@ -151,7 +152,7 @@ export class ApiKeyModalComponent implements OnChanges {
   }
 
   ngOnChanges(changes: SimpleChanges): void {
-    if (changes['visible']?.currentValue && this.key) {
+    if (this.visible && this.key && (changes['visible'] || changes['key'])) {
       this.initForm(this.key);
       void this.loadPermissions(this.key.id);
     }
@@ -159,7 +160,8 @@ export class ApiKeyModalComponent implements OnChanges {
 
   private initForm(key: TeamApiKey): void {
     const s = key.settings ?? {};
-    this.fBudget.set(mcToDollars(s.budget_limit_micro_cents));
+    const limit = s.budget_limit_micro_cents;
+    this.fBudget.set(limit != null && limit >= 0 ? budgetAmount(limit) : '');
     this.fCloudRpm.set(s.cloud_rpm_limit && s.cloud_rpm_limit > 0 ? String(s.cloud_rpm_limit) : '');
     this.fCloudTpm.set(s.cloud_tpm_limit && s.cloud_tpm_limit > 0 ? String(s.cloud_tpm_limit) : '');
     this.fLocalRpm.set(s.local_rpm_limit && s.local_rpm_limit > 0 ? String(s.local_rpm_limit) : '');
@@ -181,7 +183,13 @@ export class ApiKeyModalComponent implements OnChanges {
   }
 
   private async loadPermissions(keyId: number): Promise<void> {
+    const version = ++this.loadVersion;
     this.permsLoading.set(true);
+    this.permsFailed.set(false);
+    this.syncedProviders.set(new Set());
+    this.allLocalProviders.set(false);
+    this.providerSearch.set('');
+    this.modelSearch.set('');
     this.allProviders.set([]);
     this.allModels.set([]);
     this.providerModelMap.set({});
@@ -197,11 +205,10 @@ export class ApiKeyModalComponent implements OnChanges {
     this.aliasSearch.set('');
 
     try {
-      const [catalog, keyProviderIds, keyModelIds, teamProviderIds, teamModelIds, aliases, keyAliasIds, teamAliasIds] =
+      const [catalog, permissions, teamProviderIds, teamModelIds, aliases, keyAliasIds, teamAliasIds] =
         await Promise.all([
           this.svc.getApiKeyPermissionCatalog(keyId),
-          this.svc.getApiKeyProviderPermissions(keyId),
-          this.svc.getApiKeyModelPermissions(keyId),
+          this.svc.getCustomKeyPermissions(keyId),
           this.svc.getTeamProviderPermissions(this.teamId, true),
           this.svc.getTeamModelPermissions(this.teamId),
           this.svc.getApiKeyAliasCatalog(keyId),
@@ -209,14 +216,17 @@ export class ApiKeyModalComponent implements OnChanges {
           this.svc.getTeamAliasPermissions(this.teamId),
         ]);
 
+      if (version !== this.loadVersion) return;
       this.allAliases.set(aliases);
       this.initialAliasIds = new Set(keyAliasIds);
       this.selectedAliasIds.set(new Set(keyAliasIds));
       this.teamAliasIds.set(new Set(teamAliasIds));
 
-      this.allProviders.set(catalog.map((p) => ({ id: p.id, name: p.name })));
-      this.selectedProviderIds.set(new Set(keyProviderIds));
-      this.selectedModelIds.set(new Set(keyModelIds));
+      this.allProviders.set(catalog);
+      this.selectedProviderIds.set(new Set(permissions.provider_ids));
+      this.selectedModelIds.set(new Set(permissions.model_ids));
+      this.allLocalProviders.set(permissions.all_local_providers);
+      this.syncedProviders.set(new Set(permissions.all_synced_model_provider_ids));
       this.teamProviderIds.set(new Set(teamProviderIds));
       this.teamModelIds.set(new Set(teamModelIds));
 
@@ -234,9 +244,9 @@ export class ApiKeyModalComponent implements OnChanges {
       this.providerModelMap.set(map);
       this.allModels.set([...modelById.entries()].map(([id, name]) => ({ id, name })));
     } catch {
-      // permsLoading cleared in finally
+      if (version === this.loadVersion) this.permsFailed.set(true);
     } finally {
-      this.permsLoading.set(false);
+      if (version === this.loadVersion) this.permsLoading.set(false);
     }
   }
 
@@ -250,6 +260,13 @@ export class ApiKeyModalComponent implements OnChanges {
     const s = new Set(this.selectedProviderIds());
     s.has(id) ? s.delete(id) : s.add(id);
     this.selectedProviderIds.set(s);
+    if (!s.has(id) && this.syncedProviders().has(id)) this.toggleSyncedModels(id);
+  }
+
+  toggleSyncedModels(id: number): void {
+    const ids = new Set(this.syncedProviders());
+    ids.has(id) ? ids.delete(id) : ids.add(id);
+    this.syncedProviders.set(ids);
   }
 
   toggleAlias(entry: AliasCatalogEntry): void {
@@ -272,7 +289,7 @@ export class ApiKeyModalComponent implements OnChanges {
     return this.selectedModelIds().has(id);
   }
   isProviderSelected(id: number): boolean {
-    return this.selectedProviderIds().has(id);
+    return this.effectiveProviders().has(id);
   }
 
 
@@ -353,12 +370,13 @@ export class ApiKeyModalComponent implements OnChanges {
     }
   }
 
-  formatDollars(mc: number | null | undefined): string {
-    if (mc == null) return '-';
-    if (mc < 0) return 'Unlimited';
-    return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(
-      mc / MICRO,
-    );
+  budgetLabel(): string {
+    if (!this.fBudget().trim()) {
+      const limit = this.team?.default_monthly_budget_micro_cents;
+      return limit == null ? 'Unlimited' : formatBudget(limit);
+    }
+    const limit = parseBudgetAmount(this.fBudget());
+    return limit == null ? '—' : formatBudget(limit);
   }
 
   formatLimit(v: number | null | undefined): string {
@@ -368,10 +386,7 @@ export class ApiKeyModalComponent implements OnChanges {
   }
 
   formatUsed(mc: number | undefined): string {
-    if (!mc) return '$0.00';
-    return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(
-      mc / MICRO,
-    );
+    return formatBudget(mc ?? 0);
   }
 
   readonly sloOptions = SLO_OPTIONS;
@@ -398,8 +413,6 @@ export class ApiKeyModalComponent implements OnChanges {
     this.fSlo.set('');
   }
 
-  dollarsToMc = dollarsToMc;
-
   get dialogHeader(): string {
     return this.key?.key_type === 'developer' ? 'Developer Key Settings' : 'Service Key Settings';
   }
@@ -409,9 +422,17 @@ export class ApiKeyModalComponent implements OnChanges {
     this.closed.emit();
   }
 
+  readonly saveDisabled = computed(() => this.saveLoading()
+    || (this.fCustom() && (this.permsLoading() || this.permsFailed())));
+
   async save(): Promise<void> {
     const key = this.key;
-    if (!key || this.saveLoading()) return;
+    if (!key || this.saveDisabled()) return;
+    const budget = this.fBudget().trim() ? parseBudgetAmount(this.fBudget()) : -1;
+    if (budget === undefined) {
+      this.saveError.set('Enter a non-negative dollar amount or leave the budget blank to use the team default.');
+      return;
+    }
 
     this.saveLoading.set(true);
     this.saveError.set('');
@@ -420,7 +441,7 @@ export class ApiKeyModalComponent implements OnChanges {
       environment: key.key_type === 'developer' ? '' : this.fEnv().trim(),
       log: this.fLog(),
       use_custom_permissions: this.fCustom(),
-      budget_limit_micro_cents: this.fBudget().trim() ? (dollarsToMc(this.fBudget()) ?? -1) : -1,
+      budget_limit_micro_cents: budget,
       cloud_rpm_limit: intOrMinus1(this.fCloudRpm()),
       cloud_tpm_limit: intOrMinus1(this.fCloudTpm()),
       local_rpm_limit: intOrMinus1(this.fLocalRpm()),
@@ -438,15 +459,17 @@ export class ApiKeyModalComponent implements OnChanges {
       }
     }
 
-    const ops: Promise<unknown>[] = [this.svc.updateApiKey(key.id, payload)];
-
-    if (this.fCustom()) {
-      ops.push(this.svc.setApiKeyProviderPermissions(key.id, [...this.selectedProviderIds()]));
-      ops.push(this.svc.setApiKeyModelPermissions(key.id, [...this.selectedModelIds()]));
-    }
-
     try {
-      await Promise.all(ops);
+      if (this.fCustom()) {
+        // Prepare the grants before activating a previously inherited key.
+        await this.svc.setCustomKeyPermissions(key.id, {
+          provider_ids: [...this.selectedProviderIds()],
+          model_ids: [...this.selectedModelIds()],
+          all_local_providers: this.allLocalProviders(),
+          all_synced_model_provider_ids: [...this.syncedProviders()],
+        });
+      }
+      await this.svc.updateApiKey(key.id, payload);
       // Alias grants exist only per key with custom permissions, so they are
       // saved after the key switched to custom permissions above.
       if (this.fCustom()) await this.saveAliasGrants(key.id);

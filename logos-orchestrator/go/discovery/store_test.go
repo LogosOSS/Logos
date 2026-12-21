@@ -18,7 +18,7 @@ func catalogDatabase(t *testing.T) *sql.DB {
 	db, _ := testdb.Open(t)
 	_, err := db.Exec(`CREATE TABLE providers(id int primary key,base_url text,provider_type text,api_key text,auth_name text,auth_format text,cloud_provider_type text);
  CREATE TABLE models(id serial primary key,name text,weight_latency int,weight_cost int,weight_quality int,weight_accuracy int,tags text,description text);
- CREATE TABLE model_provider(provider_id int,model_id int,endpoint text,azure_synced_endpoint text,azure_synced_provider_url text,PRIMARY KEY(model_id,provider_id));
+ CREATE TABLE model_provider(provider_id int,model_id int,endpoint text,azure_synced_endpoint text,azure_synced_provider_url text,cloud_synced_provider_url text,cloud_synced_model_name text,PRIMARY KEY(model_id,provider_id));
  CREATE TABLE model_discovery_notifications(model_id int primary key);
  CREATE TABLE provider_model_batch_eligibility(provider_id int,model_id int,eligible boolean,detail text,checked_at timestamptz,source text,batch_deployment text,batch_deployment_ids jsonb,primary key(provider_id,model_id));
  CREATE TABLE cloud_model_context(provider_id int,model_name text,context_current_min int,context_current_max int,context_overall int,updated_at timestamptz)`)
@@ -26,6 +26,41 @@ func catalogDatabase(t *testing.T) *sql.DB {
 		t.Fatal(err)
 	}
 	return db
+}
+
+func TestCloudSyncConfirmsOnlyDefaultRoutes(t *testing.T) {
+	db := catalogDatabase(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[{"id":"existing"},{"id":"new"},{"id":"custom"}]}`)
+	}))
+	defer srv.Close()
+	p := provider{ID: 1, URL: srv.URL + "/v1"}
+	if _, err := db.Exec("INSERT INTO providers(id,provider_type,base_url) VALUES(1,'cloud',$1)", p.URL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO models(name) VALUES ('existing'),('custom');
+        INSERT INTO model_provider(provider_id,model_id,endpoint)
+        SELECT 1,id,CASE WHEN name='custom' THEN 'https://example.test/override' END FROM models`); err != nil {
+		t.Fatal(err)
+	}
+	s := New(db, "test", func() {})
+	for _, wantNotifications := range []int{1, 0} {
+		if err := s.syncProvider(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
+		var confirmed, custom, notifications int
+		err := db.QueryRow(`SELECT
+            count(*) FILTER(WHERE m.name IN ('existing','new') AND mp.cloud_synced_provider_url=$1 AND mp.cloud_synced_model_name=m.name),
+            count(*) FILTER(WHERE m.name='custom' AND mp.endpoint='https://example.test/override' AND mp.cloud_synced_provider_url IS NULL AND mp.cloud_synced_model_name IS NULL),
+            (SELECT count(*) FROM model_discovery_notifications)
+            FROM model_provider mp JOIN models m ON m.id=mp.model_id WHERE mp.provider_id=1`, p.URL).Scan(&confirmed, &custom, &notifications)
+		if err != nil || confirmed != 2 || custom != 1 || notifications != wantNotifications {
+			t.Fatal(confirmed, custom, notifications, err)
+		}
+		if _, err = db.Exec("DELETE FROM model_discovery_notifications"); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestCatalogTransactionAndVersionedReceipt(t *testing.T) {

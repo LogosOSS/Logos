@@ -568,6 +568,43 @@ func parallelLayoutChanged(a, b lane.Config) bool {
 	return errA != nil || errB != nil || a.Engine.TP != b.Engine.TP || before != after
 }
 
+// A reload explicitly hands the lane back to node defaults. Resolve topology
+// before taking down the old process and only commit inheritance on success.
+func (e *laneEngine) reloadConfig(previous laneStart) (laneStart, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	c := previous.Config
+	if previous.inherited != nil {
+		c.Engine = *previous.inherited
+	}
+	c.AutoTP = true
+	c.GPUs = ""
+	next := inheritedLane(c)
+	desired, err := c.WithOverrides(e.cfg.Engines.VLLM.Overrides[c.Model], e.cfg.Engines.VLLM.DisableSleep)
+	if err != nil {
+		return laneStart{}, err
+	}
+	next.Config = desired.WithAutoTP(e.gpu.Snapshot(), e.profiles[c.Model])
+	if !parallelLayoutChanged(previous.Config, next.Config) {
+		next.GPUs = previous.GPUs
+	}
+	return next, nil
+}
+
+func (e *laneEngine) plannedRestart(previous laneStart, desired lane.Config, params map[string]any) (laneStart, error) {
+	if !reflect.DeepEqual(desired, previous.Config) {
+		return laneStart{Config: desired}, nil
+	}
+	if params["force_restart"] != true || params["from_node_config"] != true || params["nightly_gpu_budget"] == true {
+		return previous, nil
+	}
+	next, err := e.reloadConfig(previous)
+	if err == nil && parallelLayoutChanged(previous.Config, next.Config) {
+		err = e.checkLayout(next.Config)
+	}
+	return next, err
+}
+
 func (e *laneEngine) reconfigure(ctx context.Context, id string, p map[string]any) (map[string]any, error) {
 	e.mu.Lock()
 	l := e.lanes[id]
@@ -625,9 +662,9 @@ func (e *laneEngine) reconfigure(ctx context.Context, id string, p map[string]an
 	if p["force_restart"] != true && !needsRestart(old, desired) && (p["require_idle"] != true || reflect.DeepEqual(old.Engine, desired.Engine)) {
 		return st, nil
 	}
-	next := laneStart{Config: desired}
-	if reflect.DeepEqual(desired, old) {
-		next = previous
+	next, err := e.plannedRestart(previous, desired, p)
+	if err != nil {
+		return nil, err
 	}
 	var minimum map[int]float64
 	nightly, _ := p["nightly_gpu_budget"].(bool)

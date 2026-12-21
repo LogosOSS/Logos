@@ -9,7 +9,7 @@ import java.util.List;
  *
  * <p>Manual model, alias and provider grants are shown separately from the
  * effective deployment pairs. {@code aliasGrants} names the granted aliases that
- * currently point at the model. A team can also reach Azure deployments automatically
+ * currently point at the model. A team can also reach synced cloud deployments automatically
  * without a manual model grant.
  */
 public record ModelAccessResponseDTO(
@@ -59,6 +59,7 @@ public record ModelAccessResponseDTO(
             boolean modelGrant,
             List<String> aliasGrants,
             List<ProviderGrantDTO> providerGrants,
+            List<Integer> automaticProviderIds,
             boolean effectiveAccess) {}
 
     /** Grant state of one key/team for a single hosting provider of the model. */

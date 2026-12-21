@@ -101,10 +101,10 @@ func (r *Registry) soleReplicaLocked(id int64) []string {
 func (r *Registry) nodeLocked(id int64) map[string]any {
 	s := r.sessions[id]
 	if s == nil {
-		return map[string]any{"online": false, "session_id": nil, "first_status_received": false}
+		return map[string]any{"online": false, "session_id": nil, "version_checksum": nil, "first_status_received": false}
 	}
 	_, e := r.active(id)
-	return map[string]any{"online": e == nil, "session_id": s.ID, "first_status_received": s.HasStatus}
+	return map[string]any{"online": e == nil, "session_id": s.ID, "version_checksum": s.versionChecksum(), "first_status_received": s.HasStatus}
 }
 func (r *Registry) drainLocked(id int64, l *nodeLease, out map[string]any) {
 	s := r.sessions[id]

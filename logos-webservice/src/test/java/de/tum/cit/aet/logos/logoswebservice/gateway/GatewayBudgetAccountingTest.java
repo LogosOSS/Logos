@@ -182,6 +182,16 @@ class GatewayBudgetAccountingTest {
     // ------------------------------------------------------------- team budget
 
     @Test
+    void zeroTeamBudgetBlocksTheFirstDeveloperRequest() {
+        Fixture f = seedFixture(ApiKeyType.developer);
+        setTeamBudget(f.teamId(), 0L);
+        assertBudgetRejects(f);
+        assertThatThrownBy(() -> uncachedBudgetService().enforceCloudBudget(f.key(), f.providerId()))
+            .isInstanceOf(ResponseStatusException.class)
+            .hasMessageContaining("Team monthly budget exceeded");
+    }
+
+    @Test
     void teamBudgetCountsSettledCloudSpendOfItsDeveloperKeys() {
         Fixture f = seedFixture(ApiKeyType.developer);
         accounting.settleSuccess(admit(f), USAGE, null, null);
