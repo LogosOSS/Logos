@@ -15,17 +15,26 @@ import (
 	"time"
 )
 
-func TestImageBatchRefusalCodes(t *testing.T) {
+func TestImageBatchRefusals(t *testing.T) {
 	for _, response := range []string{
 		`{"error":{"code":"unsupported_batch_endpoint"}}`,
 		`{"errors":{"data":[{"code":"unsupported_endpoint"}]}}`,
+		`{"error":{"message":"Endpoint /images/generations is not supported."}}`,
+		`{"errors":{"data":[{"message":"Line 1 failed."},{"message":"The endpoint '/v1/images/generations' is not supported."}]}}`,
 	} {
 		if refusalReason(parseObject([]byte(response))) == "" {
 			t.Errorf("missed image endpoint rejection: %s", response)
 		}
 	}
-	if refusalReason(parseObject([]byte(`{"error":{"code":"invalid_request_error","message":"Missing prompt"}}`))) != "" {
-		t.Fatal("invalid input must not invalidate provider eligibility")
+	for _, response := range []string{
+		`{"error":{"code":"invalid_request_error","message":"Missing prompt"}}`,
+		`{"error":{"message":"Size is not supported for /images/generations."}}`,
+		`{"error":{"message":"Size is not supported for /images/generations in batch mode."}}`,
+		`{"error":{"message":"Endpoint /images/generations: quality is not supported."}}`,
+	} {
+		if refusalReason(parseObject([]byte(response))) != "" {
+			t.Errorf("invalid input must not invalidate provider eligibility: %s", response)
+		}
 	}
 }
 
@@ -82,7 +91,7 @@ func checkDirectImageBatches(t *testing.T, g *Gateway, key gatewayKey, policy ad
 		case "POST /openai/v1/files":
 			if rejectUpload.Load() {
 				w.WriteHeader(400)
-				fmt.Fprint(w, `{"error":{"code":"unsupported_batch_endpoint"}}`)
+				fmt.Fprint(w, `{"error":{"message":"Endpoint /images/generations is not supported."}}`)
 				return
 			}
 			f, _, err := r.FormFile("file")
@@ -208,5 +217,7 @@ func checkDirectImageBatches(t *testing.T, g *Gateway, key gatewayKey, policy ad
 	if batchText(parseObject(parseObject(got)["body"])["model"]) != "ci-model" {
 		t.Fatal("fallback retained the provider deployment")
 	}
-	upload("provider", 400)
+	if e := upload("provider", 400); batchText(parseObject(e["error"])["code"]) != "model_not_available_for_batch" {
+		t.Fatal("forced provider execution must fail after the endpoint refusal")
+	}
 }

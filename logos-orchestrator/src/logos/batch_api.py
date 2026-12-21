@@ -1091,10 +1091,14 @@ def _looks_like_batch_model_error(text: str) -> bool:
     batches move to Logos), and an unrelated failure — a quota error, a bad
     deployment name — must not be read as "this model is not for batch".
     """
-    lowered = (text or "").lower()
-    if "invalid_deployment_type" in lowered:
+    lowered = (text or "").strip().lower()
+    if "invalid_deployment_type" in lowered or ("batch" in lowered and "sku" in lowered):
         return True
-    return "batch" in lowered and any(marker in lowered for marker in ("not supported", "sku", "globalbatch"))
+    if "/images/generations" in lowered:
+        # A parameter error can name both the endpoint and the batch without rejecting either.
+        pattern = r"""^(?:(?:the )?(?:batch )?endpoint )?["']?/(?:v1/)?images/generations["']? is not supported\b"""
+        return re.match(pattern, lowered) is not None
+    return "globalbatch" in lowered or ("batch" in lowered and "not supported" in lowered)
 
 
 def _learn_batch_ineligibility(provider: Dict[str, Any], input_file_id: Any, error_text: str) -> None:

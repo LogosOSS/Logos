@@ -4,9 +4,8 @@ Use batch processing when you send many requests and nobody waits for the
 answers. Logos serves the OpenAI Batch API for this purpose. Logos runs a batch
 in one of two places:
 
-- **At the provider.** This applies if a provider that the key can use offers a
-  Batch API that serves every model the file names. The provider's batch rate
-  applies there (about half the standard price). Logos always prefers this place.
+- **At the provider.** In `auto` mode, Logos prefers a permitted provider that can run all models in the file.
+  The provider sets the batch rate for each model.
 - **In Logos.** This applies in all other cases. A model on a worker node has no
   upstream Batch API. A cloud model can be missing from the batch offer of its
   provider. For example, Azure adds models to Batch long after Standard, so the
@@ -97,6 +96,12 @@ while batch.status not in ("completed", "failed", "expired", "cancelled"):
 Use an image model directly if each request has its own prompt.
 You need access to the image model only. The [submission role](#permission-ownership-and-budget-checks) still applies.
 
+**If you need a discount, check the batch rate for your model before you upload the file.**
+For example, check the [OpenAI image prices](https://developers.openai.com/api/docs/pricing?multimodal-image-pricing=batch).
+Azure has [separate requirements](#azure-specifics).
+Send `X-Logos-Batch-Execution: provider` with **both** the upload and the batch creation request to prevent execution in Logos.
+If several providers support batches, then select the provider with `X-Logos-Provider` at upload.
+
 1. Replace `example-image` with an image model that your key can use.
 2. Write 1 JSON object per line. Give each line a unique `custom_id`.
 
@@ -116,14 +121,13 @@ You need access to the image model only. The [submission role](#permission-owner
 7. Match each result to its `custom_id`. The output order can differ from the input order.
    For base64 output, decode `response.body.data[0].b64_json`.
 
-If you require provider execution, then send `X-Logos-Batch-Execution: provider` with the upload and with the batch request.
-Check the provider tariff for your model. An asynchronous job under `/jobs/` uses the ordinary request rate.
+An asynchronous job under `/jobs/` uses the ordinary request rate.
 
 ## Execution at the Provider or in Logos
 
-Logos decides where a batch runs when you upload the **input file**. The file
-shows which models the batch needs, and this decides where the batch can go. The
-batch uses the same place as its input file.
+Logos selects the initial destination when you upload the **input file**.
+The file identifies the models that the batch needs.
+Logos checks the permissions again when you create the batch.
 
 1. A batch body has no `model`. Logos cannot select the provider in the way it
    does for an inference request. Logos uses the provider permissions of the key
@@ -135,7 +139,7 @@ batch uses the same place as its input file.
 2. Logos uses the candidate only if it serves **every** model that the file
    names. A provider cannot run a request for a model that it does not host, and
    a batch is one job in one place.
-3. In all other cases, Logos runs the batch itself.
+3. If no provider can run the batch in `auto` mode and you did not select a provider, then Logos runs it.
 
 Logos probes a provider to find out if it serves a Batch API. A flag that you
 set by hand would become wrong with time. For example, a self-hosted
@@ -166,14 +170,12 @@ anything reaches Azure. Azure also runs one model per batch, so a file that name
 several models runs in Logos as well. The **Providers** page shows the result for
 each connected model (see [Batch status of a model](#batch-status-of-a-model)).
 
-On other providers, Logos learns from refusals. A refusal happens when the
-provider refuses a batch creation, or when a batch finishes as failed, with a
-model-availability error. Then Logos records the models of that input file as
-not batch-eligible on that provider, and runs these models itself from the next
-file on. The record expires after `LOGOS_BATCH_MODEL_ELIGIBILITY_TTL_DAYS`
-(default 90). Logos therefore finds a model that the provider adds to Batch
-later. The cost of an old record is one more refused batch. Azure refusals are
-recorded in the same way.
+If a provider rejects a model or endpoint for batches, then Logos records the refusal.
+In `auto` mode, Logos can run the requests at the standard rate if the provider refuses the upload or batch creation.
+If you select a provider or require provider execution on that request, then Logos returns the error.
+The headers on the upload do not apply to the batch creation request.
+If the provider reports a failure later, then Logos does not repeat the failed batch.
+The refusal affects subsequent uploads for that model until the record expires after `LOGOS_BATCH_MODEL_ELIGIBILITY_TTL_DAYS` (default 90 days).
 
 ### Batch Status of a Model
 
@@ -193,10 +195,11 @@ The header `X-Logos-Batch-Execution` overrides the choice:
 | --- | --- |
 | `auto` (default) | Forward when possible, run here otherwise. |
 | `logos` | Run here even when a provider could have taken it. |
-| `provider` | Fail with `501`/`model_not_available_for_batch` rather than run here. |
+| `provider` | Require provider execution. If no provider supports batches, then Logos returns `501 batch_api_not_supported`. If the selected provider cannot batch the model, then Logos returns `400 model_not_available_for_batch`. |
 
-The batch object has the field `logos_execution` (`"provider"` or `"logos"`). A
-client can use it to find out if the batch got the discounted rate.
+The `logos_execution` field shows who runs the batch.
+With `"logos"`, the standard rate applies. With `"provider"`, the rate depends on the provider and model.
+This field does not confirm a discount. See [Billing](#billing) for the cost calculation.
 
 **What a Logos-run batch does.** Logos schedules each request line through the
 ordinary pipeline at queue priority `LOW`. Logos runs `LOGOS_BATCH_LOCAL_CONCURRENCY`
@@ -323,18 +326,8 @@ model has another deployment.
    resource for each model that you want to batch. Batch is a separate
    deployment type with its own quota. A Standard deployment of the same model
    cannot run batch jobs.
-2. **Azure must offer the model for batch.** Azure adds models to Batch later
-   than to Standard, and it publishes no date for equal availability. In
-   September 2026, the Global Batch and Data Zone Batch availability tables list
-   `gpt-4.1` (and mini/nano), `gpt-4o` (and mini), `gpt-5`, `gpt-5.1`, `gpt-5.4`,
-   `gpt-5.4-mini`, `o3`, `o3-mini` and `o4-mini`. The GPT-5.5 and GPT-5.6
-   families (`gpt-5.6-luna`, `-terra`, `-sol`) are **not** available for batch.
-   There is no batch discount for them on Azure today. They have a discount on
-   OpenAI direct.
-
-   Logos does not refuse a batch that names one of these models. Logos runs it
-   itself at the standard rate with the same API. When Azure adds the model to
-   Batch, the same file uses the discounted path. The client does not change.
+2. **Azure must offer the model for batch.** Check the [Global Batch and Data Zone Batch tables](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure-region-availability#global-batch)
+   for the model and region. Support for a model in the OpenAI Batch API does not guarantee support on Azure.
 
 Run time: `completion_window` must be `"24h"`. This is a **service goal and not
 a deadline**. Azure tries to finish in 24 hours, but it does not expire jobs that

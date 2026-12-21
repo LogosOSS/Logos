@@ -5,12 +5,27 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/lib/pq"
 )
+
+// A rejected parameter on this route must not disable the model for future batches.
+var unsupportedImageEndpoint = regexp.MustCompile(`^(?:(?:the )?(?:batch )?endpoint )?["']?/(?:v1/)?images/generations["']? is not supported\b`)
+
+func isBatchRefusal(message string) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	if strings.Contains(lower, "invalid_deployment_type") || strings.Contains(lower, "batch") && strings.Contains(lower, "sku") {
+		return true
+	}
+	if strings.Contains(lower, "/images/generations") {
+		return unsupportedImageEndpoint.MatchString(lower)
+	}
+	return strings.Contains(lower, "globalbatch") || strings.Contains(lower, "batch") && strings.Contains(lower, "not supported")
+}
 
 func batchRefusalDetail(entry object) string {
 	switch code := strings.ToLower(batchText(entry["code"])); code {
@@ -43,14 +58,13 @@ func refusalReason(body object) string {
 				}
 				m = batchText(item["message"])
 			}
-			if m != "" {
+			if isBatchRefusal(m) {
 				all = append(all, m)
 			}
 		}
-		message = strings.Join(all, " ")
+		return truncateError(strings.Join(all, " "))
 	}
-	lower := strings.ToLower(message)
-	if strings.Contains(lower, "invalid_deployment_type") || strings.Contains(lower, "batch") && (strings.Contains(lower, "not supported") || strings.Contains(lower, "sku") || strings.Contains(lower, "globalbatch")) {
+	if isBatchRefusal(message) {
 		return truncateError(message)
 	}
 	return ""

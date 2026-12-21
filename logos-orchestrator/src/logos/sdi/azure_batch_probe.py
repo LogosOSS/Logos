@@ -146,8 +146,7 @@ def _image_probe_result(status_code: int, body: Dict[str, Any]) -> Tuple[Optiona
         entries = [body.get("error"), *errors] if isinstance(errors, list) else [body.get("error")]
         codes = {str(err.get("code")).lower() for err in entries if isinstance(err, dict)}
         rejected = {"invalid_deployment_type", "unsupported_batch_endpoint", "unsupported_endpoint"}
-        unsupported = _IMAGE_OPERATION in message.lower() and "not supported" in message.lower()
-        if codes & rejected or unsupported or _looks_like_batch_model_error(message):
+        if codes & rejected or _looks_like_batch_model_error(message):
             return False, message[:400] or "The Batch API refused the image deployment or endpoint."
     return None, (message or f"Image Batch support unconfirmed (HTTP {status_code}, status {status}).")[:400]
 
