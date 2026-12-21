@@ -76,7 +76,8 @@ func TestCloudCatalogWithoutOrchestrator(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer g.admission.keyStatement.Close()
-	for _, path := range []string{"/v1/models", "/openai/models", "/v1/models/bench-cloud-model", "/openai/v1/models/bench-cloud-model"} {
+	for _, path := range []string{"/v1/models", "/openai/models", "/v1/models/bench-cloud-model", "/openai/v1/models/bench-cloud-model",
+		"/v1/model/info", "/openai/model/info"} {
 		req := httptest.NewRequest("GET", path, nil)
 		req.Header.Set("X-Api-Key", "lg-bench-gw-0000")
 		w := httptest.NewRecorder()
