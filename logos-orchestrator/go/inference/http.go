@@ -26,6 +26,7 @@ import (
 )
 
 type API struct {
+	Candidates                        *sql.Stmt
 	scales                            sync.Map // canonical model name to immutable effortScale
 	EncodeAnswer                      func(context.Context, string) ([]float32, error)
 	RequestOwner                      int64

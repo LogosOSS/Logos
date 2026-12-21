@@ -232,7 +232,14 @@ func run(ctx context.Context) error {
 	trace.Routes(mux)
 	metrics := monitoring.NewMetrics(os.Getenv("PROMETHEUS_API_KEY"), api.Registry, health.Cloud)
 	metrics.Routes(mux)
-	infer := inference.API{RequestOwner: owner.ID, Metrics: metrics, Live: live, Traces: trace, DB: db, Auth: auth, Workers: api.Registry, ClientIP: health.ClientIP, Timeout: callTimeout, StreamIdle: idle, QueueTimeout: queueTimeout}
+	// Reuse the query plan across requests, but read current grants at both
+	// initial selection and dispatch after waiting for a worker.
+	candidates, err := db.PrepareContext(ctx, string(identity.InferenceCandidates))
+	if err != nil {
+		return fmt.Errorf("prepare deployment selection: %w", err)
+	}
+	defer candidates.Close()
+	infer := inference.API{Candidates: candidates, RequestOwner: owner.ID, Metrics: metrics, Live: live, Traces: trace, DB: db, Auth: auth, Workers: api.Registry, ClientIP: health.ClientIP, Timeout: callTimeout, StreamIdle: idle, QueueTimeout: queueTimeout}
 	encoder, err := openEncoder()
 	if err != nil {
 		return fmt.Errorf("open FP32 model classifier: %w", err)

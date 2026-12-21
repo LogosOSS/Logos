@@ -76,7 +76,12 @@ VALUES($1,$2,$2,array_prepend(1::real,array_fill(0::real,ARRAY[383])),'help','st
 	for _, q := range []string{"question", "another question"} {
 		seed(q)
 	}
-	a := API{DB: db, Workers: worker.NewRegistry(time.Minute), Classifier: &classification.LiveCatalog{DB: db, Encoder: fixtureEncoder{}}}
+	candidates, err := db.PrepareContext(t.Context(), string(identity.InferenceCandidates))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer candidates.Close()
+	a := API{DB: db, Candidates: candidates, Workers: worker.NewRegistry(time.Minute), Classifier: &classification.LiveCatalog{DB: db, Encoder: fixtureEncoder{}}}
 	raw, _ := json.Marshal(map[string]any{"model": name, "messages": []any{map[string]string{"role": "user", "content": "question"}}})
 	request := func(h http.Header, modelName string, hit bool) {
 		t.Helper()

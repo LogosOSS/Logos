@@ -53,7 +53,7 @@ func (a *API) cachedAnswer(w http.ResponseWriter, r *http.Request, c identity.Ca
 		if problem != nil || protocols.VirtualModel(requested) && p.applyVirtual(requested, len(r.Header.Values("Policy")) != 0) != nil {
 			return nil, false
 		}
-		permitted, problem := allowedDeployments(ctx, a.DB, c.ID)
+		permitted, problem := allowedDeployments(ctx, a.Candidates, c.ID)
 		if problem != nil || !slices.ContainsFunc(permitted, p.allows) {
 			return nil, false
 		}

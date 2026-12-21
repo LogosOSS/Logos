@@ -205,7 +205,7 @@ func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, mod
 			return nil, bad
 		}
 	}
-	all, bad := allowedDeployments(ctx, db, c.ID)
+	all, bad := allowedDeployments(ctx, a.Candidates, c.ID)
 	if bad != nil {
 		return nil, bad
 	}
@@ -317,8 +317,8 @@ func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, mod
 	return eligible, nil
 }
 
-func allowedDeployments(ctx context.Context, db *sql.DB, keyID int) ([]deployment, *fault) {
-	rows, err := identity.InferenceCandidates.Query(ctx, db, keyID)
+func allowedDeployments(ctx context.Context, candidates *sql.Stmt, keyID int) ([]deployment, *fault) {
+	rows, err := candidates.QueryContext(ctx, keyID)
 	if err != nil {
 		return nil, &fault{503, "Deployment catalog unavailable"}
 	}
