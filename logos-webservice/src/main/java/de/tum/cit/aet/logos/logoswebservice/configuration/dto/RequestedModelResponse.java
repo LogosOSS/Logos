@@ -9,10 +9,13 @@ package de.tum.cit.aet.logos.logoswebservice.configuration.dto;
  * {@code license_status} is {@code pending} (no license fetched yet),
  * {@code available} (a license exists to accept) or {@code no_license}
  * (the repository carries no license information), and {@code license_approved}
- * whether the Logos admin has accepted the agreement. With the global
- * SNAKE_CASE naming strategy this serializes to {@code id}/{@code name}/
- * {@code request_count}/{@code has_voted}/{@code is_gated}/
- * {@code first_requesting_team}/{@code license_status}/{@code license_approved}.
+ * whether the Logos admin has accepted the agreement, and the lifecycle
+ * {@code status} of the table's status column ({@code gated}, {@code pending},
+ * {@code accepted}, and the reserved {@code calibration_running} /
+ * {@code calibration_failed}). With the global SNAKE_CASE naming strategy this
+ * serializes to {@code id}/{@code name}/{@code request_count}/{@code has_voted}/
+ * {@code is_gated}/{@code first_requesting_team}/{@code license_status}/
+ * {@code license_approved}/{@code status}.
  */
 public record RequestedModelResponse(
     Integer id,
@@ -22,5 +25,6 @@ public record RequestedModelResponse(
     Boolean isGated,
     Integer firstRequestingTeam,
     String licenseStatus,
-    Boolean licenseApproved
+    Boolean licenseApproved,
+    String status
 ) {}

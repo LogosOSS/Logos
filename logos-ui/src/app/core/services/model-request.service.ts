@@ -16,6 +16,19 @@ export type LicenseStatus = 'pending' | 'available' | 'no_license';
  * The keys mirror the columns of the `requested_models` / `requested_model_votes`
  * tables (the webservice serializes in snake_case).
  */
+/**
+ * The lifecycle status of a requested model: gated while the repository blocks
+ * the central token, pending until the agreement is accepted, accepted once the
+ * Logos admin and the requesting team's app admin accepted it. The two
+ * calibration statuses are reserved for when calibration data exists.
+ */
+export type ModelRequestStatus =
+  | 'gated'
+  | 'pending'
+  | 'accepted'
+  | 'calibration_running'
+  | 'calibration_failed';
+
 export interface ModelRequest {
   id: number;
   name: string;
@@ -27,6 +40,7 @@ export interface ModelRequest {
   license_status: LicenseStatus;
   /** The Logos admin's acceptance of the model's license. */
   license_approved: boolean;
+  status: ModelRequestStatus;
 }
 
 /**
@@ -116,6 +130,14 @@ export class ModelRequestService {
 
   list(): Promise<ModelRequestsResponse> {
     return firstValueFrom(this.http.post<ModelRequestsResponse>('/api/logosdb/get_model_requests', {}));
+  }
+
+  /**
+   * Every model name Logos serves — the whole catalogue, not just the
+   * caller's team's models — for the name field's suggestions.
+   */
+  modelNames(): Promise<string[]> {
+    return firstValueFrom(this.http.post<string[]>('/api/logosdb/get_model_names', {}));
   }
 
   /**
