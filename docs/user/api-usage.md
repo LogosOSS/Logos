@@ -22,6 +22,32 @@ curl https://logos.aet.cit.tum.de/v1/chat/completions \
   -d '{"model":"your-model","stream":true,"messages":[{"role":"user","content":"Explain recursion."}]}'
 ```
 
+## Web search in OpenClient
+
+Use the Logos server URL with the suffix `/v1` in OpenClient.
+Logos also accepts the extra `/v1` that OpenClient adds to the search paths.
+
+1. Select a chat model that supports function calls.
+2. In **Settings**, go to **Web Search** and select **Load Available Tools**.
+3. Select `logos-search`.
+4. Start a new chat and enable web search.
+
+OpenClient reads the model capabilities from `GET /v1/model/info`.
+If automatic detection misses a capability, open the model settings and disable **Automatic capabilities**.
+Select **Tools** for function calls and **Vision** for image input if the model supports these features.
+Start a new chat after you change the settings.
+
+Logos sends the search query to DuckDuckGo. Each request requires a Logos API key.
+
+| Request | Result |
+| --- | --- |
+| `GET /v1/search/tools` | List of search tools with the tool name and search provider |
+| `POST /v1/search/logos-search` | Search results with a title, URL and text excerpt for each page |
+
+Send a JSON body such as `{"query":"solar eclipse","max_results":5}`.
+The query can contain 1 to 500 characters. The result limit is 1 to 20, with a default of 10.
+Logos returns up to 10 results from the search provider.
+
 ## Reusing answers to similar questions
 
 Logos can answer a chat-completions request with a stored answer to a similar
