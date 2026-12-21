@@ -114,6 +114,7 @@ type session struct {
 	Snapshot
 	canCancel bool
 	conn      *websocket.Conn
+	writing   chan struct{}
 	life      context.Context
 	stop      context.CancelCauseFunc
 	pending   map[string]chan Frame
@@ -219,7 +220,7 @@ func (r *Registry) attach(ctx context.Context, conn *websocket.Conn, a Admission
 	life, stop := context.WithCancelCause(ctx)
 	now := time.Now().UTC()
 	s := &session{restoreWake: make(chan struct{}, 1), profileStatus: make(chan Frame, 1), refresh: nodeRefresh{pending: map[string]bool{}, signal: make(chan struct{}, 1)}, connected: now, Snapshot: Snapshot{Provider: a.Provider, ID: randomID(), Worker: a.Worker, Capabilities: a.Capabilities, Configured: a.Configured,
-		Heartbeat: now, Runtime: map[string]json.RawMessage{}, Events: []json.RawMessage{}}, conn: conn, life: life, stop: stop, pending: map[string]chan Frame{}, streams: map[string]*commandStream{}}
+		Heartbeat: now, Runtime: map[string]json.RawMessage{}, Events: []json.RawMessage{}}, conn: conn, writing: make(chan struct{}, 1), life: life, stop: stop, pending: map[string]chan Frame{}, streams: map[string]*commandStream{}}
 	r.mu.Lock()
 	if err := r.conflict(a, now); err != nil {
 		r.mu.Unlock()
@@ -427,6 +428,29 @@ func (r *Registry) receive(s *session, f Frame) error {
 	return nil
 }
 
+// Cancel queued commands before dispatch. Once a frame starts, only session
+// shutdown or a stalled write may interrupt it. Canceling a websocket.Write
+// closes the connection for every other command sharing this session.
+func (s *session) writeCommand(ctx context.Context, data []byte) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.life.Done():
+		return context.Cause(s.life)
+	case s.writing <- struct{}{}:
+	}
+	defer func() { <-s.writing }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := context.Cause(s.life); err != nil {
+		return err
+	}
+	writeCtx, cancel := context.WithTimeout(s.life, 30*time.Second)
+	defer cancel()
+	return s.conn.Write(writeCtx, websocket.MessageText, data)
+}
+
 // Command waits for the response associated with this command on this session.
 // Disconnect and replacement release all callers immediately.
 func (r *Registry) Command(ctx context.Context, provider int64, action string, params map[string]any) (Frame, error) {
@@ -496,7 +520,7 @@ func (r *Registry) commandObserved(ctx context.Context, provider int64, action s
 	s.pending[id] = result
 	r.mu.Unlock()
 	defer func() { r.mu.Lock(); delete(s.pending, id); r.mu.Unlock() }()
-	if err := s.conn.Write(ctx, websocket.MessageText, data); err != nil {
+	if err := s.writeCommand(ctx, data); err != nil {
 		undoStart()
 		return Frame{}, err
 	}

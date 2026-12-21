@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -25,6 +26,40 @@ func (repository) Provider(_ context.Context, key string) (Admission, error) {
 }
 func (repository) IsAdmin(_ context.Context, key string) (bool, error) {
 	return key == "administrator", nil
+}
+
+func TestCanceledCallsDoNotWriteQueuedFrames(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewRegistry(time.Minute)
+		s, err := r.attach(t.Context(), nil, Admission{Provider: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.stop(ErrOffline)
+		s.writing <- struct{}{}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 2)
+		go func() { _, err := r.Command(ctx, 1, "infer", nil); done <- err }()
+		go func() { done <- r.Stream(ctx, 1, "infer_stream", nil, time.Second, nil) }()
+		synctest.Wait()
+		if len(s.pending) != 1 || len(s.streams) != 1 {
+			t.Fatal("expected both calls to wait for the writer")
+		}
+		cancel()
+		for range 2 {
+			if err := <-done; !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+		}
+		if len(s.pending) != 0 || len(s.streams) != 0 {
+			t.Fatal("canceled calls remained registered")
+		}
+		<-s.writing
+		if err := s.writeCommand(ctx, nil); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestWebSocketSessionAndCommands(t *testing.T) {

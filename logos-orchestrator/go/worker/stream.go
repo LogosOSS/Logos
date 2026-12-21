@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/coder/websocket"
 )
 
 type StreamLimits struct {
@@ -120,7 +118,7 @@ func (r *Registry) stream(ctx context.Context, provider int64, action string, pa
 			r.metrics.cancellation.WithLabelValues("unsupported").Inc()
 		}
 	}()
-	if err := s.conn.Write(ctx, websocket.MessageText, wire); err != nil {
+	if err := s.writeCommand(ctx, wire); err != nil {
 		return err
 	}
 	sent = true
