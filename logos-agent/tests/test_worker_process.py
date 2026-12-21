@@ -106,25 +106,83 @@ async def test_runner_will_not_start_with_invalid_configuration_or_without_regis
     worker.manager.stop.assert_not_awaited()
 
 
-async def test_failed_workspace_cleanup_is_retried_and_only_owned_volumes_are_removed(monkeypatch):
-    pending = {"id": 5, "volume_name": "logos_agent_ws_a", "cache_name": "logos_agent_cache_a"}
-    removals = AsyncMock(side_effect=[OSError("busy"), None, None])
-    monkeypatch.setattr(docker_engine, "remove_volume", removals)
-    post = AsyncMock(
-        side_effect=[
-            [{**pending, "volume_name": "logos_agent_ws_invalid/name"}],
-            [pending],  # Checkout is still mounted; leave this command pending.
-            [pending],
-            {},
-        ]
-    )
+def _queue(monkeypatch, rows, page=2):
+    """A cleanup queue on Core that pages by `after` and forgets acknowledged entries."""
+    queue = {row["id"]: row for row in rows}
+
+    async def post(path, body):
+        if path == "volumes/pending":
+            return [row for key, row in sorted(queue.items()) if key > body["after"]][:page]
+        queue.pop(int(path.split("/")[1]))
+        return {}
+
     monkeypatch.setattr(worker.worker_client, "post", post)
-    # End the loop after its last poll; cancellation propagates immediately.
-    monkeypatch.setattr(worker.asyncio, "sleep", AsyncMock(side_effect=[None, None, asyncio.CancelledError]))
+    return queue
+
+
+def _volumes(*ids):
+    return [{"id": i, "volume_name": f"logos_agent_ws_{i}", "cache_name": f"logos_agent_cache_{i}"} for i in ids]
+
+
+async def test_volume_that_cannot_be_removed_does_not_block_the_cleanup_queue(monkeypatch, caplog):
+    rows = _volumes(1, 2, 3, 4, 5)
+    rows[1]["volume_name"] = "logos_agent_ws_invalid/name"
+    queue = _queue(monkeypatch, rows)
+
+    async def remove(name):
+        if name == "logos_agent_ws_1":
+            raise OSError("busy")
+
+    removals = AsyncMock(side_effect=remove)
+    monkeypatch.setattr(docker_engine, "remove_volume", removals)
+    await worker._sweep_volumes()
+    # The busy checkout and the invalid name stay queued; every entry behind them is removed and acknowledged.
+    assert sorted(queue) == [1, 2]
+    removed = [entry.args[0] for entry in removals.await_args_list]
+    assert removed == ["logos_agent_ws_1", *(f"logos_agent_{kind}_{i}" for i in (3, 4, 5) for kind in ("ws", "cache"))]
+    assert "deferred for 2 volume(s) (OSError)" in caplog.text
+
+
+async def test_cleanup_sweep_ends_when_core_ignores_the_queue_position(monkeypatch):
+    pending = _volumes(5)
+    post = AsyncMock(return_value=pending)
+    monkeypatch.setattr(worker.worker_client, "post", post)
+    monkeypatch.setattr(docker_engine, "remove_volume", AsyncMock(side_effect=OSError("busy")))
+    await worker._sweep_volumes()
+    assert post.await_args_list == [call("volumes/pending", {"after": 0}), call("volumes/pending", {"after": 5})]
+
+
+@pytest.mark.parametrize(
+    "state, managed, removed", [("exited", "true", True), ("running", "true", False), ("exited", None, False)]
+)
+async def test_retired_volume_takes_only_stopped_session_containers_with_it(monkeypatch, state, managed, removed):
+    in_use = docker_engine.DockerError(409, "volume is in use")
+    volume = AsyncMock(side_effect=[in_use, None])
+    container = AsyncMock()
+    labels = {"logos.agent.managed": managed} if managed else {}
+    using = AsyncMock(return_value=[{"Id": "abc", "State": state, "Labels": labels}])
+    monkeypatch.setattr(docker_engine, "remove_volume", volume)
+    monkeypatch.setattr(docker_engine, "remove_container", container)
+    monkeypatch.setattr(docker_engine, "containers_using_volume", using)
+    if removed:
+        await worker._remove_retired_volume("logos_agent_ws_a")
+        container.assert_awaited_once_with("abc", force=False)
+        assert volume.await_count == 2
+    else:
+        with pytest.raises(RuntimeError, match="mounted"):
+            await worker._remove_retired_volume("logos_agent_ws_a")
+        container.assert_not_awaited()
+        assert volume.await_count == 1
+
+
+async def test_cleanup_loop_survives_a_failed_sweep(monkeypatch):
+    sweep = AsyncMock(side_effect=[httpx.ConnectError("offline"), None])
+    monkeypatch.setattr(worker, "_sweep_volumes", sweep)
+    # End the loop after its second sweep; cancellation propagates immediately.
+    monkeypatch.setattr(worker.asyncio, "sleep", AsyncMock(side_effect=[None, asyncio.CancelledError]))
     with pytest.raises(asyncio.CancelledError):
         await worker._cleanup_volumes()
-    assert removals.await_args_list == [call("logos_agent_ws_a"), call("logos_agent_ws_a"), call("logos_agent_cache_a")]
-    assert post.await_args_list == [call("volumes/pending", {})] * 3 + [call("volumes/5/removed", {})]
+    assert sweep.await_count == 2
 
 
 def test_agent_creation_intent_persists_and_cannot_be_replaced(tmp_path):
