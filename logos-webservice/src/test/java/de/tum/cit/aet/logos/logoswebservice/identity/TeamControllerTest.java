@@ -2,6 +2,8 @@ package de.tum.cit.aet.logos.logoswebservice.identity;
 
 import static org.hamcrest.Matchers.contains;
 
+import com.jayway.jsonpath.JsonPath;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -97,6 +99,26 @@ class TeamControllerTest {
                 .content("{\"name\":\"new-team\",\"privacy_scope\":\"LOCAL\",\"owner_ids\":[]}"))
            .andExpect(status().isOk())
            .andExpect(jsonPath("$.name").value("new-team"));
+    }
+
+    // A team created through the API defaults to 60 rpm / 100000 tpm for both
+    // cloud and local, and a zero default key budget.
+    @Test
+    void createTeam_applies_default_limits_and_zero_budget() throws Exception {
+        String response = mvc.perform(post("/teams")
+                .with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"name\":\"default-limits-team\",\"privacy_scope\":\"LOCAL\"}"))
+           .andExpect(status().isOk())
+           .andReturn().getResponse().getContentAsString();
+        int teamId = JsonPath.read(response, "$.id");
+        mvc.perform(get("/teams/" + teamId + "/members").with(TestJwt.adminUser()))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.team.default_cloud_rpm_limit").value(60))
+           .andExpect(jsonPath("$.team.default_cloud_tpm_limit").value(100000))
+           .andExpect(jsonPath("$.team.default_local_rpm_limit").value(60))
+           .andExpect(jsonPath("$.team.default_local_tpm_limit").value(100000))
+           .andExpect(jsonPath("$.team.default_monthly_budget_micro_cents").value(0));
     }
 
     @Test

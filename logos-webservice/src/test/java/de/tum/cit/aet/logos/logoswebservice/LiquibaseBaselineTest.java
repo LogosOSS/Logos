@@ -614,6 +614,23 @@ class LiquibaseBaselineTest {
         assertThat(keyPriority("lg-default-dev")).isEqualTo(0);
     }
 
+    @Test
+    void migration147_teamDefaultLimitsAndBudget() {
+        // A team row that omits the limit/budget columns gets 60 rpm and
+        // 100000 tpm for both cloud and local, and a zero default key budget.
+        Integer teamId = jdbc.queryForObject(
+            "INSERT INTO teams (name) VALUES ('Default Limits') RETURNING id", Integer.class);
+        var row = jdbc.queryForMap(
+            "SELECT default_cloud_rpm_limit, default_cloud_tpm_limit, default_local_rpm_limit, "
+                + "default_local_tpm_limit, default_monthly_budget_micro_cents "
+                + "FROM teams WHERE id=?", teamId);
+        assertThat(((Number) row.get("default_cloud_rpm_limit")).intValue()).isEqualTo(60);
+        assertThat(((Number) row.get("default_cloud_tpm_limit")).intValue()).isEqualTo(100000);
+        assertThat(((Number) row.get("default_local_rpm_limit")).intValue()).isEqualTo(60);
+        assertThat(((Number) row.get("default_local_tpm_limit")).intValue()).isEqualTo(100000);
+        assertThat(((Number) row.get("default_monthly_budget_micro_cents")).longValue()).isEqualTo(0L);
+    }
+
     private int keyPriority(String keyValue) {
         Number priority = jdbc.queryForObject(
             "SELECT default_priority FROM api_keys WHERE key_value=?", Number.class, keyValue);
