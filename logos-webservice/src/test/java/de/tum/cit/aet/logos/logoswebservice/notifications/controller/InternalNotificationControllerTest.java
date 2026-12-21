@@ -6,6 +6,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -111,12 +113,13 @@ class InternalNotificationControllerTest {
            .andExpect(status().isUnauthorized());
     }
 
-    @Test
-    void unknownTypeIsBadRequest() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"nope", "trust_remote_code_required", "trust_remote_code_update"})
+    void unsupportedTypeIsBadRequest(String type) throws Exception {
         mvc.perform(post("/internal/notifications")
                 .header("Authorization", "Bearer test-internal-secret")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"type\":\"nope\",\"title\":\"x\","
+                .content("{\"type\":\"" + type + "\",\"title\":\"x\","
                     + "\"targets\":[{\"kind\":\"role\",\"role\":\"app_admin\"}]}"))
            .andExpect(status().isBadRequest());
     }

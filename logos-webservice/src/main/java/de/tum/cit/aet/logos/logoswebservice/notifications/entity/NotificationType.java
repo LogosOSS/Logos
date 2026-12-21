@@ -50,15 +50,23 @@ public enum NotificationType {
     /** Successful cloud requests settled with an estimated charge. */
     cloud_billing_fallback,
     /** Successful cloud requests for which a complete charge is unknown. */
-    cloud_billing_unknown;
+    cloud_billing_unknown,
+    /** Stored approval requests remain readable across deployments that do not publish them. */
+    trust_remote_code_required,
+    /** Stored notifications about changes to previously approved model code. */
+    trust_remote_code_update;
 
-    /** @return the type whose value equals {@code value}, if any. */
+    /** @return the publishable type whose value equals {@code value}, if any. */
     public static Optional<NotificationType> fromValue(String value) {
         if (value == null) {
             return Optional.empty();
         }
         try {
-            return Optional.of(NotificationType.valueOf(value));
+            NotificationType type = NotificationType.valueOf(value);
+            return switch (type) {
+                case trust_remote_code_required, trust_remote_code_update -> Optional.empty();
+                default -> Optional.of(type);
+            };
         } catch (IllegalArgumentException e) {
             return Optional.empty();
         }

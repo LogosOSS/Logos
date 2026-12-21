@@ -14,6 +14,7 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.jdbc.Sql;
+import org.springframework.test.context.jdbc.SqlMergeMode;
 import org.springframework.test.web.servlet.MockMvc;
 
 import de.tum.cit.aet.logos.logoswebservice.TestContainersConfig;
@@ -60,6 +61,19 @@ class NotificationControllerTest {
         mvc.perform(get("/me/notifications").with(TestJwt.logosAdmin()))
            .andExpect(status().isOk())
            .andExpect(jsonPath("$.total_elements").value(3));
+    }
+
+    @Test
+    @SqlMergeMode(SqlMergeMode.MergeMode.MERGE)
+    @Sql(statements = {
+        "UPDATE notifications SET type='trust_remote_code_required' WHERE id=9002",
+        "UPDATE notifications SET type='trust_remote_code_update' WHERE id=9003"
+    })
+    void inboxRetainsExistingRemoteCodeNotifications() throws Exception {
+        mvc.perform(get("/me/notifications").with(TestJwt.logosAdmin()))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.content[?(@.type == 'trust_remote_code_required')]").isNotEmpty())
+           .andExpect(jsonPath("$.content[?(@.type == 'trust_remote_code_update')]").isNotEmpty());
     }
 
     @Test
