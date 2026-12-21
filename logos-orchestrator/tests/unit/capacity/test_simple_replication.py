@@ -93,11 +93,13 @@ def _busy_worker(monkeypatch, *, free=95_000):
 
 
 async def test_engine_waiter_triggers_after_measured_startup_cost_without_a_demand_score(monkeypatch):
-    _, _, cycle = _busy_worker(monkeypatch)
+    _, provider, cycle = _busy_worker(monkeypatch)
+    provider.profiles["org/busy"].disk_size_bytes = 9000 * 1024**2
     assert await cycle(0, 1) == []
     assert await cycle(8, 2) == []
     actions = await cycle(9, 3)
     assert [(a.action, a.lane_id, a.params["gpu_devices"]) for a in actions] == [("load", "planner-org_busy-2", "0")]
+    assert actions[0].projected_host_ram_mb == 9000
 
 
 async def test_simple_does_not_count_stale_reports_or_separate_bursts_as_sustained_load(monkeypatch):

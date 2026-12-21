@@ -49,8 +49,12 @@ Logos Admins see all the tabs that follow. Other members see only
 ### Overview
 
 This tab shows the number of members, the active keys, the permitted models
-and the budget use of the members. It also shows the defaults that apply when a
-key or a member has no individual limit.
+and the monthly cloud costs of the members. **Monthly Member Budget** shows the
+shared limit. **Key Budget / Month** shows the default for keys without an individual limit.
+
+In this example, the team reduced the shared limit to $0 after members spent $0.40.
+**Unlimited** applies only to the default for each key. The shared limit still blocks
+cloud requests from personal keys, except for providers with a separate budget.
 
 ![Team detail — Overview](/img/roles/team-detail-overview.png)
 
@@ -72,7 +76,10 @@ In **Users → Import CSV** you can also choose one target team, map a team name
 
 This tab shows the application (service) keys of the team. You can create,
 rotate and revoke keys. You can also set limits and model permissions for each
-key.
+key. Application keys do not use the shared member budget.
+
+In **Edit key**, leave **Budget Limit (USD)** blank to use the **Default Key Budget**.
+Enter `0` to block cloud requests from this key. **Budget Used** shows the source of the limit.
 
 Select **Show permissions** next to a key to see which models it can use and which providers serve each model.
 In **Members**, expand a developer key to see the same list.
@@ -266,6 +273,22 @@ has Likert profile ratings, the tab shows a spider chart next to it.
 
 This tab shows which catalogue models the team can use.
 
+The **Team Models** table shows the models that have an individual grant.
+
+#### Auto-Allowed Models
+
+The **Auto-Allowed Models** section shows the models that the team can use without an individual grant.
+A Logos Admin selects [**Allow all synced models**](logos-admin.md#teams) for a cloud provider of the team.
+Then the section shows each model that Logos confirms in a sync with that provider.
+
+- The **Auto-Allowed on** column shows the cloud provider that gives the access. The access applies only on that provider.
+- If the provider gets a new synced model, then the section shows it. You do not change the team permissions.
+- You cannot remove a model in this section. A Logos Admin clears the option for the provider.
+- **Also granted individually** identifies a model that is also in the **Team Models** table.
+  This model stays available if a Logos Admin clears the option.
+
+If no cloud provider of the team has the option, then the tab does not show this section.
+
 #### Alias Grants
 
 The **Aliases** section is below the model list. An alias is a second name of a
@@ -287,7 +310,7 @@ applies at once.
   the team cannot use. You cannot grant this alias. You can revoke an existing
   grant.
 
-![Team detail — Models with the Aliases section](/img/roles/team-detail-models.png)
+![Team detail — Models with the Auto-Allowed Models and Aliases sections](/img/roles/team-detail-models.png)
 
 #### Model Requests
 
@@ -332,8 +355,8 @@ Under **Public stats** you decide whether the team appears on the public
 statistics page (`/usage`). There you can also give the team a **Category**,
 for example "Research" or "Teaching". The public page groups teams by this
 label. Select an existing category from the list, explicitly create a new one, or
-select **Uncategorized** to clear it. Apply these choices with **Save Public Stats**
-in the same section; **Save Settings** below only saves the budget and rate limits.
+select **Uncategorized** to clear it. Select **Save Public Stats** to apply these choices.
+This action does not change budgets or rate limits.
 A confirmation appears after saving. The public page refreshes periodically, so
 changes may take up to 30 minutes to appear with the default cache setting.
 
@@ -352,12 +375,29 @@ Both options are off by default. This chart does not show GPU utilization.
 
 ![Public stats page with hourly local request arrivals](/img/roles/public-stats-hourly-load.png)
 
+#### Cloud budgets
+
+Each section has its own save button. You can change one section and keep unsaved changes in another section.
+
+1. Under **Overall Team Limits**, set the **Monthly Member Budget (USD)** for all personal keys together.
+2. Enter a monthly amount or select **Unlimited** to remove this limit.
+3. Select **Save Team Limit**.
+4. Under **Default Limits**, set the **Default Key Budget (USD)** for each key without an individual limit.
+5. Select **Save Default Limits** to save this budget and any changes to the rate limits.
+
+For either budget, enter `0` to block the cloud requests that use this budget.
+**Unlimited** removes only the selected limit. Other limits still apply. Permitted local models stay available.
+
+Under **Sponsored Providers**, select a cloud provider and enter a **Monthly cap (USD)** or select **Unlimited**.
+Select **Add Provider Budget**. The separate budget replaces the shared member limit for this provider.
+Each key still has its own limit.
+
+![Team settings with a $0 member limit and an unlimited default key budget](/img/roles/team-detail-settings.png)
+
 Provider batches do not reserve budget. At batch creation, Logos checks only costs that it already settled.
 A provider batch counts against the budget only after it finishes and Logos settles its costs.
 Thus, several batches can start with the same budget left and exceed the key or team budget.
 See [Batch budget checks](../batch-processing.md#permission-ownership-and-budget-checks).
-
-![Team detail — Settings](/img/roles/team-detail-settings.png)
 
 ## My Workspace
 

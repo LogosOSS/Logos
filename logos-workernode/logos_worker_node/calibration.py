@@ -1,4 +1,4 @@
-"""Shared calibration engine for VRAM profiling.
+"""Shared calibration engine for VRAM and host RAM profiling.
 
 Driven by the worker's calibration session (``logos_bridge.py``), which
 Logos starts in its maintenance window.
@@ -6,9 +6,9 @@ Logos starts in its maintenance window.
 The calibration process sweeps KV cache sizes upward (starting at
 ``_KV_CACHE_MIN_STEP_MB`` floor, up to ``_KV_CACHE_VRAM_CAP_RATIO`` of
 per-GPU VRAM in ``_KV_CACHE_MIN_STEP_MB`` steps) and records the
-``(kv_cache_mb, max_model_len)`` curve. It measures real VRAM in awake and
-sleeping states; the session hands the result to the profile registry,
-which reports it to Logos.
+``(kv_cache_mb, max_model_len)`` curve. It measures VRAM and host RAM in
+awake and sleeping states. The session hands the result to the profile
+registry, which reports it to Logos.
 
 Sleep capability is verified, not assumed: after the sleep measurement the
 model is woken again (``/wake_up``) and must answer a second test request.
@@ -51,6 +51,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 from logos_worker_node.gpu_slice import calibration_gpu_slice, parse_gpu_indices
 from logos_worker_node.gpu_watchdog import DEFAULT_POLL_INTERVAL_S
+from logos_worker_node.host_ram import measure_process_tree_host_ram_mb
 from logos_worker_node.vllm_compat import (
     _BAKED_QUANT_METHODS_FILENAME,
     _FATAL_LOAD_ERROR_PATTERNS,
@@ -1205,6 +1206,12 @@ def _build_vllm_cmd(
         cmd.extend(["--quantization", quant])
     if kv_cache_dtype:
         cmd.extend(["--kv-cache-dtype", kv_cache_dtype])
+    # Match the serving lane's explicit host allocations during the probe.
+    offload_gb = float(plan.get("cpu_offload_gb") or 0)
+    if offload_gb > 0:
+        cmd.extend(["--cpu-offload-gb", str(offload_gb)])
+    if plan.get("mm_processor_cache_gb") is not None:
+        cmd.extend(["--mm-processor-cache-gb", str(float(plan["mm_processor_cache_gb"]))])
     if enforce_eager:
         cmd.append("--enforce-eager")
     if disable_custom_all_reduce:
@@ -1990,6 +1997,9 @@ class CalibrationResult:
     # the profile so the worker can detect mismatches against production overrides
     # and trigger recalibration when CUDA-graph state would change the footprint.
     enforce_eager: bool = False
+    # Total host RAM of the warmed probe across all tensor-parallel ranks.
+    # None means the process tree could not be measured.
+    host_ram_mb: float | None = None
     # Peak transient host-RAM consumption measured during the sleep call
     # (one of sleep_l1 / sleep_l2 depending on `sleep_level` for this run).
     # Captured by sampling /proc/meminfo MemAvailable at ~50ms during the
@@ -2116,6 +2126,16 @@ class CalibrationResult:
     # The runs at the other tensor-parallel sizes that also worked; the result
     # itself is the one the lane uses. Filled by the TP search, never by a probe.
     other_tp_results: list[CalibrationResult] = field(default_factory=list)
+
+
+def _sample_awake_host_ram_mb(pid: int) -> float | None:
+    """Measure the warmed probe's process tree independently of other lanes."""
+    mb, source = measure_process_tree_host_ram_mb(pid)
+    if mb <= 0 or not math.isfinite(mb):
+        logger.info("        awake host RAM unavailable for probe PID %d", pid)
+        return None
+    logger.info("        awake host RAM = %.0f MiB (process tree %s)", mb, source.upper())
+    return mb
 
 
 def _sample_host_ram_available_mb() -> float | None:
@@ -2722,14 +2742,8 @@ def _calibrate_model_probe(
     # the deciding one when the search finally gives up.
     _stages_box: list[list[dict[str, Any]]] = []
 
-    # Sibling latch for the host-RAM block: the source fallback left a
-    # cached tree the host cannot absorb (see
-    # _reconcile_ram_cache_after_source_fallback). Once set, every
-    # remaining _try_start short-circuits — the state is stable until the
-    # host frees RAM or the holding reference goes away, so retrying other
-    # kv values would only pile more disk-read pressure onto an already
-    # over-committed host. The run fails with the reason instead of a
-    # generic "no working kv".
+    # Neither a different KV size nor more GPUs frees host RAM for a
+    # retained cache entry or the process tree. Retry in a later session.
     _host_ram_blocked_box: list[str] = []
 
     # Sibling latch for a fatal pattern with persist=False (see
@@ -2778,7 +2792,8 @@ def _calibrate_model_probe(
             partial.error = f"node degraded ({pat.reason_code}): {pat.description}"
             return
         if _host_ram_blocked_box:
-            partial.error = f"host RAM below the RAM-cache floor: {_host_ram_blocked_box[0]}"
+            partial.retryable_fatal_reason = "host-ram-pressure"
+            partial.error = _host_ram_blocked_box[0]
             return
         # Not unsupported_reason: this one isn't persisted, so it must not
         # read as permanently blacklisted elsewhere (DB, orchestrator, UI).
@@ -2859,8 +2874,7 @@ def _calibrate_model_probe(
                 # "no working kv" — nothing more to try, the state is
                 # stable until the host frees RAM or the holding
                 # reference goes away.
-                if not _host_ram_blocked_box:
-                    _host_ram_blocked_box.append(_host_ram_block)
+                _host_ram_blocked_box.append(f"host RAM below the RAM-cache floor: {_host_ram_block}")
                 logger.error(
                     "  [RAM cache] %s — %s; aborting the calibration probe",
                     model,
@@ -2872,6 +2886,17 @@ def _calibrate_model_probe(
             # The copy was admitted (or fell back to the source) — never
             # retry the decision on a later probe attempt.
             _ram_cached = True
+        # Check after any tmpfs copy and before each real spawn, including
+        # source-backed probes. A first calibration has no measurement yet.
+        required_mb = plan.get("_host_ram_mb")
+        if required_mb and required_mb > 0:
+            available_mb = _sample_host_ram_available_mb()
+            if available_mb is not None and available_mb < required_mb:
+                _host_ram_blocked_box.append(
+                    f"Insufficient host RAM for calibration. Need {required_mb:.0f} MiB, "
+                    f"only {available_mb:.0f} MiB available."
+                )
+                return None
         # Remember where this probe's output starts so every later extraction
         # parses THIS probe rather than the tail of the shared append log.
         _spawn_log_offset = _log_size(log_path)
@@ -3301,8 +3326,8 @@ def _calibrate_model_probe(
                 kv_lo = kv
                 first_mml = mml
                 break
-            if _capacity_oom_box:
-                break  # real OOM — a larger kv will only need more, not less
+            if _capacity_oom_box or _host_ram_blocked_box:
+                break  # a larger KV cannot relieve memory pressure
             kv += _KV_CACHE_MIN_STEP_MB
         if kv_lo is None:
             # This text fires for two distinct causes: a real capacity
@@ -3665,12 +3690,12 @@ def _calibrate_model_probe(
                 warmup_dt,
             )
 
-        # Phase 3 — Measure awake VRAM
+        # Phase 3 — Measure the warmed probe before any sleep offload.
         if cancel_event is not None and cancel_event.is_set():
             logger.info("  Calibration cancelled before Phase 3.")
             partial.error = "cancelled"
             return partial
-        logger.info("  [3/6] Measuring awake VRAM (settling %.0fs)...", _VRAM_SETTLE_S)
+        logger.info("  [3/6] Measuring awake VRAM and host RAM (settling %.0fs)...", _VRAM_SETTLE_S)
         time.sleep(_VRAM_SETTLE_S)
         try:
             awake_total_mb = sample_vram_mb(gpu_indices)
@@ -3679,6 +3704,7 @@ def _calibrate_model_probe(
             logger.warning("  ERROR: %s", partial.error)
             return partial
         loaded_vram_mb = max(awake_total_mb - baseline_mb, 0.0)
+        host_ram_mb = _sample_awake_host_ram_mb(proc.pid)
         # base_residency_mb is the full loaded footprint (weights + KV).
         # The scheduler uses it directly — no separate KV addition on top.
         base_residency_mb = loaded_vram_mb
@@ -3965,6 +3991,7 @@ def _calibrate_model_probe(
             calibrated_at=time.time(),
             enforce_eager=eager_mode,
             sleep_mode_disabled=sleep_mode_disabled,
+            host_ram_mb=host_ram_mb,
             sleep_l1_transient_host_ram_mb=(sleep_transient_mb if sleep_level == 1 else None),
             sleep_l2_transient_host_ram_mb=(sleep_transient_mb if sleep_level == 2 else None),
             host_ram_residual_mb=host_ram_residual_mb,
@@ -4023,6 +4050,7 @@ def calibrations_by_tp(r: CalibrationResult) -> list[dict[str, Any]]:
             "tp": tp,
             "base_residency_mb": round(run.base_residency_mb, 1),
             "loaded_vram_mb": round(run.loaded_vram_mb, 1),
+            "host_ram_mb": round(run.host_ram_mb, 1) if run.host_ram_mb is not None else None,
             "calibrated_kv_mb": round(run.kv_cache_sent_mb, 1) if run.kv_cache_sent_mb > 0 else None,
             "min_kv_cache_mb": round(run.min_kv_cache_mb, 1) if run.min_kv_cache_mb > 0 else None,
             "max_kv_cache_mb": round(run.max_kv_cache_mb, 1) if run.max_kv_cache_mb > 0 else None,
@@ -4046,6 +4074,7 @@ def result_to_profile_dict(r: CalibrationResult) -> dict[str, Any]:
     """
     return {
         "loaded_vram_mb": round(r.loaded_vram_mb, 1),
+        "host_ram_mb": round(r.host_ram_mb, 1) if r.host_ram_mb is not None else None,
         "sleeping_residual_mb": (round(r.sleeping_residual_mb, 1) if r.sleeping_residual_mb is not None else None),
         # Measured sleep verdict (True = cannot be slept safely here,
         # False = sleep/wake cycle verified, None = the run skipped the sleep
@@ -4251,12 +4280,18 @@ def _try_calibrate(
     hf_home: str | None = None,
     model_cache: Any | None = None,
     cancel_event: threading.Event | None = None,
-    establish_host_ram_floor: Callable[[], bool] | None = None,
+    host_ram_for_tp: Callable[[int], float] | None = None,
+    establish_host_ram_floor: Callable[[float], bool] | None = None,
     proc_callback: Callable[[subprocess.Popen[str] | None], None] | None = None,
 ) -> CalibrationResult:
     """Call ``calibrate_model`` with exception → failure conversion."""
     model_name = plan["model"]
     try:
+        # The search can change TP on every attempt. Bind the same budget
+        # to both the tmpfs admission and the post-copy spawn guard.
+        if host_ram_for_tp is not None:
+            plan = {**plan, "_host_ram_mb": host_ram_for_tp(plan["tensor_parallel_size"])}
+        required_mb = plan.get("_host_ram_mb", 0.0)
         return calibrate_model(
             plan,
             vllm_binary=vllm_binary,
@@ -4268,7 +4303,9 @@ def _try_calibrate(
             hf_home=hf_home,
             model_cache=model_cache,
             cancel_event=cancel_event,
-            establish_host_ram_floor=establish_host_ram_floor,
+            establish_host_ram_floor=(
+                (lambda: establish_host_ram_floor(required_mb)) if establish_host_ram_floor is not None else None
+            ),
             proc_callback=proc_callback,
         )
     except Exception as exc:
@@ -4296,7 +4333,8 @@ def calibrate_with_tp_escalation(
     model_cache: Any | None = None,
     available_gpus: int | None = None,
     cancel_event: threading.Event | None = None,
-    establish_host_ram_floor: Callable[[], bool] | None = None,
+    host_ram_for_tp: Callable[[int], float] | None = None,
+    establish_host_ram_floor: Callable[[float], bool] | None = None,
     proc_callback: Callable[[subprocess.Popen[str] | None], None] | None = None,
 ) -> CalibrationResult:
     """Calibrate one model using a max-first, search-down TP strategy.
@@ -4360,6 +4398,7 @@ def calibrate_with_tp_escalation(
         nccl_p2p_available=nccl_p2p_available,
         model_cache=_mc,
         cancel_event=cancel_event,
+        host_ram_for_tp=host_ram_for_tp,
         establish_host_ram_floor=establish_host_ram_floor,
         proc_callback=proc_callback,
     )

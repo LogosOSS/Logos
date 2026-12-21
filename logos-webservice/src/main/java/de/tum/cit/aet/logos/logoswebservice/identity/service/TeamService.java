@@ -218,8 +218,8 @@ public class TeamService {
             if (body.default_cloud_tpm_limit() != null) team.setDefaultCloudTpmLimit(body.default_cloud_tpm_limit());
             if (body.default_local_rpm_limit() != null) team.setDefaultLocalRpmLimit(body.default_local_rpm_limit());
             if (body.default_local_tpm_limit() != null) team.setDefaultLocalTpmLimit(body.default_local_tpm_limit());
-            if (body.default_monthly_budget_micro_cents() != null) team.setDefaultMonthlyBudgetMicroCents(body.default_monthly_budget_micro_cents());
-            if (body.team_monthly_budget_micro_cents() != null) team.setTeamMonthlyBudgetMicroCents(body.team_monthly_budget_micro_cents());
+            team.setDefaultMonthlyBudgetMicroCents(body.updatedDefaultBudget(team.getDefaultMonthlyBudgetMicroCents()));
+            team.setTeamMonthlyBudgetMicroCents(body.updatedTeamBudget(team.getTeamMonthlyBudgetMicroCents()));
             if (body.show_on_public_stats() != null) team.setShowOnPublicStats(body.show_on_public_stats());
             if (body.public_category() != null) team.setPublicCategory(normalizePublicCategory(body.public_category()));
             teamRepository.save(team);

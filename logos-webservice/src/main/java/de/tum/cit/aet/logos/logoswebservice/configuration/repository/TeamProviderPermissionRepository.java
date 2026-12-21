@@ -76,6 +76,32 @@ public interface TeamProviderPermissionRepository
         """, nativeQuery = true)
     List<Integer> findCloudAutoAccess(@Param("teamId") int teamId);
 
+    /** One synced cloud deployment that the team defaults include without a model or alias grant. */
+    interface AutoAllowedModelProjection {
+        Integer getModelId();
+        String getModelName();
+        Integer getProviderId();
+        String getProviderName();
+    }
+
+    /**
+     * The deployments that automatic cloud access adds to the team defaults.
+     * Follows the same sync evidence and provider eligibility as
+     * {@code allowed_team_model_deployments}.
+     */
+    @Query(value = """
+        SELECT sync.model_id AS modelId, m.name AS modelName, p.id AS providerId, p.name AS providerName
+        FROM team_azure_model_auto_access preference
+        JOIN allowed_team_provider_grants g
+          ON g.team_id = preference.team_id AND g.provider_id = preference.provider_id
+        JOIN synced_cloud_model_deployments sync ON sync.provider_id = preference.provider_id
+        JOIN models m ON m.id = sync.model_id
+        JOIN providers p ON p.id = sync.provider_id
+        WHERE preference.team_id = :teamId
+        ORDER BY m.name, p.name, p.id
+        """, nativeQuery = true)
+    List<AutoAllowedModelProjection> findAutoAllowedModels(@Param("teamId") int teamId);
+
     @Modifying
     @Query(value = """
         INSERT INTO team_azure_model_auto_access (team_id, provider_id)

@@ -179,6 +179,44 @@ class PermissionControllerTest {
     }
 
     @Test
+    void autoAllowedModelsListOnlyConfirmedDeploymentsOfOptedInProviders() throws Exception {
+        String list = "/admin/teams/2001/auto-allowed-models";
+        String sync = """
+            UPDATE model_provider mp SET cloud_synced_provider_url = p.base_url, cloud_synced_model_name = m.name
+            FROM providers p, models m WHERE p.id = mp.provider_id AND m.id = mp.model_id AND mp.model_id = ?
+            """;
+        jdbc.update("INSERT INTO model_provider (provider_id, model_id) VALUES (6001, 5002)");
+        jdbc.update(sync, 5001);
+        mvc.perform(get(list).with(TestJwt.adminUser()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+
+        mvc.perform(post("/admin/teams/2001/provider-permissions/6001").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk());
+        mvc.perform(put("/admin/teams/2001/cloud-model-auto-access/6001").with(TestJwt.logosAdmin())
+                .contentType("application/json").content("{\"enabled\":true}"))
+            .andExpect(status().isNoContent());
+        // The unconfirmed deployment of the second model stays out of the list.
+        mvc.perform(get(list).with(TestJwt.adminUser()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].model_id").value(5001))
+            .andExpect(jsonPath("$[0].model_name").value("gpt-4"))
+            .andExpect(jsonPath("$[0].provider_id").value(6001))
+            .andExpect(jsonPath("$[0].provider_name").value("openai-provider"));
+        jdbc.update(sync, 5002);
+        mvc.perform(get(list).with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2))
+            .andExpect(jsonPath("$[0].model_name").value("gpt-3.5"));
+
+        mvc.perform(get(list).with(TestJwt.forSeededUser(1006, "kcmember", "chair-member")))
+            .andExpect(status().isForbidden());
+        mvc.perform(get(list).with(TestJwt.testUser())).andExpect(status().isForbidden());
+
+        jdbc.update("UPDATE teams SET privacy_scope = 'LOCAL' WHERE id = 2001");
+        mvc.perform(get(list).with(TestJwt.adminUser()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+    }
+
+    @Test
     void editingVisiblePermissionsPreservesStoredGrantsOutsideTeamPrivacy() throws Exception {
         jdbc.update("""
             INSERT INTO providers (id, name, provider_type, privacy_level, auth_name, auth_format)

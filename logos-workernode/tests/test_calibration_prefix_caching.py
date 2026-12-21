@@ -66,15 +66,15 @@ def test_calibration_and_serving_pass_the_same_prefix_caching_flag(enabled, flag
         ),
     ],
 )
-def test_unaffected_profiles_keep_their_stored_key_hash(backend, plan, legacy_hash, monkeypatch):
+def test_prefix_caching_does_not_change_other_keys_within_the_same_schema(backend, plan, legacy_hash, monkeypatch):
     monkeypatch.setenv("LOGOS_WORKER_BACKEND", backend)
-    assert key_hash(_key(plan)) == legacy_hash
+    assert key_hash({**_key(plan), "schema": 1}) == legacy_hash
 
 
 def test_disabled_prefix_probe_invalidates_a_legacy_calibration():
     fresh = _key({"model": "org/m", "enable_prefix_caching": False, "dtype": "auto"})
     legacy = {key: value for key, value in fresh.items() if key != "enable_prefix_caching_cli"}
-    assert key_hash(legacy) == "40cfaf2ffdfb29bdaa7b0c290d30f61e76791ca441045cd41d6029c8a4ebc655"
+    assert key_hash({**legacy, "schema": 1}) == "40cfaf2ffdfb29bdaa7b0c290d30f61e76791ca441045cd41d6029c8a4ebc655"
     assert key_hash(fresh) != key_hash(legacy)
     registry = ModelProfileRegistry()
     registry.replace_from_sync({"org/m": {"base_residency_mb": 1000.0, "sync_revision": 1, "calibration_id": 11}})

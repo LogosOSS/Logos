@@ -127,6 +127,12 @@ async def remove_volume(name: str, *, force: bool = False) -> None:
             raise
 
 
+async def containers_using_volume(name: str) -> list[dict[str, Any]]:
+    """Every container that mounts the volume, in any state."""
+    filters = json.dumps({"volume": [name]})
+    return (await _request("GET", "/containers/json", params={"all": "true", "filters": filters})).json()
+
+
 async def ensure_network(name: str, *, internal: bool = False) -> None:
     """Create a network if it does not exist, and verify what is there.
 

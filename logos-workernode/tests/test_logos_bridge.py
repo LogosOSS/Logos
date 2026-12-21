@@ -1938,6 +1938,46 @@ async def test_nosleep_model_with_profile_is_not_recalibrated(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_cuda_session_budgets_the_previous_host_measurement_and_reports_the_new_one(tmp_path, monkeypatch):
+    from logos_worker_node import config as _wcfg
+    from logos_worker_node.calibration import CalibrationResult
+
+    monkeypatch.setattr(_wcfg, "STATE_DIR", tmp_path)
+    monkeypatch.setattr("logos_worker_node.hf_model_info.fetch_hf_model_metadata", lambda *a, **k: None)
+    app = _make_app_for_calibration(tmp_path)
+    model = "org/model"
+    cfg = LogosConfig(enabled=True, logos_url="https://logos.example", shared_key="secret", configured_models=[model])
+    client = LogosBridgeClient(app, cfg)
+    app.state.model_profiles.record_host_ram(model, 2500.0)
+    app.state.model_profiles.get_profile(model).calibrations_by_tp = [{"tp": 2, "host_ram_mb": 12000.0}]
+    replan = AsyncMock()
+    monkeypatch.setattr("logos_worker_node.main._replan_ram_cache_once", replan)
+
+    def probe(plan, **kwargs):
+        assert kwargs["host_ram_for_tp"](1) == 2500.0
+        assert kwargs["host_ram_for_tp"](2) == 12000.0
+        assert kwargs["establish_host_ram_floor"](12000.0)
+        return CalibrationResult(
+            model=model,
+            tensor_parallel_size=1,
+            gpu_devices="0",
+            kv_cache_sent_mb=1024.0,
+            success=True,
+            base_residency_mb=7000.0,
+            host_ram_mb=3434.52,
+        )
+
+    monkeypatch.setattr("logos_worker_node.calibration.calibrate_with_tp_escalation", probe)
+    assert (await client._handle_start_calibration_session({"sleep_level": 0}))["ok"] is True
+    await _drain_session(client)
+
+    replan.assert_awaited_once_with(app, calibration_model=model, calibration_ram_mb=12000.0)
+    assert app.state.model_profiles.get_profile(model).host_ram_mb == 3434.5
+    logs = [json.loads(e.details) for e in app.state.lane_manager._event_log if e.event == "calibration_probe_log"]
+    assert logs[0]["host_ram_mb"] == 3434.5
+
+
+@pytest.mark.asyncio
 async def test_session_frees_calibrating_slice_before_calibrating(tmp_path, monkeypatch):
     """Live lanes on the calibration's GPU slice hold VRAM. The session must
     free that slice up front or the kv-cache search OOMs and
@@ -2150,7 +2190,8 @@ async def test_hf_precheck_narrows_plan_for_a_fitting_model(tmp_path, monkeypatc
     monkeypatch.setattr(
         "logos_worker_node.hf_model_info.fetch_hf_model_metadata",
         lambda *a, **k: HfModelMetadata(
-            weight_bytes=4 * 1024 * 1024 * 1024,  # 4 GB — fits easily
+            weight_bytes=6 * 1024**3,
+            host_resident_bytes=2 * 1024**3,
             kv_per_token_bytes=1024,
             max_context_length=8192,
             source="hf",
@@ -2163,6 +2204,7 @@ async def test_hf_precheck_narrows_plan_for_a_fitting_model(tmp_path, monkeypatc
     seen_plans: list[dict] = []
 
     def _fake_calibrate(plan, **kwargs):
+        assert kwargs["host_ram_for_tp"](1) == 2048.0
         seen_plans.append(plan)
         return CalibrationResult(
             model=plan["model"],
@@ -2427,9 +2469,14 @@ async def test_precheck_sizes_vram_without_the_host_resident_table(tmp_path, mon
 
     assert response["fit_tp_idle"] == 1
     assert response["weight_bytes"] == 68 * gib
+    assert response["host_resident_bytes"] == 38 * gib
     profile = app.state.model_profiles.get_profile("org/ngram")
     assert profile.base_residency_mb == 68 * 1024
     assert profile.disk_size_bytes == 106 * gib
+    assert profile.host_ram_mb is None
+    assert app.state.model_profiles.host_ram_for_load_mb("org/ngram") == 38 * 1024
+    app.state.model_profiles.record_host_ram("org/ngram", 41000.0)
+    assert app.state.model_profiles.host_ram_for_load_mb("org/ngram") == 41000.0
 
 
 @pytest.mark.asyncio

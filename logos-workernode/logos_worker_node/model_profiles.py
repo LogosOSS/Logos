@@ -1,4 +1,4 @@
-"""Model VRAM profiles.
+"""Model VRAM and host memory profiles.
 
 Where base_residency_mb came from (residency_source), best first:
   1. "calibrated"  — measured by a calibration session
@@ -175,11 +175,15 @@ class ModelProfileRecord:
     # Host-RAM footprint of the lane process tree once loaded. The master's
     # capacity planner uses this to reason about host RAM as a resource axis
     # parallel to VRAM — necessary because vLLM sleep_l1/sleep_l2 free VRAM
-    # but retain weights in host RAM. Updated as a high-water mark from
+    # but retain weights in host RAM. Seeded by the warmed calibration
+    # probe and updated as a high-water mark from
     # worker telemetry: long-lived EngineCores accumulate sticky host
     # shared-memory that sleep→wake does not clear, so averaging fresh lean
     # replicas with heavy ones would understate lasting pressure.
     host_ram_mb: float | None = None
+    # Checkpoint shards the engine places in host RAM. This estimate is
+    # useful before the first probe and is already included in measured PSS.
+    host_resident_bytes: int | None = None
     # Host-RAM still held when the lane is sleeping (level 1). Approximately
     # equal to host_ram_mb in practice — sleep_l1 moves weights from VRAM to
     # host RAM rather than freeing them — but tracked separately so the
@@ -400,7 +404,7 @@ def profile_override_errors(overrides: dict[str, Any]) -> list[str]:
 
 
 class ModelProfileRegistry:
-    """Model VRAM profiles, held in memory and synced with Logos."""
+    """Model memory profiles, held in memory and synced with Logos."""
 
     def __init__(
         self,
@@ -941,6 +945,7 @@ class ModelProfileRegistry:
         model_name: str,
         *,
         disk_size_bytes: int | None = None,
+        host_resident_bytes: int | None = None,
         base_residency_mb: float | None = None,
         kv_per_token_bytes: int | None = None,
         num_key_value_heads: int | None = None,
@@ -973,6 +978,9 @@ class ModelProfileRegistry:
 
             if "disk_size_bytes" not in overrides and disk_size_bytes and profile.disk_size_bytes != disk_size_bytes:
                 profile.disk_size_bytes = disk_size_bytes
+                changed = True
+            if disk_size_bytes and profile.host_resident_bytes != host_resident_bytes:
+                profile.host_resident_bytes = host_resident_bytes
                 changed = True
             if (
                 "kv_per_token_bytes" not in overrides
@@ -1009,6 +1017,18 @@ class ModelProfileRegistry:
     def get_profile(self, model_name: str) -> ModelProfileRecord | None:
         with self._lock:
             return self._profiles.get(model_name)
+
+    def host_ram_for_load_mb(self, model_name: str, tp: int | None = None) -> float:
+        """Return the awake lane budget in MiB, or zero when unknown."""
+        with self._lock:
+            profile = self._profiles.get(model_name)
+            if profile is None:
+                return 0.0
+            awake = profile.host_ram_mb or 0.0
+            if "host_ram_mb" in self._overrides_for(model_name):
+                return awake
+            awake = max(awake, _probe_host_ram_mb(profile, tp or profile.tensor_parallel_size))
+            return awake or (profile.host_resident_bytes or 0) / (1024 * 1024)
 
     def get_all_profiles(self) -> dict[str, dict[str, Any]]:
         """All profiles as the runtime status reports them to Logos.
@@ -1239,12 +1259,15 @@ def merge_profile(prior: dict[str, Any] | None, measured: dict[str, Any]) -> dic
     sleep fields are expected. A measured value replaces the stored one;
     ``None`` means "not measured here" and keeps what was already known,
     except for the fields in :data:`_PROBE_OWNED_PROFILE_FIELDS`, where a null
-    is itself the measurement.
+    is itself the measurement. An awake probe can raise the local high-water
+    mark. Only a stale calibration starts a fresh series of observations.
     """
     merged = dict(prior or {})
     for key, value in measured.items():
         if value is None and key in merged and key not in _PROBE_OWNED_PROFILE_FIELDS:
             continue
+        if key == "host_ram_mb" and value is not None and prior and not prior.get("calibration_stale"):
+            value = max(value, _optional_float(prior.get(key)) or 0.0)
         merged[key] = value
     return merged
 
@@ -1264,6 +1287,16 @@ def _optional_float(value: Any) -> float | None:
         return None
 
 
+def _probe_host_ram_mb(profile: ModelProfileRecord, tp: int | None) -> float:
+    """Whole process tree at the requested tensor-parallel size."""
+    for run in profile.calibrations_by_tp or ():
+        if isinstance(run, dict) and run.get("tp") == tp:
+            measured = _optional_float(run.get("host_ram_mb"))
+            if measured and measured > 0 and math.isfinite(measured):
+                return measured
+    return 0.0
+
+
 def _record_from_dict(data: dict[str, Any]) -> ModelProfileRecord:
     """Build a record from a stored profile dict, tolerating legacy shapes."""
     persisted_source = data.get("residency_source")
@@ -1276,7 +1309,10 @@ def _record_from_dict(data: dict[str, Any]) -> ModelProfileRecord:
     pairs = data.get("kv_cache_to_max_model_len_pairs")
     key = data.get("calibration_key")
     values = {name: data.get(name) for name in _RECORD_FIELDS}
+    awake = _optional_float(data.get("host_ram_mb"))
     values.update(
+        host_ram_mb=awake if awake and math.isfinite(awake) and awake > 0 else None,
+        host_resident_bytes=_optional_int(data.get("host_resident_bytes")),
         measurement_count=int(data.get("measurement_count", 0) or 0),
         last_measured_epoch=float(data.get("last_measured_epoch", 0.0) or 0.0),
         residency_source=persisted_source,
@@ -1290,4 +1326,10 @@ def _record_from_dict(data: dict[str, Any]) -> ModelProfileRecord:
         calibration_key=key if isinstance(key, dict) else None,
         calibration_duration_s=_optional_float(data.get("calibration_duration_s")),
     )
-    return ModelProfileRecord(**values)
+    record = ModelProfileRecord(**values)
+    # Shared snapshots carry each probe's own reading in calibrations_by_tp.
+    # The top-level high-water mark belongs to this worker alone.
+    measured = _probe_host_ram_mb(record, record.tensor_parallel_size)
+    if measured:
+        record.host_ram_mb = max(measured, record.host_ram_mb or 0.0)
+    return record

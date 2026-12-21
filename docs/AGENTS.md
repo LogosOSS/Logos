@@ -296,6 +296,13 @@ the alias `local-default`, application-key requests sent with an alias, plus one
 
 4. Soft-refresh the UI (or re-login) after seeding so caches pick up the data.
 
+### Team budget example
+
+On the isolated demo stack, open **Settings** for the seeded **Logos** team.
+Set **Monthly Member Budget (USD)** to `0` and select **Save Team Limit**.
+For **Default Key Budget (USD)**, select **Unlimited**, then **Save Default Limits**.
+Capture **Overview**, **Settings**, **Members**, **Application Keys** and the key permissions dialog with these limits.
+
 ### Team access to cloud models
 
 Use the disposable database. Apply `seed/team-cloud-access.sql` after the role seed for
@@ -474,7 +481,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `team-detail-repositories.png` | owner or `logos_admin` | `/teams/<id>` — **Repositories** | same |
 | `team-detail-repository-agent.png` | same | `/teams/<id>` — **Repositories → Edit**, coding agent enabled and automatic workflow analysis off | `roles/app-admin.md#enable-the-coding-agent` |
 | `team-detail-workflows.png` | owner or `logos_admin` | `/teams/<id>` — **Workflows** | same |
-| `team-detail-models.png` | owner or `logos_admin` | `/teams/<id>` — **Models**, full page with **Aliases** (`local-default` granted) and the **Model requests** section | `roles/app-admin.md#alias-grants` |
+| `team-detail-models.png` | owner or `logos_admin` | `/teams/<id>` — **Models**, full page with **Auto-Allowed Models** (the synced model of the role seed), **Aliases** (`local-default` granted) and the **Model requests** section | `roles/app-admin.md#models` |
 | `team-detail-models-requests-license.png` | `alexandra.szuminska` (owner) | **License agreement** of an open model request | `roles/app-admin.md#model-requests` |
 | `team-detail-activity.png` | owner or `logos_admin` | `/teams/<id>` — **Activity**, one requester selected by name | same |
 | `team-detail-cloud-usage.png` | owner or `logos_admin` | `/teams/<id>` — **Cloud Usage** | same |

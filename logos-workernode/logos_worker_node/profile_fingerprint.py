@@ -23,7 +23,10 @@ from logos_worker_node.vllm_compat import DEFAULT_VLLM
 
 logger = logging.getLogger(__name__)
 
-_KEY_SCHEMA = 1
+# CUDA probes also measure the awake process tree. Refresh older snapshots once,
+# even on hosts where the process counters turn out to be unreadable.
+_CUDA_KEY_SCHEMA = 2
+_METAL_KEY_SCHEMA = 1
 # The operator's pick inside what the calibration measured; calibration ignores all of them and measures every
 # tensor-parallel size that works, the full KV cache range and the contexts it reaches.
 SELECTION_KEYS = frozenset({"kv_cache_memory_bytes", "max_model_len", "tensor_parallel_size"})
@@ -125,7 +128,7 @@ def compute_calibration_key(
     model_name = str(plan.get("model") or "")
     metal = is_metal_backend()
     key = {
-        "schema": _KEY_SCHEMA,
+        "schema": _METAL_KEY_SCHEMA if metal else _CUDA_KEY_SCHEMA,
         "backend": "metal" if metal else "cuda",
         "gpus": gpu_classes(calibration_devices(plan, devices)),
         "vllm_version": vllm_version,
