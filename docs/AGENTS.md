@@ -296,6 +296,13 @@ the alias `local-default`, application-key requests sent with an alias, plus one
 
 4. Soft-refresh the UI (or re-login) after seeding so caches pick up the data.
 
+### Team budget example
+
+On the isolated demo stack, open **Settings** for the seeded **Logos** team.
+Set **Monthly Member Budget (USD)** to `0` and select **Save Team Limit**.
+For **Default Key Budget (USD)**, select **Unlimited**, then **Save Default Limits**.
+Capture **Overview**, **Settings**, **Members**, **Application Keys** and the key permissions dialog with these limits.
+
 ### Team access to cloud models
 
 Use the disposable database. Apply `seed/team-cloud-access.sql` after the role seed for

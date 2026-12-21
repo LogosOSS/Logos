@@ -64,12 +64,7 @@
           <div class="stat-mini-label">Budget Used</div>
           <div class="stat-mini-value">{{ formatUsed(key.used_micro_cents) }}</div>
           <div class="stat-mini-sub">
-            of
-            {{
-              fBudget()
-                ? formatDollars(dollarsToMc(fBudget()))
-                : formatDollars(team?.default_monthly_budget_micro_cents)
-            }}
+            {{ fBudget().trim() ? 'Key limit' : 'Team default' }} · {{ budgetLabel() }}
           </div>
         </div>
         <div class="stat-mini" title="rpm = requests per minute, tpm = tokens per minute">

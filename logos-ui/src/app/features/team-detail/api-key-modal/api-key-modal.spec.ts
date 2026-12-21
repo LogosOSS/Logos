@@ -2,7 +2,7 @@ import { SimpleChange } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { TeamManagementService } from '../../../core/services/team-management.service';
-import { TeamApiKey } from '../../../shared/models/team.model';
+import { TeamApiKey, TeamDetail } from '../../../shared/models/team.model';
 import { ApiKeyModalComponent } from './api-key-modal';
 
 describe('ApiKeyModalComponent', () => {
@@ -79,6 +79,26 @@ describe('ApiKeyModalComponent', () => {
     // into an overlay appended to document.body, not the fixture's own DOM
     // subtree; whenStable() flushes that effect before tests query the DOM.
     await fixture.whenStable();
+  });
+
+  it('distinguishes zero from an unlimited team default and preserves small overrides', async () => {
+    component.team = { default_monthly_budget_micro_cents: 0 } as TeamDetail;
+    expect(component.budgetLabel()).toBe('$0.00');
+    component.team.default_monthly_budget_micro_cents = null;
+    expect(component.budgetLabel()).toBe('Unlimited');
+    component.key = { ...key, settings: { budget_limit_micro_cents: 1 } };
+    component.ngOnChanges({ visible: new SimpleChange(false, true, false) });
+    await fixture.whenStable();
+    expect(component.budgetLabel()).toBe('$0.00000001');
+    await component.save();
+    expect(teamService.updateApiKey).toHaveBeenCalledWith(42, expect.objectContaining({ budget_limit_micro_cents: 1 }));
+  });
+
+  it('does not turn a malformed budget into an inherited limit', async () => {
+    component.fBudget.set('abc');
+    await component.save();
+    expect(teamService.updateApiKey).not.toHaveBeenCalled();
+    expect(component.saveError()).toContain('dollar amount');
   });
 
   it('allows an editor to enable custom permissions', () => {

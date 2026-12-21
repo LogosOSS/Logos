@@ -167,6 +167,58 @@ class TeamControllerTest {
     }
 
     @Test
+    void budgetPatchDistinguishesZeroUnlimitedAndOmittedFields() throws Exception {
+        patchLimits("""
+            {"team_monthly_budget_micro_cents":0,"default_monthly_budget_micro_cents":0}
+            """);
+        patchLimits("""
+            {"show_on_public_stats":true}
+            """);
+        assertBudgets(0, 0);
+
+        patchLimits("""
+            {"team_monthly_budget_micro_cents":null}
+            """);
+        assertBudgets(null, 0);
+        patchLimits("""
+            {"team_monthly_budget_micro_cents":500,"default_monthly_budget_micro_cents":null}
+            """);
+        assertBudgets(500, null);
+        patchLimits("""
+            {"default_monthly_budget_micro_cents":125}
+            """);
+        assertBudgets(500, 125);
+    }
+
+    @Test
+    void invalidBudgetsCannotClearLimits() throws Exception {
+        patchLimits("""
+            {"team_monthly_budget_micro_cents":500,"default_monthly_budget_micro_cents":125}
+            """);
+        for (String invalid : new String[]{"-1", "0.5", "\"\"", "\"null\"", "9223372036854775808"}) {
+            mvc.perform(patch("/teams/2001").with(TestJwt.adminUser()).contentType("application/json")
+                    .content("{\"default_monthly_budget_micro_cents\":null,\"team_monthly_budget_micro_cents\":" + invalid + "}"))
+                .andExpect(status().isBadRequest());
+        }
+        mvc.perform(patch("/teams/2001").with(TestJwt.adminUser()).contentType("application/json")
+                .content("{\"default_monthly_budget_micro_cents\":-1}"))
+            .andExpect(status().isBadRequest());
+        assertBudgets(500, 125);
+    }
+
+    private void patchLimits(String body) throws Exception {
+        mvc.perform(patch("/teams/2001").with(TestJwt.adminUser()).contentType("application/json").content(body))
+            .andExpect(status().isOk());
+    }
+
+    private void assertBudgets(Integer teamBudget, Integer defaultBudget) throws Exception {
+        mvc.perform(get("/teams/2001/members").with(TestJwt.adminUser()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.team.team_monthly_budget_micro_cents").value(teamBudget))
+            .andExpect(jsonPath("$.team.default_monthly_budget_micro_cents").value(defaultBudget));
+    }
+
+    @Test
     void updateTeamName_succeeds_for_owner() throws Exception {
         mvc.perform(patch("/teams/2001/name")
                 .with(TestJwt.adminUser())
