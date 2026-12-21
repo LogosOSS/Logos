@@ -62,8 +62,14 @@ def test_reported_profile_keeps_overrides_but_drops_sync_metadata():
 
 
 def test_calibration_snapshot_keeps_only_calibration_fields():
-    profile = {"base_residency_mb": 1.0, "host_ram_mb": 2.0, "calibration_unsupported": True}
-    assert calibration_snapshot(profile) == {"base_residency_mb": 1.0}
+    runs = [{"tp": 1, "host_ram_mb": 1024.0}, {"tp": 2, "host_ram_mb": 2048.0}]
+    profile = {
+        "base_residency_mb": 1.0,
+        "host_ram_mb": 4096.0,
+        "calibrations_by_tp": runs,
+        "calibration_unsupported": True,
+    }
+    assert calibration_snapshot(profile) == {"base_residency_mb": 1.0, "calibrations_by_tp": runs}
 
 
 def test_new_local_calibration_needs_key_and_no_snapshot_id():
