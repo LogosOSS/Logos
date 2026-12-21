@@ -8,6 +8,7 @@ via LOGOS_CAPACITY_PLANNER_ENABLED=false.
 """
 
 import asyncio
+import contextlib
 import copy
 import logging
 import os
@@ -864,6 +865,21 @@ class CapacityPlanner:
             "" if applied else "; ignored, a newer change is already held",
         )
 
+    def forget_restore_records(self, changed: Dict[tuple[int, str], dict]) -> None:
+        """Hold in memory the records the table now has after a model was deleted (see forget_model_restore_records)."""
+        if not changed:
+            return
+
+        def apply(locks: LaneLockState) -> LaneLockState:
+            updated = dict(locks)
+            for key, record in changed.items():
+                held = updated.get(key)
+                if held is not None:
+                    updated[key] = (held[0], held[1], record)
+            return updated
+
+        self._lock_cache().update(apply)
+
     async def _ensure_lane_locks_loaded(self) -> None:
         """Load the locks once before the first cycle plans with them; later reads refresh in the background."""
         if getattr(self, "_lane_lock_reader", None) is None:
@@ -888,6 +904,23 @@ class CapacityPlanner:
         """
         locks = self.__dict__.setdefault("_restore_record_locks", {})
         return locks.setdefault(int(provider_id), asyncio.Lock())
+
+    @contextlib.asynccontextmanager
+    async def restore_records_held(self):
+        """Hold the restore records of every worker still, for a change that rewrites them from outside.
+
+        Every writer prepares a whole record and stores it under the lock of its worker. A change made without the
+        locks could therefore be overwritten by a record that was prepared before it, in the table and in the cache.
+        The locks are taken in worker order.
+        """
+        provider_ids = {pid for pid, _ in self._lock_cache().peek()}
+        registry = getattr(self, "_registry", None)
+        if registry is not None:
+            provider_ids.update(int(pid) for pid in registry.active_provider_ids())
+        async with contextlib.AsyncExitStack() as stack:
+            for provider_id in sorted(provider_ids):
+                await stack.enter_async_context(self._restore_record_lock(provider_id))
+            yield
 
     def _restore_sleep_pending(self) -> set[tuple[int, str]]:
         """Lanes of locked workers put back awake that slept before the restart."""

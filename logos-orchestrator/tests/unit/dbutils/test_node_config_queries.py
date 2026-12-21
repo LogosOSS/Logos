@@ -116,3 +116,21 @@ def test_no_run_ids_ask_the_database_nothing():
     db = _db()
     assert db.get_benchmark_runs([]) == {}
     db.session.execute.assert_not_called()
+
+
+def test_the_nodes_that_share_the_models_are_locked_in_provider_order_in_one_statement():
+    db = _db()
+    db.lock_node_config_states(7, ["org/a", "org/b"])
+    ensure, lock = db.session.execute.call_args_list
+    assert ensure.args[1] == {"pid": 7}
+    assert lock.args[1] == {"pid": 7, "names": ["org/a", "org/b"]}
+    source = inspect.getsource(DBManager.lock_node_config_states)
+    assert "ORDER BY provider_id" in source and "FOR UPDATE" in source
+    assert "provider_id = :pid" in source and "model_name = ANY(:names)" in source
+
+
+def test_rows_of_other_nodes_are_read_without_locking_anything():
+    db = _db()
+    db.session.execute.return_value.fetchall.return_value = []
+    db.other_node_entries(["org/a"], 7)
+    assert db.session.execute.call_count == 1

@@ -140,4 +140,5 @@
     <include file="liquibase/changelog/145_custom_key_provider_access.xml"/>
     <include file="liquibase/changelog/146_native_mlx_deployers.xml"/>
     <include file="liquibase/changelog/147_default_team_limits_budget.xml"/>
+    <include file="liquibase/changelog/148_remote_code_rejection.xml"/>
 </databaseChangeLog>

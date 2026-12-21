@@ -631,6 +631,32 @@ class LiquibaseBaselineTest {
         assertThat(((Number) row.get("default_monthly_budget_micro_cents")).longValue()).isEqualTo(0L);
     }
 
+    @Test
+    void migration148_preservesExistingRemoteCodeRejections() throws Exception {
+        String schema = "remote_code_upgrade_" + UUID.randomUUID().toString().replace("-", "");
+        jdbc.execute("CREATE SCHEMA " + schema);
+        try (var connection = DriverManager.getConnection(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+                var resources = new ClassLoaderResourceAccessor();
+                var liquibase = new Liquibase("liquibase/changelog/148_remote_code_rejection.xml",
+                    resources, new JdbcConnection(connection))) {
+            connection.setSchema(schema);
+            liquibase.getDatabase().setDefaultSchemaName(schema);
+            liquibase.getDatabase().setLiquibaseSchemaName(schema);
+            var isolated = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+            isolated.execute("CREATE TABLE remote_code_rejection (model_name text PRIMARY KEY, commit_hash text NOT NULL)");
+            isolated.update("INSERT INTO remote_code_rejection VALUES (?, ?)", "example/model", "a".repeat(40));
+            connection.commit();
+            liquibase.update(new Contexts(), new LabelExpression());
+            assertThat(isolated.queryForObject("SELECT commit_hash FROM remote_code_rejection WHERE model_name = ?",
+                String.class, "example/model")).isEqualTo("a".repeat(40));
+            assertThat(isolated.queryForObject("SELECT exectype FROM databasechangelog WHERE id = ?",
+                String.class, "148-remote-code-rejection")).isEqualTo("MARK_RAN");
+        } finally {
+            jdbc.execute("DROP SCHEMA " + schema + " CASCADE");
+        }
+    }
+
     private int keyPriority(String keyValue) {
         Number priority = jdbc.queryForObject(
             "SELECT default_priority FROM api_keys WHERE key_value=?", Number.class, keyValue);

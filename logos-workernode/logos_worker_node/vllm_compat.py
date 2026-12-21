@@ -314,10 +314,8 @@ class FatalLoadErrorPattern:
     # already imports this module). None means "no single deterministic
     # point — resolve positionally instead", not "uncategorized".
     domain: str | None = None
-    # False when an automatic retry (see
-    # _retry_with_trust_remote_code_if_needed) can resolve this within the
-    # same run — persisting it would block that retry's own re-entry into
-    # calibrate_model.
+    # False when a later session may succeed without any change, so the model
+    # is not marked unsupported.
     persist: bool = True
 
 
@@ -336,6 +334,8 @@ ENGINE_WARMUP_STALLED = FatalLoadErrorPattern(
     domain="server_start",
     persist=False,
 )
+
+REASON_REQUIRES_TRUST_REMOTE_CODE = "requires-trust-remote-code"
 
 _FATAL_LOAD_ERROR_PATTERNS: tuple[FatalLoadErrorPattern, ...] = (
     FatalLoadErrorPattern(
@@ -374,16 +374,14 @@ _FATAL_LOAD_ERROR_PATTERNS: tuple[FatalLoadErrorPattern, ...] = (
         # Not "trust_remote_code=True": vLLM's engine-config line prints
         # that on every run started with the flag, failed or not.
         needle="contains custom code which must be executed",
-        reason_code="requires-trust-remote-code",
+        reason_code=REASON_REQUIRES_TRUST_REMOTE_CODE,
         description=(
-            "This repository ships custom modeling code. The worker retries "
-            "automatically with --trust-remote-code; if this reason is still "
-            "shown, that retry failed too — see the full log."
+            "This repository ships custom modeling code, which vLLM only runs "
+            "with --trust-remote-code. The worker never sets that flag itself: "
+            "an admin enables it for this model in its configuration, which "
+            "clears this verdict."
         ),
         domain="model_resolution",
-        # _retry_with_trust_remote_code_if_needed retries this within the
-        # same run — never persist it as permanently unsupported.
-        persist=False,
     ),
     ENGINE_WARMUP_STALLED,
     FatalLoadErrorPattern(

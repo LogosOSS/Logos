@@ -76,6 +76,7 @@ from logos.dbutils.dbrequest import (
     InternalStopCalibrationRequest,
     InternalWakeLaneRequest,
     LaneLockChangedRequest,
+    ModelDeletedRequest,
     RefreshPipelineRequest,
     ReleaseNodeMaintenanceRequest,
 )
@@ -109,14 +110,11 @@ from logos.model_profile_store import effective_profile
 from logos.model_profile_sync import ProfileDeliveryError, profile_sync
 from logos.node_config import SYNC_NODE_CONFIG_ACTION, VALIDATE_NODE_CONFIG_ACTION
 from logos.node_config_insights import benchmark_view, build_insights
+from logos.notifications import resolve_notifications
 from logos.request_content import sanitized_payload_for_logging
-from logos.routers.logosnode import (
-    _load_node_config,
-    _load_node_settings,
-    clear_unsupported_in_db,
-    save_node_config,
-    save_node_settings,
-)
+from logos.routers.logosnode import _load_node_config, _load_node_settings
+from logos.routers.logosnode import _push_node_config as push_node_config
+from logos.routers.logosnode import clear_unsupported_in_db, save_node_config, save_node_settings
 
 logger = logging.getLogger("LogosLogger")
 
@@ -240,6 +238,104 @@ async def internal_lane_lock_changed(data: LaneLockChangedRequest, request: Requ
     else:
         _main._capacity_planner.apply_lane_lock(data.provider_id, data.lane_id, data.locked, data.revision)
     return {"status": "ok"}
+
+
+@router.post("/internal/model_deleted", tags=["admin"])
+async def internal_model_deleted(data: ModelDeletedRequest, request: Request):
+    """Take a model that left the catalog out of every node's list, and tell the workers.
+
+    Called by the application server after it committed the deletion. The stored configuration and profiles of
+    the name go, and each affected worker is sent the shorter list and the emptied profile.
+    """
+    _require_internal_secret(request, disabled_detail="Internal model deletion endpoint disabled")
+    name = data.model_name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="model_name is required")
+
+    def _forget() -> tuple[list[int], dict[int, list[str]]]:
+        with DBManager() as db:
+            result = db.forget_deleted_model(name)
+            db.session.commit()
+            return result
+
+    def _forget_restore_records() -> dict[tuple[int, str], dict]:
+        with DBManager() as db:
+            changed = db.forget_model_restore_records(name)
+            db.session.commit()
+            return changed
+
+    configured, reset = await asyncio.to_thread(_forget)
+    # Saved lanes, the calibration journal and the intended lane set must not bring the model back, also on a
+    # worker with no live lane.
+    planner = _main._capacity_planner
+    if planner is not None:
+        # With the restore records held, no writer can store a record it prepared before the deletion.
+        async with planner.restore_records_held():
+            planner.forget_restore_records(await asyncio.to_thread(_forget_restore_records))
+    coordinator = _main._maintenance_coordinator
+    if coordinator is not None and getattr(coordinator, "lane_restore", None) is not None:
+        await asyncio.to_thread(coordinator.lane_restore.forget_model, name)
+    if _main._logosnode_registry is not None:
+        _main._logosnode_registry.forget_desired_lanes_of_model(name)
+    for provider_id, models in reset.items():
+        for model in models:
+            profile_sync.write_cache.forget(provider_id, model)
+            profile_sync.recorded_calibrations.pop((provider_id, model), None)
+        if models:
+            await profile_sync.push_profiles(provider_id, models)
+    for provider_id in configured:
+        await push_node_config(provider_id)
+    # Nobody can approve a model that is gone: its open notices are done for every admin.
+    for provider_id in sorted(set(configured) | set(reset)):
+        await resolve_notifications("trust_remote_code_required", {"model": name, "provider_id": provider_id})
+    await resolve_notifications("trust_remote_code_update", {"model": name})
+    stopped = await _stop_model_lanes(name)
+    logger.info(
+        "Model %s left the catalog: configuration of %d node(s) updated, %d lane(s) stopped",
+        name,
+        len(configured),
+        stopped,
+    )
+    return {"status": "ok", "nodes": configured}
+
+
+async def _stop_model_lanes(model_name: str) -> int:
+    """Unload every lane that serves the model, on every connected worker; returns how many were stopped.
+
+    A worker that takes the shorter configuration does not stop a running lane, which would keep its GPUs. The
+    deletion is committed already, so a lane that cannot be stopped is logged and the others go on.
+    """
+    registry = _main._logosnode_registry
+    if registry is None:
+        return 0
+    stopped = 0
+    for provider_id in registry.active_provider_ids():
+        snapshot = registry.peek_runtime_snapshot(provider_id)
+        lanes = ((snapshot or {}).get("runtime") or {}).get("lanes") or []
+        for lane in lanes:
+            if not isinstance(lane, dict) or str(lane.get("model") or "").strip() != model_name:
+                continue
+            lane_id = str(lane.get("lane_id") or "")
+            if not lane_id:
+                continue
+            try:
+                result = await _delete_lane(provider_id, lane_id, expected_model=model_name)
+            except Exception:  # noqa: BLE001 - the deletion is committed; one lane must not stop the others
+                logger.warning(
+                    "Lane %s of deleted model %s on worker %s was not stopped",
+                    lane_id,
+                    model_name,
+                    provider_id,
+                    exc_info=True,
+                )
+                continue
+            if getattr(result, "status_code", 200) >= 400:
+                logger.warning(
+                    "Lane %s of deleted model %s on worker %s was not stopped", lane_id, model_name, provider_id
+                )
+            else:
+                stopped += 1
+    return stopped
 
 
 @router.post("/internal/refresh_pipeline", tags=["admin"])
@@ -1472,20 +1568,29 @@ async def internal_release_recovery(data: InternalReleaseRecoveryRequest, reques
 async def internal_logosnode_delete_lane(data: InternalDeleteLaneRequest, request: Request):
     """Unload a lane on a worker, called by Spring after JWT validation."""
     _require_internal_secret(request)
+    return await _delete_lane(data.provider_id, data.lane_id)
+
+
+async def _delete_lane(provider_id: int, lane_id: str, expected_model: str | None = None):
+    """Unload a lane on purpose: it leaves the restore records, and a locked lane does not come back.
+
+    With ``expected_model`` the worker unloads the lane only while it still serves that model: a lane reconfigured
+    to another model after the caller looked is left alone.
+    """
     attempt = None
     if _main._capacity_planner is not None:
         # An operator unloads on purpose: a locked lane must not come back.
         try:
-            attempt = await _main._capacity_planner.forget_restored_lane(data.provider_id, data.lane_id)
+            attempt = await _main._capacity_planner.forget_restored_lane(provider_id, lane_id)
         except RestoreRecordError as exc:
             return admin_error_response(503, str(exc))
     dispatched = []
     planner = _main._capacity_planner
     try:
         result = await _dispatch_logosnode_command(
-            provider_id=data.provider_id,
+            provider_id=provider_id,
             action="delete_lane",
-            params={"lane_id": data.lane_id},
+            params={"lane_id": lane_id, **({"expected_model": expected_model} if expected_model else {})},
             on_dispatched=dispatched.append,
         )
     except BaseException:
@@ -1493,17 +1598,13 @@ async def internal_logosnode_delete_lane(data: InternalDeleteLaneRequest, reques
         # live lane would stay out of the restore records.
         if planner is not None and attempt is not None:
             await asyncio.shield(
-                planner.settle_unload_attempt(
-                    data.provider_id, data.lane_id, attempt, dispatched[0] if dispatched else None
-                )
+                planner.settle_unload_attempt(provider_id, lane_id, attempt, dispatched[0] if dispatched else None)
             )
         raise
     # Not unloaded, or not known yet: one never sent records the lane again,
     # a sent one is decided by its answer, also a late one.
     if planner is not None and attempt is not None and getattr(result, "status_code", 200) >= 400:
-        await planner.settle_unload_attempt(
-            data.provider_id, data.lane_id, attempt, dispatched[0] if dispatched else None
-        )
+        await planner.settle_unload_attempt(provider_id, lane_id, attempt, dispatched[0] if dispatched else None)
     return result
 
 

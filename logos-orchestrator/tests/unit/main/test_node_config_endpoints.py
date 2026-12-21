@@ -52,6 +52,7 @@ class _FakeDB:
         self.claim = claim
         self.known_users = set(known_users)
         self.replaced: list = []
+        self.locked: list = []
         self.checked_keys: list = []
 
     def __enter__(self):
@@ -65,6 +66,15 @@ class _FakeDB:
 
     def get_node_config(self, provider_id):
         return dict(_STORED)
+
+    def lock_node_config_states(self, provider_id, model_names):
+        self.locked.append((provider_id, list(model_names)))
+
+    def other_node_entries(self, model_names, exclude_provider_id):
+        return []
+
+    def update_node_entries(self, entries, updated_by):
+        return []
 
     def replace_node_config(self, provider_id, entries, expected_revision, updated_by, source):
         self.replaced.append((provider_id, entries, expected_revision, updated_by, source))
@@ -163,6 +173,35 @@ def test_the_first_import_stores_the_yaml_models_and_reports_conflicts(env):
     assert (provider_id, expected, updated_by, source) == (5, 0, None, "yaml_import")
     assert rows[0]["model_name"] == "org/a"
     assert db.session.commits == 1
+
+
+def test_a_worker_joining_takes_over_the_approval_another_worker_holds(env, monkeypatch):
+    sha = "a" * 40
+    approved = {
+        "model_name": "org/a",
+        "provider_id": 9,
+        "capability": {},
+        "overrides": {"extra_args": ["--trust-remote-code", f"--revision={sha}", f"--code-revision={sha}"]},
+    }
+    db, _ = env()
+    db.other_node_entries = lambda model_names, exclude_provider_id: [approved]
+    lifted = []
+
+    async def approve(provider_id, rows):
+        lifted.append((provider_id, [row["model_name"] for row in rows]))
+
+    monkeypatch.setattr(logosnode_mod, "_approve_remote_code", approve)
+    data = LogosNodeConfigImportRequest(shared_key="s", entries=[_entry("org/a"), _entry("org/b")])
+
+    result = asyncio.run(logosnode_mod.logosnode_node_config_import(data, request=None))
+
+    assert result["imported"] is True
+    stored = db.replaced[0][1]
+    assert stored[0]["overrides"]["extra_args"] == approved["overrides"]["extra_args"]
+    assert "extra_args" not in stored[1]["overrides"]
+    # The states of both workers are locked before the first one is claimed, then the approval is lifted.
+    assert db.locked == [(5, ["org/a", "org/b"])]
+    assert lifted == [(5, ["org/a"])]
 
 
 def test_a_later_import_changes_nothing(env):
@@ -323,6 +362,96 @@ def test_the_orchestrators_own_rejection_lists_its_problems_too(env):
     status, body = _body(_replace([_entry("org/a", {"tensor_parallel_size": 0})]))
     assert status == 400
     assert body["errors"][0]["model"] == "org/a" and "tensor_parallel_size" in body["errors"][0]["message"]
+
+
+def test_custom_code_without_a_full_commit_hash_is_refused_and_not_stored(env):
+    db, _ = env()
+    for args in (["--trust-remote-code"], ["--trust-remote-code", "--revision=main"]):
+        status, body = _body(_replace([_entry("org/a", overrides={"extra_args": args})]))
+        assert status == 400
+        assert body["errors"][0]["model"] == "org/a" and body["errors"][0]["key"] == "extra_args"
+    assert db.replaced == []
+
+
+def test_custom_code_pinned_to_a_full_commit_hash_is_stored(env, monkeypatch):
+    db, _ = env()
+
+    async def _nothing(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(logosnode_mod, "clear_unsupported_in_db", lambda *args: None)
+    monkeypatch.setattr(logosnode_mod, "resolve_notifications", _nothing)
+    args = ["--trust-remote-code", "--revision", "a" * 40, f"--code-revision={'a' * 40}"]
+    assert _replace([_entry("org/a", overrides={"extra_args": args})]) == {"provider_id": 7, "config_revision": 4}
+    assert len(db.replaced) == 1
+    # The save and the spread to the other workers run in one transaction, after the states are locked.
+    assert db.locked == [(7, ["org/a"])]
+    assert db.session.commits == 1
+
+
+def test_custom_code_without_its_own_code_revision_is_refused(env):
+    db, _ = env()
+    args = ["--trust-remote-code", f"--revision={'a' * 40}"]
+    status, body = _body(_replace([_entry("org/a", overrides={"extra_args": args})]))
+    assert status == 400 and "--code-revision" in body["error"]
+    assert db.replaced == []
+
+
+def test_a_configuration_stored_before_the_pin_rule_does_not_block_an_unrelated_edit(env, monkeypatch):
+    legacy = {
+        "model_name": "org/a",
+        "capability": {},
+        "overrides": {"extra_args": ["--trust-remote-code"]},
+    }
+    db, _ = env()
+    db.get_node_config = lambda provider_id: {**_STORED, "entries": [legacy]}
+    monkeypatch.setattr(logosnode_mod, "clear_unsupported_in_db", lambda *args: None)
+
+    async def _nothing(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(logosnode_mod, "resolve_notifications", _nothing)
+    unchanged = _entry("org/a", overrides={"extra_args": ["--trust-remote-code"]})
+    other = _entry("org/b", {"tensor_parallel_size": 2})
+
+    assert _replace([unchanged, other]) == {"provider_id": 7, "config_revision": 4}
+    # Changing the arguments of that model is held to the rule again.
+    status, _ = _body(_replace([_entry("org/a", overrides={"extra_args": ["--trust-remote-code", "--x"]})]))
+    assert status == 400
+
+
+def test_a_save_whose_approval_changed_elsewhere_meanwhile_is_not_stored(env, monkeypatch):
+    approved = {
+        "model_name": "org/b",
+        "capability": {},
+        "overrides": {"extra_args": ["--trust-remote-code", f"--revision={'a' * 40}", f"--code-revision={'a' * 40}"]},
+    }
+    db, _ = env()
+    # The carry before the save saw no approval of org/b elsewhere; under the locks another worker holds one.
+    seen = iter([[], [{**approved, "provider_id": 9}]])
+    db.other_node_entries = lambda model_names, exclude_provider_id: next(seen)
+
+    status, body = _body(_replace([_entry("org/a"), _entry("org/b")]))
+
+    assert status == 409 and "changed meanwhile" in body["error"]
+    assert db.session.rollbacks == 1 and db.session.commits == 0
+
+
+def test_an_approval_copied_before_the_validation_and_revoked_meanwhile_is_not_saved_again(env, monkeypatch):
+    approved = {
+        "model_name": "org/b",
+        "capability": {},
+        "overrides": {"extra_args": ["--trust-remote-code", f"--revision={'a' * 40}", f"--code-revision={'a' * 40}"]},
+    }
+    db, _ = env()
+    # Before the validation another worker holds the approval, and the save copies it; under the locks it is gone.
+    seen = iter([[{**approved, "provider_id": 9}], []])
+    db.other_node_entries = lambda model_names, exclude_provider_id: next(seen)
+
+    status, body = _body(_replace([_entry("org/b")]))
+
+    assert status == 409 and "changed meanwhile" in body["error"]
+    assert db.session.commits == 0
 
 
 def test_an_offline_worker_cannot_validate_so_nothing_is_stored(env):
