@@ -210,7 +210,7 @@ func azureOperation(name string) (string, string) {
 	case strings.Contains(lower, "tts"):
 		suffix, key, fallback = "audio/speech", "AUDIO", "2025-04-01-preview"
 	case strings.Contains(lower, "dall-e") || strings.HasPrefix(lower, "dalle") || strings.Contains(lower, "image"):
-		suffix, key, fallback = "images/generations", "IMAGE", "2024-02-01"
+		suffix, key, fallback = imageOperation, "IMAGE", "2024-02-01"
 	case strings.HasPrefix(lower, "gpt-5") && !strings.Contains(lower, "chat"):
 		suffix, key, fallback = "responses", "RESPONSES", "2025-04-01-preview"
 	case strings.HasPrefix(lower, "claude-"):

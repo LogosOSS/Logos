@@ -65,6 +65,96 @@ func TestSearchEndpointParsesResultsWithoutLeakingCredentials(t *testing.T) {
 	}
 }
 
+func TestSearchToolDiscoveryAndExecution(t *testing.T) {
+	a, _ := newTestKeyAdmission(t, func(context.Context, string) (int64, error) { return 1, nil })
+	g := Gateway{admission: a}
+	calls := 0
+	mockSearchTransport(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.Query().Get("q") != "Go & Python" || r.Header.Get("Authorization") != "" {
+			t.Fatalf("unexpected search request: %s %v", r.URL, r.Header)
+		}
+		return searchHTTPReply(200, searchPage), nil
+	})
+	request := func(method, path, body string) document {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer caller")
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, r)
+		if w.Code != 200 || w.Header().Get("Content-Type") != "application/json" {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+		}
+		return decodeDoc(w.Body.Bytes())
+	}
+	for _, tc := range []struct {
+		prefix, body string
+		count        int
+	}{
+		{"/v1", `{"query":" Go & Python ","max_results":1}`, 1},
+		{"/v1/v1", `{"query":"Go & Python","maxResults":1}`, 1},
+		{"/openai/v1", `{"query":"Go & Python","maxResults":20}`, 2},
+	} {
+		list := request("GET", tc.prefix+"/search/tools", "")
+		tools := arr(list["data"])
+		if list["object"] != "list" || len(tools) != 1 || obj(tools[0])["search_provider"] != "duckduckgo" {
+			t.Fatalf("unexpected tool list: %v", list)
+		}
+		path := tc.prefix + "/search/" + str(obj(tools[0])["search_tool_name"])
+		reply := request("POST", path, tc.body)
+		hits := arr(reply["results"])
+		if reply["object"] != "search" || len(hits) != tc.count {
+			t.Fatalf("unexpected search response: %v", reply)
+		}
+		hit := obj(hits[0])
+		if hit["title"] != "Go & Python" || hit["url"] != "https://docs.example/" || hit["snippet"] != "Original description" {
+			t.Fatalf("unexpected result: %v", hit)
+		}
+	}
+	if calls != 3 {
+		t.Fatalf("expected one lookup per search, got %d", calls)
+	}
+}
+
+func TestSearchToolRejectsInvalidRequestsBeforeLookup(t *testing.T) {
+	a, _ := newTestKeyAdmission(t, func(context.Context, string) (int64, error) { return 1, nil })
+	g := Gateway{admission: a}
+	mockSearchTransport(t, func(*http.Request) (*http.Response, error) {
+		t.Fatal("invalid request reached the search service")
+		return nil, nil
+	})
+	const search = "/v1/search/" + searchToolName
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+	}{
+		{"GET", "/v1/search/tools", "", 401},
+		{"GET", "/v1/model/info", "", 401},
+		{"POST", search, `{"query":"private"}`, 401},
+		{"POST", "/v1/search/tools", "", 405},
+		{"GET", search, "", 405},
+		{"POST", "/v1/search/unknown", `{"query":"test"}`, 404},
+		{"POST", "/v1/v1/web-search", `{"query":"test"}`, 404},
+		{"POST", search, `{"query":"a"}{}`, 422},
+		{"POST", search, `{"query":true}`, 422},
+		{"POST", search, `{"query":"   "}`, 422},
+		{"POST", search, `{"query":"a","maxResults":21}`, 422},
+		{"POST", search, `{"query":"a","max_results":0}`, 422},
+		{"POST", search, `{"query":"a","max_results":2,"maxResults":1}`, 422},
+		{"POST", "/v1/web-search", `{"query":"a","max_results":11}`, 422},
+	} {
+		r := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		if tc.status != 401 {
+			r.Header.Set("Authorization", "Bearer caller")
+		}
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Errorf("%s %s %s: expected %d, got %d", tc.method, tc.path, tc.body, tc.status, w.Code)
+		}
+	}
+}
+
 func TestSearchEndpointSignalsSearchProviderFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

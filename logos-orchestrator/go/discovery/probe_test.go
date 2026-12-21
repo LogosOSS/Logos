@@ -1,6 +1,8 @@
 package discovery
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -95,5 +97,128 @@ func TestProbeExpiresChangedAndRemovedDeployments(t *testing.T) {
 	}
 	if !reflect.DeepEqual(probeInput("id", "audio/speech"), []byte(nil)) {
 		t.Fatal("unsupported operation probed")
+	}
+}
+
+type imageProbeTransport struct {
+	t        *testing.T
+	stage    string
+	code     int
+	response string
+	calls    []string
+}
+
+func (f *imageProbeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body != nil {
+		defer r.Body.Close()
+	}
+	call := r.Method + " " + strings.TrimPrefix(r.URL.Path, "/openai/v1/")
+	f.calls = append(f.calls, call)
+	code, body := 200, ""
+	switch call {
+	case "GET /internal/provider-spend/status":
+		code = 204
+	case "POST files":
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		defer file.Close()
+		var line struct {
+			URL  string
+			Body map[string]any
+		}
+		dec := json.NewDecoder(file)
+		if dec.Decode(&line) != nil || dec.Decode(new(any)) != io.EOF || line.URL != "/images/generations" || len(line.Body) != 1 || line.Body["model"] != "candidate" {
+			f.t.Fatalf("expected one prompt-free image probe, got %+v", line)
+		}
+		body = `{"id":"file-a"}`
+	case "POST batches":
+		var request struct{ Endpoint string }
+		if json.NewDecoder(r.Body).Decode(&request) != nil || request.Endpoint != "/images/generations" {
+			f.t.Fatal(request)
+		}
+		body = `{"id":"batch-a","status":"validating"}`
+	case "GET batches/batch-a":
+		if r.Header.Get("Api-Key") != "fixture" {
+			f.t.Fatal("status request lost provider credentials")
+		}
+	case "POST batches/batch-a/cancel", "DELETE files/file-a":
+		code = 204
+	default:
+		f.t.Fatal("unexpected call", call)
+	}
+	if call == f.stage {
+		if f.code == 0 {
+			return nil, context.DeadlineExceeded
+		}
+		code, body = f.code, f.response
+	}
+	return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}, nil
+}
+
+func TestImageBatchProbeChecksValidationOnceBeforeCleanup(t *testing.T) {
+	t.Setenv("LOGOS_INFERENCE_GATEWAY_URL", "https://gateway.invalid")
+	t.Setenv("LOGOS_AZURE_BATCH_API_VERSION", "")
+	const upload = "POST files"
+	const create = "POST batches"
+	const poll = "GET batches/batch-a"
+	const admit = "GET /internal/provider-spend/status"
+	for _, tc := range []struct {
+		name, stage string
+		code        int
+		body        string
+		want        verdict
+	}{
+		{"accepted", poll, 200, `{"id":"batch-a","status":"in_progress"}`, accepted},
+		{"completed", poll, 200, `{"id":"batch-a","status":"completed","request_counts":{"failed":0}}`, accepted},
+		{"already-finalizing", create, 200, `{"id":"batch-a","status":"finalizing"}`, accepted},
+		{"pending", poll, 200, `{"id":"batch-a","status":"validating"}`, unknown},
+		{"unsupported", poll, 200, `{"id":"batch-a","status":"failed","errors":{"data":[{"code":"unsupported_endpoint"}]}}`, rejected},
+		{"required", poll, 200, `{"id":"batch-a","status":"failed","error":{"message":"A prompt is required."}}`, unknown},
+		{"failed-count", poll, 200, `{"id":"batch-a","status":"completed","request_counts":{"failed":1}}`, unknown},
+		{"errors", poll, 200, `{"id":"batch-a","status":"completed","errors":["invalid prompt"]}`, unknown},
+		{"timeout", poll, 0, "", unknown},
+		{"malformed", poll, 200, `{"id":"batch-a","status":"completed"}extra`, unknown},
+		{"upload-refused", upload, 400, `{"error":{"code":"unsupported_endpoint"}}`, rejected},
+		{"sku", create, 400, `{"errors":{"data":[{"code":"invalid_deployment_type"}]}}`, rejected},
+		{"endpoint", create, 422, `{"error":{"code":"unsupported_batch_endpoint"}}`, rejected},
+		{"unsupported-message", create, 400, `{"error":{"message":"Endpoint /images/generations is not supported."}}`, rejected},
+		{"versioned", create, 400, `{"error":{"message":"The endpoint '/v1/images/generations' is not supported."}}`, rejected},
+		{"size", create, 400, `{"error":{"message":"Size is not supported for /images/generations."}}`, unknown},
+		{"batch-size", create, 400, `{"error":{"message":"Size is not supported for /images/generations in batch mode."}}`, unknown},
+		{"quality", create, 400, `{"error":{"message":"Endpoint /images/generations: quality is not supported."}}`, unknown},
+		{"prompt", create, 400, `{"error":{"message":"A prompt is required."}}`, unknown},
+		{"quota", create, 429, `{"error":{"message":"Quota exceeded."}}`, unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := &imageProbeTransport{t: t, stage: tc.stage, code: tc.code, response: tc.body}
+			s := New(nil, "test", nil)
+			s.client.Transport = transport
+			p := provider{ID: 7, URL: "https://provider.invalid", Key: "fixture"}
+			got, _ := s.probeDeployment(t.Context(), p, "candidate", imageOperation)
+			want := []string{admit, upload}
+			if tc.stage != upload {
+				want = append(want, admit, create)
+				if tc.stage == poll {
+					want = append(want, poll)
+				}
+				if tc.stage == poll || tc.code == 200 {
+					want = append(want, "POST batches/batch-a/cancel")
+				}
+				want = append(want, "DELETE files/file-a")
+			}
+			if got != tc.want || !slices.Equal(transport.calls, want) {
+				t.Fatalf("got %v %v, want %v %v", got, transport.calls, tc.want, want)
+			}
+		})
+	}
+}
+
+func TestLocalExclusionExpiresOnlyForImages(t *testing.T) {
+	now := time.Now()
+	p := probeState{Source: "probe", Checked: now, Detail: "unsupported operation"}
+	if !p.due([]deployment{{Model: "sample-image"}}, now, time.Hour) || p.due([]deployment{{Model: "sample-transcribe"}}, now, time.Hour) {
+		t.Fatal("only image exclusions should be retried before expiry")
 	}
 }

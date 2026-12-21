@@ -27,6 +27,7 @@
     "node": ">=20.0"
   },
   "overrides": {
+    "css-what": "8.1.0",
     "postcss-selector-parser": "7.2.1",
     "serialize-javascript": "7.1.4",
     "tinypool": "2.2.0",

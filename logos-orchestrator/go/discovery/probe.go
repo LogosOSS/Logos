@@ -13,12 +13,15 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"logos.local/orchestrator/gatewayclient"
 )
+
+const imageOperation = "images/generations"
 
 type probeState struct {
 	IDs               []string
@@ -28,8 +31,20 @@ type probeState struct {
 	Detail            string
 }
 
+// A local operation exclusion predates image probes and carries no provider evidence.
+func (p probeState) localImageExclusion(deps []deployment) bool {
+	if strings.Contains(p.Detail, "The Batch API does not run "+imageOperation+" requests.") {
+		return true
+	}
+	if len(deps) == 0 || !strings.HasPrefix(p.Detail, "unsupported operation") {
+		return false
+	}
+	op, _ := azureOperation(deps[0].Model)
+	return op == imageOperation
+}
+
 func (p probeState) due(deps []deployment, now time.Time, ttl time.Duration) bool {
-	if p.Source != "probe" || p.Checked.IsZero() || !now.Before(p.Checked.Add(ttl)) {
+	if p.Source != "probe" || p.Checked.IsZero() || !now.Before(p.Checked.Add(ttl)) || p.localImageExclusion(deps) {
 		return true
 	}
 	available := map[string]bool{}
@@ -43,21 +58,17 @@ func (p probeState) due(deps []deployment, now time.Time, ttl time.Duration) boo
 			return true
 		}
 	}
-	if p.Eligible {
-		if len(p.IDs) == 0 {
-			return true
-		}
-		for _, id := range p.IDs {
-			if !available[id] {
-				return true
-			}
-		}
+	if !p.Eligible {
+		return false
 	}
-	return false
+	return len(p.IDs) == 0 || slices.ContainsFunc(p.IDs, func(id string) bool { return !available[id] })
 }
+
 func probeInput(id, op string) []byte {
 	body := map[string]any{"model": id}
 	switch op {
+	case imageOperation:
+		// Omit the required prompt so a late cancellation cannot generate an image.
 	case "embeddings":
 		body["input"] = "ping"
 	case "responses":
@@ -86,9 +97,9 @@ func validResource(id string) bool {
 }
 
 type probeReply struct {
-	ID     string
-	Error  json.RawMessage
-	Errors json.RawMessage
+	ID, Status    string
+	Error, Errors any
+	Counts        json.RawMessage `json:"request_counts"`
 }
 
 func (s *Service) batchCall(ctx context.Context, p provider, method, path, media string, body []byte) (probeReply, int) {
@@ -117,7 +128,10 @@ func (s *Service) batchCall(ctx context.Context, p provider, method, path, media
 	}
 	defer resp.Body.Close()
 	if resp.ContentLength != 0 {
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&reply)
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+		if err != nil || len(raw) > 1<<20 || json.Unmarshal(raw, &reply) != nil {
+			return probeReply{}, resp.StatusCode
+		}
 	}
 	return reply, resp.StatusCode
 }
@@ -129,6 +143,61 @@ const (
 	accepted
 	rejected
 )
+
+func (r probeReply) problems() []any {
+	raw := r.Errors
+	if envelope, ok := raw.(map[string]any); ok {
+		raw = envelope["data"]
+	}
+	entries, ok := raw.([]any)
+	if !ok && raw != nil {
+		entries = []any{raw}
+	}
+	if r.Error != nil {
+		entries = append(entries, r.Error)
+	}
+	return entries
+}
+
+// A parameter error can name the image endpoint without rejecting the endpoint itself.
+var unsupportedImageEndpoint = regexp.MustCompile(`^(?:(?:the )?(?:batch )?endpoint )?["']?/(?:v1/)?images/generations["']? is not supported\b`)
+
+func batchRefusal(problem any) bool {
+	message, _ := problem.(string)
+	if entry, ok := problem.(map[string]any); ok {
+		code, _ := entry["code"].(string)
+		switch strings.ToLower(code) {
+		case "invalid_deployment_type", "unsupported_batch_endpoint", "unsupported_endpoint":
+			return true
+		}
+		message, _ = entry["message"].(string)
+	}
+	lower := strings.ToLower(strings.TrimSpace(message))
+	if strings.Contains(lower, "invalid_deployment_type") || strings.Contains(lower, "batch") && strings.Contains(lower, "sku") {
+		return true
+	}
+	if strings.Contains(lower, "/"+imageOperation) {
+		return unsupportedImageEndpoint.MatchString(lower)
+	}
+	return strings.Contains(lower, "globalbatch") || strings.Contains(lower, "batch") && strings.Contains(lower, "not supported")
+}
+
+func (r probeReply) imageResult(code int) (verdict, string) {
+	problems := r.problems()
+	if (code == 400 || code == 422 || r.Status == "failed") && slices.ContainsFunc(problems, batchRefusal) {
+		return rejected, "unsupported batch deployment or image endpoint"
+	}
+	if code >= 200 && code < 300 && validResource(r.ID) && len(problems) == 0 {
+		switch r.Status {
+		case "in_progress", "finalizing", "completed":
+			var counts struct{ Failed int }
+			if len(r.Counts) == 0 || json.Unmarshal(r.Counts, &counts) == nil && counts.Failed == 0 {
+				return accepted, "accepted"
+			}
+		}
+	}
+	return unknown, fmt.Sprintf("image batch unconfirmed HTTP %d", code)
+}
 
 func (s *Service) probeDeployment(ctx context.Context, p provider, id, op string) (verdict, string) {
 	line := probeInput(id, op)
@@ -157,36 +226,57 @@ func (s *Service) probeDeployment(ctx context.Context, p provider, id, op string
 		return unknown, "invalid probe"
 	}
 	upload, code := s.batchCall(ctx, p, "POST", "files", form.FormDataContentType(), body.Bytes())
+	if op == imageOperation && code >= 400 {
+		return upload.imageResult(code)
+	}
 	if code < 200 || code >= 300 || !validResource(upload.ID) {
 		return unknown, fmt.Sprintf("upload HTTP %d", code)
 	}
-	cleanup := func(method, path string) {
-		stopCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer stop()
-		_, code := s.batchCall(stopCtx, p, method, path, "", nil)
-		if code < 200 || code >= 300 {
-			log.Printf("batch probe cleanup for provider ID %d returned HTTP %d", p.ID, code)
-		}
-	}
-	defer cleanup("DELETE", "files/"+upload.ID)
+	defer s.cleanupProbe(ctx, p, "DELETE", "files/"+upload.ID)
 	if !admitted() {
 		return unknown, "creation admission unavailable"
 	}
-	payload, _ := json.Marshal(map[string]any{"input_file_id": upload.ID, "endpoint": "/" + op, "completion_window": "24h", "metadata": map[string]string{"purpose": "logos batch support probe"}})
+	return s.createProbe(ctx, p, upload.ID, op)
+}
+
+// Cleanup must remain possible after cancellation or a spend denial.
+func (s *Service) cleanupProbe(ctx context.Context, p provider, method, path string) {
+	stopCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer stop()
+	_, code := s.batchCall(stopCtx, p, method, path, "", nil)
+	if code < 200 || code >= 300 {
+		log.Printf("batch probe cleanup for provider ID %d returned HTTP %d", p.ID, code)
+	}
+}
+
+func (s *Service) createProbe(ctx context.Context, p provider, fileID, op string) (verdict, string) {
+	payload, _ := json.Marshal(map[string]any{"input_file_id": fileID, "endpoint": "/" + op, "completion_window": "24h", "metadata": map[string]string{"purpose": "logos batch support probe"}})
 	batch, code := s.batchCall(ctx, p, "POST", "batches", "application/json", payload)
-	if code >= 200 && code < 300 && validResource(batch.ID) {
-		cleanup("POST", "batches/"+batch.ID+"/cancel")
+	created := code >= 200 && code < 300 && validResource(batch.ID)
+	if created {
+		defer s.cleanupProbe(ctx, p, "POST", "batches/"+batch.ID+"/cancel")
+	}
+	if op == imageOperation {
+		// Poll once. A pending validation stays inconclusive until the next sync.
+		if created && batch.Status == "validating" && len(batch.problems()) == 0 {
+			poll, stop := context.WithTimeout(ctx, 10*time.Second)
+			defer stop()
+			batch, code = s.batchCall(poll, p, "GET", "batches/"+batch.ID, "", nil)
+		}
+		return batch.imageResult(code)
+	}
+	problems := batch.problems()
+	if created && len(problems) == 0 {
 		return accepted, "accepted"
 	}
-	reason := strings.ToLower(string(batch.Error) + " " + string(batch.Errors))
-	if code >= 400 && code < 500 && (strings.Contains(reason, "invalid_deployment_type") || strings.Contains(reason, "batch") && (strings.Contains(reason, "not supported") || strings.Contains(reason, "sku") || strings.Contains(reason, "globalbatch"))) {
+	if code >= 400 && code < 500 && slices.ContainsFunc(problems, batchRefusal) {
 		return rejected, "unsupported batch deployment"
 	}
 	return unknown, fmt.Sprintf("creation HTTP %d", code)
 }
 
 func (s *Service) probeCatalog(ctx context.Context, tx *sql.Tx, p provider, deps []deployment, batch map[string]bool) (map[string]probeState, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT m.name,e.eligible,coalesce(e.batch_deployment,''),coalesce(e.batch_deployment_ids,'[]'),e.checked_at,coalesce(e.source,'') FROM provider_model_batch_eligibility e JOIN models m ON m.id=e.model_id WHERE e.provider_id=$1`, p.ID)
+	rows, err := tx.QueryContext(ctx, `SELECT m.name,e.eligible,coalesce(e.batch_deployment,''),coalesce(e.batch_deployment_ids,'[]'),e.checked_at,coalesce(e.source,''),coalesce(e.detail,'') FROM provider_model_batch_eligibility e JOIN models m ON m.id=e.model_id WHERE e.provider_id=$1`, p.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +286,7 @@ func (s *Service) probeCatalog(ctx context.Context, tx *sql.Tx, p provider, deps
 		var v probeState
 		var raw []byte
 		var checked sql.NullTime
-		if err = rows.Scan(&name, &v.Eligible, &v.Preferred, &raw, &checked, &v.Source); err != nil {
+		if err = rows.Scan(&name, &v.Eligible, &v.Preferred, &raw, &checked, &v.Source, &v.Detail); err != nil {
 			rows.Close()
 			return nil, err
 		}

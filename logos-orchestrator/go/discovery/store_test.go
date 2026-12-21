@@ -141,12 +141,17 @@ func TestCatalogTransactionAndVersionedReceipt(t *testing.T) {
 }
 
 func TestAzureRefreshReplacesRetiredBatchDeployment(t *testing.T) {
+	t.Run("chat", func(t *testing.T) { checkAzureRefresh(t, "fixture") })
+	t.Run("image", func(t *testing.T) { checkAzureRefresh(t, "sample-image") })
+}
+
+func checkAzureRefresh(t *testing.T, modelName string) {
 	db := catalogDatabase(t)
 	var version, admissions atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/openai/deployments":
-			fmt.Fprintf(w, `{"data":[{"id":"interactive","model":"fixture"},{"id":"batch-%d","model":"fixture"}]}`, version.Load())
+			fmt.Fprintf(w, `{"data":[{"id":"interactive","model":%q},{"id":"batch-%d","model":%q}]}`, modelName, version.Load(), modelName)
 		case "/internal/provider-spend/status":
 			admissions.Add(1)
 			w.WriteHeader(http.StatusNoContent)
@@ -177,7 +182,7 @@ func TestAzureRefreshReplacesRetiredBatchDeployment(t *testing.T) {
 				w.WriteHeader(400)
 				fmt.Fprint(w, `{"error":{"code":"invalid_deployment_type"}}`)
 			} else {
-				fmt.Fprint(w, `{"id":"probe-batch"}`)
+				fmt.Fprint(w, `{"id":"probe-batch","status":"in_progress"}`)
 			}
 		default:
 			if r.Method != http.MethodDelete && r.URL.Path != "/openai/v1/batches/probe-batch/cancel" {
@@ -192,6 +197,15 @@ func TestAzureRefreshReplacesRetiredBatchDeployment(t *testing.T) {
 	if _, err := db.Exec("INSERT INTO providers(id,base_url,provider_type,api_key,cloud_provider_type) VALUES($1,$2,'cloud',$3,$4)", p.ID, p.URL, p.Key, p.Kind); err != nil {
 		t.Fatal(err)
 	}
+	if modelName == "sample-image" {
+		if _, err := db.Exec(`INSERT INTO models(name) VALUES ('sample-image');
+			INSERT INTO model_provider(provider_id,model_id) SELECT 7,id FROM models;
+			INSERT INTO provider_model_batch_eligibility(provider_id,model_id,eligible,detail,source,checked_at)
+			SELECT 7,id,false,'interactive: The Batch API does not run images/generations requests.','probe',now() FROM models`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	op, _ := azureOperation(modelName)
 	service := New(db, "test", func() {})
 	service.probe = true
 	for _, tc := range []struct{ version, admissions int32 }{{1, 4}, {1, 4}, {2, 8}, {2, 8}} {
@@ -205,7 +219,7 @@ func TestAzureRefreshReplacesRetiredBatchDeployment(t *testing.T) {
      JOIN provider_model_batch_eligibility e USING(provider_id,model_id)
      WHERE mp.provider_id=$1 AND e.eligible AND e.source='probe'`, p.ID).Scan(&endpoint, &preferred, &ids)
 		want := fmt.Sprintf("batch-%d", tc.version)
-		if err != nil || preferred != want || string(ids) != fmt.Sprintf("[%q]", want) || !strings.Contains(endpoint, "/deployments/interactive/") || admissions.Load() != tc.admissions {
+		if err != nil || preferred != want || string(ids) != fmt.Sprintf("[%q]", want) || !strings.Contains(endpoint, "/deployments/interactive/"+op) || admissions.Load() != tc.admissions {
 			t.Fatal(preferred, string(ids), endpoint, admissions.Load(), err)
 		}
 	}

@@ -17,6 +17,7 @@ type catalogEntry struct {
 	description               string
 	minimum, current, overall int
 	cloud, local, allGranted  bool
+	vision, functionCalling   *bool
 	// recommended marks the one model a Logos admin set as the start model of
 	// coding tools. Listings carry it as logos_default on the model's own id.
 	recommended bool
@@ -41,10 +42,11 @@ SELECT m.id,m.name,coalesce(m.description,''),w.cloud,w.local,
  SELECT FROM granted g WHERE g.model_id=mp.model_id AND g.provider_id=mp.provider_id)),
  coalesce(w.min_window,0),coalesce(w.max_window,w.min_window,0),
  greatest(coalesce(w.overall,w.max_window,w.min_window,0),coalesce(w.historic,0)),
- coalesce((SELECT min(max_input_tokens) FROM model_capabilities WHERE model_id=m.id AND max_input_tokens>0),0),
+ greatest(cap.max_input_tokens,0),
  coalesce((SELECT json_agg(a.alias ORDER BY a.alias) FROM model_aliases a WHERE a.model_id=m.id),'[]'),
- m.recommended_default
- FROM windows w JOIN models m ON m.id=w.model_id ORDER BY m.id`
+ m.recommended_default,cap.supports_vision,cap.supports_function_calling
+ FROM windows w JOIN models m ON m.id=w.model_id
+ LEFT JOIN model_capabilities cap ON cap.model_id=m.id ORDER BY m.id`
 
 func (g *Gateway) catalog(ctx context.Context, key int) ([]catalogEntry, error) {
 	rows, err := g.db.QueryContext(ctx, catalogSQL, key)
@@ -57,7 +59,8 @@ func (g *Gateway) catalog(ctx context.Context, key int) ([]catalogEntry, error) 
 		var m catalogEntry
 		var aliases []byte
 		var fallback int
-		if err := rows.Scan(&m.model, &m.name, &m.description, &m.cloud, &m.local, &m.allGranted, &m.minimum, &m.current, &m.overall, &fallback, &aliases, &m.recommended); err != nil {
+		if err := rows.Scan(&m.model, &m.name, &m.description, &m.cloud, &m.local, &m.allGranted,
+			&m.minimum, &m.current, &m.overall, &fallback, &aliases, &m.recommended, &m.vision, &m.functionCalling); err != nil {
 			return nil, err
 		}
 		if m.cloud && m.minimum == 0 && m.current == 0 && m.overall == 0 {
@@ -77,6 +80,41 @@ func (m catalogEntry) openAI(id string) map[string]any {
 	}
 	return out
 }
+
+func (m catalogEntry) modelInfo(id string) document {
+	info := document{}
+	if m.vision != nil {
+		info["supports_vision"] = *m.vision
+	}
+	if m.functionCalling != nil {
+		info["supports_function_calling"] = *m.functionCalling
+	}
+	if m.minimum > 0 {
+		info["max_input_tokens"] = m.minimum
+	}
+	return document{"model_name": id, "model_info": info}
+}
+
+// Model metadata must use the same public IDs and alias resolution as /v1/models.
+func catalogList(items []catalogEntry, all []deployment, entry func(catalogEntry, string) document) document {
+	data := make([]document, 0, len(items))
+	for _, m := range items {
+		data = append(data, entry(m, m.name))
+		seen := map[string]bool{}
+		for _, alias := range m.aliases {
+			key := strings.ToLower(strings.TrimSpace(alias))
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if matches := resolved(all, alias); len(matches) > 0 && matches[0].model == m.model && !strings.EqualFold(alias, m.name) {
+				data = append(data, entry(m, alias))
+			}
+		}
+	}
+	return document{"object": "list", "data": data}
+}
+
 func (g *Gateway) serveCatalog(w http.ResponseWriter, r *http.Request, k gatewayKey) bool {
 	path := normalizedPath(r.URL.Path)
 	if !listingOrWarmup(path, r.Method) {
@@ -92,29 +130,16 @@ func (g *Gateway) serveCatalog(w http.ResponseWriter, r *http.Request, k gateway
 		all = append(all, item.deployment)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if path == "/v1/models" {
+	if path == "/v1/models" || path == "/v1/model/info" {
 		for i := range items {
 			g.gpuWindows.overlay(&items[i])
 		}
-		if len(r.Header.Values("Anthropic-Version")) > 0 {
+		if path == "/v1/model/info" {
+			_ = json.NewEncoder(w).Encode(catalogList(items, all, catalogEntry.modelInfo))
+		} else if len(r.Header.Values("Anthropic-Version")) > 0 {
 			_ = json.NewEncoder(w).Encode(anthropicCatalog(items, all, r.URL.Query()))
 		} else {
-			data := []map[string]any{}
-			for _, m := range items {
-				data = append(data, m.openAI(m.name))
-				seen := map[string]bool{}
-				for _, alias := range m.aliases {
-					key := strings.ToLower(strings.TrimSpace(alias))
-					if seen[key] {
-						continue
-					}
-					seen[key] = true
-					if matches := resolved(all, alias); len(matches) > 0 && matches[0].model == m.model && !strings.EqualFold(alias, m.name) {
-						data = append(data, m.openAI(alias))
-					}
-				}
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+			_ = json.NewEncoder(w).Encode(catalogList(items, all, catalogEntry.openAI))
 		}
 		return true
 	}

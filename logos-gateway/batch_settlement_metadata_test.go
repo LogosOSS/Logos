@@ -3,8 +3,25 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"testing"
 )
+
+func TestDirectBatchImagesUseTheServedModelAndRequestSize(t *testing.T) {
+	models := batchModels{primary: map[string]int{"fixture-batch": 42}, canonical: map[int]string{42: "gpt-image-1.5"}}
+	custom := strings.Repeat("x", 1025)
+	raw := []byte(`{"custom_id":"` + custom + `","response":{"status_code":200,"body":{"data":[{"b64_json":"` +
+		strings.Repeat("A", jsonCaptureLimit) + `"},{"url":"https://example.com/image","size":"2x3"}],"usage":{"output_tokens":5}}}}`)
+	for _, path := range []string{"/v1/images/generations", "/images/generations"} {
+		meta := batchRequestMetadata(parseObject([]byte(`{"url":"` + path + `","body":{"model":"fixture-batch","size":"4x4"}}`)))
+		line, ok := batchOutputLine(raw, 1, 2, models, map[string]batchRequestUsage{custom: meta})
+		if !ok || line.Model != 42 || line.Tool != nil || line.Request != "batch-2-"+custom ||
+			line.Counts["completion_image_tokens"] != 5 || line.Counts["image_generation_request"] != 1 ||
+			line.Counts["billed_output_images"] != 2 || line.Counts["billed_output_pixels"] != 22 {
+			t.Fatalf("%s: %+v", path, line)
+		}
+	}
+}
 
 func TestBatchSettlesImageMeasurementsAndKeepsUnknownPrice(t *testing.T) {
 	db := queueTestDatabase(t)
@@ -40,7 +57,7 @@ func TestBatchSettlesImageMeasurementsAndKeepsUnknownPrice(t *testing.T) {
 				"usage":{"input_tokens":1},"output":[{"type":"image_generation_call"}],
 				"tool_usage":{"image_gen":` + tc.tool + `}}}}`)
 			models := batchModels{primary: map[string]int{"chat": model}, image: map[string]int{"tool": model}}
-			input := map[string]batchRequestUsage{id: {op: "responses", imageModels: []string{"tool"}}}
+			input := map[string]batchRequestUsage{id: {Op: "responses", ImageModels: []string{"tool"}}}
 			line, ok := batchOutputLine(raw, 1, 1, models, input)
 			if !ok {
 				t.Fatal("invalid provider result")
