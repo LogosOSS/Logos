@@ -13,6 +13,7 @@ import (
 
 	"logos.local/gateway/billingcounts"
 	"logos.local/orchestrator/identity"
+	"logos.local/orchestrator/protocols"
 )
 
 type ledger struct {
@@ -25,6 +26,16 @@ type requestRecord struct {
 	request           string
 	level             string
 	start             time.Time
+}
+
+func requestedAlias(ctx context.Context, requested, resolved string) string {
+	if name := protocols.JobRequestedModel(ctx); name != "" {
+		requested = name
+	}
+	if requested == resolved {
+		return ""
+	}
+	return requested
 }
 
 func logLevel(h http.Header, fallback string) string {

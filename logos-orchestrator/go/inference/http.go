@@ -230,9 +230,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		providers = append(providers, d.provider)
 	}
 	model := choices[0].name
-	if requested != model {
-		rec.requested = requested
-	}
+	rec.requested = requestedAlias(r.Context(), requested, model)
 	a.Live.Start(rec.request, model, int64(promptEstimate(p)), at)
 	defer a.Live.Finish(rec.request)
 	timeout := a.Timeout

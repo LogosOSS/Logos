@@ -24,17 +24,23 @@ func VirtualModel(name string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "logos-v")
 }
 
-type virtualModelKey struct{}
+type jobRequestedModelKey struct{}
 
-// WithJobVirtualModel retains the caller's privacy ceiling after the job is pinned to a concrete model.
-func WithJobVirtualModel(ctx context.Context, requested string) context.Context {
-	if !VirtualModel(requested) {
-		return ctx
-	}
-	return context.WithValue(ctx, virtualModelKey{}, strings.TrimSpace(requested))
+// WithJobRequestedModel retains the submitted name while the job runs on its pinned model.
+func WithJobRequestedModel(ctx context.Context, requested string) context.Context {
+	return context.WithValue(ctx, jobRequestedModelKey{}, requested)
 }
 
-func JobVirtualModel(ctx context.Context) string {
-	name, _ := ctx.Value(virtualModelKey{}).(string)
+func JobRequestedModel(ctx context.Context) string {
+	name, _ := ctx.Value(jobRequestedModelKey{}).(string)
 	return name
+}
+
+// Only virtual names can carry a privacy ceiling into model selection.
+func JobVirtualModel(ctx context.Context) string {
+	name := JobRequestedModel(ctx)
+	if !VirtualModel(name) {
+		return ""
+	}
+	return strings.TrimSpace(name)
 }

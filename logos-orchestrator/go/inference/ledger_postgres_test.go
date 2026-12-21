@@ -14,7 +14,26 @@ import (
 	_ "github.com/lib/pq"
 	"logos.local/gateway/billingcounts"
 	"logos.local/orchestrator/identity"
+	"logos.local/orchestrator/protocols"
 )
+
+func TestRequestedAliasRecordsOnlyDistinctSubmittedNames(t *testing.T) {
+	for _, tc := range []struct{ submitted, payload, want string }{
+		{"", "direct-alias", "direct-alias"},
+		{"", "fixture", ""},
+		{"fixture", "fixture", ""},
+		{"job-alias", "fixture", "job-alias"},
+		{"logos-v1", "fixture", "logos-v1"},
+	} {
+		ctx := t.Context()
+		if tc.submitted != "" {
+			ctx = protocols.WithJobRequestedModel(ctx, tc.submitted)
+		}
+		if got := requestedAlias(ctx, tc.payload, "fixture"); got != tc.want {
+			t.Errorf("submitted %q, payload %q: alias %q, want %q", tc.submitted, tc.payload, got, tc.want)
+		}
+	}
+}
 
 func TestLedgerConsentAndConcurrentSettlement(t *testing.T) {
 	dsn := os.Getenv("LOGOS_ORCHESTRATOR_TEST_DSN")
@@ -69,7 +88,7 @@ func TestLedgerConsentAndConcurrentSettlement(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Exec("DELETE FROM log_entry WHERE id=$1", rec.id)
-			rec.requested = "fixture-alias"
+			rec.requested = requestedAlias(protocols.WithJobRequestedModel(ctx, "fixture-alias"), stamp, stamp)
 			attempt := (&API{}).prepareEffort(stamp, map[string]any{"reasoning_effort": "high"}, &rec)
 			if !attempt.adapt([]byte("reasoning effort: supported levels are low, medium, xhigh")) {
 				t.Fatal("did not adapt")

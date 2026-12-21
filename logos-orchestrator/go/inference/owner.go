@@ -19,6 +19,31 @@ type RequestOwner struct {
 	session *sql.Conn
 }
 
+// Liquibase runs in the webservice, which can start alongside the orchestrator.
+// Wait for its schema before claiming requests, including on an empty database.
+func waitForOwnerSchema(ctx context.Context, conn *sql.Conn) error {
+	ctx, cancel := context.WithTimeout(ctx, 9*time.Minute)
+	defer cancel()
+	for {
+		var ready bool
+		err := conn.QueryRowContext(ctx, `SELECT to_regclass('providers') IS NOT NULL AND EXISTS (
+            SELECT FROM pg_catalog.pg_attribute
+            WHERE attrelid=to_regclass('log_entry') AND attname='orchestrator_owner' AND NOT attisdropped
+        )`).Scan(&ready)
+		if err != nil {
+			return err
+		}
+		if ready {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 func ClaimRequestOwner(ctx context.Context, dsn string) (*RequestOwner, error) {
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
@@ -31,6 +56,10 @@ func ClaimRequestOwner(ctx context.Context, dsn string) (*RequestOwner, error) {
 		return nil, err
 	}
 	owner := &RequestOwner{db: db, session: conn}
+	if err := waitForOwnerSchema(ctx, conn); err != nil {
+		owner.Close()
+		return nil, fmt.Errorf("waiting for webservice migration of log_entry.orchestrator_owner: %w", err)
+	}
 	var legacy int
 	if err = conn.QueryRowContext(ctx, "SELECT count(*) FROM providers WHERE lower(provider_type::text)='ollama'").Scan(&legacy); err != nil || legacy > 0 {
 		owner.Close()

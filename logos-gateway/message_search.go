@@ -395,8 +395,13 @@ func (g *Gateway) serveWebSearch(w http.ResponseWriter, r *http.Request, body []
 	_ = json.NewEncoder(w).Encode(document{"query": q, "source": "DuckDuckGo", "results": hits})
 	return true
 }
+func mayHaveSearchTool(raw []byte) bool {
+	// JSON allows any character in a tool type to be escaped.
+	return bytes.Contains(raw, []byte("web_search_")) || bytes.Contains(raw, []byte(`\u`))
+}
+
 func (g *Gateway) serveMessageSearch(w http.ResponseWriter, r *http.Request, k gatewayKey, policy admissionPolicy, d deployment, fields object, body []byte, arrived time.Time) bool {
-	if !bytes.Contains(fields["tools"], []byte("web_search_")) {
+	if !mayHaveSearchTool(fields["tools"]) {
 		return false
 	}
 	m := decodeDoc(body)

@@ -160,6 +160,33 @@ func jobsDB(t *testing.T) *sql.DB {
 	return db
 }
 
+func TestDispatchPreservesSubmittedAliasWithoutChangingPinnedTarget(t *testing.T) {
+	keys := newKeys()
+	doc := snapshot{
+		Executor: native, Path: "v1/chat/completions", KeyID: 1, Team: keys.owner().Team,
+		Body: map[string]any{"model": "fixture-alias"}, Model: "local", ModelID: 4,
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := work{key: sql.NullInt64{Int64: 1, Valid: true}, team: sql.NullInt64{Int64: 20, Valid: true}, payload: raw}
+	execute := func(w http.ResponseWriter, r *http.Request, _ identity.Caller) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["model"] != "local" || protocols.JobModel(r.Context()) != 4 {
+			t.Fatal("wrong execution target", body, err)
+		}
+		if protocols.JobRequestedModel(r.Context()) != "fixture-alias" || protocols.JobVirtualModel(r.Context()) != "" {
+			t.Fatal("submitted alias must survive dispatch without setting a virtual policy")
+		}
+		publicJSON(w, 200, map[string]string{"answer": "ok"})
+	}
+	api := New(nil, nil, keys, nil, execute, nil, nil)
+	if _, failure := api.dispatch(t.Context(), job); failure != "" {
+		t.Fatal(failure)
+	}
+}
+
 func TestFencedRecoveryAndKeyScopedResults(t *testing.T) {
 	db := jobsDB(t)
 	keys := newKeys()

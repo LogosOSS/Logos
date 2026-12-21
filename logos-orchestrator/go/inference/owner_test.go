@@ -1,10 +1,55 @@
 package inference
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"logos.local/orchestrator/internal/testdb"
 )
+
+func TestClaimWaitsForWebserviceMigration(t *testing.T) {
+	db, dsn := testdb.Open(t)
+	if _, err := db.Exec("CREATE TABLE providers(provider_type text); CREATE TABLE log_entry(request_id text)"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		owner, err := ClaimRequestOwner(ctx, dsn)
+		if owner != nil {
+			owner.Close()
+		}
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		t.Fatalf("claimed before the migration finished: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if _, err := db.Exec("ALTER TABLE log_entry ADD COLUMN orchestrator_owner bigint"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOwnerSchemaWaitStopsOnShutdown(t *testing.T) {
+	db, _ := testdb.Open(t)
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if err := waitForOwnerSchema(ctx, conn); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("missing schema did not respect startup deadline: %v", err)
+	}
+}
 
 func TestRecoveryKeepsLiveReplicaAndGatewayRows(t *testing.T) {
 	db, dsn := testdb.Open(t)
