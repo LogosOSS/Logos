@@ -1727,6 +1727,9 @@ class _SettlingDB:
     def release_batch_settlement(self, batch_object_id):
         self.released += 1
 
+    def get_batch_billing_inputs(self, batch_object_id):
+        return None
+
     def mark_batch_settled(self, batch_object_id):
         self.settled += 1
 
@@ -1937,6 +1940,9 @@ async def test_the_reconciler_settles_a_batch_nobody_polled(monkeypatch):
         def release_batch_settlement(self, batch_object_id):
             settling.release_batch_settlement(batch_object_id)
 
+        def get_batch_billing_inputs(self, batch_object_id):
+            return settling.get_batch_billing_inputs(batch_object_id)
+
         def mark_batch_settled(self, batch_object_id):
             settling.mark_batch_settled(batch_object_id)
 
@@ -2000,6 +2006,9 @@ async def test_the_reconciler_does_not_starve_later_batches_behind_the_first_fif
 
         def release_batch_settlement(self, batch_object_id):
             settling.release_batch_settlement(batch_object_id)
+
+        def get_batch_billing_inputs(self, batch_object_id):
+            return settling.get_batch_billing_inputs(batch_object_id)
 
         def mark_batch_settled(self, batch_object_id):
             settling.mark_batch_settled(batch_object_id)
@@ -4294,7 +4303,7 @@ def test_a_refused_file_naming_the_batch_deployment_is_rerun_under_the_logos_mod
 
 
 # ---------------------------------------------------------------------------
-# The Responses image tool in batch files
+# Direct image generation and the Responses image tool in batch files
 # ---------------------------------------------------------------------------
 
 
@@ -4316,6 +4325,118 @@ OPENAI_IMAGE = [
         "cloud_provider_type": "openai",
     }
 ]
+
+
+@pytest.mark.parametrize(
+    "provider, batch_deployment, expected_path",
+    [
+        (AZURE_PROVIDER, None, None),
+        (AZURE_PROVIDER, "image-batch", "/images/generations"),
+        (OPENAI_PROVIDER, None, "/v1/images/generations"),
+    ],
+)
+def test_image_only_key_can_run_direct_image_batch(monkeypatch, provider, batch_deployment, expected_path):
+    image = {
+        **OPENAI_IMAGE[0],
+        "provider_id": provider["id"],
+        "cloud_provider_type": provider["cloud_provider_type"],
+        "batch_deployment": batch_deployment,
+    }
+    db = _FakeDB([provider], [image])
+    monkeypatch.setattr(batch_api, "_start_local_batch", lambda row: None)
+
+    def upstream(request):
+        if request.url.path.endswith("/files"):
+            return httpx.Response(200, json={"id": "file-img", "object": "file"})
+        if request.url.path.endswith("/files/file-img/content"):
+            model = batch_deployment or image["model_name"]
+            return httpx.Response(
+                200, content=_jsonl(_line(url=expected_path, body={"model": model, "prompt": "A bird"}))
+            )
+        return httpx.Response(200, json={"id": "batch-img", "input_file_id": "file-img", "status": "validating"})
+
+    line = _line(url="/v1/images/generations", body={"model": image["model_name"], "prompt": "A bird"})
+    seen = _patch_env(monkeypatch, db, upstream, verify_input=True)
+    upload = client.post(
+        "/v1/files", files={"file": ("images.jsonl", _jsonl(line), "application/jsonl")}, data={"purpose": "batch"}
+    )
+    assert upload.status_code == 200
+    file_id = upload.json()["id"]
+    created = client.post(
+        "/v1/batches", json={"input_file_id": file_id, "endpoint": line["url"], "completion_window": "24h"}
+    )
+    assert created.status_code == 200
+    if expected_path is None:
+        assert created.json()["logos_execution"] == "logos"
+        assert json.loads(db.stored_files[file_id][1]) == line
+        assert not seen
+    else:
+        assert f'"url": "{expected_path}"'.encode() in seen[0].content
+        assert (batch_deployment or image["model_name"]).encode() in seen[0].content
+        assert json.loads(seen[-1].content)["endpoint"] == expected_path
+        assert db.registered[-1]["request_metadata"] == {
+            "billing": {"one": {"model": batch_deployment or image["model_name"], "url": "images/generations"}}
+        }
+
+
+@pytest.mark.asyncio
+async def test_settlement_uses_saved_pricing_for_deleted_azure_image_input(monkeypatch):
+    image = {**OPENAI_IMAGE[0], "provider_id": AZURE_PROVIDER["id"], "batch_deployment": "image-batch"}
+    db = _SettlingDB()
+    monkeypatch.setattr(batch_api, "DBManager", lambda: db)
+    monkeypatch.setattr(db, "get_provider_model_deployments", lambda provider_id: [image])
+    source = _jsonl(
+        _line(url="/images/generations", body={"model": "image-batch", "size": "64x32", "prompt": "private text"})
+    )
+    result = {"data": [{"b64_json": "private image"}], "usage": {"output_tokens": 15}}
+    output = _jsonl({"custom_id": "one", "response": {"status_code": 200, "body": result}})
+    reads = []
+
+    async def download(provider, file_id):
+        reads.append(file_id)
+        return {"in": source, "out": output}[file_id]
+
+    monkeypatch.setattr(batch_api, "_download_file", download)
+    billing = await batch_api._verify_provider_input_file(AZURE_PROVIDER, "in")
+    assert "private text" not in repr(billing)
+    monkeypatch.setattr(db, "get_batch_billing_inputs", lambda batch_id: billing)
+    owner = {"id": 77, "api_key_id": 11, "team_id": OWN_TEAM, "input_file_id": "in"}
+    assert await settle_batch(AZURE_PROVIDER, owner, {"status": "completed", "output_file_id": "out"}) == 1
+    assert reads == ["in", "out"]
+    assert db.rows[0]["model_id"] == 30
+    assert db.rows[0]["usage"]["completion_image_tokens"] == 15
+    assert db.rows[0]["usage"]["billed_output_pixels"] == 2048
+    assert "private image" not in repr(db.rows)
+
+
+def test_direct_batch_image_billing_uses_the_input_size_and_counts_only_delivered_images():
+    body = {"model": "image-batch", "size": "1024x1024", "prompt": "private text"}
+    inputs = batch_api._input_model_map(_jsonl(*(_line(i, url="/images/generations", body=body) for i in ("a", "b"))))
+    assert "private text" not in repr(inputs)
+    result = {
+        "data": [{"b64_json": "private image"}],
+        "usage": {"output_tokens": 15, "output_tokens_details": {"image_tokens": 15}},
+    }
+    rows = batch_api._usage_rows_from_output(
+        _jsonl(
+            {"custom_id": "a", "response": {"status_code": 200, "body": result}},
+            {"custom_id": "b", "error": {"message": "failed"}},
+        ),
+        {"id": 3, "team_id": OWN_TEAM},
+        AZURE_PROVIDER,
+        {"image-batch": 30},
+        inputs,
+        {"log_level": "BILLING"},
+    )
+    assert rows[0]["service_tier"] == "batch"
+    assert rows[0]["model_id"] == 30
+    assert rows[0]["image_tool"] is None
+    assert rows[0]["usage"]["completion_image_tokens"] == 15
+    assert rows[0]["usage"]["billed_output_images"] == 1
+    assert rows[0]["usage"]["billed_output_pixels"] == 1024 * 1024
+    assert "private image" not in repr(rows)
+    assert "billed_output_images" not in rows[1]["usage"]
+    assert "billed_output_pixels" not in rows[1]["usage"]
 
 
 def test_an_image_model_the_key_may_not_use_is_refused_at_upload(monkeypatch):

@@ -414,4 +414,9 @@ func TestProviderBatchPostgres(t *testing.T) {
 	if _, ok := verifyBatchToken(token+"x", "fixture-signing-secret", time.Now()); ok {
 		t.Fatal("tampered token accepted")
 	}
+	t.Run("direct images", func(t *testing.T) {
+		exec("UPDATE api_keys SET is_active=true WHERE id=$1", id)
+		exec("INSERT INTO team_provider_permissions(team_id,provider_id) VALUES($1,$1)", id)
+		checkDirectImageBatches(t, &g, k, policy)
+	})
 }

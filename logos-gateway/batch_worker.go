@@ -350,44 +350,17 @@ func (g *Gateway) finalizeQueue(ctx context.Context, b queueLease, lines []queue
 		} else if cancelled {
 			status = "cancelled"
 		}
-		ids := make([]string, 0, len(lines))
-		for _, line := range lines {
-			ids = append(ids, line.customID)
+		id := queueID("file")
+		if len(lines) > 0 && lines[0].path == "/v1/images/generations" {
+			completed, failed, err = publishImageResults(ctx, tx, b, id)
+		} else {
+			completed, failed, err = publishQueueResults(ctx, tx, b, id, lines)
 		}
-		encoded, _ := json.Marshal(ids)
-		rows, err := tx.QueryContext(ctx, `SELECT r.row::text, r.row->'error' IS DISTINCT FROM 'null'::jsonb
-			FROM jsonb_array_elements_text($2::jsonb) WITH ORDINALITY AS input(custom_id,position)
-			JOIN batch_line_results r ON r.batch_object_id=$1 AND r.custom_id=input.custom_id ORDER BY input.position`, b.id, string(encoded))
 		if err != nil {
 			return err
 		}
-		var output bytes.Buffer
-		for rows.Next() {
-			var row []byte
-			var bad bool
-			if err := rows.Scan(&row, &bad); err != nil {
-				rows.Close()
-				return err
-			}
-			output.Write(row)
-			output.WriteByte('\n')
-			if bad {
-				failed++
-			} else {
-				completed++
-			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
 		if status == "completed" && completed+failed != len(lines) {
 			return errors.New("batch finalization missing checkpoints")
-		}
-		id := queueID("file")
-		if err := storeQueueFile(ctx, tx, b.key, id, b.publicID+"_output.jsonl", "batch_output", output.Bytes(), nil); err != nil {
-			return err
 		}
 		fileID = id
 	}
@@ -397,4 +370,64 @@ func (g *Gateway) finalizeQueue(ctx context.Context, b queueLease, lines []queue
 		return err
 	}
 	return tx.Commit()
+}
+
+// A batch of base64 images can exceed the size of one PostgreSQL bytea.
+// Transfer checkpoints to the output file in the same transaction as the
+// terminal status. Deleting the file then cascades to its individual rows.
+func publishImageResults(ctx context.Context, tx *sql.Tx, b queueLease, id string) (int, int, error) {
+	var file int64
+	var completed, failed int
+	err := tx.QueryRowContext(ctx, `INSERT INTO batch_objects
+		(kind,upstream_id,execution,api_key_id,team_id,user_id,filename,status,endpoint,size_bytes)
+		VALUES('file',$1,'logos',nullif($2,0),nullif($3,0),nullif($4,0),$5,'batch_output','/v1/images/generations',0)
+		RETURNING id`, id, b.key.id, b.key.team, b.key.user, b.publicID+"_output.jsonl").Scan(&file)
+	if err != nil {
+		return 0, 0, err
+	}
+	err = tx.QueryRowContext(ctx, `WITH moved AS (
+		UPDATE batch_line_results SET batch_object_id=$2 WHERE batch_object_id=$1
+		RETURNING octet_length(row::text)+1 AS bytes, row->'error' IS DISTINCT FROM 'null'::jsonb AS bad
+	), totals AS (
+		SELECT coalesce(sum(bytes),0) AS bytes, count(*) FILTER (WHERE NOT bad) AS ok, count(*) FILTER (WHERE bad) AS failed FROM moved
+	)
+	UPDATE batch_objects SET size_bytes=totals.bytes FROM totals WHERE id=$2 RETURNING totals.ok, totals.failed`, b.id, file).Scan(&completed, &failed)
+	return completed, failed, err
+}
+
+func publishQueueResults(ctx context.Context, tx *sql.Tx, b queueLease, id string, lines []queueLine) (int, int, error) {
+	var completed, failed int
+	ids := make([]string, 0, len(lines))
+	for _, line := range lines {
+		ids = append(ids, line.customID)
+	}
+	encoded, _ := json.Marshal(ids)
+	rows, err := tx.QueryContext(ctx, `SELECT r.row::text, r.row->'error' IS DISTINCT FROM 'null'::jsonb
+			FROM jsonb_array_elements_text($2::jsonb) WITH ORDINALITY AS input(custom_id,position)
+			JOIN batch_line_results r ON r.batch_object_id=$1 AND r.custom_id=input.custom_id ORDER BY input.position`, b.id, string(encoded))
+	if err != nil {
+		return 0, 0, err
+	}
+	var output bytes.Buffer
+	for rows.Next() {
+		var row []byte
+		var bad bool
+		if err := rows.Scan(&row, &bad); err != nil {
+			rows.Close()
+			return 0, 0, err
+		}
+		output.Write(row)
+		output.WriteByte('\n')
+		if bad {
+			failed++
+		} else {
+			completed++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, 0, err
+	}
+	rows.Close()
+	return completed, failed, storeQueueFile(ctx, tx, b.key, id, b.publicID+"_output.jsonl", "batch_output", output.Bytes(), nil)
 }

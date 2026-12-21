@@ -13,6 +13,7 @@ import (
 )
 
 type batchOwner struct {
+	billing                                                     map[string]batchRequestUsage
 	id, key, team, user, provider                               int
 	upstream, providerObject, inputFile, execution, kind, level string
 	models                                                      []string
@@ -24,7 +25,7 @@ const createdBatchQuery = `SELECT b.id,coalesce(b.api_key_id,0),coalesce(b.team_
  b.execution,b.kind,coalesce(b.log_level::text,''),coalesce(b.models,'[]'::jsonb),
  jsonb_build_object('status',b.status,'created_at',extract(epoch FROM b.created_at)::bigint,'output_file_id',b.output_file_id,
  'error_file_id',b.error_file_id,'total_requests',b.total_requests,'completed_requests',b.completed_requests,'failed_requests',b.failed_requests,
- 'size_bytes',b.size_bytes,'filename',b.filename,'endpoint',b.endpoint,'completion_window',b.completion_window,'request_metadata',b.request_metadata,
+ 'size_bytes',b.size_bytes,'filename',b.filename,'endpoint',b.endpoint,'completion_window',b.completion_window,'request_metadata',CASE WHEN b.execution='logos' THEN b.request_metadata END,
  'started_at',extract(epoch FROM b.started_at)::bigint,'finished_at',extract(epoch FROM b.finished_at)::bigint,'settled_at',b.settled_at)
  FROM batch_objects b
  WHERE b.kind=$1 AND b.upstream_id=$2`
@@ -34,7 +35,7 @@ const providerInputFileQuery = `SELECT b.id,coalesce(b.api_key_id,0),coalesce(b.
  b.execution,b.kind,coalesce(b.log_level::text,''),coalesce(b.models,'[]'::jsonb),
  jsonb_build_object('status',b.status,'created_at',extract(epoch FROM b.created_at)::bigint,'output_file_id',b.output_file_id,
  'error_file_id',b.error_file_id,'total_requests',b.total_requests,'completed_requests',b.completed_requests,'failed_requests',b.failed_requests,
- 'size_bytes',b.size_bytes,'filename',b.filename,'endpoint',b.endpoint,'completion_window',b.completion_window,'request_metadata',b.request_metadata,
+ 'size_bytes',b.size_bytes,'filename',b.filename,'endpoint',b.endpoint,'completion_window',b.completion_window,'request_metadata',CASE WHEN b.execution='logos' THEN b.request_metadata END,
  'started_at',extract(epoch FROM b.started_at)::bigint,'finished_at',extract(epoch FROM b.finished_at)::bigint,'settled_at',b.settled_at)
  FROM batch_objects b
  WHERE b.kind='file' AND b.upstream_id=$1 AND b.provider_id=$2`
@@ -44,7 +45,7 @@ const unsettledBatchesQuery = `SELECT b.id,coalesce(b.api_key_id,0),coalesce(b.t
  b.execution,b.kind,coalesce(b.log_level::text,''),coalesce(b.models,'[]'::jsonb),
  jsonb_build_object('status',b.status,'created_at',extract(epoch FROM b.created_at)::bigint,'output_file_id',b.output_file_id,
  'error_file_id',b.error_file_id,'total_requests',b.total_requests,'completed_requests',b.completed_requests,'failed_requests',b.failed_requests,
- 'size_bytes',b.size_bytes,'filename',b.filename,'endpoint',b.endpoint,'completion_window',b.completion_window,'request_metadata',b.request_metadata,
+ 'size_bytes',b.size_bytes,'filename',b.filename,'endpoint',b.endpoint,'completion_window',b.completion_window,'request_metadata',CASE WHEN b.execution='logos' THEN b.request_metadata END,
  'started_at',extract(epoch FROM b.started_at)::bigint,'finished_at',extract(epoch FROM b.finished_at)::bigint,'settled_at',b.settled_at)
  FROM batch_objects b
  WHERE b.kind='batch' AND b.execution='provider' AND b.settled_at IS NULL ORDER BY b.updated_at,b.id LIMIT 50`
@@ -67,7 +68,7 @@ func (g *Gateway) ownedBatch(ctx context.Context, k gatewayKey, kind, id string)
  b.execution,b.kind,coalesce(b.log_level::text,''),coalesce(b.models,'[]'::jsonb),
  jsonb_build_object('status',b.status,'created_at',extract(epoch FROM b.created_at)::bigint,'output_file_id',b.output_file_id,
  'error_file_id',b.error_file_id,'total_requests',b.total_requests,'completed_requests',b.completed_requests,'failed_requests',b.failed_requests,
- 'size_bytes',b.size_bytes,'filename',b.filename,'endpoint',b.endpoint,'completion_window',b.completion_window,'request_metadata',b.request_metadata,
+ 'size_bytes',b.size_bytes,'filename',b.filename,'endpoint',b.endpoint,'completion_window',b.completion_window,'request_metadata',CASE WHEN b.execution='logos' THEN b.request_metadata END,
  'started_at',extract(epoch FROM b.started_at)::bigint,'finished_at',extract(epoch FROM b.finished_at)::bigint,'settled_at',b.settled_at)
  FROM batch_objects b
  WHERE b.kind=$1 AND (($2::integer<>0 AND b.team_id=$2) OR ($2=0 AND b.team_id IS NULL AND
@@ -137,7 +138,7 @@ func (g *Gateway) listBatch(w http.ResponseWriter, ctx context.Context, k gatewa
  b.execution,b.kind,coalesce(b.log_level::text,''),coalesce(b.models,'[]'::jsonb),
  jsonb_build_object('status',b.status,'created_at',extract(epoch FROM b.created_at)::bigint,'output_file_id',b.output_file_id,
  'error_file_id',b.error_file_id,'total_requests',b.total_requests,'completed_requests',b.completed_requests,'failed_requests',b.failed_requests,
- 'size_bytes',b.size_bytes,'filename',b.filename,'endpoint',b.endpoint,'completion_window',b.completion_window,'request_metadata',b.request_metadata,
+ 'size_bytes',b.size_bytes,'filename',b.filename,'endpoint',b.endpoint,'completion_window',b.completion_window,'request_metadata',CASE WHEN b.execution='logos' THEN b.request_metadata END,
  'started_at',extract(epoch FROM b.started_at)::bigint,'finished_at',extract(epoch FROM b.finished_at)::bigint,'settled_at',b.settled_at)
  FROM batch_objects b
  WHERE b.kind=$1 AND (($2::integer<>0 AND b.team_id=$2) OR ($2=0 AND b.team_id IS NULL AND
@@ -176,12 +177,22 @@ func saveBatchObject(ctx context.Context, db batchExecutor, b batchOwner, status
 	if err != nil {
 		return err
 	}
-	res, err := db.ExecContext(ctx, `INSERT INTO batch_objects(kind,upstream_id,provider_id,api_key_id,team_id,user_id,input_file_id,status,models,provider_object_id,log_level,created_at,updated_at)
- VALUES($1,$2,$3,nullif($4,0),nullif($5,0),nullif($6,0),nullif($7,''),nullif($8,''),nullif($9::jsonb,'null'::jsonb),nullif($10,''),nullif($11,'')::logging_enum,now(),now())
+	// Local batches use request_metadata for client metadata. Provider
+	// batches keep only the per-line pricing inputs until settlement.
+	var metadata any
+	if b.billing != nil {
+		raw, err := json.Marshal(map[string]any{"billing": b.billing})
+		if err != nil {
+			return err
+		}
+		metadata = string(raw)
+	}
+	res, err := db.ExecContext(ctx, `INSERT INTO batch_objects(kind,upstream_id,provider_id,api_key_id,team_id,user_id,input_file_id,status,models,provider_object_id,log_level,created_at,updated_at,request_metadata)
+ VALUES($1,$2,$3,nullif($4,0),nullif($5,0),nullif($6,0),nullif($7,''),nullif($8,''),nullif($9::jsonb,'null'::jsonb),nullif($10,''),nullif($11,'')::logging_enum,now(),now(),$12::jsonb)
  ON CONFLICT(kind,upstream_id) DO UPDATE SET updated_at=now(),status=coalesce(excluded.status,batch_objects.status),models=coalesce(excluded.models,batch_objects.models)
  WHERE batch_objects.provider_id=excluded.provider_id AND batch_objects.api_key_id IS NOT DISTINCT FROM excluded.api_key_id
  AND batch_objects.team_id IS NOT DISTINCT FROM excluded.team_id AND batch_objects.user_id IS NOT DISTINCT FROM excluded.user_id
- AND batch_objects.provider_object_id IS NOT DISTINCT FROM excluded.provider_object_id`, b.kind, b.upstream, b.provider, b.key, b.team, b.user, b.inputFile, status, string(models), b.providerObject, b.level)
+ AND batch_objects.provider_object_id IS NOT DISTINCT FROM excluded.provider_object_id`, b.kind, b.upstream, b.provider, b.key, b.team, b.user, b.inputFile, status, string(models), b.providerObject, b.level, metadata)
 	if err != nil {
 		return err
 	}
