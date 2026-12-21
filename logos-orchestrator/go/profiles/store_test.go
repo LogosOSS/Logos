@@ -128,6 +128,8 @@ func TestLocalEchoLinksOnceAndPreservesMeasurementsBeneathOverrides(t *testing.T
 		t.Fatal(err)
 	}
 	cal := parsed(t, `{"sync_revision":0,"calibration_origin":"local","calibration_key_hash":"needle","last_measured_epoch":1700000000.331,"residency_source":"calibrated","calibrated_footprint_mb":108,"base_residency_mb":999,"max_context_length":32768,"overridden_fields":["base_residency_mb","max_context_length"],"calibration_key":{"hw":"fixture"}}`)
+	cal["host_ram_mb"] = json.RawMessage("4096")
+	cal["calibrations_by_tp"] = json.RawMessage(`[{"tp":1,"host_ram_mb":1024},{"tp":2,"host_ram_mb":2048}]`)
 	res, err := store.Echo(ctx, id, map[string]Profile{name: cal})
 	if err != nil || len(res.Changed) != 1 || len(res.Rejected) != 0 {
 		t.Fatal(res, err)
@@ -142,6 +144,12 @@ func TestLocalEchoLinksOnceAndPreservesMeasurementsBeneathOverrides(t *testing.T
 	}
 	if r := rows[name]; string(r["sync_revision"]) != "1" || string(r["base_residency_mb"]) != "108" || string(r["max_context_length"]) != "4096" || string(r["calibration_origin"]) != `"local"` {
 		t.Fatal(r)
+	}
+	// A worker's high-water mark stays local. Each TP measurement follows the shared calibration.
+	var measured bool
+	if err := db.QueryRow(`SELECT NOT (profile ? 'host_ram_mb') AND profile->'calibrations_by_tp'=$2::jsonb
+        FROM model_calibrations WHERE source_provider_id=$1`, id, string(cal["calibrations_by_tp"])).Scan(&measured); err != nil || !measured || string(rows[name]["host_ram_mb"]) != "4096" {
+		t.Fatal("calibration and worker host RAM were mixed", err)
 	}
 	var count, high int
 	var base float64
