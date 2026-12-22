@@ -50,17 +50,11 @@ func clearUnsupportedRevision(ctx context.Context, db configReader, id int64, mo
 	return &revision, nil
 }
 
-const (
-	resetProfileFieldsSQL = `UPDATE model_profiles SET profile='{}'::jsonb,base_residency_mb=NULL,loaded_vram_mb=NULL,sleeping_residual_mb=NULL,kv_budget_mb=NULL,disk_size_bytes=NULL,
+func (p Postgres) ResetProfiles(ctx context.Context, id int64, names []string) ([]string, error) {
+	rows, err := p.DB.QueryContext(ctx, `UPDATE model_profiles SET profile='{}'::jsonb,base_residency_mb=NULL,loaded_vram_mb=NULL,sleeping_residual_mb=NULL,kv_budget_mb=NULL,disk_size_bytes=NULL,
         engine=NULL,tensor_parallel_size=NULL,kv_per_token_bytes=NULL,max_context_length=NULL,residency_source=NULL,last_measured_at=NULL,observed_gpu_memory_utilization=NULL,
         min_gpu_memory_utilization_to_load=NULL,measurement_count=0,calibration_id=NULL,sync_revision=sync_revision+1,updated_at=CURRENT_TIMESTAMP
-        `
-	resetProviderProfilesSQL     = resetProfileFieldsSQL + `WHERE provider_id=$1 AND ($2::text[] IS NULL OR model_name=ANY($2)) RETURNING model_name`
-	resetDeletedModelProfilesSQL = resetProfileFieldsSQL + `WHERE model_name=$1 RETURNING provider_id`
-)
-
-func (p Postgres) ResetProfiles(ctx context.Context, id int64, names []string) ([]string, error) {
-	rows, err := p.DB.QueryContext(ctx, resetProviderProfilesSQL, id, pq.Array(names))
+        WHERE provider_id=$1 AND ($2::text[] IS NULL OR model_name=ANY($2)) RETURNING model_name`, id, pq.Array(names))
 	if err != nil {
 		return nil, err
 	}
