@@ -117,40 +117,53 @@ func (r *Registry) stillNeedsCold(s *session, p *coldProposal) bool {
 	return s.recheckLoad(p, s.coldPlan(p.model))
 }
 
+type coldOutcome uint8
+
+const (
+	coldSuperseded coldOutcome = iota
+	coldFailed
+	coldReady
+)
+
 func (r *Registry) runCold(s *session, p *coldProposal) {
 	ctx, cancel := context.WithTimeout(s.life, 30*time.Minute)
 	defer cancel()
-	fail := false
-	defer func() {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if s.cold != p {
-			return
+	outcome := r.executeCold(ctx, s, p)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s.cold != p {
+		return
+	}
+	s.cold = nil
+	if s.extra == p {
+		s.extra = nil
+		s.extraWindow = nil
+	} else if outcome == coldReady && p.action == "wake_lane" && r.planner.mode != "simple" {
+		r.afterQueuedWake(s, p)
+	}
+	if outcome == coldFailed && r.sessions[s.Provider] == s {
+		cool := r.coldLoadDelay
+		if p.action == "wake_lane" {
+			cool = r.coldWakeDelay
 		}
-		s.cold = nil
-		if s.extra == p {
-			s.extra = nil
-			s.extraWindow = nil
+		if r.coldCooldown == nil {
+			r.coldCooldown = map[coldKey]time.Time{}
 		}
-		if fail && r.sessions[s.Provider] == s {
-			cool := r.coldLoadDelay
-			if p.action == "wake_lane" {
-				cool = r.coldWakeDelay
-			}
-			if r.coldCooldown == nil {
-				r.coldCooldown = map[coldKey]time.Time{}
-			}
-			now := time.Now()
-			maps.DeleteFunc(r.coldCooldown, func(_ coldKey, until time.Time) bool { return !now.Before(until) })
-			r.coldCooldown[coldKey{s.Provider, p.model}] = now.Add(cool)
-			time.AfterFunc(cool, func() { r.mu.Lock(); defer r.mu.Unlock(); r.wakeScheduler() })
-		}
-		r.wakeScheduler()
-	}()
+		now := time.Now()
+		maps.DeleteFunc(r.coldCooldown, func(_ coldKey, until time.Time) bool { return !now.Before(until) })
+		r.coldCooldown[coldKey{s.Provider, p.model}] = now.Add(cool)
+		time.AfterFunc(cool, func() { r.mu.Lock(); defer r.mu.Unlock(); r.wakeScheduler() })
+	}
+	r.wakeScheduler()
+}
+
+// Superseded plans release their reservation without a cooldown. Only
+// a confirmed runtime status can trigger a follow-up wake.
+func (r *Registry) executeCold(ctx context.Context, s *session, p *coldProposal) coldOutcome {
 	allowed, err := r.ColdGuards.ColdAllowed(ctx, s.Provider, p.model, p.lane, r.coldApply && p.action == "add_lane")
 	if err != nil || !allowed {
-		fail = true
-		return
+		return coldFailed
 	}
 	action, params := p.action, p.params
 	if action == "add_lane" && r.coldApply {
@@ -159,8 +172,7 @@ func (r *Registry) runCold(s *session, p *coldProposal) {
 		rows, valid := s.desiredLaneSet("", p.params)
 		r.mu.Unlock()
 		if !valid {
-			fail = true
-			return
+			return coldFailed
 		}
 		params = map[string]any{"lanes": rows}
 	}
@@ -174,22 +186,23 @@ func (r *Registry) runCold(s *session, p *coldProposal) {
 		return r.stillNeedsCold(s, p)
 	})
 	if errors.Is(err, errColdSuperseded) {
-		return
+		return coldSuperseded
 	}
 	if err != nil || !reply.Success {
-		fail = true
 		log.Printf("worker %d %s %s failed: %v %s", s.Provider, action, p.lane, err, reply.Error)
-		return
+		return coldFailed
 	}
-	fail = r.waitForCold(ctx, s, p) != nil
-	if !fail {
-		action := "load"
-		if p.action == "wake_lane" {
-			action = "wake"
-		}
-		r.recordLoad(s, p.model, action)
+	if r.waitForCold(ctx, s, p) != nil {
+		return coldFailed
 	}
+	metric := "load"
+	if p.action == "wake_lane" {
+		metric = "wake"
+	}
+	r.recordLoad(s, p.model, metric)
+	return coldReady
 }
+
 func (r *Registry) waitForCold(ctx context.Context, s *session, p *coldProposal) error {
 	// The command reply can acknowledge a still-starting engine. Wait for a
 	// published, routable status on this socket before releasing the reservation.

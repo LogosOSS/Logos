@@ -23,6 +23,10 @@ func (f coldGuardsFunc) ColdAllowed(ctx context.Context, id int64, model, lane s
 // accepted add_lane has not necessarily finished loading the model weights.
 func coldPeer(t *testing.T, r *Registry) (context.Context, *websocket.Conn) {
 	t.Helper()
+	return coldPeerWithStatus(t, r, coldFixture(), "org/model")
+}
+func coldPeerWithStatus(t *testing.T, r *Registry, runtime map[string]any, models ...string) (context.Context, *websocket.Conn) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	t.Cleanup(cancel)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -37,10 +41,10 @@ func coldPeer(t *testing.T, r *Registry) (context.Context, *websocket.Conn) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.CloseNow() })
-	if err = wsjson.Write(ctx, c, map[string]any{"type": "hello", "actions": []string{"add_lane", "apply_lanes", "wake_lane"}, "capabilities_models": []string{"org/model"}}); err != nil {
+	if err = wsjson.Write(ctx, c, map[string]any{"type": "hello", "actions": []string{"add_lane", "apply_lanes", "wake_lane"}, "capabilities_models": models}); err != nil {
 		t.Fatal(err)
 	}
-	if err = wsjson.Write(ctx, c, map[string]any{"type": "status", "runtime": coldFixture()}); err != nil {
+	if err = wsjson.Write(ctx, c, map[string]any{"type": "status", "runtime": runtime}); err != nil {
 		t.Fatal(err)
 	}
 	return ctx, c

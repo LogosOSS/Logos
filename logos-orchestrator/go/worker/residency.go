@@ -29,7 +29,7 @@ func newResidencyPolicy() residencyPolicy {
 		mode = "simple"
 	}
 	replicate := true
-	switch strings.ToLower(os.Getenv("LOGOS_REPLICATE_ON_FREE_VRAM")) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_REPLICATE_ON_FREE_VRAM"))) {
 	case "false", "no", "0":
 		replicate = false
 	}

@@ -34,3 +34,17 @@ func TestResidencyPolicySnapshot(t *testing.T) {
 		t.Fatal("unconfigured routing must use simple mode")
 	}
 }
+
+func TestReplicationFlagTrimsWhitespace(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"", true}, {"true", true}, {" 0 ", false}, {"\tNo", false}, {" FALSE ", false},
+	} {
+		t.Setenv("LOGOS_REPLICATE_ON_FREE_VRAM", tc.raw)
+		if got := newResidencyPolicy().replicate; got != tc.want {
+			t.Errorf("replication setting %q: got %t, want %t", tc.raw, got, tc.want)
+		}
+	}
+}

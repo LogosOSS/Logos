@@ -9,8 +9,13 @@ import (
 	"strings"
 )
 
+// Both loading and waking need room for transient allocations on each GPU.
+// A wake restores only the portion released during sleep.
+const runtimeHeadroomPerGPUMB = 500
+
 type coldProposal struct {
 	action, model, lane string
+	afterWake           string // lane whose GPUs must remain independent through dispatch
 	params              map[string]any
 	hostMB              float64
 }
@@ -203,7 +208,7 @@ func (summary coldDevices) canWake(l *coldLane, profile coldProfile, required fl
 	if !ok || len(ids) == 0 {
 		return false
 	}
-	perGPU := required / float64(len(ids))
+	perGPU := required/float64(len(ids)) + runtimeHeadroomPerGPUMB
 	for _, id := range ids {
 		if !slices.ContainsFunc(summary.Devices, func(d coldDevice) bool {
 			return d.Extra.Index == id && (d.Health == "ok" || d.Health == "") && d.Free >= perGPU
@@ -258,7 +263,7 @@ func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, rows []c
 		if pool, ok := pools[model]; ok && !slices.Contains(pool, id) {
 			continue
 		}
-		headroom := d.Free - max(mem/float64(tp), gmu*d.Total) - 500
+		headroom := d.Free - max(mem/float64(tp), gmu*d.Total) - runtimeHeadroomPerGPUMB
 		if headroom >= 0 {
 			gpu = append(gpu, coldGPU{id, headroom, d.Free})
 		}

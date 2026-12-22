@@ -62,6 +62,43 @@ func (r *Registry) maybeReplicate(s *session, now time.Time) bool {
 		r.startReplica(best.target, best.plan)
 		return true
 	}
+	return r.startDemandReplica(s, now, "")
+}
+
+// Serve the confirmed lane first. A short demand signal on other GPUs can
+// expire before the next cycle, so allow one independent wake immediately.
+// The completion of a speculative wake never starts another one.
+func (r *Registry) afterQueuedWake(s *session, p *coldProposal) {
+	if n, _ := r.waitingOn(s.Provider, p.model); n == 0 || !r.canPlan(s) {
+		return
+	}
+	r.dispatchWarm(p.model)
+	if s.cold == nil && len(r.warmQueue) == 0 {
+		r.startDemandReplica(s, time.Now(), p.lane)
+	}
+}
+
+func (s *session) independentWake(first string, p *coldProposal) bool {
+	if p.action != "wake_lane" {
+		return false
+	}
+	a, ok := s.residency.lane(first)
+	if !ok || !slices.ContainsFunc(s.warm.lanes, func(l warmLane) bool { return l.id == first && l.model == a.Model }) || a.Model == p.model {
+		return false
+	}
+	b, ok := s.residency.lane(p.lane)
+	if !ok || b.Model != p.model {
+		return false
+	}
+	used, ok := gpuSelector(cmp.Or(a.Occupied, a.Effective, a.GPUs))
+	if !ok || len(used) == 0 {
+		return false
+	}
+	next, ok := gpuSelector(cmp.Or(b.Occupied, b.Effective, b.GPUs))
+	return ok && len(next) > 0 && !slices.ContainsFunc(next, func(id int) bool { return slices.Contains(used, id) })
+}
+
+func (r *Registry) startDemandReplica(s *session, now time.Time, afterWake string) bool {
 	models := slices.Collect(maps.Keys(r.demand))
 	slices.SortFunc(models, func(a, b string) int {
 		return cmp.Or(cmp.Compare(r.demand[b].value(now, r.planner.cycle), r.demand[a].value(now, r.planner.cycle)), cmp.Compare(a, b))
@@ -73,6 +110,15 @@ func (r *Registry) maybeReplicate(s *session, now time.Time) bool {
 		}
 		if !s.actions[r.replicaCommand(p)] {
 			continue
+		}
+		if afterWake != "" {
+			if !s.independentWake(afterWake, p) {
+				continue
+			}
+			// Do not attach this reservation to the cached placement.
+			plan := *p
+			plan.afterWake = afterWake
+			p = &plan
 		}
 		r.startReplica(s, p)
 		return true
@@ -93,6 +139,9 @@ func (r *Registry) startReplica(s *session, p *coldProposal) {
 func (r *Registry) stillWantsReplica(s *session, p *coldProposal) bool {
 	if r.planner.mode == "simple" {
 		return s.extra == p && r.stillWantsSimple(s, p)
+	}
+	if p.afterWake != "" && (len(r.warmQueue) > 0 || !s.independentWake(p.afterWake, p)) {
+		return false
 	}
 	return s.extra == p && s.recheckLoad(p, r.replicaPlan(s, p.model, time.Now()))
 }
