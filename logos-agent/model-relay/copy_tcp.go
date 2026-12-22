@@ -150,7 +150,7 @@ func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 		if tcp, ok := reader.(*net.TCPConn); ok {
 			if release := bindBulkThread(dst); release != nil {
 				defer release()
-				data = make([]byte, 128<<10)
+				data = make([]byte, 64<<10)
 				continue
 			}
 			reader = tunnelReader(tcp)
