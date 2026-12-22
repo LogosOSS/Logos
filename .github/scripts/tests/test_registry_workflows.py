@@ -16,6 +16,27 @@ def workflow(name):
 
 
 class RegistryWorkflowsTest(unittest.TestCase):
+    def test_pull_request_images_use_the_trusted_main_workflow(self):
+        build = workflow("logos_build-and-push-docker.yml")
+        events = build.get("on", build.get(True))
+        self.assertNotIn("pull_request", events)
+        self.assertEqual(events["pull_request_target"]["branches"], ["main"])
+        self.assertIn("push", events)
+        self.assertIn("release", events)
+
+        source = json.dumps(build)
+        self.assertNotIn("github.event_name == 'pull_request'", source)
+        self.assertIn("github.event_name == 'pull_request_target'", source)
+
+        previous_build = next(
+            step
+            for step in build["jobs"]["check-workernode-build"]["steps"]
+            if step.get("name") == "Find previous successful worker build"
+        )["with"]["script"]
+        self.assertIn("context.payload.pull_request.base.ref", previous_build)
+        self.assertIn("pull?.head?.sha", previous_build)
+        self.assertNotIn('setOutput("head-sha", run.head_sha)', previous_build)
+
     def test_builds_do_not_expose_package_write_credentials_to_dockerfiles(self):
         builder = workflow("logos_build-image.yml")
         callers = workflow("logos_build-and-push-docker.yml")["jobs"]
@@ -32,21 +53,36 @@ class RegistryWorkflowsTest(unittest.TestCase):
             latest = next(line for line in meta["with"]["tags"].splitlines() if "value=latest" in line)
             self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", latest)
 
+    def test_pull_request_build_caches_are_isolated_from_trusted_builds(self):
+        builder = workflow("logos_build-image.yml")["jobs"]["build"]
+        callers = workflow("logos_build-and-push-docker.yml")["jobs"]
+        for job in (builder, callers["build-workernode-mlx"]):
+            build = next(s for s in job["steps"] if s.get("uses", "").startswith("docker/build-push-action@"))
+            cache = build["with"]["cache-to"]
+            self.assertIn("github.event_name == 'pull_request_target'", cache)
+            self.assertIn("github.event.pull_request.number", cache)
+            self.assertIn("trusted", cache)
+
     def test_every_image_gets_a_tag_that_names_its_commit(self):
         # The page Deployments deploys these tags: the full hash for main, pr-<number>-<hash> for pull requests.
         main_commit = (
             "type=raw,value=${{ github.sha }},"
             "enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
         )
+        pull_request = (
+            "type=raw,value=pr-${{ github.event.pull_request.number }},"
+            "enable=${{ github.event_name == 'pull_request_target' }}"
+        )
         pull_request_commit = (
             "type=raw,value=pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }},"
-            "enable=${{ github.event_name == 'pull_request' }}"
+            "enable=${{ github.event_name == 'pull_request_target' }}"
         )
         callers = workflow("logos_build-and-push-docker.yml")["jobs"]
         for job in (workflow("logos_build-image.yml")["jobs"]["build"], callers["build-workernode-mlx"]):
             meta = next(s for s in job["steps"] if s.get("uses", "").startswith("docker/metadata-action@"))
             tags = meta["with"]["tags"].splitlines()
             self.assertIn(main_commit, tags)
+            self.assertIn(pull_request, tags)
             self.assertIn(pull_request_commit, tags)
         # A skipped worker build tags the last worker image of the pull request with the commit instead.
         copy = callers["tag-workernode-vllm"]
@@ -66,6 +102,9 @@ class RegistryWorkflowsTest(unittest.TestCase):
         )
         self.assertEqual(set(json.loads(output)), published)
         cleanup = workflow("logos_cleanup-pr-builds.yml")
+        events = cleanup.get("on", cleanup.get(True))
+        self.assertEqual(events["pull_request_target"]["branches"], ["main"])
+        self.assertEqual(cleanup["concurrency"]["group"], "Logos - Build-${{ github.event.pull_request.number }}")
         checkout = cleanup["jobs"]["cleanup"]["steps"][0]
         self.assertEqual(checkout["with"]["ref"], "${{ github.event.repository.default_branch }}")
         self.assertIs(checkout["with"]["persist-credentials"], False)

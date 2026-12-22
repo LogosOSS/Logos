@@ -3,11 +3,15 @@
 # same-repository PRs publish pr-<number> and pr-<number>-<commit hash>.
 # Dependabot builds without publishing.
 # Set new packages to Public once so deployments can pull without credentials.
+# pull_request_target keeps the package-writing workflow graph on protected main;
+# jobs explicitly check out the untrusted PR head without exposing credentials to it.
 
 name: Logos - Build
 
 on:
-  pull_request:
+  pull_request_target:
+    branches:
+      - main
     paths:
       - "**"
       - ".github/workflows/logos_build-and-push-docker.yml"
@@ -24,7 +28,7 @@ on:
       - published
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -49,7 +53,7 @@ jobs:
       # still reuses a worker that succeeded in an otherwise failed workflow,
       # while a failed worker build is retried on the next run.
       - name: Find previous successful worker build
-        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
+        if: ${{ github.event_name == 'pull_request_target' && github.event.action == 'synchronize' }}
         id: previous-build
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
@@ -60,8 +64,8 @@ jobs:
               owner,
               repo,
               workflow_id: "logos_build-and-push-docker.yml",
-              branch: context.payload.pull_request.head.ref,
-              event: "pull_request",
+              branch: context.payload.pull_request.base.ref,
+              event: "pull_request_target",
               per_page: 30,
             });
 
@@ -81,8 +85,11 @@ jobs:
               );
 
               if (successfulWorker) {
-                core.setOutput("head-sha", run.head_sha);
-                return;
+                const pull = run.pull_requests.find(candidate => candidate.number === pullNumber);
+                if (pull?.head?.sha) {
+                  core.setOutput("head-sha", pull.head.sha);
+                  return;
+                }
               }
             }
 
@@ -103,7 +110,7 @@ jobs:
           # Main and release images must always be refreshed. A newly opened or
           # reopened PR must also build once because its pr-<number> tag may not
           # exist (the close workflow removes it from GHCR).
-          if [ "$EVENT_NAME" != "pull_request" ] || [ "$EVENT_ACTION" != "synchronize" ]; then
+          if [ "$EVENT_NAME" != "pull_request_target" ] || [ "$EVENT_ACTION" != "synchronize" ]; then
             echo "build=true" >> "$GITHUB_OUTPUT"
             echo "Building worker: initial PR, reopened PR, main push, or release."
             exit 0
@@ -154,7 +161,7 @@ jobs:
   # to Dockerfiles. Keep display names stable for required checks and worker reuse.
   build-server-pr:
     name: Build Logos Server
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -168,11 +175,9 @@ jobs:
       # (apt toolchain, uv venv, full dependency install) even when only
       # source files changed.
       #
-      # The GHA cache isolates entries by branch: builds on main populate
-      # the cache, PR builds read it, but PR branches never share caches
-      # with each other and never write into main's — the first build
-      # after a merge is the one that refreshes it. The fixed scope keeps
-      # all of a branch's builds on the same key.
+      # The reusable workflow suffixes the GHA cache scope with either the
+      # PR number or "trusted", so PRs cannot write into each other's or
+      # main's cache. Builds of the same PR continue to reuse their layers.
       #
       # cache-mode: max — the expensive layers (apt toolchain, uv venv,
       # full dependency install) live in the non-final `builder` stage;
@@ -185,7 +190,7 @@ jobs:
 
   build-server:
     name: Build Logos Server
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ github.event_name != 'pull_request_target' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -199,11 +204,8 @@ jobs:
       # (apt toolchain, uv venv, full dependency install) even when only
       # source files changed.
       #
-      # The GHA cache isolates entries by branch: builds on main populate
-      # the cache, PR builds read it, but PR branches never share caches
-      # with each other and never write into main's — the first build
-      # after a merge is the one that refreshes it. The fixed scope keeps
-      # all of a branch's builds on the same key.
+      # Trusted main and release builds share the cache scope reserved by
+      # the reusable workflow for non-PR events.
       #
       # cache-mode: max — the expensive layers (apt toolchain, uv venv,
       # full dependency install) live in the non-final `builder` stage;
@@ -216,7 +218,7 @@ jobs:
 
   build-inference-gateway:
     name: Build Logos Inference Gateway
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -231,7 +233,7 @@ jobs:
 
   build-webservice-pr:
     name: Build Logos Webservice
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -250,7 +252,7 @@ jobs:
 
   build-webservice:
     name: Build Logos Webservice
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ github.event_name != 'pull_request_target' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -269,7 +271,7 @@ jobs:
 
   build-ui-pr:
     name: Build Logos UI
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -288,7 +290,7 @@ jobs:
 
   build-ui:
     name: Build Logos UI
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ github.event_name != 'pull_request_target' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -307,7 +309,7 @@ jobs:
 
   build-db-pr:
     name: Build Logos DB
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -324,7 +326,7 @@ jobs:
 
   build-db:
     name: Build Logos DB
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ github.event_name != 'pull_request_target' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -342,7 +344,7 @@ jobs:
   build-workernode-vllm-pr:
     name: Build Logos Worker Node (vLLM)
     needs: check-workernode-build
-    if: ${{ needs.check-workernode-build.outputs.build == 'true' && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos') }}
+    if: ${{ needs.check-workernode-build.outputs.build == 'true' && (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos') }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -367,7 +369,7 @@ jobs:
   build-workernode-vllm:
     name: Build Logos Worker Node (vLLM)
     needs: check-workernode-build
-    if: ${{ needs.check-workernode-build.outputs.build == 'true' && (github.event_name != 'pull_request') }}
+    if: ${{ needs.check-workernode-build.outputs.build == 'true' && (github.event_name != 'pull_request_target') }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -394,7 +396,7 @@ jobs:
   tag-workernode-vllm:
     name: Tag Logos Worker Node (vLLM)
     needs: check-workernode-build
-    if: ${{ needs.check-workernode-build.outputs.build == 'false' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' && github.actor != 'dependabot[bot]' }}
+    if: ${{ needs.check-workernode-build.outputs.build == 'false' && github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     permissions:
       packages: write
@@ -421,7 +423,7 @@ jobs:
 
   build-workernode-mlx:
     name: Build Logos Worker Node (MLX / Apple Silicon)
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -454,8 +456,8 @@ jobs:
           images: ghcr.io/logososs/logos-workernode-mlx
           # The same tags as the images of logos_build-image.yml.
           tags: |
-            type=ref,event=pr
-            type=raw,value=pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }},enable=${{ github.event_name == 'pull_request' }}
+            type=raw,value=pr-${{ github.event.pull_request.number }},enable=${{ github.event_name == 'pull_request_target' }}
+            type=raw,value=pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }},enable=${{ github.event_name == 'pull_request_target' }}
             type=raw,value=latest,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
             type=raw,value=${{ github.sha }},enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
             type=semver,pattern={{version}}
@@ -484,12 +486,12 @@ jobs:
           # The commit shown as this worker's version; see the vLLM worker job.
           build-args: |
             GIT_SHA=${{ github.event.pull_request.head.sha || github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ github.event_name == 'pull_request_target' && format('logos-workernode-mlx-pr-{0}', github.event.pull_request.number) || 'logos-workernode-mlx-trusted' }}
+          cache-to: type=gha,scope=${{ github.event_name == 'pull_request_target' && format('logos-workernode-mlx-pr-{0}', github.event.pull_request.number) || 'logos-workernode-mlx-trusted' }},mode=max
 
   build-node-manager-pr:
     name: Build Logos Node Manager
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -503,7 +505,7 @@ jobs:
 
   build-node-manager:
     name: Build Logos Node Manager
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ github.event_name != 'pull_request_target' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -517,7 +519,7 @@ jobs:
 
   build-agent-pr:
     name: Build Logos Agent Runner
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -532,7 +534,7 @@ jobs:
 
   build-agent:
     name: Build Logos Agent Runner
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ github.event_name != 'pull_request_target' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -547,7 +549,7 @@ jobs:
 
   build-agent-gateway-pr:
     name: Build Logos Agent Gateway
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -563,7 +565,7 @@ jobs:
 
   build-agent-gateway:
     name: Build Logos Agent Gateway
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ github.event_name != 'pull_request_target' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -579,7 +581,7 @@ jobs:
 
   build-rate-gateway-pr:
     name: Build Logos Rate Gateway
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -595,7 +597,7 @@ jobs:
 
   build-rate-gateway:
     name: Build Logos Rate Gateway
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ github.event_name != 'pull_request_target' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -611,7 +613,7 @@ jobs:
 
   build-agent-workspace-pr:
     name: Build Logos Agent Workspace
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
@@ -624,7 +626,7 @@ jobs:
 
   build-agent-workspace:
     name: Build Logos Agent Workspace
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ github.event_name != 'pull_request_target' }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read

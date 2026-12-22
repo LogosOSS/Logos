@@ -2,12 +2,13 @@ name: Logos - Cleanup PR builds from GHCR
 
 on:
   pull_request_target:
+    branches: [main]
     types: [closed]
 
 # Cancel a still-running PR build before deleting its images. Use the build
 # workflow's group, not the default-branch ref of pull_request_target.
 concurrency:
-  group: Logos - Build-refs/pull/${{ github.event.pull_request.number }}/merge
+  group: Logos - Build-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 permissions:
