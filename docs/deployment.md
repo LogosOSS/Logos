@@ -564,6 +564,40 @@ and the variable is required, the deployment fails before it changes anything.
 The error names the variable. Add the variable to the `.env` file, and deploy
 again.
 
+### Change between the Python and Go orchestrators
+
+**WARNING** The core deployer can interrupt a job after the provider accepts the request.
+The job can stay in `pending` or `running`. A second submission can cause a second charge.
+**Deployments** does not check for open jobs. The GPU worker drain starts after the core deployment.
+After a rollback, Python leaves pending Go jobs in the database. A later Go deployment can start them.
+
+1. Pause new inference requests at all entry points. Include internal clients, agents and scheduled benchmarks.
+   Keep the deployment API and `GET /jobs/{id}` available.
+2. Wait for all accepted requests to finish. Check the request logs for the last calls and their usage.
+3. On the primary Logos database, run this check in a separate session with read access to all rows.
+
+   ```sql
+   BEGIN READ ONLY;
+   SET LOCAL lock_timeout = '2s';
+   SET LOCAL statement_timeout = '15s';
+   SELECT pg_is_in_recovery() AS replica,
+          EXISTS (SELECT 1 FROM public.jobs
+                  WHERE status IN ('pending', 'running')) AS open_jobs,
+          EXISTS (SELECT 1 FROM public.log_entry
+                  WHERE result_status IS NULL
+                    AND timestamp_response IS NULL) AS open_requests;
+   COMMIT;
+   ```
+
+4. If the check fails or any value is true, investigate before you deploy.
+   The check includes gateway jobs and benchmarks. It cannot detect writes that the Python process still holds in memory.
+   If a job stays open, check its status and the provider records.
+   Do not resubmit it while it can still run.
+5. Keep new requests on hold during the [deployment](#start-a-deployment) and any rollback.
+   For a rollback, make sure that all Go orchestrators stop before the Python orchestrator starts.
+   The Python startup check can mark active Go requests as failed.
+6. Verify the active version and the last request records. Then resume new requests.
+
 ### Start a deployment
 
 1. Open the page **Deployments** of the Logos of the environment that you want to
