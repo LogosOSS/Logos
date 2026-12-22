@@ -94,3 +94,24 @@ func (r *socketReader) receive() {
 		r.err = io.EOF
 	}
 }
+
+// A busy TCP stream can forward each read on the same thread, without
+// a cross-thread handoff on each small segment. Bound the number of threads
+// held even when a peer stalls. Other streams use the shared read queue.
+var bulkThreads = make(chan struct{}, 8)
+
+func bindBulkThread(dst net.Conn) func() {
+	if _, ok := dst.(*net.TCPConn); !ok {
+		return nil
+	}
+	select {
+	case bulkThreads <- struct{}{}:
+		runtime.LockOSThread()
+		return func() {
+			runtime.UnlockOSThread()
+			<-bulkThreads
+		}
+	default:
+		return nil
+	}
+}

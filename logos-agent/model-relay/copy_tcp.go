@@ -120,15 +120,16 @@ func (q *tunnelQueue) write(dst net.Conn) bool {
 func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duration) {
 	// Small requests and control packets do not need a bulk queue. Switch
 	// each direction independently once a read fills the initial buffer.
-	var first [4096]byte
+	const small = 4096
+	data := make([]byte, small)
 	lastActivity := time.Now()
 	if src.SetReadDeadline(lastActivity.Add(idleTimeout)) != nil {
 		return
 	}
 	for {
-		n, readErr := reader.Read(first[:])
+		n, readErr := reader.Read(data)
 		if n > 0 {
-			if written, err := dst.Write(first[:n]); err != nil || written != n {
+			if written, err := dst.Write(data[:n]); err != nil || written != n {
 				return
 			}
 			lastActivity = time.Now()
@@ -143,13 +144,23 @@ func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 				reader = tcp
 			}
 		}
-		if n == len(first) {
-			break
+		if n != small || len(data) != small {
+			continue
 		}
+		if tcp, ok := reader.(*net.TCPConn); ok {
+			if release := bindBulkThread(dst); release != nil {
+				defer release()
+				data = make([]byte, 128<<10)
+				continue
+			}
+			reader = tunnelReader(tcp)
+		}
+		forwardQueued(dst, src, reader, idleTimeout)
+		return
 	}
-	if tcp, ok := reader.(*net.TCPConn); ok {
-		reader = tunnelReader(tcp)
-	}
+}
+
+func forwardQueued(dst, src net.Conn, reader io.Reader, idleTimeout time.Duration) {
 	q := newTunnelQueue()
 	stop := make(chan struct{})
 	var group sync.WaitGroup

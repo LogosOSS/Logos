@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"net"
@@ -69,5 +70,110 @@ func TestFullReadSkipsTheNextThreadHandoff(t *testing.T) {
 		if n, err := r.Read(buf); err != nil || n != 1 || buf[0] != "abc"[i] {
 			t.Fatalf("read %d returned %d bytes %q, %v", i, n, buf, err)
 		}
+	}
+}
+
+func TestBusyBulkThreadsFallBackWithoutLosingData(t *testing.T) {
+	source, src := tcpPair(t)
+	peer, dst := tcpPair(t)
+	for range cap(bulkThreads) {
+		release := bindBulkThread(dst)
+		if release == nil {
+			t.Fatal("missing thread slot")
+		}
+		defer release()
+	}
+	if release := bindBulkThread(dst); release != nil {
+		release()
+		t.Fatal("unbounded thread count")
+	}
+	checkBulkTransfer(t, source, src, peer, dst)
+}
+
+func TestBulkThreadReleasedAfterHalfClose(t *testing.T) {
+	source, src := tcpPair(t)
+	peer, dst := tcpPair(t)
+	checkBulkTransfer(t, source, src, peer, dst)
+	if len(bulkThreads) != 0 {
+		t.Fatal("stream retained its thread after half-close")
+	}
+}
+
+func checkBulkTransfer(t *testing.T, source, src, peer, dst net.Conn) {
+	t.Helper()
+	limit := time.Now().Add(5 * time.Second)
+	source.SetDeadline(limit)
+	peer.SetDeadline(limit)
+	done := make(chan struct{})
+	go func() { defer close(done); copyTunnel(dst, src, src) }()
+	payload := bytes.Repeat([]byte{7, 18, 3}, 512<<10)
+	sent := make(chan error, 1)
+	go func() {
+		_, err := source.Write(payload)
+		if err == nil {
+			err = source.(*net.TCPConn).CloseWrite()
+		}
+		sent <- err
+	}()
+	if got, err := io.ReadAll(peer); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("got %d of %d bytes: %v", len(got), len(payload), err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("half-close did not release stream")
+	}
+}
+
+// A small socket send buffer keeps the writer blocked until the receiver
+// starts reading. The next read must still get its full idle period.
+func TestBulkThreadSurvivesWriteBackpressure(t *testing.T) {
+	source, src := tcpPair(t)
+	peer, dst := tcpPair(t)
+	if err := dst.(*net.TCPConn).SetWriteBuffer(16 << 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.(*net.TCPConn).SetReadBuffer(128 << 10); err != nil {
+		t.Fatal(err)
+	}
+	const idle = 300 * time.Millisecond
+	limit := time.Now().Add(8 * time.Second)
+	source.SetDeadline(limit)
+	peer.SetDeadline(limit)
+	done := make(chan struct{})
+	go func() { defer close(done); forwardStream(dst, src, src, idle) }()
+	payload := bytes.Repeat([]byte{0x23, 0xba}, 2<<20)
+	sent := make(chan error, 1)
+	go func() { _, err := source.Write(payload); sent <- err }()
+	got := make([]byte, len(payload))
+	if _, err := io.ReadFull(peer, got[:64<<10]); err != nil {
+		t.Fatal(err)
+	}
+	if len(bulkThreads) != 1 {
+		t.Fatal("expected a direct TCP stream")
+	}
+	time.Sleep(2 * idle)
+	if _, err := io.ReadFull(peer, got[64<<10:]); err != nil || !bytes.Equal(got, payload) {
+		t.Fatal("payload lost during stall", err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.Write([]byte("next")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(peer, got[:4]); err != nil || string(got[:4]) != "next" {
+		t.Fatal("read stopped after write stall", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * idle):
+		t.Fatal("idle stream did not stop")
+	}
+	if len(bulkThreads) != 0 {
+		t.Fatal("idle stream did not release its thread")
 	}
 }
