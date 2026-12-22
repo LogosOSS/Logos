@@ -261,6 +261,45 @@ func TestLargeJSONReportedUsage(t *testing.T) {
 	}
 }
 
+func TestBillingProjectionAcrossChunks(t *testing.T) {
+	input := []byte(` {
+		"service_tier" : "flex", "duration": 12.5,
+		"response":{"output":[{"text":"ignore \"usage\""}],
+		"usage":{"input_tokens":8,"input_tokens_details":{"cached_tokens":3}}}
+	} `)
+	for _, size := range []int{1, 17, len(input)} {
+		var projection billingJSONProjection
+		for i := 0; i < len(input); i += size {
+			_, _ = projection.Write(input[i:min(i+size, len(input))])
+		}
+		root := objectOf(projection.projected())
+		response := objectOf(root["response"])
+		counts := normalize(objectOf(response["usage"]))
+		if len(root) != 3 || textOf(root["service_tier"]) != "flex" || string(root["duration"]) != "12.5" ||
+			len(response) != 1 || counts["prompt_tokens"] != 8 || counts["prompt_cached_tokens"] != 3 {
+			t.Fatalf("chunk size %d: unexpected projection %s", size, projection.projected())
+		}
+	}
+}
+
+func TestBillingProjectionBounds(t *testing.T) {
+	var projection billingJSONProjection
+	longKey := strings.Repeat("x", projectedJSONKeyLimit+1)
+	longError := strings.Repeat("x", projectionFieldLimit("error")+1)
+	_, _ = fmt.Fprintf(&projection, `{%q:1,"error":%q,"usage":{"input_tokens":9}}`, longKey, longError)
+	root := objectOf(projection.projected())
+	if len(root) != 1 || string(root["usage"]) != `{"input_tokens":9}` {
+		t.Fatal("oversized metadata must not prevent capture of later usage")
+	}
+	for _, raw := range []string{`[{"usage":{"input_tokens":9}}]`, `{"usage":{"input_tokens":9}}{}`, `{"usage":null]`} {
+		var invalid billingJSONProjection
+		_, _ = io.WriteString(&invalid, raw)
+		if invalid.projected() != nil {
+			t.Fatalf("accepted invalid billing envelope %s", raw)
+		}
+	}
+}
+
 func TestPrivateResponseHeaders(t *testing.T) {
 	in := http.Header{
 		"connection": {"secret-hop"}, "Secret-Hop": {"internal"}, "X-Logos-Agent-Inference": {"forbidden"},
