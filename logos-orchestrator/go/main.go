@@ -174,7 +174,7 @@ func run(ctx context.Context) error {
 	health.Cloud = gatewayclient.ReadHealth(os.Getenv("LOGOS_INFERENCE_GATEWAY_URL"), health.Secret)
 	health.Routes(mux)
 	hub.FromEnvironment(health.Secret).Routes(mux)
-	scheduler := worker.SchedulerState{Registry: api.Registry, Store: pg, Secret: health.Secret, Policy: os.Getenv("LOGOS_RESIDENCY_POLICY")}
+	scheduler := worker.SchedulerState{Registry: api.Registry, Store: pg, Secret: health.Secret}
 	scheduler.Routes(mux)
 	benchmarks := &nightly.API{DB: db, Registry: api.Registry, Secret: health.Secret}
 	benchmarks.Routes(mux)

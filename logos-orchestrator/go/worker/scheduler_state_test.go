@@ -13,7 +13,9 @@ type placementRows []placementRow
 
 func (r placementRows) placements(context.Context) ([]placementRow, error) { return r, nil }
 func TestSchedulerStateOccupancyTracksKeyAndPreservesMissingSignals(t *testing.T) {
+	t.Setenv("LOGOS_RESIDENCY_POLICY", " LRU ")
 	r := NewRegistry(time.Minute)
+	t.Setenv("LOGOS_RESIDENCY_POLICY", "simple")
 	name := "sim/model"
 	id := int64(7)
 	rows := placementRows{{provider: 4, name: "gpu", model: &id, modelName: &name, reserved: true}}
@@ -27,7 +29,7 @@ func TestSchedulerStateOccupancyTracksKeyAndPreservesMissingSignals(t *testing.T
 	first := r.Track("a", id, 4, 91, 5)
 	first.Start(4)
 	second := r.Track("b", id, 4, 92, 5)
-	handler := &SchedulerState{Registry: r, Store: rows, Secret: "test-secret", Policy: "lru"}
+	handler := &SchedulerState{Registry: r, Store: rows, Secret: "test-secret"}
 	mux := http.NewServeMux()
 	handler.Routes(mux)
 	call := func(auth bool) (int, map[string]any) {

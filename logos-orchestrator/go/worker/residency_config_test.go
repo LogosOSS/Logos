@@ -1,0 +1,36 @@
+package worker
+
+import (
+	"bytes"
+	"log"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestResidencyPolicySnapshot(t *testing.T) {
+	t.Setenv("LOGOS_SCHEDULER_ETTFT_ENABLED", "true")
+	var messages bytes.Buffer
+	prior := log.Writer()
+	log.SetOutput(&messages)
+	defer log.SetOutput(prior)
+	for _, tc := range []struct{ input, want string }{
+		{"", "simple"}, {"  ", "simple"}, {"invalid", "simple"}, {"simple", "simple"}, {" SIMPLE ", "simple"},
+		{"demand", "demand"}, {" DEMAND ", "demand"}, {"lru", "lru"}, {" LRU ", "lru"},
+	} {
+		messages.Reset()
+		t.Setenv("LOGOS_RESIDENCY_POLICY", tc.input)
+		r := NewRegistry(time.Minute)
+		t.Setenv("LOGOS_RESIDENCY_POLICY", "different")
+		simple, corrected := r.AutomaticRouting()
+		if r.planner.mode != tc.want || simple != (tc.want == "simple") || corrected == simple {
+			t.Fatalf("startup policy %q became %q with flags %v, %v", tc.input, r.planner.mode, simple, corrected)
+		}
+		if warned := strings.Contains(messages.String(), "falling back to 'simple'"); warned != (tc.input == "invalid") {
+			t.Fatalf("unexpected startup log for %q: %s", tc.input, messages.String())
+		}
+	}
+	if simple, corrected := new(Registry).AutomaticRouting(); !simple || corrected {
+		t.Fatal("unconfigured routing must use simple mode")
+	}
+}

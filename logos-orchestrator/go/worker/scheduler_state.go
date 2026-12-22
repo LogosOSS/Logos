@@ -80,9 +80,9 @@ func (p Postgres) placements(ctx context.Context) ([]placementRow, error) {
 }
 
 type SchedulerState struct {
-	Registry       *Registry
-	Store          schedulerStore
-	Secret, Policy string
+	Registry *Registry
+	Store    schedulerStore
+	Secret   string
 }
 
 func (h *SchedulerState) Routes(m *http.ServeMux) {
@@ -97,13 +97,7 @@ func (h *SchedulerState) serve(w http.ResponseWriter, q *http.Request) {
 		writeJSON(w, 503, map[string]string{"error": "Scheduler not initialized"})
 		return
 	}
-	policy := strings.ToLower(strings.TrimSpace(h.Policy))
-	switch policy {
-	case "demand", "lru":
-	default:
-		policy = "simple"
-	}
-	writeJSON(w, 200, h.Registry.debugState(rows, policy))
+	writeJSON(w, 200, h.Registry.debugState(rows, h.Registry.planner.mode))
 }
 
 type providerDebug struct {

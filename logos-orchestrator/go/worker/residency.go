@@ -3,6 +3,7 @@ package worker
 import (
 	"cmp"
 	"encoding/json"
+	"log"
 	"maps"
 	"math"
 	"os"
@@ -19,7 +20,12 @@ type residencyPolicy struct {
 
 func newResidencyPolicy() residencyPolicy {
 	mode := strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_RESIDENCY_POLICY")))
-	if mode != "demand" && mode != "lru" {
+	switch mode {
+	case "simple", "demand", "lru":
+	case "":
+		mode = "simple"
+	default:
+		log.Print("Invalid LOGOS_RESIDENCY_POLICY, falling back to 'simple'")
 		mode = "simple"
 	}
 	replicate := true
@@ -39,7 +45,7 @@ func newResidencyPolicy() residencyPolicy {
 // AutomaticRouting uses the same policy snapshot as peer selection. Simple
 // routing only uses readiness to resolve equal classifier weights.
 func (r *Registry) AutomaticRouting() (simple, ettft bool) {
-	simple = r.planner.mode == "simple"
+	simple = r.planner.mode == "simple" || r.planner.mode == ""
 	return simple, !simple && r.planner.ettft
 }
 
