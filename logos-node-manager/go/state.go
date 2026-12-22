@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // The daemon and one-shot commands exchange JSON files. Preserve fields written
@@ -129,6 +130,10 @@ func loadRecord(directory, id string) (Record, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	// The JSON decoder silently replaces invalid UTF-8. Never resume a damaged order.
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("invalid UTF-8 in record %s", id)
 	}
 	r := recordDefaults(directory)
 	if err := json.Unmarshal(data, &r); err != nil {

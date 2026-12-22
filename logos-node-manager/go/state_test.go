@@ -70,6 +70,10 @@ func TestRecordScanWarnsOncePerInvalidPath(t *testing.T) {
 			})
 		}
 		wg.Wait()
+		var latest bytes.Buffer
+		if code := status(&command{json: true}, dir, "Deployment", &latest, io.Discard); code != 0 || !strings.Contains(latest.String(), `"id": "good"`) {
+			t.Fatalf("latest record: %s", latest.String())
+		}
 		for _, name := range names {
 			quoted := strconv.Quote(filepath.Join(dir, name))
 			if n := strings.Count(output.String(), quoted); n != 1 {
@@ -86,7 +90,7 @@ func TestRecordScanSkipsUnreadableAndDefaultsLegacyFields(t *testing.T) {
 	dir := t.TempDir()
 	for name, contents := range map[string]string{
 		"broken.json": "{not json",
-		"legacy.json": `{"id":"legacy","requested_at":"2026-01-01","tag":"v2"}`,
+		"legacy.json": `{"id":"legacy","requested_at":"2026-01-01","future_field":1,"tag":"v2"}`,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0600); err != nil {
 			t.Fatal(err)
@@ -97,7 +101,7 @@ func TestRecordScanSkipsUnreadableAndDefaultsLegacyFields(t *testing.T) {
 		t.Fatalf("readable records %v, %v", rows, err)
 	}
 	r := rows[0]
-	if r["id"] != "legacy" || r["tag"] != "v2" || r["compose_file"] != "" || r["previous_compose_file"] != "" || r["compose_settled"] != false {
+	if r["id"] != "legacy" || r["tag"] != "v2" || r["compose_file"] != "" || r["compose_sha256"] != "" || r["previous_compose_file"] != "" || r["compose_settled"] != false {
 		t.Fatalf("legacy defaults %v", r)
 	}
 	if broken, err := loadRecord(dir, "broken"); err == nil || broken != nil {
@@ -210,6 +214,9 @@ func TestRecordPruneKeepsNewestFinishedAndCurrentCompose(t *testing.T) {
 		}
 		if !fileExists(ignored) || !fileExists(bundle(".current")) {
 			t.Fatal("removed unrelated state")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "run-0.json")); !os.IsNotExist(err) {
+			t.Fatalf("pruned record still present: %v", err)
 		}
 		_, err := os.Stat(filepath.Dir(bundle("run-0")))
 		if !os.IsNotExist(err) || fileExists(bundle("run-4")) != (tc.keep > 0) {
