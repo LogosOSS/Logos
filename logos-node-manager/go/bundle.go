@@ -42,7 +42,7 @@ func (e engine) fetchBundle(ctx context.Context, id, tag string) (string, string
 		return "", "", nil
 	}
 	image := e.registry() + "/logos-node-manager:" + tag
-	_, err := docker(ctx, interval("PULL_TIMEOUT_S", 30*time.Minute, false), nil, "pull", image)
+	_, err := docker(ctx, pullTimeout(), nil, "pull", image)
 	if err != nil {
 		missing := regexp.MustCompile(`manifest unknown|manifest for \S+ not found|failed to resolve reference [^\n]*: not found`)
 		if e.kind != "agent_worker" && missing.MatchString(strings.ToLower(err.Error())) {
@@ -59,7 +59,10 @@ func (e engine) fetchBundle(ctx context.Context, id, tag string) (string, string
 		return "", "", err
 	}
 	version := labels["io.logos.compose-bundle"]
-	if version == "" && e.kind != "agent_worker" {
+	if version == "" {
+		if e.kind == "agent_worker" {
+			return "", "", fmt.Errorf("%s does not carry the dedicated agent-worker compose bundle", image)
+		}
 		return "", "", nil
 	}
 	if version != "1" {
@@ -91,7 +94,7 @@ func (e engine) fetchBundle(ctx context.Context, id, tag string) (string, string
 		if e.self && e.kind != "agent_worker" && (strings.Contains(message, "could not find the file") || strings.Contains(message, "no such file or directory")) {
 			return "", "", nil
 		}
-		return "", "", err
+		return "", "", fmt.Errorf("/compose/%s could not be copied out of %s: %w", name, image, err)
 	}
 	info, err := os.Lstat(tmp)
 	if err != nil {
@@ -116,9 +119,9 @@ var hexDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func releaseDigest(ctx context.Context, repo, tag string) (string, error) {
 	ref := repo + ":" + tag
-	out, err := docker(ctx, interval("PULL_TIMEOUT_S", 30*time.Minute, false), nil, "pull", ref)
+	out, err := docker(ctx, pullTimeout(), nil, "pull", ref)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("could not pull %s: %w", ref, err)
 	}
 	if m := pullDigest.FindStringSubmatch(out); m != nil {
 		return m[1], nil

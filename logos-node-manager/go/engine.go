@@ -36,11 +36,26 @@ func setting(key, fallback string) string {
 
 func interval(key string, fallback time.Duration, allowZero bool) time.Duration {
 	raw := setting(key, "")
-	n, err := strconv.ParseFloat(raw, 64)
-	if err != nil || math.IsNaN(n) || n < 0 || (n == 0 && !allowZero) || n > float64(time.Duration(1<<63-1))/float64(time.Second) {
+	// ParseFloat also accepts hexadecimal literals, but these settings use decimal seconds.
+	if strings.ContainsAny(raw, "xX") {
 		return fallback
 	}
-	return time.Duration(n * float64(time.Second))
+	seconds, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(seconds) {
+		return fallback
+	}
+	if allowZero && seconds == 0 {
+		return 0
+	}
+	nanos := seconds * float64(time.Second)
+	if nanos < 1 || nanos >= float64(math.MaxInt64) {
+		return fallback
+	}
+	return time.Duration(nanos)
+}
+
+func pullTimeout() time.Duration {
+	return interval("PULL_TIMEOUT_S", 30*time.Minute, false)
 }
 
 func flagEnabled(value string) bool {
@@ -49,6 +64,24 @@ func flagEnabled(value string) bool {
 		return true
 	}
 	return false
+}
+
+var invalidProjectCharacters = regexp.MustCompile(`[^a-z0-9_-]`)
+
+func composeProjectName(directory string) string {
+	// The last real component names the project, even in a path ending in "/.".
+	// Do not resolve ".." through possible symbolic links.
+	var base string
+	for part := range strings.SplitSeq(directory, string(filepath.Separator)) {
+		if part != "" && part != "." {
+			base = part
+		}
+	}
+	name := invalidProjectCharacters.ReplaceAllString(strings.ToLower(base), "")
+	if name == "" {
+		return "logos-workernode"
+	}
+	return name
 }
 
 func configuredEngine(self bool) engine {
@@ -63,10 +96,7 @@ func configuredEngine(self bool) engine {
 		kind = "worker"
 	}
 	dir = setting("PROJECT_DIR", dir)
-	project := regexp.MustCompile(`[^a-z0-9_-]`).ReplaceAllString(strings.ToLower(filepath.Base(dir)), "")
-	if project == "" {
-		project = "logos-workernode"
-	}
+	project := composeProjectName(dir)
 	if kind == "agent_worker" {
 		project = "logos-agent-worker"
 	}
@@ -283,6 +313,9 @@ func verifyContainer(ctx context.Context, e engine, expected string, timeout tim
 	var since time.Time
 	for {
 		current, err := inspectOne(ctx, e.container)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		switch {
 		case err != nil:
 			return observationError{err}
@@ -306,7 +339,7 @@ func verifyContainer(ctx context.Context, e engine, expected string, timeout tim
 		default:
 			since = time.Time{}
 			if !time.Now().Before(until) {
-				return fmt.Errorf("the container was not healthy after %s", timeout)
+				return fmt.Errorf("the container was not healthy after %g s", timeout.Seconds())
 			}
 		}
 		if err := waitContext(ctx, interval("POLL_INTERVAL_S", 5*time.Second, false)); err != nil {

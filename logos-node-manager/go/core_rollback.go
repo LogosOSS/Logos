@@ -158,7 +158,7 @@ func (e engine) rollbackCore(ctx context.Context, c change) error {
 	}
 	previous := c.stringValue("previous_tag")
 	tag := e.coreRollbackTag(ctx, previous)
-	err := e.startProject(ctx, tag)
+	err := e.startProject(ctx, c, tag)
 	if err == nil {
 		err = e.verifyProject(ctx, c)
 	}

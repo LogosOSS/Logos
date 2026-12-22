@@ -76,7 +76,7 @@ func TestCoreRollbackWithDockerCompose(t *testing.T) {
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {
 		t.Fatalf("bind preflight created the source: %v", err)
 	}
-	if err := e.startProject(ctx, "stable"); err != nil {
+	if err := e.startProject(ctx, change{}, "stable"); err != nil {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(stateDirectory(), "deployments")

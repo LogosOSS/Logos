@@ -24,7 +24,7 @@ func (e engine) prefetch(ctx context.Context, tag string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = e.compose(ctx, interval("PULL_TIMEOUT_S", 30*time.Minute, false), tag, "pull", e.service); err != nil {
+	if _, err = e.compose(ctx, pullTimeout(), tag, "pull", e.service); err != nil {
 		return err
 	}
 	pulled, err := imageID(ctx, ref)
@@ -62,7 +62,7 @@ func fileExists(path string) bool { f, err := os.Stat(path); return err == nil &
 
 func (e engine) pullService(ctx context.Context, c change) error {
 	tag := c.stringValue("tag")
-	if _, err := e.compose(ctx, interval("PULL_TIMEOUT_S", 30*time.Minute, false), tag, "pull", e.service); err != nil {
+	if _, err := e.compose(ctx, pullTimeout(), tag, "pull", e.service); err != nil {
 		return err
 	}
 	ref, err := e.imageReference(ctx, tag)

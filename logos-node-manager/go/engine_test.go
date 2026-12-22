@@ -146,6 +146,23 @@ func TestVerificationAndImageReferenceParsing(t *testing.T) {
 	}
 }
 
+func healthyAgentContainers(pins map[string]string) []containerInfo {
+	var items []containerInfo
+	for svc, image := range pins {
+		info := containerInfo{ID: svc}
+		info.Config.Labels = map[string]string{serviceLabel: svc}
+		info.Config.Image = image
+		info.State.Running = true
+		info.State.Health.Status = "healthy"
+		if svc == "workspace-image" {
+			info.State.Running = false
+			info.State.Status = "exited"
+		}
+		items = append(items, info)
+	}
+	return items
+}
+
 func TestProjectChecksPinnedWorkerAndWorkspace(t *testing.T) {
 	root := fakeDocker(t, `
 case "$1" in
@@ -161,19 +178,7 @@ esac`)
 	if pins["logos-agent-egress-proxy"] != pins["agent-worker"] || pins["logos-agent-gateway"] != e.pins["LOGOS_AGENT_MODEL_RELAY_IMAGE"] {
 		t.Fatal("wrong release image for worker relays", pins)
 	}
-	var items []containerInfo
-	for svc, image := range pins {
-		info := containerInfo{ID: svc}
-		info.Config.Labels = map[string]string{serviceLabel: svc}
-		info.Config.Image = image
-		info.State.Running = true
-		info.State.Health.Status = "healthy"
-		if svc == "workspace-image" {
-			info.State.Running = false
-			info.State.Status = "exited"
-		}
-		items = append(items, info)
-	}
+	items := healthyAgentContainers(pins)
 	dir := filepath.Join(stateDirectory(), "deployments")
 	c := change{dir, newRecord(dir, "build", "release", "test")}
 	for _, bad := range []string{"", "logos-agent-gateway", "logos-agent-egress-proxy", "agent-worker", "workspace-image"} {

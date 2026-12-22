@@ -35,7 +35,7 @@ func (e engine) replicas(service string) int {
 	return max(n, 1)
 }
 
-func (e engine) startProject(ctx context.Context, tag string) error {
+func (e engine) startProject(ctx context.Context, c change, tag string) error {
 	args := []string{"up", "-d", "--remove-orphans"}
 	if e.kind == "core" {
 		service := setting("SCALE_SERVICE", "logos-webservice")
@@ -43,9 +43,15 @@ func (e engine) startProject(ctx context.Context, tag string) error {
 	}
 	timeout := interval("SWAP_TIMEOUT_S", 5*time.Minute, false)
 	until := time.Now().Add(timeout)
+	var progress progressLog
 	for {
 		_, err := e.compose(ctx, timeout, tag, args...)
-		if err == nil || e.kind != "agent_worker" || time.Now().After(until) {
+		if err == nil || e.kind != "agent_worker" || !time.Now().Before(until) {
+			return err
+		}
+		// Compose can leave a partially started project while the relays warm up.
+		// Keep the same tag and image pins for every attempt.
+		if err := progress.update(c, "retrying docker compose up for the agent worker"); err != nil {
 			return err
 		}
 		if err := waitContext(ctx, interval("POLL_INTERVAL_S", 5*time.Second, false)); err != nil {

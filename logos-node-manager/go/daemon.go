@@ -101,7 +101,7 @@ func (e engine) cleanDeployment(ctx context.Context, c change) {
 	if c.stringValue("outcome") != "succeeded" {
 		return
 	}
-	docker(ctx, interval("PULL_TIMEOUT_S", 30*time.Minute, false), nil, "image", "prune", "-af")
+	docker(ctx, pullTimeout(), nil, "image", "prune", "-af")
 	items, err := e.containers(ctx)
 	if err != nil {
 		return
@@ -112,7 +112,7 @@ func (e engine) cleanDeployment(ctx context.Context, c change) {
 		}
 		for _, value := range item.Config.Env {
 			if ref, ok := strings.CutPrefix(value, "LOGOS_AGENT_WORKSPACE_IMAGE="); ok && ref != "" {
-				if _, err = docker(ctx, interval("PULL_TIMEOUT_S", 30*time.Minute, false), nil, "pull", ref); err != nil {
+				if _, err = docker(ctx, pullTimeout(), nil, "pull", ref); err != nil {
 					log.Print(err)
 				}
 				break
@@ -186,7 +186,7 @@ func (e *engine) deployPhase(ctx context.Context, c change) error {
 		if e.kind == "worker" {
 			err = e.pullService(ctx, c)
 		} else {
-			_, err = e.compose(ctx, interval("PULL_TIMEOUT_S", 30*time.Minute, false), tag, "pull")
+			_, err = e.compose(ctx, pullTimeout(), tag, "pull")
 			if err == nil {
 				err = e.checkBindSources(ctx, tag)
 			}
@@ -207,7 +207,7 @@ func (e *engine) deployPhase(ctx context.Context, c change) error {
 		if e.kind == "worker" {
 			return c.swapContainer(ctx, *e)
 		}
-		if err := e.startProject(ctx, tag); err != nil {
+		if err := e.startProject(ctx, c, tag); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}

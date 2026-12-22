@@ -134,15 +134,28 @@ func TestMissingHelperRecoversPersistedSwapSafely(t *testing.T) {
 func TestFreshAndLegacyReleaseBundlesResolveAndRecoverImmutableImagePins(t *testing.T) {
 	for _, standalone := range []bool{false, true} {
 		t.Run(fmt.Sprint(standalone), func(t *testing.T) {
+			t.Setenv("IMAGE_TAG", "")
 			root := fakeDocker(t, `
 case "$*" in
  'pull reg/logos-agent:'v) printf 'Digest: sha256:%064d\n' 1 ;;
- 'pull reg/logos-agent-workspace:'v) printf 'Digest: sha256:%064d\n' 2 ;;
+ 'pull reg/logos-agent-workspace:'v) ;;
+ 'image inspect --format {{json .RepoDigests}} reg/logos-agent-workspace:v') printf '["other/repo@sha256:%064d","reg/logos-agent-workspace@sha256:%064d"]\n' 1 2 ;;
  'pull reg/logos-agent-model-relay:'v) printf 'Digest: sha256:%064d\n' 3 ;;
  'image inspect --format {{json .Config.Labels}}'*) echo '{"io.logos.compose-bundle":"1"}' ;;
  'cp '*) cp "$NODE_MANAGER_PROJECT_DIR/bundle" "$3" ;;
  'compose '*)
-     test "${LOGOS_AGENT_IMAGE_SHA256:-}" != "" && test "${LOGOS_AGENT_WORKSPACE_IMAGE_SHA256:-}" != ""
+     test "$REGISTRY" = reg
+     test "$LOGOS_AGENT_IMAGE_SHA256" = "$(printf '%064d' 1)"
+     test "$LOGOS_AGENT_WORKSPACE_IMAGE_SHA256" = "$(printf '%064d' 2)"
+     case "$*" in
+       *" -f $NODE_MANAGER_STATE_DIR/compose/r/agent-worker.yaml "*) ;;
+       *) exit 2 ;;
+     esac
+     case "$*" in
+       *" config -q") test "$IMAGE_TAG" = v ;;
+       *" config --services"|*" logs agent-worker") test -z "${IMAGE_TAG:-}" ;;
+       *) exit 2 ;;
+     esac
      ;;
 esac`)
 			t.Setenv("NODE_MANAGER_KIND", "agent_worker")
@@ -169,7 +182,10 @@ esac`)
 				t.Fatal(string(trace))
 			}
 			// A resumed application order keeps the original registry, bundle and image pins.
-			old, _ := loadRecord(dir, "r")
+			old, err := loadRecord(dir, "r")
+			if err != nil || old["compose_settled"] != true {
+				t.Fatal(old, err)
+			}
 			os.WriteFile(filepath.Join(root, ".env"), []byte("REGISTRY=moved\n"), 0600)
 			other := configuredEngine(false)
 			if err := other.prepare(context.Background(), change{dir, old}); err != nil {
@@ -178,6 +194,16 @@ esac`)
 			after, _ := os.ReadFile(filepath.Join(root, "trace"))
 			if string(trace) != string(after) || other.pins["REGISTRY"] != "reg" || other.activeFile != e.activeFile {
 				t.Fatal("restart fetched a new bundle or new pins")
+			}
+			old["phase"] = "verifying"
+			other = configuredEngine(false)
+			if err := other.prepare(t.Context(), change{dir, old}); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"config", "--services"}, {"logs", "agent-worker"}} {
+				if _, err := other.compose(t.Context(), queryTimeout, "", args...); err != nil {
+					t.Fatal(err)
+				}
 			}
 		})
 	}
