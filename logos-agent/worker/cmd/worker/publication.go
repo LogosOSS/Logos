@@ -14,6 +14,9 @@ import (
 // The agent can write artifacts. Only data produced after it exited, by the
 // trusted snapshot or publisher, can authorize an update to a workspace branch.
 func (s *sessionManager) finishRepository(ctx context.Context, row record) (record, error) {
+	if strings.TrimSpace(stringAt(row, "branch_name")) == "" {
+		return nil, errors.New("cannot publish without a recorded session branch")
+	}
 	if row["team_repository_id"] != nil && !validLinkedURL(checkoutURL(row), stringAt(row, "repo_slug")) {
 		return nil, errors.New("linked checkout URL does not match the authorized GitHub repository")
 	}
@@ -103,6 +106,7 @@ func (s *sessionManager) finishRepository(ctx context.Context, row record) (reco
 	j.verification = &report
 	verifyEnvironment := map[string]string{"LOGOS_VERIFICATION_PATHS": string(b), "LOGOS_VERIFICATION_TREE": tree}
 	if stringAt(row, "repo_slug") != "" {
+		environment["LOGOS_VERIFICATION_MODE"] = "repository"
 		verifyEnvironment["LOGOS_VERIFICATION_MODE"] = "repository"
 		verifyEnvironment["LOGOS_VERIFICATION_COMMAND"] = stringAt(row, "verification_command")
 	}
@@ -129,6 +133,15 @@ func (s *sessionManager) finishRepository(ctx context.Context, row record) (reco
 	result, err := readDoc(j.artDir, "result.json", 1<<20)
 	if err != nil {
 		return nil, errors.Join(publishErr, err)
+	}
+	// Only a successful trusted helper can report that the pull request
+	// closed. A failure can leave a stale or incomplete result on disk.
+	if number, ok := result["closed_pr_number"].(json.Number); ok && publishErr == nil {
+		id, parseErr := number.Int64()
+		if parseErr != nil || id <= 0 {
+			return nil, errors.New("invalid closed pull request number")
+		}
+		return record{"closed_pr_number": id}, nil
 	}
 	sha := stringAt(result, "pushed_sha")
 	proven := commitHash.MatchString(sha) && stringAt(result, "published_tree") == tree && stringAt(result, "pr_base_branch") == base

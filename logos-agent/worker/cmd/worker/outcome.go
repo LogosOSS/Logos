@@ -178,7 +178,10 @@ func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, 
 	cid := stringAt(row, "container_id")
 	release := s.holdMemory(mb)
 	target := "failed"
-	if success {
+	if number := idAt(publication, "closed_pr_number"); success && number > 0 {
+		target = "cancelled"
+		fields["error"] = fmt.Sprintf("Stopped publication because pull request #%d was closed.", number)
+	} else if success {
 		target = "succeeded"
 	}
 	ok, err := s.transition(ctx, id, target, fields)
@@ -188,6 +191,10 @@ func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, 
 	}
 	if !ok {
 		return s.lostSettlement(ctx, id, cid, release)
+	}
+	if target == "cancelled" {
+		eventErr := s.event(ctx, id, "status", record{"status": target, "reason": fields["error"]})
+		return errors.Join(eventErr, s.cleanupTerminal(ctx, id, nil, release))
 	}
 	eventErr := s.event(ctx, id, "status", record{"status": target, "exit_code": fields["exit_code"], "error": fields["error"]})
 	if published := stringAt(publication, "pr_url"); published != "" {

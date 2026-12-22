@@ -38,6 +38,7 @@ func checkLaunch(t *testing.T, profile string, recovering bool) {
 	t.Setenv("LOGOS_AGENT_SESSION_UID", strconv.Itoa(os.Getuid()))
 	t.Setenv("LOGOS_AGENT_SESSION_GITHUB_TOKEN", "fixture-checkout")
 	t.Setenv("LOGOS_AGENT_DEFAULT_MODEL", "test")
+	t.Setenv("LOGOS_AGENT_SESSION_MODEL_URL", "http://model-gateway")
 	t.Setenv("LOGOS_AGENT_REPO_URL", "https://fixture.invalid/repo")
 	u, _ := url.Parse("https://core.invalid/api")
 	key := filepath.Join(root, "key")
@@ -174,6 +175,14 @@ func checkLaunch(t *testing.T, profile string, recovering bool) {
 			phase := payload.Labels["logos.agent.helper"]
 			if phase == "" {
 				phase = "agent"
+				for _, item := range payload.Env {
+					if strings.HasPrefix(item, "GH_TOKEN=") || strings.HasPrefix(item, "GITHUB_TOKEN=") {
+						return nil, fmt.Errorf("GitHub credential supplied to untrusted agent")
+					}
+				}
+				if !slices.Contains(payload.Env, "ANTHROPIC_AUTH_TOKEN=injected-by-logos-agent-gateway") || !slices.Contains(payload.Env, "ANTHROPIC_BASE_URL=http://model-gateway") {
+					return nil, fmt.Errorf("local agent bypassed its model gateway")
+				}
 				state := filepath.Join(stateVolume, "1")
 				art := filepath.Join(root, "volumes", cfg.artVolume, "1")
 				if !slices.Contains(payload.HostConfig.Binds, state+":/logos/state:ro") || !slices.Contains(payload.HostConfig.Binds, art+":/artifacts") ||
@@ -295,6 +304,10 @@ func checkLaunch(t *testing.T, profile string, recovering bool) {
 		}
 	})
 	s := newSessionManager(&worker{cfg: cfg, core: c, engine: e})
+	if profile == "rejected start" || profile == "lost launch" {
+		checkRejectedLaunch(t, s, row, profile == "lost launch")
+		return
+	}
 	wantFailure := []string{"running", "finalizing", "failed"}
 	if recovering {
 		recoverDraft(t, s, row)
@@ -396,7 +409,7 @@ func TestRecoveryCancelsARepositoryUnlinkedDuringDowntime(t *testing.T) {
 func recoverDraft(t *testing.T, s *sessionManager, row record) {
 	t.Helper()
 	s.ctx = t.Context()
-	row["status"], row["container_id"] = "finalizing", "agent"
+	row["status"], row["container_id"], row["branch_name"] = "finalizing", "agent", "agent/1"
 	dir := filepath.Join(s.w.cfg.state, "1")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)

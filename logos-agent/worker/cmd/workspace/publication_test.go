@@ -18,10 +18,19 @@ func TestPullRequestPublicationAndDraftRecovery(t *testing.T) {
 	t.Setenv("PATH", dir)
 	const gh = `#!/bin/sh
 set -eu
-test "$1" = pr
 printf '%s\n' "$*" >> calls
+if test "$1" = api; then
+    case "$MODE" in
+      ready) echo '[{"number":3,"state":"open","draft":false}]';;
+      draft) echo '[{"number":8,"state":"open","draft":true}]';;
+      existing) echo '[{"number":42,"state":"open","html_url":"https://github.com/example/project/pull/42"}]';;
+      invalid) echo '[{}]';;
+      *) echo '[]';;
+    esac
+    exit 0
+fi
+test "$1" = pr
 case "$2" in
- list) echo '[{"number":3,"isDraft":false},{"number":8,"isDraft":true}]';;
  ready|edit) ;;
  create)
     case "$MODE" in
@@ -29,12 +38,6 @@ case "$2" in
       missing) echo 'no URL';;
       *) exit 1;;
     esac;;
- view)
-    if [ "$MODE" = existing ]; then
-        echo '{"number":42,"url":"https://github.com/example/project/pull/42"}'
-    else
-        echo '{}'
-    fi;;
  *) exit 2;;
 esac
 `
@@ -53,8 +56,11 @@ esac
 		}
 		return string(data)
 	}
-	if err := draftExisting(dir, "feature"); err != nil {
-		t.Fatal(err)
+	for _, mode := range []string{"ready", "draft"} {
+		t.Setenv("MODE", mode)
+		if err := preparePublication(dir, "feature", "main"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if got := calls(); !strings.Contains(got, "pr ready 3 --repo example/project --undo") || strings.Contains(got, "pr ready 8") || strings.Count(got, "pr edit") != 2 {
 		t.Fatal(got)
@@ -72,13 +78,13 @@ esac
 			}
 			continue
 		}
-		if err != nil || got != "https://github.com/example/project/pull/42" || !strings.Contains(args, "--base main --head bot:feature --title Refresh the fixture") || !strings.Contains(args, "--reviewer reviewer --reviewer second") {
+		if err != nil || got != "https://github.com/example/project/pull/42" || !strings.Contains(args, "--title Refresh the fixture") {
 			t.Fatal(mode, got, err, args)
 		}
-		if mode == "success" && !strings.Contains(args, "--draft") {
+		if mode == "success" && (!strings.Contains(args, "--draft") || !strings.Contains(args, "--base main --head bot:feature") || !strings.Contains(args, "--reviewer reviewer --reviewer second")) {
 			t.Fatal(args)
 		}
-		if mode == "existing" && (strings.Contains(args, "--draft") || !strings.Contains(args, "pr edit 42") || !strings.Contains(args, "--add-reviewer second")) {
+		if mode == "existing" && (strings.Contains(args, "--draft") || !strings.Contains(args, "pr edit 42") || !strings.Contains(args, "--add-reviewer reviewer --add-reviewer second")) {
 			t.Fatal(args)
 		}
 	}

@@ -235,116 +235,18 @@ func subject() string {
 	}
 	return "Update from an agent session"
 }
-func verificationBody() string {
-	lines := []string{}
-	for _, p := range strings.Split(os.Getenv("LOGOS_SESSION_CLOSES"), ",") {
-		n := strings.TrimLeft(strings.TrimSpace(p), "#")
-		if digits.MatchString(n) {
-			lines = append(lines, "closes #"+n)
-		}
-	}
-	body := strings.Join(lines, "\n")
-	v := os.Getenv("LOGOS_SESSION_VERIFICATION")
-	if v != "" {
-		label := "Offline compile/type checks"
-		if os.Getenv("LOGOS_VERIFICATION_MODE") == "repository" {
-			label = "Build and test command"
-		}
-		body += "\n\n## Verification\n\n" + label + ": **" + v + "**."
-		if out := os.Getenv("LOGOS_SESSION_VERIFICATION_OUTPUT"); out != "" {
-			ticks := strings.Repeat("`", 3)
-			body += "\n\n" + ticks + "text\n" + strings.ReplaceAll(out, ticks, "'''") + "\n" + ticks
-		}
-		if v != "passed" {
-			body += "\n\nDraft: fix the reported failure or unavailable dependencies before requesting review."
-		}
-	}
-	if d := strings.TrimSpace(os.Getenv("LOGOS_SESSION_DISCLOSURE")); d != "" {
-		body = strings.TrimLeftFunc(strings.TrimRightFunc(body, unicode.IsSpace)+"\n\n"+d, unicode.IsSpace)
-	}
-	return body
-}
-func draftExisting(dir, branch string) error {
-	slug, err := required("LOGOS_REPO_SLUG")
-	if err != nil {
-		return err
-	}
-	raw, err := command(dir, true, "gh", "pr", "list", "--repo", slug, "--head", branch, "--state", "open", "--json", "number,isDraft")
-	if err != nil {
-		return err
-	}
-	var prs []struct {
-		Number  int
-		IsDraft bool
-	}
-	if err = json.Unmarshal([]byte(raw), &prs); err != nil {
-		return err
-	}
-	for _, pr := range prs {
-		n := fmt.Sprint(pr.Number)
-		if !pr.IsDraft {
-			if _, err = command(dir, true, "gh", "pr", "ready", n, "--repo", slug, "--undo"); err != nil {
-				return err
-			}
-		}
-		if _, err = command(dir, true, "gh", "pr", "edit", n, "--repo", slug, "--body", verificationBody()); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-func publishPR(dir, branch, base string) (string, error) {
-	slug, err := required("LOGOS_REPO_SLUG")
-	if err != nil {
-		return "", err
-	}
-	head := branch
-	if s := strings.TrimSpace(os.Getenv("LOGOS_PUSH_REPO_SLUG")); s != "" {
-		head = strings.SplitN(s, "/", 2)[0] + ":" + branch
-	}
-	title, body := subject(), verificationBody()
-	args := []string{"pr", "create", "--repo", slug, "--base", base, "--head", head, "--title", title, "--body", body}
-	if os.Getenv("LOGOS_SESSION_VERIFICATION") != "passed" {
-		args = append(args, "--draft")
-	}
-	reviewers := strings.Split(os.Getenv("LOGOS_SESSION_PR_REVIEWERS"), ",")
-	for _, name := range reviewers {
-		if t := strings.TrimSpace(name); t != "" {
-			args = append(args, "--reviewer", t)
-		}
-	}
-	out, err := command(dir, false, "gh", args...)
-	if err == nil {
-		for _, line := range strings.Split(out, "\n") {
-			if strings.HasPrefix(line, "https://") {
-				return strings.TrimSpace(line), nil
-			}
-		}
-		return "", errors.New("missing pull request URL")
-	}
-	out, err = command(dir, true, "gh", "pr", "view", head, "--repo", slug, "--json", "number,url")
-	if err != nil {
-		return "", err
-	}
-	var pr struct {
-		Number int
-		URL    string
-	}
-	if json.Unmarshal([]byte(out), &pr) != nil || pr.Number <= 0 || pr.URL == "" {
-		return "", errors.New("could not find existing pull request")
-	}
-	args = []string{"pr", "edit", fmt.Sprint(pr.Number), "--repo", slug, "--title", title, "--body", body}
-	for _, name := range reviewers {
-		if t := strings.TrimSpace(name); t != "" {
-			args = append(args, "--add-reviewer", t)
-		}
-	}
-	if _, err = command(dir, true, "gh", args...); err != nil {
-		return "", err
-	}
-	return pr.URL, nil
-}
+
 func finalize(r document) error {
+	err := publishVerified(r)
+	if closed, ok := errors.AsType[closedPull](err); ok {
+		logf("%v", closed)
+		r["closed_pr_number"] = int(closed)
+		return nil
+	}
+	return err
+}
+
+func publishVerified(r document) error {
 	branch, err := required("LOGOS_SESSION_BRANCH")
 	if err != nil {
 		return err
@@ -402,10 +304,8 @@ func finalize(r document) error {
 			}
 		}
 	}
-	if verification == "failed" {
-		if err = draftExisting(checkout, branch); err != nil {
-			return err
-		}
+	if err = preparePublication(checkout, branch, base); err != nil {
+		return err
 	}
 	count := 0
 	pushed := sha("refs/remotes/origin/" + branch)
