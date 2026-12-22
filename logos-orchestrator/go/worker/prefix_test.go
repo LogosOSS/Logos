@@ -46,6 +46,7 @@ func TestPrefixRecencyAndExpiry(t *testing.T) {
 	}
 }
 func TestPrefixOnlyBreaksReadyPeerTies(t *testing.T) {
+	t.Setenv("LOGOS_RESIDENCY_POLICY", "simple")
 	r := NewRegistry(time.Minute)
 	now := time.Now()
 	data := map[string]json.RawMessage{"lanes": json.RawMessage(`[{"lane_id":"ready","model":"m","runtime_state":"loaded"}]`)}
@@ -56,12 +57,23 @@ func TestPrefixOnlyBreaksReadyPeerTies(t *testing.T) {
 	}
 	payload := map[string]any{"prompt": strings.Repeat("cacheable ", 180)}
 	ctx := r.WithPrefix(t.Context(), 42, 1, payload)
+	r.prefix.record(prefixKeys(42, 1, payload), 2, now)
 	ids := []int64{1, 2}
 	first, err := r.AcquireWarm(ctx, ids, "m", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if first.Provider != 2 {
+		t.Fatal("cached peer lost a fresh tie")
+	}
 	first.Release()
+	// Both workers must have taken the same number of turns before the
+	// next request can use the prefix to break a tie.
+	other, err := r.AcquireWarm(t.Context(), ids, "m", 1)
+	if err != nil || other.Provider == first.Provider {
+		t.Fatalf("unbalanced worker turns: %v %v", other, err)
+	}
+	other.Release()
 	repeat, err := r.AcquireWarm(ctx, ids, "m", 1)
 	if err != nil || repeat.Provider != first.Provider {
 		t.Fatalf("miss %v %v", repeat, err)

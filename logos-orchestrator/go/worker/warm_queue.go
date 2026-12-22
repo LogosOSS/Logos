@@ -74,10 +74,10 @@ func (r *Registry) dispatchWarm(model string) {
 }
 
 func (r *Registry) AcquireWarm(ctx context.Context, providers []int64, model string, tokens int) (*WarmLease, error) {
-	return r.AcquireQueued(ctx, providers, model, tokens, QueuePriority{Value: 5})
+	return r.AcquireQueued(ctx, providers, model, tokens, QueuePriority{Value: 5}, PeerRouting{})
 }
 
-func (r *Registry) AcquireQueued(ctx context.Context, providers []int64, model string, tokens int, priority QueuePriority) (*WarmLease, error) {
+func (r *Registry) AcquireQueued(ctx context.Context, providers []int64, model string, tokens int, priority QueuePriority, peers PeerRouting) (*WarmLease, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -85,7 +85,9 @@ func (r *Registry) AcquireQueued(ctx context.Context, providers []int64, model s
 	r.mu.Lock()
 	preferred := r.prefix.lookup(keys, time.Now())
 	if len(r.warmQueue[model]) == 0 {
-		if lease := r.acquireWarmLocked(providers, model, tokens, preferred, benchmarkPermit(ctx)); lease != nil {
+		permit := benchmarkPermit(ctx)
+		immediate := r.immediateProviders(providers, model, tokens, preferred, peers, permit)
+		if lease := r.acquireWarmLocked(immediate, model, tokens, preferred, permit); lease != nil {
 			r.recordPrefix(keys, preferred, lease.Provider)
 			r.prefix.record(keys, lease.Provider, time.Now())
 			r.mu.Unlock()

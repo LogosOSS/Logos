@@ -20,6 +20,10 @@ func (r *Registry) ReadinessFor(provider int64, model string) (Readiness, bool) 
 func (r *Registry) Estimate(provider int64, model string, prompt int) (Readiness, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.estimateLocked(provider, model, prompt)
+}
+
+func (r *Registry) estimateLocked(provider int64, model string, prompt int) (Readiness, bool) {
 	s, err := r.active(provider)
 	if err != nil || !s.HasStatus || !s.warm.healthy || s.calibrating || r.cordonedLocked(provider) || !r.benchmarkAllows(s, model, "", nil) ||
 		(len(s.Capabilities) > 0 && !slices.Contains(s.Capabilities, model)) {

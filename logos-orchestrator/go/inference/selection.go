@@ -27,7 +27,7 @@ type fault struct {
 func (f *fault) Error() string { return f.text }
 
 type deployment struct {
-	pinCloud                          bool
+	pinCloud, multipleModels          bool
 	model, provider                   int64
 	name, kind, privacy, providerName string
 	aliases                           []string
@@ -241,6 +241,7 @@ func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, mod
 		all = slices.DeleteFunc(all, func(d deployment) bool { return d.kind != requiredKind })
 	}
 	var eligible []deployment
+	multipleModels := false
 	if model == "" {
 		if pin != nil {
 			return nil, &fault{400, "A local deployment selection requires a named model"}
@@ -265,6 +266,7 @@ func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, mod
 		if len(ranked) == 0 {
 			return nil, &fault{404, "No permitted deployment for this request"}
 		}
+		multipleModels = len(ranked) > 1
 		promptTokens := promptEstimate(payload)
 		selected := bestReadyModel(all, ranked, p, func(provider int64, model string) (float64, bool) {
 			state, ok := a.Workers.Estimate(provider, model, promptTokens)
@@ -305,6 +307,7 @@ func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, mod
 		}
 		if d.kind == "logosnode" {
 			d.priority = p.queuePriority(c)
+			d.multipleModels = multipleModels
 			eligible = append(eligible, d)
 		}
 	}

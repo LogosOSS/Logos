@@ -218,3 +218,40 @@ func checkStreamCleanup(t *testing.T, mux *http.ServeMux) {
 		}
 	}
 }
+
+func TestLocalKeepaliveBeforeWorkerReply(t *testing.T) {
+	t.Setenv("LOGOS_STREAM_KEEPALIVE_S", "0.02")
+	f := newRoutingFixture(t)
+	f.exec("UPDATE api_keys SET log='FULL' WHERE id=$1", f.key.ID)
+	_, mux, response, send := beginLocalRequest(t, f, "chat/completions", true)
+	// Wait for a flushed comment before the worker sends even its headers.
+	res := <-response
+	if res == nil {
+		t.Fatal("no response")
+	}
+	defer res.Body.Close()
+	id := res.Header.Get("X-Request-ID")
+	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "text/event-stream" || id == "" {
+		t.Fatal(res.StatusCode, res.Header)
+	}
+	first := make([]byte, len(keepaliveComment))
+	if _, err := io.ReadFull(res.Body, first); err != nil || string(first) != keepaliveComment {
+		t.Fatalf("first bytes %q: %v", first, err)
+	}
+	const delta = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}],\"usage\":{\"completion_tokens\":1}}\n\ndata: [DONE]\n\n"
+	send(worker.Frame{Type: "stream_start", StatusCode: 200, ContentType: "text/event-stream"})
+	send(worker.Frame{Type: "stream_chunk", Chunk: base64.StdEncoding.EncodeToString([]byte(delta))})
+	send(worker.Frame{Type: "stream_end", Success: true})
+	data, err := io.ReadAll(res.Body)
+	body := strings.ReplaceAll(string(data), keepaliveComment, "")
+	if err != nil || !strings.HasPrefix(body, ": logos-schedule ") || !strings.HasSuffix(body, "\n\n"+delta) {
+		t.Fatalf("body %q: %v", body, err)
+	}
+	var content string
+	var count int
+	if err := f.db.QueryRow("SELECT response_payload->>'content', token_count FROM log_entry l JOIN usage_tokens u ON u.log_entry_id=l.id JOIN token_types tt ON tt.id=u.type_id WHERE request_id=$1 AND tt.name='completion_tokens'", id).Scan(&content, &count); err != nil || content != "hello" || count != 1 {
+		t.Fatalf("logged %q tokens=%d: %v", content, count, err)
+	}
+	checkStreamSettlement(t, f, id, "success")
+	checkStreamCleanup(t, mux)
+}

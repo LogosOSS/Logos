@@ -131,7 +131,7 @@ type laneRank struct {
 }
 
 func (a laneRank) compare(b laneRank) int {
-	return cmp.Or(cmp.Compare(a.shortfall, b.shortfall), cmp.Compare(a.waiting, b.waiting), cmp.Compare(a.occupancy, b.occupancy), cmp.Compare(a.otherPrefix, b.otherPrefix), cmp.Compare(a.turn, b.turn), cmp.Compare(a.provider, b.provider), cmp.Compare(a.lane, b.lane))
+	return cmp.Or(cmp.Compare(a.shortfall, b.shortfall), cmp.Compare(a.waiting, b.waiting), cmp.Compare(a.occupancy, b.occupancy), cmp.Compare(a.turn, b.turn), cmp.Compare(a.otherPrefix, b.otherPrefix), cmp.Compare(a.provider, b.provider), cmp.Compare(a.lane, b.lane))
 }
 
 type WarmLease struct {
@@ -154,7 +154,7 @@ func (r *Registry) canUseWarmLane(s *session, l warmLane, model string, permit *
 	return l.model == model && (s.cold == nil || s.cold.lane != l.id) && !s.residency.blocked(l.id) && r.benchmarkAllows(s, model, l.id, permit)
 }
 
-func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int, preferred int64, permit *BenchmarkReservation) *WarmLease {
+func (r *Registry) bestWarmLocked(providers []int64, model string, tokens int, preferred int64, permit *BenchmarkReservation) (*session, laneRank) {
 	var chosen *session
 	var best laneRank
 	for _, id := range providers {
@@ -189,6 +189,11 @@ func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int
 			}
 		}
 	}
+	return chosen, best
+}
+
+func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int, preferred int64, permit *BenchmarkReservation) *WarmLease {
+	chosen, best := r.bestWarmLocked(providers, model, tokens, preferred, permit)
 	if chosen == nil || best.waiting > 0 {
 		return nil
 	}

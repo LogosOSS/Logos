@@ -14,7 +14,7 @@ import (
 type residencyPolicy struct {
 	mode                string
 	cycle, idle, tenure time.Duration
-	replicate           bool
+	replicate, ettft    bool
 }
 
 func newResidencyPolicy() residencyPolicy {
@@ -27,7 +27,13 @@ func newResidencyPolicy() residencyPolicy {
 	case "false", "no", "0":
 		replicate = false
 	}
-	return residencyPolicy{mode, coldSeconds("LOGOS_CAPACITY_CYCLE_S", 10*time.Second), coldSeconds("LOGOS_IDLE_SLEEP_L1_S", 30*time.Minute), coldSeconds("LOGOS_LANE_MIN_TENURE_S", 5*time.Second), replicate}
+	enabled, set := os.LookupEnv("LOGOS_SCHEDULER_ETTFT_ENABLED")
+	return residencyPolicy{
+		mode: mode, replicate: replicate, ettft: !set || strings.EqualFold(enabled, "true"),
+		cycle:  coldSeconds("LOGOS_CAPACITY_CYCLE_S", 10*time.Second),
+		idle:   coldSeconds("LOGOS_IDLE_SLEEP_L1_S", 30*time.Minute),
+		tenure: coldSeconds("LOGOS_LANE_MIN_TENURE_S", 5*time.Second),
+	}
 }
 
 type modelDemand struct {

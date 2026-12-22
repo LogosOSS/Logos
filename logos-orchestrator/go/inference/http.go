@@ -243,8 +243,16 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		providers = append(providers, d.provider)
 	}
 	model := choices[0].name
+	stream, _ := p["stream"].(bool)
+	// Internal gRPC calls use a synthetic request without a RequestURI.
+	if stream && r.RequestURI != "" && supportsKeepalive(path, requested, model) {
+		streamWriter, pending := startKeepalive(w, r, path, rec.request)
+		defer streamWriter.close()
+		w, r = streamWriter, pending
+	}
 	rec.requested = requestedAlias(r.Context(), requested, model)
-	a.Live.Start(rec.request, model, int64(promptEstimate(p)), at)
+	promptTokens := promptEstimate(p)
+	a.Live.Start(rec.request, model, int64(promptTokens), at)
 	defer a.Live.Finish(rec.request)
 	timeout := a.Timeout
 	if timeout <= 0 {
@@ -258,7 +266,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		queueTimeout = clientTimeout
 	}
 	acquire, stop := context.WithTimeout(r.Context(), queueTimeout)
-	beforeQueue := a.readiness(providers, model, promptEstimate(p))
+	beforeQueue := a.readiness(providers, model, promptTokens)
 	for _, d := range choices {
 		if _, ok := beforeQueue[d.provider]; !ok {
 			a.Metrics.Unavailable(d.name, d.providerName)
@@ -269,7 +277,8 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	acquire = a.Workers.WithPrefix(acquire, key.ID, choices[0].model, p)
 	window := requestWindow(p)
 	queueStart := time.Now()
-	lease, err := a.Workers.AcquireQueued(acquire, providers, model, window, choices[0].priority)
+	peers := worker.PeerRouting{PromptTokens: promptTokens, Completion: !stream && upload == nil, MultipleModels: choices[0].multipleModels}
+	lease, err := a.Workers.AcquireQueued(acquire, providers, model, window, choices[0].priority, peers)
 	a.Traces.Add(trace, "scheduler.acquire", time.Since(queueStart), 1)
 	stop()
 	if err != nil {
@@ -324,7 +333,6 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	decisionHeaders(w.Header(), beforeQueue[lease.Provider])
 	p["model"] = laneModel(r.Context(), model)
 	protocols.PrepareLocal(path, p)
-	stream, _ := p["stream"].(bool)
 	format := ""
 	if upload != nil {
 		stream = upload.Stream() && !job
