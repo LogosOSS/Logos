@@ -37,5 +37,11 @@ func (a *API) serve(w http.ResponseWriter, r *http.Request) {
 		identity.PublicError(w, 503, "Batch API gateway unavailable")
 		return
 	}
+	// Older orchestrator clients also send the API key without a scheme.
+	// The gateway expects Authorization in bearer form on the second hop.
+	if value := strings.TrimSpace(r.Header.Get("Authorization")); value != "" && !strings.HasPrefix(strings.ToLower(value), "bearer ") {
+		r = r.Clone(r.Context())
+		r.Header.Set("Authorization", "Bearer "+value)
+	}
 	a.Gateway.ServeHTTP(w, r)
 }

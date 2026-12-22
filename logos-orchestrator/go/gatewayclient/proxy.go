@@ -32,7 +32,7 @@ func New(raw string) (*Proxy, error) {
 		p.Out.Header = make(http.Header)
 		// Grant and maintenance headers belong to the trusted gateway-to-worker
 		// protocols. The public operations carry only their own request fields.
-		for _, name := range []string{"Authorization", "Logos_Key", "Logos-Key", "Logos-Context", "Logos_context", "Policy", "Logos-Logging", "Logos_Logging", "Content-Type", "Content-Encoding", "Accept", "Accept-Encoding", "User-Agent", "X-Logos-Provider", "Anthropic-Version", "Anthropic-Beta", "Idempotency-Key"} {
+		for _, name := range []string{"Authorization", "Logos_Key", "Logos-Key", "Logos-Context", "Logos_context", "Policy", "Logos-Logging", "Logos_Logging", "Content-Type", "Content-Encoding", "Accept", "Accept-Encoding", "User-Agent", "X-Logos-Provider", "X-Logos-Batch-Execution", "Anthropic-Version", "Anthropic-Beta", "Idempotency-Key"} {
 			for _, value := range received.Values(name) {
 				p.Out.Header.Add(name, value)
 			}
