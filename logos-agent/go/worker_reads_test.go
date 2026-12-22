@@ -26,7 +26,7 @@ func TestWorkerReadRoutes(t *testing.T) {
 		code     int
 	}{
 		{"reserved_memory_mb", `{"default_mb":42}`, nil, 200},
-		{"agent_key_id", "[]", nil, 422}, {"get_controls", "{}{}", nil, 422}, {"unknown", "{}", nil, 404},
+		{"agent_key_id", "[]", nil, 422}, {"get_controls", "{}{}", nil, 422}, {"unknown", "{}", nil, 404}, {"create_session", "{}", nil, 404},
 		{"get_workspace", "{}", errWorkspaceOwner, 404}, {"session_memory_mb", "{}", errNotAssigned, 404},
 		{"get_instructions", `{"bogus":true}`, errArguments, 422},
 	} {

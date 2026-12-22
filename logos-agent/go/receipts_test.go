@@ -41,7 +41,8 @@ func TestWorkerWriteErrorContract(t *testing.T) {
 		err    error
 		code   int
 		marker string
-	}{{nil, 200, ""}, {errWriteExpired, 409, "expired-write"}, {errWriteFuture, 409, ""}, {errReceiptConflict, 409, ""}, {errArguments, 422, ""}, {errNotAssigned, 404, ""}, {sql.ErrConnDone, 500, ""}} {
+	}{{nil, 200, ""}, {errWriteExpired, 409, "expired-write"}, {errWriteFuture, 409, ""}, {errReceiptConflict, 409, ""},
+		{errStaleWorker, 503, ""}, {errTransitionFields, 422, ""}, {errArguments, 422, ""}, {errNotAssigned, 404, ""}, {sql.ErrConnDone, 500, ""}} {
 		api.store = receiptFixture{fixtureStore{}, tc.err}
 		w := httptest.NewRecorder()
 		api.ServeHTTP(w, request("/worker/v1/store/add_event", body))

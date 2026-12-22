@@ -2,7 +2,6 @@ CREATE TABLE agent_workspaces (
                 id SERIAL PRIMARY KEY, name text UNIQUE, base_branch text, volume_name text,
                 created_by text, ephemeral boolean);
 CREATE TABLE agent_sessions (
-                worker_id TEXT,
                 id SERIAL PRIMARY KEY, workspace_id integer REFERENCES agent_workspaces(id),
                 task text, status text, created_by text, open_pull_request boolean,
                 deploy_to_dev boolean, screenshot_paths jsonb, no_push boolean, trigger_kind text,
