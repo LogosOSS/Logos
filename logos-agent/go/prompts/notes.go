@@ -30,6 +30,8 @@ func init() {
 }
 func DefaultEnvironment() string { return strings.TrimSpace(environment) }
 
+func RepositoryEnvironment() string { return strings.TrimSpace(repository) }
+
 func RepositoryNotes(hosts []string, unrestricted, comments, sandboxed bool) string {
 	network := notes.Offline
 	if unrestricted {
@@ -37,7 +39,7 @@ func RepositoryNotes(hosts []string, unrestricted, comments, sandboxed bool) str
 	} else if len(hosts) > 0 {
 		network = strings.ReplaceAll(notes.Hosts, "{hosts}", strings.Join(hosts, ", "))
 	}
-	parts := []string{strings.TrimSpace(repository), network}
+	parts := []string{RepositoryEnvironment(), network}
 	if sandboxed {
 		broker := notes.Read
 		if comments {

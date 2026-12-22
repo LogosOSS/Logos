@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"database/sql"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,10 +12,9 @@ import (
 	"reflect"
 	"strings"
 	"unicode/utf8"
-)
 
-//go:embed prompts/repository_environment.txt
-var repositoryEnvironment string
+	"logos.local/agent/prompts"
+)
 
 type manualSession struct {
 	Workspace              int64
@@ -135,9 +133,14 @@ func nonempty(s *string, fallback string) string {
 	}
 	return fallback
 }
+
 func (repo manualRepository) task(input string) string {
-	return fmt.Sprintf("%s\n\n%s\n\nRepository: %s\nBase branch: %s\nBuild and test command: %s\n\nRepository instructions:\n%s", strings.TrimSpace(input), strings.TrimSpace(repositoryEnvironment), nonempty(repo.Slug, ""), nonempty(repo.Branch, "main"), nonempty(repo.Verify, "(not configured)"), nonempty(repo.Instructions, "(follow the repository documentation)"))
+	return fmt.Sprintf("%s\n\n%s\n\nRepository: %s\nBase branch: %s\nBuild and test command: %s\n\nRepository instructions:\n%s",
+		strings.TrimSpace(input), prompts.RepositoryEnvironment(), nonempty(repo.Slug, ""),
+		nonempty(repo.Branch, "main"), nonempty(repo.Verify, "(not configured)"),
+		nonempty(repo.Instructions, "(follow the repository documentation)"))
 }
+
 func compatiblePin(ctx context.Context, tx *sql.Tx, s selection, repo *int64, workflowAnalysis bool) (bool, error) {
 	if !remoteConfigured() || s.base == nil || !validProviderURL(*s.base) {
 		return false, nil

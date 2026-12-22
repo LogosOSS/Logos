@@ -12,13 +12,12 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"logos.local/agent/prompts"
 )
 
 //go:embed prompts/house_rules.txt
 var shippedHouseRules string
-
-//go:embed prompts/environment_notes.txt
-var shippedEnvironmentNotes string
 
 type instructionView struct {
 	House        string `json:"house_rules"`
@@ -29,7 +28,12 @@ type instructionView struct {
 }
 
 func defaultInstructions() instructionView {
-	return instructionView{House: strings.TrimSpace(shippedHouseRules), Notes: strings.TrimSpace(shippedEnvironmentNotes), HouseDefault: true, NotesDefault: true}
+	return instructionView{
+		House:        strings.TrimSpace(shippedHouseRules),
+		Notes:        prompts.DefaultEnvironment(),
+		HouseDefault: true,
+		NotesDefault: true,
+	}
 }
 
 type instructionUpdate struct {
@@ -60,6 +64,7 @@ func (d database) loadInstructions(ctx context.Context) (instructionView, error)
 	}
 	return result, nil
 }
+
 func (d database) storeInstructions(ctx context.Context, u instructionUpdate, by string) error {
 	_, err := d.ExecContext(ctx, `INSERT INTO agent_instructions(id,house_rules,environment_notes,updated_by,updated_at) VALUES(1,$1,$2,$3,now())
 		ON CONFLICT(id) DO UPDATE SET house_rules=CASE WHEN $4 THEN EXCLUDED.house_rules ELSE agent_instructions.house_rules END,
