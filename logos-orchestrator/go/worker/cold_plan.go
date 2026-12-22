@@ -154,7 +154,7 @@ func availablePlacement(runtime map[string]json.RawMessage, summary coldDevices,
 		}
 		// Without a known placement or during a transition the snapshot cannot
 		// prove that adding a neighbour is safe.
-		if l.ID == "" || l.Model == "" || l.Transition != "" || l.State == "starting" || cmp.Or(l.Occupied, l.Effective, l.GPUs) == "" {
+		if l.ID == "" || l.Model == "" || l.Transition != "" || l.State == "starting" || l.unresolvedOverride() || cmp.Or(l.Occupied, l.Effective, l.GPUs) == "" {
 			return nil
 		}
 	}
@@ -196,7 +196,7 @@ func (summary coldDevices) wakePlan(model string, rows []coldLane, profile coldP
 }
 
 func (summary coldDevices) canWake(l *coldLane, profile coldProfile, required float64) bool {
-	ids, ok := gpuSelector(cmp.Or(l.Occupied, l.Effective, l.GPUs))
+	ids, ok := l.gpuIDs()
 	if ok && ids == nil && len(summary.Devices) == max(profile.TP, 1) {
 		for _, d := range summary.Devices {
 			ids = append(ids, d.Extra.Index)
@@ -318,6 +318,26 @@ func pinnedKV(raw json.RawMessage) (float64, bool) {
 	}
 	v, err := strconv.ParseFloat(value, 64)
 	return v * scale, err == nil && v > 0 && !math.IsInf(v, 0)
+}
+
+// An unresolved launch override makes the configured GPU selector
+// unreliable. Only the final reported occupancy can confirm placement.
+func (l coldLane) unresolvedOverride() bool {
+	if l.Occupied != "" {
+		return false
+	}
+	config, _ := l.Config["vllm_config"].(map[string]any)
+	env, _ := config["env_overrides"].(map[string]any)
+	_, visible := env["CUDA_VISIBLE_DEVICES"]
+	order, ordered := env["CUDA_DEVICE_ORDER"]
+	return visible || ordered && order != "PCI_BUS_ID"
+}
+
+func (l coldLane) gpuIDs() ([]int, bool) {
+	if l.unresolvedOverride() {
+		return nil, false
+	}
+	return gpuSelector(cmp.Or(l.Occupied, l.Effective, l.GPUs))
 }
 
 func gpuSelector(value string) ([]int, bool) {

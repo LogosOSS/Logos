@@ -63,6 +63,8 @@ type Registry struct {
 	unloadStamp                  int64
 	planner                      residencyPolicy
 	demand                       map[string]*modelDemand
+	demandEpoch                  time.Time
+	demandPending                bool
 	prefix                       prefixCache
 	hints                        map[string]warmHint
 	tracked                      map[string]*ScheduledRequest
@@ -103,6 +105,7 @@ type session struct {
 	bookedModels         map[string]int
 	metricsText          string
 	restoreWake          chan struct{}
+	demandWake           chan struct{}
 	restoreRetry         map[string]time.Time
 	lockUpdates          map[string]lockRevision
 	extra                *coldProposal
@@ -163,7 +166,9 @@ func NewRegistry(stale time.Duration) *Registry {
 	r := &Registry{StreamTimeout: 120 * time.Second, StreamLimits: DefaultStreamLimits(), tickets: make(map[string]ticket), sessions: make(map[int64]*session), stale: stale}
 	r.configureCold()
 	r.planner = newResidencyPolicy()
-	r.reconnect.started = time.Now()
+	now := time.Now()
+	r.reconnect.started = now
+	r.demandEpoch = now
 	r.prefix.disabled = prefixDisabled()
 	return r
 }
@@ -235,6 +240,7 @@ func (r *Registry) attach(ctx context.Context, conn *websocket.Conn, a Admission
 		stop(err)
 		return nil, err
 	}
+	s.demandWake = make(chan struct{}, 1)
 	old := r.sessions[a.Provider]
 	r.sessions[a.Provider] = s
 	r.wakeScheduler()

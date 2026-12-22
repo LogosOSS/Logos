@@ -47,6 +47,37 @@ func TestLockedWorkerRecordsSleepingLanesBeforeRestoringOverlappingAwakeLanes(t 
 	}
 }
 
+func TestRestoreWaitsWhenLaunchEnvironmentCanRemapGPUs(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		env     map[string]any
+		canLoad bool
+	}{
+		{"disjoint", nil, true},
+		{"PCI order", map[string]any{"CUDA_DEVICE_ORDER": "PCI_BUS_ID"}, true},
+		{"remapped", map[string]any{"CUDA_VISIBLE_DEVICES": "1"}, false},
+		{"reordered", map[string]any{"CUDA_DEVICE_ORDER": "FASTEST_FIRST"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pending := map[string]any{"model": "beta", "gpu_devices": "0", "vllm_config": map[string]any{"env_overrides": tc.env}}
+			record := map[string]map[string]any{
+				"sleeper": {"lane_config": pending, "sleeping": true, "resleep": true},
+				"awake":   {"lane_config": map[string]any{"model": "alpha", "gpu_devices": "1"}},
+			}
+			locks := []restoreLock{{id: "*", record: record}}
+			starting := coldLane{laneTelemetry: laneTelemetry{ID: "sleeper", State: "starting"}, Config: pending}
+			work := prepareLocked(locks, []coldLane{starting}, nil, nil, time.Now())
+			if tc.canLoad {
+				if work == nil || work.id != "awake" || work.command != "add_lane" {
+					t.Fatalf("independent GPU blocked: %+v", work)
+				}
+			} else if work != nil {
+				t.Fatalf("overlapping restore dispatched: %+v", work)
+			}
+		})
+	}
+}
+
 type wantedRestore struct {
 	coldGuardsFunc
 	job       *restoreWork

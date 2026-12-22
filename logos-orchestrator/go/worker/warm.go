@@ -237,6 +237,7 @@ func (l *WarmLease) Release() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		s := l.session
+		s.residency.recordModelActivity(l.model, time.Now())
 		delete(s.warm.bookings, l)
 		if s.bookedModels[l.model] <= 1 {
 			delete(s.bookedModels, l.model)

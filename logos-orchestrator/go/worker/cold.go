@@ -31,6 +31,36 @@ func (p Postgres) ColdAllowed(ctx context.Context, provider int64, model, lane s
 	return allowed, err
 }
 
+// A warm lock permits waking its own sleeping lane. Both a waiting
+// request and the reclaim preceding its wake must check that same lock.
+// Victims, new loads and replacements always use the stricter guard.
+func (r *Registry) targetAllowed(ctx context.Context, s *session, model, lane, command string) (bool, error) {
+	if command != "wake_lane" {
+		return r.ColdGuards.ColdAllowed(ctx, s.Provider, model, lane, r.coldApply && command == "add_lane")
+	}
+	r.mu.Lock()
+	lock := s.lockUpdates[lane]
+	blocked := s.lockUpdates["*"].held || lock.held && r.benchmarkHeldLocked(s.Provider, model, lane)
+	l, found := s.residency.lane(lane)
+	r.mu.Unlock()
+	if blocked {
+		return false, nil
+	}
+	if !lock.held {
+		return r.ColdGuards.ColdAllowed(ctx, s.Provider, model, lane, false)
+	}
+	store, ok := r.ColdGuards.(restoreStore)
+	if !ok || !found || l.Model != model || l.Sleep != "sleeping" || l.Config["model"] != model {
+		return false, nil
+	}
+	cfg := maps.Clone(l.Config)
+	cfg["lane_id"] = lane
+	held, err := store.restoreStillHeld(ctx, s.Provider, &restoreWork{id: lane, model: model, lock: lane, command: command, revision: lock.revision, config: cfg})
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return held && s.lockUpdates[lane] == lock && !s.lockUpdates["*"].held && !r.benchmarkHeldLocked(s.Provider, model, lane), err
+}
+
 type coldKey struct {
 	provider int64
 	model    string
@@ -97,7 +127,7 @@ func (r *Registry) coldCandidateLocked(model string, providers []int64, permit *
 }
 
 func (r *Registry) stillNeedsCold(s *session, p *coldProposal) bool {
-	if r.sessions[s.Provider] != s || s.cold != p || s.calibrating || !slices.Contains(s.Capabilities, p.model) || r.cordonedLocked(s.Provider) || !s.warm.healthy {
+	if s.lockUpdates["*"].held || r.sessions[s.Provider] != s || s.cold != p || s.calibrating || !slices.Contains(s.Capabilities, p.model) || r.cordonedLocked(s.Provider) || !s.warm.healthy {
 		return false
 	}
 	if s.extra == p {
@@ -158,7 +188,7 @@ func (r *Registry) runCold(s *session, p *coldProposal) {
 // Superseded plans release their reservation without a cooldown. Only
 // a confirmed runtime status can trigger a follow-up wake.
 func (r *Registry) executeCold(ctx context.Context, s *session, p *coldProposal) coldOutcome {
-	allowed, err := r.ColdGuards.ColdAllowed(ctx, s.Provider, p.model, p.lane, r.coldApply && p.action == "add_lane")
+	allowed, err := r.targetAllowed(ctx, s, p.model, p.lane, p.action)
 	if err != nil || !allowed {
 		return coldFailed
 	}

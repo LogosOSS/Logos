@@ -122,7 +122,7 @@ func (r *Registry) AcquireQueued(ctx context.Context, providers []int64, model s
 	if r.metrics != nil {
 		r.metrics.holds.WithLabelValues(r.holdReason(w, model)).Inc()
 	}
-	for {
+	for first := true; ; first = false {
 		r.dispatchWarm(model)
 		if err := ctx.Err(); err != nil {
 			lease := w.lease
@@ -141,6 +141,9 @@ func (r *Registry) AcquireQueued(ctx context.Context, providers []int64, model s
 			r.prefix.record(keys, w.lease.Provider, time.Now())
 			r.mu.Unlock()
 			return w.lease, nil
+		}
+		if first {
+			r.hintDemandCycle(model, w)
 		}
 		if r.warmChanged == nil {
 			r.warmChanged = make(chan struct{})

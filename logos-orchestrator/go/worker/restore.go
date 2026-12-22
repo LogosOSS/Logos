@@ -26,6 +26,7 @@ type restoreLock struct {
 	record   map[string]map[string]any
 }
 type restoreWork struct {
+	next                     *restoreWork
 	id, model, command, lock string
 	revision                 int64
 	config                   map[string]any
@@ -55,13 +56,11 @@ func recordedModel(entry map[string]any) string {
 }
 func restoreIDs(entry map[string]any) []int {
 	conf, _ := entry["lane_config"].(map[string]any)
-	vllm, _ := conf["vllm_config"].(map[string]any)
-	env, _ := vllm["env_overrides"].(map[string]any)
-	if _, override := env["CUDA_VISIBLE_DEVICES"]; override {
-		return nil
-	}
+	// Saved configurations have no measured occupancy. A CUDA remapping can
+	// make any GPU overlap with the lane being restored.
 	raw, _ := conf["gpu_devices"].(string)
-	ids, _ := gpuSelector(raw)
+	lane := coldLane{Config: conf, GPUs: raw}
+	ids, _ := lane.gpuIDs()
 	return ids
 }
 func restoreOverlap(one, two []int) bool {
@@ -81,6 +80,10 @@ func prepareLocked(locks []restoreLock, lanes []coldLane, holds []LaneHold, retr
 			}
 		}
 	}
+	// A worker-wide lock preserves sleepers. Collect only individually
+	// locked copies for a wake, after any required restore has run.
+	workerLocked := slices.ContainsFunc(locks, func(l restoreLock) bool { return l.id == "*" })
+	var wakes *restoreWork
 	var unsettled [][]int
 	for _, lock := range locks {
 		for id, entry := range lock.record {
@@ -105,6 +108,9 @@ func prepareLocked(locks []restoreLock, lanes []coldLane, holds []LaneHold, retr
 				obs["sleeping"], obs["resleep"] = true, true
 			}
 			lock.record[l.ID] = obs
+			if !workerLocked && asleep && !now.Before(retry[l.ID]) {
+				wakes = &restoreWork{next: wakes, id: l.ID, model: model, command: "wake_lane", lock: lock.id, revision: lock.revision, config: params}
+			}
 		}
 		if lock.id == "*" {
 			for id, entry := range lock.record {
@@ -148,7 +154,7 @@ func prepareLocked(locks []restoreLock, lanes []coldLane, holds []LaneHold, retr
 			}
 		}
 	}
-	return nil
+	return wakes
 }
 
 type lockSnapshot struct {
@@ -252,9 +258,10 @@ func (p Postgres) restoreStillHeld(ctx context.Context, id int64, job *restoreWo
 	var ok bool
 	e = p.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM lane_locks WHERE provider_id=$1 AND lane_id=$2 AND locked AND revision=$3
  AND (restore_lanes->$4::text)->'lane_config'=$5::jsonb AND (NOT $6 OR (restore_lanes->$4::text)->>'resleep'='true'))
- AND NOT EXISTS (SELECT FROM lane_locks WHERE provider_id=$1 AND locked AND (restore_lanes->$4::text) ? 'unloading')
+ AND NOT EXISTS (SELECT FROM lane_locks WHERE provider_id=$1 AND locked AND
+ ((restore_lanes->$4::text) ? 'unloading' OR ($9 AND lane_id='*')))
  AND NOT EXISTS (SELECT FROM nightly_benchmarks WHERE recovery->>'provider_id'=$7 AND
- (coalesce(recovery->>'model_scoped','false')!='true' OR coalesce(recovery->>'model','') IN ('',$8) OR recovery->>'lane_id'=$4::text))`, id, job.lock, job.revision, job.id, string(b), job.command == "sleep_lane", fmt.Sprint(id), job.model).Scan(&ok)
+ (coalesce(recovery->>'model_scoped','false')!='true' OR coalesce(recovery->>'model','') IN ('',$8) OR recovery->>'lane_id'=$4::text))`, id, job.lock, job.revision, job.id, string(b), job.command == "sleep_lane", fmt.Sprint(id), job.model, job.command == "wake_lane").Scan(&ok)
 	return ok, e
 }
 
@@ -341,17 +348,21 @@ func (r *Registry) reconcileLockedLanes(s *session) {
 	for lane, update := range revisions {
 		s.mergeLock(lane, update)
 	}
-	if job == nil {
+	if !r.canPlan(s) || s.residency.mutating() || s.cold != nil {
 		return
 	}
-	action := &residencyAction{model: job.model, lane: job.id, command: job.command}
-	if !r.canPlan(s) || s.residency.mutating() || s.cold != nil || !r.canRestore(s, job, action) {
+	// A locked copy that cannot fit must not suppress another copy.
+	for ; job != nil; job = job.next {
+		action := &residencyAction{model: job.model, lane: job.id, command: job.command}
+		if !r.canRestore(s, job, action) {
+			continue
+		}
+		s.residency.action = action
+		s.residency.draining = job.command == "sleep_lane"
+		r.wakeScheduler()
+		go r.restoreLane(store, s, action, job)
 		return
 	}
-	s.residency.action = action
-	s.residency.draining = job.command == "sleep_lane"
-	r.wakeScheduler()
-	go r.restoreLane(store, s, action, job)
 }
 func (r *Registry) canRestore(s *session, job *restoreWork, action *residencyAction) bool {
 	if update, ok := s.lockUpdates[job.lock]; ok && (update.revision > job.revision || update.revision == job.revision && !update.held) {
@@ -366,12 +377,45 @@ func (r *Registry) canRestore(s *session, job *restoreWork, action *residencyAct
 		action.hostMB = max(action.hostMB, profile.hostFootprint(job.model, s.residency.rows, job.restoreTP(), false))
 		return !found && hostFits(s.Runtime, action.hostMB, 0)
 	}
-	return found && l.Model == job.model && l.Transition == "" && !busyLane(s, l)
+	if !found || l.Model != job.model || l.Transition != "" || busyLane(s, l) {
+		return false
+	}
+	return job.command != "wake_lane" || s.canWakeLockedLane(l, job.revision)
 }
+
+func (s *session) canWakeLockedLane(l coldLane, revision int64) bool {
+	if s.lockUpdates["*"].held || s.lockUpdates[l.ID] != (lockRevision{revision, true}) {
+		return false
+	}
+	if !l.idleCandidate() || l.State == "starting" || s.cold != nil || len(s.residency.restarting) > 0 {
+		return false
+	}
+	// Check only the locked lane's physical devices. Another copy can
+	// already be serving, and this action is never allowed to evict.
+	p := placementFor(s, l.Model)
+	if l.State == "sleeping" {
+		l.Sleep = "sleeping"
+	}
+	return p != nil && p.summary.wakePlan(l.Model, []coldLane{l}, p.profile, p.mem) != nil
+}
+
+func (job *restoreWork) confirmed(l coldLane) bool {
+	switch job.command {
+	case "wake_lane":
+		return l.serving()
+	case "sleep_lane":
+		return l.Sleep == "sleeping" || l.State == "sleeping"
+	case "add_lane":
+		return l.State == "running" || l.State == "loaded"
+	}
+	return false
+}
+
 func (r *Registry) restoreLane(store restoreStore, s *session, a *residencyAction, job *restoreWork) {
 	ctx, stop := context.WithTimeout(s.life, 30*time.Minute)
 	defer stop()
 	success := false
+	retry := job.command != "wake_lane"
 	defer func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -380,13 +424,17 @@ func (r *Registry) restoreLane(store restoreStore, s *session, a *residencyActio
 		}
 		s.residency.action = nil
 		s.residency.draining = false
-		if !success {
+		if !success && retry {
 			if s.restoreRetry == nil {
 				s.restoreRetry = map[string]time.Time{}
 			}
 			now := time.Now()
 			maps.DeleteFunc(s.restoreRetry, func(_ string, t time.Time) bool { return !now.Before(t) })
-			s.restoreRetry[job.id] = now.Add(r.coldLoadDelay)
+			delay := r.coldLoadDelay
+			if job.command == "wake_lane" {
+				delay = r.coldWakeDelay
+			}
+			s.restoreRetry[job.id] = now.Add(delay)
 		}
 		r.wakeScheduler()
 	}()
@@ -394,16 +442,19 @@ func (r *Registry) restoreLane(store restoreStore, s *session, a *residencyActio
 	if e != nil || !held {
 		return
 	}
-	params := maps.Clone(job.config)
-	params["lane_id"] = job.id
-	if job.command == "sleep_lane" {
-		params = map[string]any{"lane_id": job.id, "level": 1, "mode": "wait"}
+	params := map[string]any{"lane_id": job.id}
+	switch job.command {
+	case "add_lane":
+		params = maps.Clone(job.config)
+		params["lane_id"] = job.id
+	case "sleep_lane":
+		params["level"], params["mode"] = 1, "wait"
 	}
 	var at int
-	reply, e := r.commandGuarded(ctx, s.Provider, job.command, params, s, func() bool {
+	reply, e := r.commandObserved(ctx, s.Provider, job.command, params, s, func() bool {
 		at = s.statuses
 		return r.canPlan(s) && s.residency.action == a && r.canRestore(s, job, a)
-	})
+	}, func() { retry = true })
 	if e != nil {
 		return
 	}
@@ -420,8 +471,12 @@ func (r *Registry) restoreLane(store restoreStore, s *session, a *residencyActio
 		l, live := s.residency.lane(job.id)
 		deleted := s.deletedModels[job.model]
 		settled := s.statuses > at && live && l.Model == job.model && l.Transition == ""
-		success = settled && ((job.command == "sleep_lane" && (l.Sleep == "sleeping" || l.State == "sleeping")) || (job.command == "add_lane" && (l.State == "running" || l.State == "loaded")))
+		success = settled && job.confirmed(l)
 		failed := settled && l.State == "error"
+		if job.command == "wake_lane" && s.statuses > at && (!live || l.Model != job.model) {
+			failed = true
+			retry = false
+		}
 		changed := r.changeLocked()
 		r.mu.Unlock()
 		if success || failed || deleted {

@@ -49,7 +49,7 @@ func (r *Registry) reclaim(s *session, target string, now time.Time, assumeWaiti
 		if age == nil {
 			continue
 		}
-		ids, ok := gpuSelector(cmp.Or(l.Occupied, l.Effective, l.GPUs))
+		ids, ok := l.gpuIDs()
 		if !ok || len(ids) == 0 {
 			continue
 		}
@@ -169,7 +169,7 @@ func (s *residencyState) firstReclaim(selected []reclaimStep, plan *coldProposal
 	if !ok {
 		return nil
 	}
-	ids, ok := gpuSelector(cmp.Or(lane.Occupied, lane.Effective, lane.GPUs))
+	ids, ok := lane.gpuIDs()
 	if !ok {
 		return nil
 	}
@@ -188,12 +188,21 @@ func (r *Registry) beginResidency(s *session, a *residencyAction) {
 }
 
 func (r *Registry) needResidency(s *session, a *residencyAction) bool {
+	if s.lockUpdates["*"].held || s.lockUpdates[a.lane].held {
+		return false
+	}
 	if !r.canPlan(s) || s.residency.action != a || (s.cold != nil && !s.residency.waitingForIdle) || r.benchmarkHeldLocked(s.Provider, a.model, a.lane) {
 		return false
 	}
 	l, ok := s.residency.lane(a.lane)
 	if !ok || l.Model != a.model || l.Transition != "" || l.Cold {
 		return false
+	}
+	// A full request or a lock update can arrive while a guard is
+	// pending. Recheck the idle timer and sleep level under the mutex.
+	if a.target == "" && a.command == "sleep_lane" {
+		current := r.idleSleep(s, time.Now())
+		return current != nil && *current == *a
 	}
 	var waiting int
 	if a.target != "" {
@@ -371,7 +380,7 @@ func (r *Registry) allowedResidency(ctx context.Context, s *session, a *residenc
 		if a.targetLane == "" {
 			return false
 		}
-		allowed, err = r.ColdGuards.ColdAllowed(ctx, s.Provider, a.target, a.targetLane, r.coldApply && a.targetCommand == "add_lane")
+		allowed, err = r.targetAllowed(ctx, s, a.target, a.targetLane, a.targetCommand)
 		if err != nil || !allowed {
 			return false
 		}

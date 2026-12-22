@@ -152,6 +152,11 @@ func TestWakeDuringDrainRechecksPlacement(t *testing.T) {
 				l.Occupied = "0"
 			}
 		}
+		s.warm.active["main"] = 0
+		if r.stillNeedsCold(s, p) {
+			t.Fatal("independent wake could race with a drain that became idle")
+		}
+		s.warm.active["main"] = 1
 		s.residency.rows[0].Occupied = "1"
 		if r.stillNeedsCold(s, p) {
 			t.Fatal("wake overlaps the draining victim")

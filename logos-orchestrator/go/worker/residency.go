@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"log"
 	"maps"
-	"math"
 	"os"
 	"slices"
 	"strings"
@@ -37,7 +36,7 @@ func newResidencyPolicy() residencyPolicy {
 	return residencyPolicy{
 		mode: mode, replicate: replicate, ettft: !set || strings.EqualFold(enabled, "true"),
 		cycle:      coldSeconds("LOGOS_CAPACITY_CYCLE_S", 10*time.Second),
-		idle:       coldSeconds("LOGOS_IDLE_SLEEP_L1_S", 30*time.Minute),
+		idle:       plannerSeconds("LOGOS_IDLE_SLEEP_L1_S", 30*time.Minute, true),
 		tenure:     tenureSeconds("LOGOS_LANE_MIN_TENURE_S", 5*time.Second),
 		coldTenure: tenureSeconds("LOGOS_LANE_COLD_WAITER_TENURE_S", 15*time.Second),
 	}
@@ -48,20 +47,6 @@ func newResidencyPolicy() residencyPolicy {
 func (r *Registry) AutomaticRouting() (simple, ettft bool) {
 	simple = r.planner.mode == "simple" || r.planner.mode == ""
 	return simple, !simple && r.planner.ettft
-}
-
-type modelDemand struct {
-	count   uint64
-	score   float64
-	updated time.Time
-	recent  []time.Time
-}
-
-func (d *modelDemand) value(now time.Time, cycle time.Duration) float64 {
-	if d == nil || cycle <= 0 {
-		return 0
-	}
-	return d.score * math.Pow(.7, float64(now.Sub(d.updated))/float64(cycle))
 }
 
 type laneAge struct {
@@ -151,45 +136,20 @@ func busyLane(s *session, l coldLane) bool {
 }
 func (s *residencyState) recordUse(id string, now time.Time) {
 	if a := s.ages[id]; a != nil {
-		a.lastUse = now
+		s.recordModelActivity(a.model, now)
 	}
 }
 
-// RecordDemand counts the requested model before waiting for capacity.
-// A fallback adds a half-weight signal without contributing to bursts.
-func (r *Registry) RecordDemand(model string, latent bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if (r.planner.mode == "simple" || r.planner.mode == "") && r.metrics == nil {
-		return
+// A request can begin and finish entirely between worker status reports.
+// Idle time for every local copy starts no earlier than the last model use.
+func (s *residencyState) recordModelActivity(model string, now time.Time) {
+	for _, a := range s.ages {
+		if a.model == model && now.After(a.lastUse) {
+			a.lastUse = now
+		}
 	}
-	if r.demand == nil {
-		r.demand = map[string]*modelDemand{}
-	}
-	d := r.demand[model]
-	if d == nil {
-		d = &modelDemand{}
-		r.demand[model] = d
-	}
-	d.count++
-	now := time.Now()
-	score := d.value(now, r.planner.cycle)
-	d.updated = now
-	if latent {
-		d.score = score + 0.5
-		return
-	}
-	d.recent = slices.DeleteFunc(d.recent, func(t time.Time) bool { return now.Sub(t) > 10*time.Second })
-	d.recent = append(d.recent, now)
-	if len(d.recent) > 5 {
-		d.recent = d.recent[len(d.recent)-5:]
-	}
-	increment := 1.
-	if len(d.recent) >= 5 {
-		increment = 1.5
-	}
-	d.score = score + increment
 }
+
 func (s *residencyState) lane(id string) (coldLane, bool) {
 	for _, l := range s.rows {
 		if l.ID == id {
@@ -212,17 +172,23 @@ func (r *Registry) waitingOn(provider int64, model string) (int, time.Time) {
 	}
 	return n, first
 }
+
 func (r *Registry) residencyLoop(s *session) {
 	tick := time.NewTicker(r.planner.cycle)
 	defer tick.Stop()
 	for {
+		hinted := false
 		select {
 		case <-s.life.Done():
 			return
 		case <-tick.C:
 		case <-s.restoreWake:
+		case <-s.demandWake:
+			hinted = true
 		}
-		r.reconcileLockedLanes(s)
+		if !hinted {
+			r.reconcileLockedLanes(s)
+		}
 		r.mu.Lock()
 		start := time.Now()
 		r.residencyCycle(s, start)
@@ -233,6 +199,7 @@ func (r *Registry) residencyLoop(s *session) {
 	}
 }
 func (r *Registry) residencyCycle(s *session, now time.Time) {
+	r.applyDemandHint(now)
 	if !r.canPlan(s) || s.cold != nil || s.residency.mutating() {
 		return
 	}
@@ -245,6 +212,7 @@ func (r *Registry) residencyCycle(s *session, now time.Time) {
 			continue
 		}
 		if n, _ := r.waitingOn(s.Provider, model); n > 0 {
+			s.residency.recordModelActivity(model, now)
 			models = append(models, model)
 		}
 	}
@@ -286,23 +254,34 @@ func (r *Registry) canPlan(s *session) bool {
 	active, err := r.active(s.Provider)
 	return err == nil && active == s && s.HasStatus && !s.calibrating && s.warm.healthy && !r.cordonedLocked(s.Provider) && r.ColdGuards != nil && !r.coldDisabled
 }
+func (l coldLane) idleCandidate() bool {
+	return l.State != "stopped" && l.State != "error" && l.State != "cold"
+}
+
 func (r *Registry) idleSleep(s *session, now time.Time) *residencyAction {
-	if !s.actions["sleep_lane"] {
+	if !s.actions["sleep_lane"] || s.lockUpdates["*"].held {
 		return nil
 	}
 	usable := 0
+	busy := make(map[string]bool)
 	for _, l := range s.residency.rows {
-		if l.State != "stopped" && l.State != "error" && l.State != "cold" {
+		if l.idleCandidate() {
 			usable++
+		}
+		if busyLane(s, l) {
+			busy[l.Model] = true
 		}
 	}
 	if usable <= 1 {
 		return nil
 	}
 	for _, l := range s.residency.rows {
+		if busy[l.Model] || s.lockUpdates[l.ID].held || !l.idleCandidate() {
+			continue
+		}
 		a := s.residency.ages[l.ID]
 		queued, _ := r.waitingOn(s.Provider, l.Model)
-		if r.benchmarkHeldLocked(s.Provider, l.Model, l.ID) || a == nil || l.Cold || l.Transition != "" || !l.SleepEnabled || busyLane(s, l) || queued > 0 || now.Before(s.residency.retry[l.ID]) {
+		if r.benchmarkHeldLocked(s.Provider, l.Model, l.ID) || a == nil || l.Cold || l.Transition != "" || !l.SleepEnabled || queued > 0 || now.Before(s.residency.retry[l.ID]) {
 			continue
 		}
 		level := 0

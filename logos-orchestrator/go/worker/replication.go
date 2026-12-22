@@ -10,7 +10,8 @@ import (
 // A speculative replica can consume reported free capacity only. Queued work
 // needing its first lane, including work on another model, takes precedence.
 func (r *Registry) replicaPlan(s *session, model string, now time.Time) *coldProposal {
-	if r.benchmarkHeldLocked(s.Provider, model, "") || r.planner.mode == "simple" || !r.canPlan(s) || s.residency.mutating() || now.Before(r.coldCooldown[coldKey{s.Provider, model}]) || !slices.Contains(s.Capabilities, model) || r.demand[model].value(now, r.planner.cycle) < 0.5 {
+	score := r.demand[model].replicaValue(now, r.planner.cycle)
+	if r.benchmarkHeldLocked(s.Provider, model, "") || r.planner.mode == "simple" || !r.canPlan(s) || s.residency.mutating() || now.Before(r.coldCooldown[coldKey{s.Provider, model}]) || !slices.Contains(s.Capabilities, model) || score < 0.5 {
 		return nil
 	}
 	for target, queue := range r.warmQueue {
@@ -35,12 +36,12 @@ func (r *Registry) replicaPlan(s *session, model string, now time.Time) *coldPro
 	}
 	if loaded == 0 {
 		p := s.coldPlan(model)
-		if p != nil && (p.action == "wake_lane" || r.demand[model].value(now, r.planner.cycle) >= 1) {
+		if p != nil && (p.action == "wake_lane" || score >= 1) {
 			return p
 		}
 		return nil
 	}
-	if !r.planner.replicate || r.demand[model].value(now, r.planner.cycle) < 2 {
+	if !r.planner.replicate || score < 2 {
 		return nil
 	}
 	pressure += len(r.warmQueue[model])
@@ -94,18 +95,18 @@ func (s *session) independentWake(first string, p *coldProposal) bool {
 }
 
 func disjointGPUs(a, b coldLane) bool {
-	used, ok := gpuSelector(cmp.Or(a.Occupied, a.Effective, a.GPUs))
+	used, ok := a.gpuIDs()
 	if !ok || len(used) == 0 {
 		return false
 	}
-	next, ok := gpuSelector(cmp.Or(b.Occupied, b.Effective, b.GPUs))
+	next, ok := b.gpuIDs()
 	return ok && len(next) > 0 && !slices.ContainsFunc(next, func(id int) bool { return slices.Contains(used, id) })
 }
 
 func (r *Registry) startDemandReplica(s *session, now time.Time, afterWake string) bool {
 	models := slices.Collect(maps.Keys(r.demand))
 	slices.SortFunc(models, func(a, b string) int {
-		return cmp.Or(cmp.Compare(r.demand[b].value(now, r.planner.cycle), r.demand[a].value(now, r.planner.cycle)), cmp.Compare(a, b))
+		return cmp.Or(cmp.Compare(r.demand[b].replicaValue(now, r.planner.cycle), r.demand[a].replicaValue(now, r.planner.cycle)), cmp.Compare(a, b))
 	})
 	for _, model := range models {
 		p := r.replicaPlan(s, model, now)

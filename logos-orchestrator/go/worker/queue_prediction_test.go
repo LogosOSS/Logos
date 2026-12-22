@@ -67,3 +67,23 @@ func TestQueueColdPredictionFollowsFastestEligiblePeer(t *testing.T) {
 		}
 	}
 }
+
+func TestQueueMultiModelCapsEstimateBeforeWarmPrefixCredit(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	r.planner.mode = "demand"
+	r.planner.ettft = true
+	for _, tc := range []struct {
+		tier      string
+		preferred int64
+		want      int64
+	}{
+		{"warm", 1, 1}, {"warm", 0, 2}, {"sleeping", 1, 2},
+	} {
+		estimates := map[int64]Readiness{1: {Tier: tc.tier, Seconds: 80}, 2: {Tier: "cold", Seconds: 50}}
+		w := &warmWaiter{providers: []int64{2, 1}, preferred: tc.preferred, peers: PeerRouting{QueueEstimates: estimates, MultipleModels: true}}
+		cold := r.coldQueuePrediction("target", w)
+		if w.predictedProvider != tc.want || cold != (tc.want == 2) {
+			t.Errorf("%+v: provider=%d cold=%v", tc, w.predictedProvider, cold)
+		}
+	}
+}

@@ -79,3 +79,20 @@ func TestQueuePlacementServingPeerAndFirstLane(t *testing.T) {
 		}
 	}
 }
+
+func TestReclaimHonorsPendingPlacementsAndModelRemoval(t *testing.T) {
+	r, a, b, now := queuedPeers(t, "demand", residentFixture(), residentFixture())
+	w := &warmWaiter{ctx: t.Context(), providers: []int64{a.Provider, b.Provider}}
+	if !r.needsReclaim(b, "org/model", w, now) {
+		t.Fatal("missing initial demand")
+	}
+	a.residency.action = &residencyAction{target: "org/model"}
+	if r.needsReclaim(b, "org/model", w, now) {
+		t.Fatal("duplicate eviction while peer frees capacity")
+	}
+	a.residency.action = nil
+	b.deletedModels = map[string]bool{"org/model": true}
+	if r.needsReclaim(b, "org/model", w, now) {
+		t.Fatal("eviction for a model removed after enqueue")
+	}
+}

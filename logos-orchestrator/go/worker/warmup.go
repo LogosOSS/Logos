@@ -45,6 +45,7 @@ func (r *Registry) Announce(model string, providers []int64) bool {
 		r.hints = map[string]warmHint{}
 	}
 	now := time.Now()
+	r.nextDemandLocked(model, now).warmup += latentWeight
 	maps.DeleteFunc(r.hints, func(_ string, h warmHint) bool { return !now.Before(h.until) })
 	r.hints[model] = warmHint{now.Add(300 * time.Second), slices.Clone(providers)}
 	r.considerHintLocked(model)

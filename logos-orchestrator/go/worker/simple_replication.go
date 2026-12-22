@@ -19,7 +19,7 @@ func (p *placement) spareGPUs(s *session) bool {
 		if (l.Sleep == "sleeping" || l.State == "cold" || l.State == "stopped") && !s.lockUpdates[l.ID].held && !time.Now().Before(s.restoreRetry[l.ID]) {
 			continue
 		}
-		ids, ok := gpuSelector(cmp.Or(l.Occupied, l.Effective, l.GPUs))
+		ids, ok := l.gpuIDs()
 		if !ok || len(ids) == 0 {
 			return false
 		}
