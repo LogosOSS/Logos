@@ -191,7 +191,7 @@ esac`)
 		data, _ := json.Marshal(copy)
 		os.WriteFile(filepath.Join(root, "infos"), data, 0600)
 		ready, waiting, err := e.checkProject(context.Background(), c)
-		if err != nil || ready != (bad == "") || (bad != "" && !slices.Contains(waiting, bad)) {
+		if err != nil || ready != (bad == "") || (bad != "" && !slices.Contains(waiting.services, bad)) {
 			t.Fatalf("%s, ready %v, waiting %v, error %v", bad, ready, waiting, err)
 		}
 	}

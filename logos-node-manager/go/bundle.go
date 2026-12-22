@@ -189,6 +189,8 @@ func checkRecordedBundle(path string) error {
 	return nil
 }
 
+var errManagerComposeMissing = errors.New("the compose file of the manager does not exist")
+
 func (e *engine) prepare(ctx context.Context, c change) error {
 	e.activeFile = c.stringValue("compose_file")
 	e.loadPins(c)
@@ -249,8 +251,12 @@ func (e *engine) prepare(ctx context.Context, c change) error {
 		}
 		c.event("using the compose file " + filepath.Base(path) + " of tag " + tag + " (sha256 " + hash[:12] + ")")
 	} else if e.self {
-		if _, err = os.Stat(e.file); err != nil {
+		info, err := os.Stat(e.file)
+		if err != nil && !os.IsNotExist(err) {
 			return err
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("%w: %s", errManagerComposeMissing, e.file)
 		}
 	}
 	c.Record["compose_file"], c.Record["compose_sha256"] = path, hash

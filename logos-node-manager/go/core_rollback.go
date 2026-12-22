@@ -11,6 +11,9 @@ import (
 	"time"
 )
 
+const noCoreRollback = "The core could not roll back automatically: some services may run the new version and some the old one. " +
+	"Fix the cause and deploy again, or restore a backup."
+
 const rollbackTag = "node-manager-rollback"
 
 // Tag the images by ID before pulling anything that can move their tags.
@@ -86,7 +89,7 @@ func (e engine) previousCoreCompose(c change) (string, error) {
 		}
 		break
 	}
-	return "", errors.New("the Compose file of the previous release is unknown")
+	return "", errors.New("the compose file that ran is unknown")
 }
 
 func (e engine) prepareCoreRollback(ctx context.Context, c change, items []containerInfo) {
@@ -146,9 +149,13 @@ func (e engine) coreRollbackTag(ctx context.Context, previous string) string {
 	return rollbackTag
 }
 
-func (c change) failProject(kind, reason string) error {
+func (e engine) failProject(c change, kind, reason string) error {
 	if c.Record["rollback_images_kept"] != true {
-		return c.finish("failed", kind, reason+". Automatic rollback is unavailable.")
+		note := "Automatic rollback is unavailable."
+		if e.kind == "core" {
+			note = noCoreRollback
+		}
+		return c.finish("failed", kind, reason+". "+note)
 	}
 	c.Record["failure"], c.Record["message"] = kind, reason
 	return c.advance("rolling_back", reason+"; restoring the previous release")
@@ -156,12 +163,15 @@ func (c change) failProject(kind, reason string) error {
 
 func (e engine) rollbackCore(ctx context.Context, c change) error {
 	reason := strings.TrimRight(c.stringValue("message"), ".")
+	if reason == "" {
+		reason = "the deployment failed"
+	}
 	if c.Record["rollback_images_kept"] != true {
-		return c.finish("failed", "rollback_failed", reason+". No previous images were retained.")
+		return c.finish("failed", "rollback_failed", reason+". No previous images were retained. "+noCoreRollback)
 	}
 	e.activeFile = c.stringValue("previous_compose_file")
 	if e.activeFile != "" && !fileExists(e.activeFile) {
-		return c.finish("failed", "rollback_failed", reason+". Previous Compose file is missing: "+e.activeFile)
+		return c.finish("failed", "rollback_failed", reason+". The compose file that ran before is gone: "+e.activeFile+". "+noCoreRollback)
 	}
 	previous := c.stringValue("previous_tag")
 	tag := e.coreRollbackTag(ctx, previous)
@@ -176,9 +186,9 @@ func (e engine) rollbackCore(ctx context.Context, c change) error {
 		return err
 	}
 	if err != nil {
-		return c.finish("failed", "rollback_failed", reason+". Rollback failed: "+err.Error())
+		return c.finish("failed", "rollback_failed", reason+". The rollback failed too: "+err.Error()+". "+noCoreRollback)
 	}
-	version := "the previous release"
+	version := "the version that ran before"
 	if previous != "" {
 		version = "tag " + previous
 	}

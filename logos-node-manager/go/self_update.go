@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -15,12 +16,24 @@ import (
 const helperName = "nm-self-update"
 const backupPrefix = "nm-self-update-kept-"
 
+func automaticSelfUpdates(e engine) bool {
+	value := envFileValue(e.envFile, "NODE_MANAGER_SELF_UPDATE")
+	return flagEnabled(value) || value == "" && e.kind == "agent_worker"
+}
+
+func logSelfUpdateMode(e engine) {
+	if automaticSelfUpdates(e) {
+		infoLog("The manager updates itself after each deployment that went well")
+	} else {
+		infoLog("The manager updates itself only on request")
+	}
+}
+
 func enqueueSelfUpdate(c change, e engine) error {
-	if c.stringValue("outcome") != "succeeded" && c.stringValue("outcome") != "unchanged" {
+	if c.stringValue("phase") != "done" || (c.stringValue("outcome") != "succeeded" && c.stringValue("outcome") != "unchanged") {
 		return nil
 	}
-	v := envFileValue(e.envFile, "NODE_MANAGER_SELF_UPDATE")
-	if !flagEnabled(v) && !(v == "" && e.kind == "agent_worker") {
+	if !automaticSelfUpdates(e) {
 		return nil
 	}
 	dir := filepath.Join(stateDirectory(), "self-update")
@@ -29,7 +42,11 @@ func enqueueSelfUpdate(c change, e engine) error {
 }
 
 func helperArgs(current *containerInfo, id string) []string {
-	args := []string{"run", "-d", "--name", helperName, "--init", "--network", "none", "--read-only", "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--security-opt", "no-new-privileges:true", "--tmpfs", "/tmp:size=16m", "--volumes-from", current.ID}
+	args := []string{
+		"run", "-d", "--name", helperName, "--init", "--network", "none", "--read-only",
+		"--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--security-opt", "no-new-privileges:true",
+		"--tmpfs", "/tmp:size=16m", "--volumes-from", current.ID,
+	}
 	secret := regexp.MustCompile(`(KEY|PASSWORD|TOKEN|SECRET)$`)
 	var names []string
 	for _, entry := range os.Environ() {
@@ -45,46 +62,92 @@ func helperArgs(current *containerInfo, id string) []string {
 	return append(args, current.Image, "self-update-run", id)
 }
 
-func handOver(ctx context.Context, e engine, c change) error {
+// Only the Compose service that started this manager can replace it.
+func managerMismatch(e engine, me *containerInfo, hostname string) string {
+	switch {
+	case me == nil:
+		return "there is no container " + e.container
+	case hostname == "" || !strings.HasPrefix(me.ID, hostname):
+		return "this manager cannot replace a different container"
+	}
+	project, service := me.Config.Labels[projectLabel], me.Config.Labels[serviceLabel]
+	if project != e.project || service != e.service {
+		if project == "" {
+			project = "nothing"
+		}
+		if service == "" {
+			service = "nothing"
+		}
+		return fmt.Sprintf("the container was not made by Compose as the service %s of project %s (it says %s and %s)", e.service, e.project, project, service)
+	}
+	if me.Config.Image == "" || strings.HasPrefix(me.Config.Image, "sha256:") {
+		return "the manager was made from an image ID and has no image name for rollback"
+	}
+	return ""
+}
+
+// A single file can be reused for rollback. Multiple Compose overlays cannot
+// be represented by the record's rollback_compose_file field.
+func managerRollbackFile(paths string) string {
+	file := ""
+	for _, part := range strings.Split(paths, ",") {
+		path := strings.TrimSpace(part)
+		if path == "" {
+			continue
+		}
+		if file != "" || !fileExists(path) {
+			return ""
+		}
+		file = path
+	}
+	return file
+}
+
+func handOver(ctx context.Context, e engine, c change, hostname string) error {
 	me, err := inspectOne(ctx, e.container)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err != nil {
-		return c.finish("failed", "internal_error", err.Error())
+		return c.finish("failed", "internal_error", "the container of the manager cannot be read: "+err.Error())
 	}
-	hostname, _ := os.Hostname()
-	if me == nil || hostname == "" || !strings.HasPrefix(me.ID, hostname) || me.Config.Labels[projectLabel] != e.project || me.Config.Labels[serviceLabel] != e.service || me.Config.Image == "" || strings.HasPrefix(me.Config.Image, "sha256:") {
-		return c.finish("failed", "not_eligible", "the current manager is not the expected Compose service and cannot be replaced")
+	if issue := managerMismatch(e, me, hostname); issue != "" {
+		return c.finish("failed", "not_eligible", issue+". Nothing on the host was touched.")
 	}
+	c.Record["compose_file"], c.Record["compose_sha256"] = "", ""
 	if err = e.prepare(ctx, c); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if os.IsNotExist(err) {
-			return c.finish("failed", "not_eligible", err.Error())
+		if errors.Is(err, errManagerComposeMissing) {
+			return c.finish("failed", "not_eligible", err.Error()+". Nothing on the host was touched.")
 		}
-		return c.finish("failed", "pull_failed", err.Error())
+		return c.finish("failed", "pull_failed", err.Error()+". Nothing on the host was touched.")
 	}
-	if err = e.pullService(ctx, c); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return c.finish("failed", "pull_failed", err.Error())
+	err = e.pullService(ctx, c)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return c.finish("failed", "pull_failed", err.Error()+". The manager was not touched.")
 	}
 	if me.Image == c.stringValue("target_image_id") {
 		return c.finish("unchanged", "", "the manager already runs "+c.stringValue("target_image_ref"))
 	}
 	c.Record["previous_container_id"], c.Record["previous_image_id"], c.Record["previous_image_ref"] = me.ID, me.Image, me.Config.Image
-	path := strings.TrimSpace(me.Config.Labels[composeLabel])
-	if !strings.Contains(path, ",") && fileExists(path) {
-		c.Record["rollback_compose_file"] = path
-	}
+	c.Record["rollback_compose_file"] = managerRollbackFile(me.Config.Labels[composeLabel])
 	c.Record["handed_over_at"] = utcNow()
 	if err = c.advance("handed_over", "the helper has the swap to "+c.stringValue("target_image_ref")); err != nil {
 		return err
 	}
+	return launchHelper(ctx, c, me)
+}
+
+func launchHelper(ctx context.Context, c change, me *containerInfo) error {
 	helper, err := inspectOne(ctx, helperName)
 	if err == nil && helper != nil {
 		if helper.State.Running {
-			return c.finish("failed", "helper_failed", "another helper is running")
+			return c.finish("failed", "helper_failed", "another helper is running. The manager was not touched.")
 		}
 		_, err = docker(ctx, queryTimeout, nil, "rm", "-f", helperName)
 	}
@@ -95,52 +158,104 @@ func handOver(ctx context.Context, e engine, c change) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return c.finish("failed", "helper_failed", "the helper could not be started: "+err.Error())
+		return c.finish("failed", "helper_failed", "the helper could not be started: "+err.Error()+". The manager was not touched.")
 	}
 	return nil
 }
 
-func adoptHelper(ctx context.Context, e engine, c change) error {
-	current, err := inspectOne(ctx, e.container)
+func helperExit(ctx context.Context, helper *containerInfo) string {
+	if helper == nil {
+		return "the helper container is gone"
+	}
+	ended := fmt.Sprintf("the helper ended with exit code %d", helper.State.ExitCode)
+	if logs, _ := docker(ctx, queryTimeout, nil, "logs", "--tail", "10", helperName); logs != "" {
+		tail := []rune(logs)
+		ended += ": " + string(tail[max(0, len(tail)-500):])
+	}
+	return ended
+}
+
+func keepManagerBackup(ctx context.Context, c change) string {
+	c.Record["previous_kept"] = true
+	id := c.stringValue("id")
+	name := backupPrefix + id
+	image := c.stringValue("previous_image_id")
+	if image == "" {
+		return "but there is no previous image ID to pin"
+	}
+	docker(ctx, queryTimeout, nil, "rm", "-f", name)
+	_, err := docker(ctx, queryTimeout, nil, "create", "--pull", "never", "--name", name, "--label", "io.logos.self-update-kept="+id, image)
 	if err != nil {
-		return c.finish("failed", "internal_error", err.Error())
+		return "but an image prune can remove it (" + dockerTail(err, 4) + ")"
+	}
+	return "held by the container " + name
+}
+
+func adoptHelper(ctx context.Context, e engine, c change, helper *containerInfo) error {
+	ended := helperExit(ctx, helper)
+	current, err := inspectOne(ctx, e.container)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return c.finish("failed", "internal_error", ended+". The manager could not be read afterwards: "+err.Error())
 	}
 	rollingBack := c.stringValue("phase") == "rolling_back"
 	if current != nil && current.Image == c.stringValue("target_image_id") {
 		if rollingBack {
-			return c.finish("failed", "rollback_failed", "the helper ended during rollback and the new manager still runs")
+			return c.finish("failed", "rollback_failed", ended+". The rollback did not finish and the new manager still runs.")
 		}
-		c.Record["previous_kept"] = true
-		id := c.stringValue("id")
-		name := backupPrefix + id
-		docker(ctx, queryTimeout, nil, "rm", "-f", name)
-		_, err := docker(ctx, queryTimeout, nil, "create", "--pull", "never", "--name", name, "--label", "io.logos.self-update-kept="+id, c.stringValue("previous_image_id"))
-		note := "the new manager runs after the helper exited before recording its checks. The previous image stays on the host"
-		if err != nil {
-			note += ". The backup could not be pinned: " + err.Error()
+		backup := keepManagerBackup(ctx, c)
+		note := "now running " + c.stringValue("target_image_ref") + "; " + ended + " before recording the checks. " +
+			"The previous image stays on the host, " + backup
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		return c.finish("succeeded", "", note)
 	}
 	if current != nil && current.Image == c.stringValue("previous_image_id") {
 		if rollingBack {
-			return c.finish("rolled_back", "verify_failed", "the previous manager runs again")
+			return c.finish("rolled_back", "verify_failed", ended+". The previous manager runs again.")
 		}
-		return c.finish("failed", "helper_failed", "the helper exited before replacing the previous manager")
+		return c.finish("failed", "helper_failed", ended+". The previous manager still runs.")
 	}
-	return c.finish("failed", "internal_error", "the helper exited and Docker reports neither the previous nor the selected manager image")
+	return c.finish("failed", "internal_error", ended+". Docker reports neither the old nor the new manager image.")
+}
+
+func expireHelper(ctx context.Context, c change, inspection error) (bool, error) {
+	note := "the helper did not finish in one hour"
+	if inspection != nil {
+		note += " and could not be inspected: " + inspection.Error()
+	} else {
+		if _, err := docker(ctx, queryTimeout, nil, "rm", "-f", helperName); err != nil {
+			// A helper still running can replace the manager. Do not start a second swap.
+			return true, err
+		}
+		note += " and was removed"
+	}
+	// The helper may have persisted its outcome between inspection and removal.
+	latest, err := loadRecord(c.directory, c.stringValue("id"))
+	if err != nil {
+		return true, err
+	}
+	if latest == nil || latest["phase"] == "done" {
+		return false, nil
+	}
+	c.Record = latest
+	return false, c.finish("failed", "timed_out", note)
 }
 
 func watchHelper(ctx context.Context, e engine, c change) (bool, error) {
 	late := elapsed(c.stringValue("handed_over_at")) >= time.Hour
 	helper, err := inspectOne(ctx, helperName)
-	if err != nil || (helper != nil && helper.State.Running) {
+	if ctx.Err() != nil {
+		return true, ctx.Err()
+	}
+	if err != nil || helper != nil && helper.State.Running {
 		if !late {
 			return true, nil
 		}
-		if err == nil {
-			docker(ctx, queryTimeout, nil, "rm", "-f", helperName)
-		}
-		return false, c.finish("failed", "timed_out", "the helper did not finish in one hour")
+		return expireHelper(ctx, c, err)
 	}
 	// The helper owns the file until its process exits.
 	latest, err := loadRecord(c.directory, c.stringValue("id"))
@@ -148,7 +263,7 @@ func watchHelper(ctx context.Context, e engine, c change) (bool, error) {
 		return true, err
 	}
 	if latest != nil && latest.stringValue("phase") != "done" {
-		if err = adoptHelper(ctx, e, change{c.directory, latest}); err != nil {
+		if err = adoptHelper(ctx, e, change{c.directory, latest}, helper); err != nil {
 			return false, err
 		}
 	}
@@ -168,6 +283,26 @@ func removePreviousImage(ctx context.Context, r Record) {
 		}
 	}
 	docker(ctx, queryTimeout, nil, "rmi", id)
+}
+
+func releaseManagerBackups(ctx context.Context, dir string, older []Record) error {
+	for _, old := range older {
+		if old["previous_kept"] != true {
+			continue
+		}
+		docker(ctx, queryTimeout, nil, "rm", "-f", backupPrefix+old.stringValue("id"))
+		removePreviousImage(ctx, old)
+		if previous := old.stringValue("previous_image_id"); previous != "" {
+			if id, err := imageID(ctx, previous); err != nil || id != "" {
+				continue
+			}
+		}
+		old["previous_kept"] = false
+		if err := saveRecord(dir, old); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func cleanSelfUpdates(ctx context.Context, e engine, dir string, records []Record) error {
@@ -202,18 +337,8 @@ func cleanSelfUpdates(ctx context.Context, e engine, dir string, records []Recor
 				continue
 			}
 			removePreviousImage(ctx, r)
-			for _, old := range records[:i] {
-				if old["previous_kept"] != true {
-					continue
-				}
-				docker(ctx, queryTimeout, nil, "rm", "-f", backupPrefix+old.stringValue("id"))
-				removePreviousImage(ctx, old)
-				if id, err := imageID(ctx, old.stringValue("previous_image_id")); err == nil && id == "" {
-					old["previous_kept"] = false
-					if err = saveRecord(dir, old); err != nil {
-						return err
-					}
-				}
+			if err := releaseManagerBackups(ctx, dir, records[:i]); err != nil {
+				return err
 			}
 		case "rolled_back":
 			if id := r.stringValue("target_image_id"); id != "" {
@@ -231,6 +356,15 @@ func cleanSelfUpdates(ctx context.Context, e engine, dir string, records []Recor
 	}
 	pruneRecords(dir, records, 10, inUse)
 	return nil
+}
+
+func recordHandoverError(c change, cause error) error {
+	log.Print(cause)
+	c.Record["attempts"] = c.attempts() + 1
+	if c.attempts() >= 3 {
+		return c.finish("failed", "internal_error", fmt.Sprintf("the manager failed %d times: %v", c.attempts(), cause))
+	}
+	return c.save()
 }
 
 // An in-flight helper has sole ownership of the swap and blocks application deployments.
@@ -259,16 +393,13 @@ func processSelfUpdates(ctx context.Context, pending bool) (bool, error) {
 		for j := len(records) - 1; j > i; j-- {
 			later := records[j]
 			if later.stringValue("phase") == "queued" {
-				return false, c.finish("unchanged", "", fmt.Sprintf("the newer request %s for tag %s replaces this one", later.stringValue("id"), later.stringValue("tag")))
+				note := fmt.Sprintf("the request %s for tag %s is newer and replaces this one", later.stringValue("id"), later.stringValue("tag"))
+				return false, c.finish("unchanged", "", note)
 			}
 		}
-		if err = handOver(ctx, e, c); err != nil && ctx.Err() == nil {
-			log.Print(err)
-			c.Record["attempts"] = c.attempts() + 1
-			if c.attempts() >= 3 {
-				return false, c.finish("failed", "internal_error", err.Error())
-			}
-			return false, c.save()
+		hostname, _ := os.Hostname()
+		if err = handOver(ctx, e, c, hostname); err != nil && ctx.Err() == nil {
+			return false, recordHandoverError(c, err)
 		}
 		return c.stringValue("phase") == "handed_over", err
 	}

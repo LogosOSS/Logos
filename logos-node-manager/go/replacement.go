@@ -134,7 +134,11 @@ func (c change) swapContainer(ctx context.Context, e engine) error {
 	}
 	if swapErr != nil {
 		if after != nil && after.ID == oldID && after.State.Running {
-			return c.finish("failed", "swap_failed", swapErr.Error()+". The previous container is still running.")
+			subject := "container"
+			if e.self {
+				subject = "manager"
+			}
+			return c.finish("failed", "swap_failed", swapErr.Error()+". The previous "+subject+" is still running.")
 		}
 		c.captureLogs(ctx, e)
 		return c.failOver("swap_failed", swapErr.Error())
@@ -178,9 +182,62 @@ func (c change) rollback(ctx context.Context, e engine, fileKey string) error {
 		return err
 	}
 	if err != nil {
-		return c.finish("failed", "rollback_failed", c.stringValue("message")+". The rollback failed too: "+err.Error())
+		return c.rollbackFailed(e, err)
 	}
 	return c.finish("rolled_back", c.stringValue("failure"), c.stringValue("message")+". Rolled back to "+c.stringValue("previous_image_ref")+".")
+}
+
+func (c change) rollbackFailed(e engine, err error) error {
+	note := c.stringValue("message") + ". The rollback failed too: " + err.Error()
+	if e.self {
+		note += ". Both images stay on the host."
+	}
+	return c.finish("failed", "rollback_failed", note)
+}
+
+func (c change) helperStep(ctx context.Context, e engine) error {
+	switch c.stringValue("phase") {
+	case "handed_over":
+		return c.advance("swapping", "the helper has the swap")
+	case "swapping":
+		if err := checkRecordedBundle(e.activeFile); err != nil {
+			return err
+		}
+		return c.swapContainer(ctx, e)
+	case "verifying":
+		err := verifyContainer(ctx, e, c.stringValue("target_image_id"), interval("SELF_VERIFY_TIMEOUT_S", 3*time.Minute, false))
+		if observationFailed(err) {
+			return err
+		}
+		if err != nil {
+			return c.failOver("verify_failed", err.Error())
+		}
+		return c.finish("succeeded", "", "now running "+c.stringValue("target_image_ref"))
+	case "rolling_back":
+		return c.rollback(ctx, e, "rollback_compose_file")
+	default:
+		return c.finish("failed", "helper_failed", "the update was not handed over to the helper")
+	}
+}
+
+func (c change) helperError(e engine, cause error) error {
+	c.Record["attempts"] = c.attempts() + 1
+	if c.attempts() < 3 {
+		if err := c.save(); err != nil {
+			return err
+		}
+		time.Sleep(5 * time.Second)
+		return nil
+	}
+	err := fmt.Errorf("the helper failed %d times: %w", c.attempts(), cause)
+	switch c.stringValue("phase") {
+	case "swapping", "verifying":
+		return c.failOver("internal_error", err.Error())
+	case "rolling_back":
+		return c.rollbackFailed(e, err)
+	default:
+		return c.finish("failed", "internal_error", err.Error())
+	}
 }
 
 func runSelfUpdate(id string) int {
@@ -199,50 +256,11 @@ func runSelfUpdate(id string) int {
 	e := configuredEngine(true)
 	e.activeFile = c.stringValue("compose_file")
 	for c.stringValue("phase") != "done" {
-		switch c.stringValue("phase") {
-		case "handed_over":
-			err = c.advance("swapping", "the helper has the swap")
-		case "swapping":
-			if e.activeFile != "" {
-				if _, err = os.Stat(e.activeFile); err != nil {
-					break
-				}
-			}
-			err = c.swapContainer(ctx, e)
-		case "verifying":
-			if reason := verifyContainer(ctx, e, c.stringValue("target_image_id"), interval("SELF_VERIFY_TIMEOUT_S", 3*time.Minute, false)); reason != nil {
-				if observationFailed(reason) {
-					err = reason
-				} else {
-					err = c.failOver("verify_failed", reason.Error())
-				}
-			} else {
-				err = c.finish("succeeded", "", "now running "+c.stringValue("target_image_ref"))
-			}
-		case "rolling_back":
-			err = c.rollback(ctx, e, "rollback_compose_file")
-		default:
-			err = c.finish("failed", "helper_failed", "the update was not handed over to the helper")
-		}
-		if err == nil {
+		if err = c.helperStep(ctx, e); err == nil {
 			continue
 		}
 		log.Print(err)
-		c.Record["attempts"] = c.attempts() + 1
-		if c.attempts() >= 3 {
-			switch c.stringValue("phase") {
-			case "swapping", "verifying":
-				err = c.failOver("internal_error", err.Error())
-			case "rolling_back":
-				err = c.finish("failed", "rollback_failed", err.Error())
-			default:
-				err = c.finish("failed", "internal_error", err.Error())
-			}
-		} else {
-			err = c.save()
-			time.Sleep(5 * time.Second)
-		}
-		if err != nil {
+		if err = c.helperError(e, err); err != nil {
 			log.Print(err)
 			return 1
 		}

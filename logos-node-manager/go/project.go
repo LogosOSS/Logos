@@ -49,6 +49,9 @@ func (e engine) startProject(ctx context.Context, c change, tag string) error {
 	var progress progressLog
 	for {
 		_, err := e.compose(ctx, timeout, tag, args...)
+		if err != nil && e.kind == "core" && ctx.Err() == nil {
+			return fmt.Errorf("docker compose up failed: %s", dockerTail(err, 12))
+		}
 		if err == nil || e.kind != "agent_worker" || !time.Now().Before(until) {
 			return err
 		}
@@ -96,96 +99,162 @@ func previousIDs(c change) []string {
 
 // An existing container can recover while its dependencies restart. Only
 // replacements have to pass their first health check without a restart.
-func failedCoreStartup(item containerInfo, before []string) bool {
+func coreStartupError(item containerInfo, before []string) error {
 	if slices.Contains(before, item.ID) {
-		return false
+		return nil
 	}
-	exited := item.State.Status == "exited" || item.State.Status == "dead"
-	return (exited && item.State.ExitCode != 0) || item.State.Restarting ||
-		item.RestartCount > 0 || item.State.Health.Status == "unhealthy"
+	name := item.Config.Labels[serviceLabel]
+	if name == "" {
+		name = clipText(item.ID, 12)
+	}
+	switch {
+	case (item.State.Status == "exited" || item.State.Status == "dead") && item.State.ExitCode != 0:
+		return fmt.Errorf("%s exited with code %d", name, item.State.ExitCode)
+	case item.State.Restarting || item.RestartCount > 0:
+		return fmt.Errorf("%s restarted %d time(s)", name, item.RestartCount)
+	case item.State.Health.Status == "unhealthy":
+		return fmt.Errorf("%s failed the container health check (unhealthy)", name)
+	}
+	return nil
 }
 
-func (e engine) checkProject(ctx context.Context, c change) (bool, []string, error) {
+// Keep service names separate from the status text passed to operators.
+// Only the names belong in the Compose logs command.
+type projectWait struct {
+	services []string
+	reason   string
+}
+
+func (e engine) coreReadiness(ctx context.Context, services []string, grouped map[string][]containerInfo) projectWait {
+	var wait projectWait
+	var details []string
+	for _, svc := range services {
+		ready := 0
+		for _, item := range grouped[svc] {
+			if item.State.Running && (item.State.Health.Status == "" || item.State.Health.Status == "healthy") {
+				ready++
+			}
+		}
+		wanted := e.replicas(svc)
+		if ready < wanted {
+			unit := "copies"
+			if wanted == 1 {
+				unit = "copy"
+			}
+			wait.services = append(wait.services, svc)
+			details = append(details, fmt.Sprintf("%s runs %d of %d ready %s", svc, ready, wanted, unit))
+		}
+	}
+	if len(details) > 0 {
+		wait.reason = strings.Join(details, "; ")
+		return wait
+	}
+	wait.reason = coreHealthWait(ctx)
+	return wait
+}
+
+func coreHealthWait(ctx context.Context) string {
+	defaultURL := ""
+	if setting("DEPLOYER_KEY", "") != "" {
+		defaultURL = serviceURL("LOGOS_URL", "/api/info")
+	}
+	url := setting("CORE_HEALTH_URL", defaultURL)
+	if url == "" {
+		return ""
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil || req.URL.Host == "" || (req.URL.Scheme != "https" && req.URL.Scheme != "http") {
+		return "the configured core health endpoint does not answer yet (invalid URL)"
+	}
+	res, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err == nil {
+		res.Body.Close()
+		if res.StatusCode >= 200 && res.StatusCode < 300 {
+			return ""
+		}
+	}
+	// Never persist credentials, query parameters or private probe paths.
+	address := req.URL.Scheme + "://" + req.URL.Host
+	if req.URL.Path == "/api/info" {
+		address += req.URL.Path
+	}
+	return address + " does not answer yet"
+}
+
+func (e engine) checkProject(ctx context.Context, c change) (bool, projectWait, error) {
+	var wait projectWait
 	servicesRaw, err := e.compose(ctx, time.Minute, "", "config", "--services")
 	if err != nil {
-		return false, nil, observationError{fmt.Errorf("docker compose config failed: %w", err)}
+		return false, wait, observationError{fmt.Errorf("docker compose config failed: %w", err)}
 	}
 	services := strings.Fields(servicesRaw)
 	items, err := e.containers(ctx)
 	if err != nil {
-		return false, nil, observationError{err}
+		return false, wait, observationError{err}
 	}
 	grouped := map[string][]containerInfo{}
 	before := previousIDs(c)
+	var firstFailure error
 	for _, item := range items {
 		service := item.Config.Labels[serviceLabel]
 		grouped[service] = append(grouped[service], item)
-		if e.kind == "core" && failedCoreStartup(item, before) {
-			return false, []string{service}, fmt.Errorf("%s failed the container health check (status %s, exit %d, restarts %d)", service, item.State.Status, item.State.ExitCode, item.RestartCount)
+		if e.kind == "core" {
+			if problem := coreStartupError(item, before); problem != nil {
+				if firstFailure == nil {
+					firstFailure = problem
+				}
+				if service != "" && !slices.Contains(wait.services, service) {
+					wait.services = append(wait.services, service)
+				}
+			}
 		}
 	}
+	if firstFailure != nil {
+		return false, wait, firstFailure
+	}
+	if e.kind != "agent_worker" {
+		wait = e.coreReadiness(ctx, services, grouped)
+		return wait.reason == "", wait, nil
+	}
+	return e.agentReadiness(services, grouped)
+}
+
+func (e engine) agentReadiness(services []string, grouped map[string][]containerInfo) (bool, projectWait, error) {
+	var wait projectWait
 	var waiting []string
-	if e.kind == "agent_worker" {
-		expected := e.expectedAgentImages()
-		for svc := range expected {
-			if !slices.Contains(services, svc) {
-				return false, nil, fmt.Errorf("the compose bundle lacks required service %s", svc)
-			}
-		}
-		for _, svc := range services {
-			group := grouped[svc]
-			if len(group) != 1 {
-				waiting = append(waiting, svc)
-				continue
-			}
-			item := group[0]
-			if ref := expected[svc]; ref != "" && item.Config.Image != ref {
-				waiting = append(waiting, svc)
-				continue
-			}
-			if svc == "workspace-image" {
-				if item.State.Status == "exited" && item.State.ExitCode != 0 {
-					return false, []string{svc}, fmt.Errorf("%s exited with code %d", svc, item.State.ExitCode)
-				}
-				if item.State.Status != "exited" {
-					waiting = append(waiting, svc)
-				}
-			} else if !item.State.Running || item.State.Health.Status != "healthy" {
-				waiting = append(waiting, svc)
-			}
-		}
-	} else {
-		for _, svc := range services {
-			ready := 0
-			for _, item := range grouped[svc] {
-				if item.State.Running && (item.State.Health.Status == "" || item.State.Health.Status == "healthy") {
-					ready++
-				}
-			}
-			if ready < e.replicas(svc) {
-				waiting = append(waiting, svc)
-			}
-		}
-		defaultURL := ""
-		if setting("DEPLOYER_KEY", "") != "" {
-			defaultURL = serviceURL("LOGOS_URL", "/api/info")
-		}
-		if url := setting("CORE_HEALTH_URL", defaultURL); len(waiting) == 0 && url != "" {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-			if err != nil {
-				return false, nil, observationError{err}
-			}
-			res, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
-			if err != nil {
-				return false, nil, nil
-			}
-			res.Body.Close()
-			if res.StatusCode < 200 || res.StatusCode >= 300 {
-				return false, nil, nil
-			}
+	expected := e.expectedAgentImages()
+	for svc := range expected {
+		if !slices.Contains(services, svc) {
+			return false, wait, fmt.Errorf("the compose bundle lacks required service %s", svc)
 		}
 	}
-	return len(waiting) == 0, waiting, nil
+	for _, svc := range services {
+		group := grouped[svc]
+		if len(group) != 1 {
+			waiting = append(waiting, svc)
+			continue
+		}
+		item := group[0]
+		if ref := expected[svc]; ref != "" && item.Config.Image != ref {
+			waiting = append(waiting, svc)
+			continue
+		}
+		if svc == "workspace-image" {
+			if item.State.Status == "exited" && item.State.ExitCode != 0 {
+				return false, projectWait{services: []string{svc}}, fmt.Errorf("%s exited with code %d", svc, item.State.ExitCode)
+			}
+			if item.State.Status != "exited" {
+				waiting = append(waiting, svc)
+			}
+		} else if !item.State.Running || item.State.Health.Status != "healthy" {
+			waiting = append(waiting, svc)
+		}
+	}
+	if len(waiting) > 0 {
+		wait.services = waiting
+		wait.reason = "services: " + strings.Join(waiting, ", ")
+	}
+	return len(waiting) == 0, wait, nil
 }
 
 func (e engine) verifyProject(ctx context.Context, c change) error {
@@ -194,13 +263,13 @@ func (e engine) verifyProject(ctx context.Context, c change) error {
 	var since time.Time
 	var progress progressLog
 	for {
-		ready, services, err := e.checkProject(ctx, c)
+		ready, wait, err := e.checkProject(ctx, c)
 		if !ready && !time.Now().Before(until) && err == nil {
-			err = fmt.Errorf("not ready after %s: %s", timeout, strings.Join(services, ", "))
+			err = fmt.Errorf("not ready after %g s: %s", timeout.Seconds(), wait.reason)
 		}
 		if err != nil {
-			if len(services) > 0 && c.stringValue("failure_logs") == "" {
-				args := append([]string{"logs", "--no-color", "--tail", "30"}, services...)
+			if len(wait.services) > 0 && c.stringValue("failure_logs") == "" {
+				args := append([]string{"logs", "--no-color", "--tail", "30"}, wait.services...)
 				output, _ := e.compose(ctx, queryTimeout, "", args...)
 				c.Record["failure_logs"] = failureLogTail(output)
 			}
@@ -215,9 +284,9 @@ func (e engine) verifyProject(ctx context.Context, c change) error {
 			}
 		} else {
 			since = time.Time{}
-			note := "waiting for the core health endpoint"
-			if len(services) > 0 {
-				note = "waiting for services: " + strings.Join(services, ", ")
+			note := "waiting: " + wait.reason
+			if e.kind == "agent_worker" {
+				note = "waiting for " + wait.reason
 			}
 			if err := progress.update(c, note); err != nil {
 				return err

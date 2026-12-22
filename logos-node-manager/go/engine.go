@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -126,9 +125,10 @@ var dockerCommand = func(args ...string) *exec.Cmd {
 // Keep the command output separate so a short status report can show the
 // actual error without the progress lines or the process exit prefix.
 type dockerFailure struct {
-	command string
-	cause   error
-	output  string
+	command       string
+	cause         error
+	output        string
+	missingObject bool
 }
 
 func (e *dockerFailure) Error() string {
@@ -155,6 +155,12 @@ func dockerTail(err error, count int) string {
 // Docker's Compose plugin starts child processes. Cancel the group so a timed out
 // command cannot outlive its caller and race its retry.
 func docker(ctx context.Context, timeout time.Duration, env map[string]string, args ...string) (string, error) {
+	return invokeDocker(ctx, timeout, env, args[0] == "logs", args...)
+}
+
+// Only the command determines whether stderr contains service logs. A project
+// or service can itself be named "logs".
+func invokeDocker(ctx context.Context, timeout time.Duration, env map[string]string, logs bool, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
@@ -168,7 +174,7 @@ func docker(ctx context.Context, timeout time.Duration, env map[string]string, a
 	}
 	stdout, stderr, err := runDocker(ctx, cmd, 10*time.Second)
 	// A logs command can return useful output even on a nonzero exit.
-	if args[0] == "logs" || args[0] == "compose" && slices.Contains(args, "logs") {
+	if logs {
 		out := strings.TrimRightFunc(stdout, unicode.IsSpace)
 		warnings := strings.TrimRightFunc(stderr, unicode.IsSpace)
 		if out != "" && warnings != "" {
@@ -184,7 +190,11 @@ func docker(ctx context.Context, timeout time.Duration, env map[string]string, a
 			return "", err
 		}
 		lines := strings.Split(strings.TrimSpace(stderr+"\n"+stdout), "\n")
-		return "", &dockerFailure{args[0], err, strings.Join(lines[max(0, len(lines)-12):], "\n")}
+		return "", &dockerFailure{
+			command: args[0], cause: err,
+			output:        strings.Join(lines[max(0, len(lines)-12):], "\n"),
+			missingObject: noSuchDockerObject.MatchString(stderr),
+		}
 	}
 	return strings.TrimSpace(stdout), nil
 }
@@ -254,7 +264,7 @@ func (e engine) compose(ctx context.Context, timeout time.Duration, tag string, 
 		env["COMPOSE_PROFILES"] = "*"
 	}
 	prefix = append(prefix, "-f", file, "--env-file", e.envFile)
-	return docker(ctx, timeout, env, append(prefix, args...)...)
+	return invokeDocker(ctx, timeout, env, args[0] == "logs", append(prefix, args...)...)
 }
 
 type containerInfo struct {
@@ -304,9 +314,18 @@ func inspectContainers(ctx context.Context, ids ...string) ([]containerInfo, err
 	return result, nil
 }
 
+// Inspect can fail because the CLI or its daemon socket does not exist.
+// Only a missing Docker object reported on stderr means the lookup succeeded.
+var noSuchDockerObject = regexp.MustCompile(`(?im)\bno such(?: (?:container|image|object)\b|\s*$)`)
+
+func missingDockerObject(err error) bool {
+	failed, ok := errors.AsType[*dockerFailure](err)
+	return ok && failed.missingObject
+}
+
 func inspectOne(ctx context.Context, id string) (*containerInfo, error) {
 	result, err := inspectContainers(ctx, id)
-	if err != nil && strings.Contains(strings.ToLower(err.Error()), "no such") {
+	if missingDockerObject(err) {
 		return nil, nil
 	}
 	if err != nil {
@@ -320,7 +339,7 @@ func inspectOne(ctx context.Context, id string) (*containerInfo, error) {
 
 func imageID(ctx context.Context, ref string) (string, error) {
 	id, err := docker(ctx, queryTimeout, nil, "image", "inspect", "--format", "{{.Id}}", ref)
-	if err != nil && strings.Contains(strings.ToLower(err.Error()), "no such") {
+	if missingDockerObject(err) {
 		return "", nil
 	}
 	return id, err
@@ -443,8 +462,9 @@ func (e engine) restore(ctx context.Context, record Record, fileKey string) erro
 	if tag == "" {
 		tag = "latest"
 	}
+	const attempts = 3
 	var err error
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < attempts; attempt++ {
 		if attempt > 0 {
 			if err := waitContext(ctx, time.Duration(attempt)*5*time.Second); err != nil {
 				return err
@@ -464,5 +484,5 @@ func (e engine) restore(ctx context.Context, record Record, fileKey string) erro
 			return verifyContainer(ctx, e, image, interval("ROLLBACK_VERIFY_TIMEOUT_S", 5*time.Minute, false))
 		}
 	}
-	return fmt.Errorf("rollback failed after three attempts: %w", err)
+	return fmt.Errorf("%w (after %d attempts)", err, attempts)
 }

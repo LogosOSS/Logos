@@ -82,7 +82,7 @@ func parseCommand(args []string, out io.Writer) (*command, error) {
 	if c.name == "self-update" && c.id == "" {
 		c.id = time.Now().UTC().Format("manual-20060102-150405")
 	}
-	if c.id != "" || c.name == "deploy" {
+	if c.id != "" || c.name == "deploy" || c.name == "wait" || c.name == "self-update-run" {
 		if err := validateID(c.id); err != nil {
 			return nil, err
 		}

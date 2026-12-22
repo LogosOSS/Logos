@@ -28,7 +28,7 @@ type projectServiceConfig struct {
 func (e engine) checkBindSources(ctx context.Context, tag string) error {
 	raw, err := e.compose(ctx, time.Minute, tag, "config", "--format", "json")
 	if err != nil {
-		return err
+		return fmt.Errorf("the bind mounts of tag %s could not be checked: docker compose config failed: %w", tag, err)
 	}
 	var config struct {
 		Services map[string]projectServiceConfig
@@ -60,7 +60,7 @@ func (e engine) checkBindSources(ctx context.Context, tag string) error {
 		return nil
 	}
 	slices.Sort(missing)
-	return fmt.Errorf("required bind sources are missing on the host: %s", strings.Join(missing, ", "))
+	return fmt.Errorf("tag %s mounts paths that do not exist on this host: %s. Create them and deploy again", tag, strings.Join(missing, ", "))
 }
 
 // A source may be shared by active and inactive services. An image that
