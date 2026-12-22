@@ -461,7 +461,7 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 			}
 		}
 	case strings.Contains(ct, "application/json") || strings.Contains(ct, "+json"):
-		err = g.relayJSON(ctx, w, d, rd, &c, &t, k.level == "FULL")
+		err = g.relayJSON(ctx, w, d, rd, &c, &t, k.level == "FULL", k.input)
 	default:
 		err = g.relayOpaque(ctx, w, d, rd, &c, &t, k.level == "FULL")
 	}
@@ -486,7 +486,7 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 	return nil
 }
 
-func (g *Gateway) relayJSON(ctx context.Context, w http.ResponseWriter, d deployment, rd *upstreamReader, c *capture, t *timing, retain bool) error {
+func (g *Gateway) relayJSON(ctx context.Context, w http.ResponseWriter, d deployment, rd *upstreamReader, c *capture, t *timing, retain bool, request []byte) error {
 	captureLimit := int64(jsonCaptureLimit)
 	if translated(d.dialect) {
 		captureLimit = limit
@@ -509,6 +509,29 @@ func (g *Gateway) relayJSON(ctx context.Context, w http.ResponseWriter, d deploy
 		}
 		return g.relayImages(ctx, d, c, t, rd, io.MultiReader(bytes.NewReader(body), rd), w, nil)
 	}
+	if !withinLimit && !translated(d.dialect) {
+		projection := new(billingJSONProjection)
+		_, _ = projection.Write(body)
+		if len(body) > 0 {
+			if _, err := w.Write(body); err != nil {
+				return err
+			}
+		}
+		if readErr != nil {
+			return readErr
+		}
+		n, err := io.Copy(io.MultiWriter(w, projection), rd)
+		if err != nil {
+			return err
+		}
+		if projected := projection.projected(); len(projected) > 0 {
+			g.observe(ctx, d, c, projected, t, rd.first)
+		}
+		if c.tokenOperation && !c.final {
+			c.estimateConservative(request, int64(len(body))+n)
+		}
+		return nil
+	}
 	if len(body) > 0 {
 		if _, err := w.Write(body); err != nil {
 			return err
@@ -516,10 +539,6 @@ func (g *Gateway) relayJSON(ctx context.Context, w http.ResponseWriter, d deploy
 	}
 	if readErr != nil {
 		return readErr
-	}
-	if !withinLimit && !translated(d.dialect) {
-		_, err := io.Copy(w, rd)
-		return err
 	}
 	return nil
 }

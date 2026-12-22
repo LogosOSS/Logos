@@ -182,6 +182,7 @@ func TestNativeProviderUsageAndDisconnectEstimate(t *testing.T) {
 func TestLimitedResponseCaptureAndBillingPrivacy(t *testing.T) {
 	g := new(Gateway)
 	jsonBody := []byte(`{"usage":{"input_tokens":2},"value":"secret"}`)
+	largeJSON := []byte(`{"value":"` + strings.Repeat("x", jsonCaptureLimit) + `","usage":{"input_tokens":2}}`)
 	for _, tc := range []struct {
 		name        string
 		body        []byte
@@ -192,7 +193,7 @@ func TestLimitedResponseCaptureAndBillingPrivacy(t *testing.T) {
 	}{
 		{"billing", jsonBody, false, false, false, true},
 		{"full", jsonBody, true, false, true, true},
-		{"large", bytes.Repeat([]byte("x"), jsonCaptureLimit+2), true, false, false, false},
+		{"large", largeJSON, true, false, false, true},
 		{"wrong-content-type", jsonBody, true, true, true, true},
 		{"binary", []byte{0, 2, 254, 1}, false, true, false, false},
 	} {
@@ -205,7 +206,7 @@ func TestLimitedResponseCaptureAndBillingPrivacy(t *testing.T) {
 			if tc.opaque {
 				err = g.relayOpaque(t.Context(), w, deployment{}, rd, &c, &times, tc.retain)
 			} else {
-				err = g.relayJSON(t.Context(), w, deployment{}, rd, &c, &times, tc.retain)
+				err = g.relayJSON(t.Context(), w, deployment{}, rd, &c, &times, tc.retain, nil)
 			}
 			if err != nil || !bytes.Equal(w.Body.Bytes(), tc.body) {
 				t.Fatalf("response size=%d, transfer error %v", w.Body.Len(), err)
@@ -215,6 +216,43 @@ func TestLimitedResponseCaptureAndBillingPrivacy(t *testing.T) {
 			}
 			if tc.wantUsage != (c.counts["prompt_tokens"] == 2) {
 				t.Errorf("usage %v", c.counts)
+			}
+		})
+	}
+}
+
+func TestLargeJSONUsageAndConservativeSettlement(t *testing.T) {
+	padding := strings.Repeat("x", jsonCaptureLimit)
+	embedding := strings.Repeat("0,", jsonCaptureLimit/2) + "0"
+	request := []byte(`{"input":"hello"}`)
+	for _, tc := range []struct {
+		name      string
+		body      []byte
+		prompt    int64
+		complete  int64
+		estimated bool
+	}{
+		{"embedding usage near end", []byte(`{"data":[{"embedding":[` + embedding + `]}],"\u0075sage":{"input_tokens":7,"output_tokens":3}}`), 7, 3, false},
+		{"nested response usage", []byte(`{"response":{"padding":"` + padding + `","usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":5}}}`), 11, 5, false},
+		{"missing usage", []byte(`{"padding":"` + padding + `"}`), int64(len(request)), 0, true},
+		{"malformed response", []byte(`{"padding":"` + padding + `"`), int64(len(request)), 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c := capture{tokenOperation: true}
+			rd := readUpstream(t.Context(), bytes.NewReader(tc.body))
+			if err := new(Gateway).relayJSON(t.Context(), w, deployment{}, rd, &c, &timing{}, true, request); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(w.Body.Bytes(), tc.body) || c.responseBody != nil {
+				t.Fatalf("wire body changed or private body retained: wire=%d capture=%d", w.Body.Len(), len(c.responseBody))
+			}
+			complete := tc.complete
+			if tc.estimated {
+				complete = int64(len(tc.body))
+			}
+			if c.counts["prompt_tokens"] != tc.prompt || c.counts["completion_tokens"] != complete || (c.counts["usage_estimated"] == 1) != tc.estimated {
+				t.Fatalf("usage %v", c.counts)
 			}
 		})
 	}
