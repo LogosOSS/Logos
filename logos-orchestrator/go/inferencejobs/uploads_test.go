@@ -17,6 +17,18 @@ import (
 )
 
 func TestUploadJobRemainsWithOwnerUntilSettled(t *testing.T) {
+	for _, tc := range []struct {
+		operation string
+		stream    bool
+	}{
+		{"transcriptions", true},
+		{"translations", false},
+	} {
+		t.Run(tc.operation, func(t *testing.T) { checkUploadOwnership(t, tc.operation, tc.stream) })
+	}
+}
+
+func checkUploadOwnership(t *testing.T, operation string, stream bool) {
 	db := jobsDB(t)
 	keys := newKeys()
 	content := []byte("private-wave-content\x00\xff")
@@ -32,8 +44,12 @@ func TestUploadJobRemainsWithOwnerUntilSettled(t *testing.T) {
 		}
 		defer file.Close()
 		data, err := io.ReadAll(file)
-		if err != nil || !bytes.Equal(data, content) || header.Filename != "voice.wav" || r.FormValue("model") != "local" || r.FormValue("stream") != "false" || k.ID != 1 || r.Header.Get("Authorization") != "" {
+		if err != nil || !bytes.Equal(data, content) || header.Filename != "voice.wav" || r.FormValue("model") != "local" || k.ID != 1 || r.Header.Get("Authorization") != "" {
 			t.Fatal("incorrect resumed media job", err)
+		}
+		values, present := r.MultipartForm.Value["stream"]
+		if present != stream || present && (len(values) != 1 || values[0] != "false") {
+			t.Fatalf("unexpected stream field in %s: %v", operation, values)
 		}
 		publicJSON(w, 200, map[string]string{"text": "transcript"})
 	}
@@ -48,8 +64,10 @@ func TestUploadJobRemainsWithOwnerUntilSettled(t *testing.T) {
 		if err := form.WriteField("model", "alias"); err != nil {
 			t.Fatal(err)
 		}
-		if err := form.WriteField("stream", "yes"); err != nil {
-			t.Fatal(err)
+		if stream {
+			if err := form.WriteField("stream", "yes"); err != nil {
+				t.Fatal(err)
+			}
 		}
 		f, err := form.CreateFormFile("file", "voice.wav")
 		if err != nil {
@@ -61,7 +79,7 @@ func TestUploadJobRemainsWithOwnerUntilSettled(t *testing.T) {
 		if err = form.Close(); err != nil {
 			t.Fatal(err)
 		}
-		r := httptest.NewRequest("POST", "/jobs/openai/audio/transcriptions", &body)
+		r := httptest.NewRequest("POST", "/jobs/openai/audio/"+operation, &body)
 		r.Header.Set("Authorization", "Bearer fixture-private")
 		r.Header.Set("Content-Type", form.FormDataContentType())
 		w := httptest.NewRecorder()

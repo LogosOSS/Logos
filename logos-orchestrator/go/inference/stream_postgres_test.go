@@ -272,3 +272,35 @@ func TestLocalKeepaliveBeforeWorkerReply(t *testing.T) {
 	}
 	checkStreamCleanup(t, mux)
 }
+
+func TestOutputTokenLimitSettlesReportedUsage(t *testing.T) {
+	f := newRoutingFixture(t)
+	_, _, reply, send := beginLocalRequest(t, f, "responses", true)
+	const data = `data: {"type":"response.output_text.delta","delta":"partial"}
+
+data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":5,"output_tokens":10,"total_tokens":15}}}
+
+`
+	send(worker.Frame{Type: "stream_start", StatusCode: 200, ContentType: "text/event-stream"})
+	send(worker.Frame{Type: "stream_chunk", Chunk: base64.StdEncoding.EncodeToString([]byte(data))})
+	send(worker.Frame{Type: "stream_end", Success: true})
+	res := <-reply
+	if res == nil {
+		t.Fatal("no response")
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != 200 || string(body) != data {
+		t.Fatal("truncated output", string(body), err)
+	}
+	var success bool
+	var requests, output int
+	err = f.db.QueryRow(`SELECT l.cost_finalized AND l.result_status='success' AND l.error_message IS NULL,
+  sum(u.token_count) filter (where tt.name='billed_requests'),
+  sum(u.token_count) filter (where tt.name='completion_tokens')
+ FROM log_entry l JOIN usage_tokens u ON u.log_entry_id=l.id JOIN token_types tt ON tt.id=u.type_id
+ WHERE l.request_id=$1 GROUP BY l.id`, res.Header.Get("X-Request-ID")).Scan(&success, &requests, &output)
+	if err != nil || !success || requests != 1 || output != 10 {
+		t.Fatal("missing billed success", success, requests, output, err)
+	}
+}

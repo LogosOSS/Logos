@@ -380,3 +380,41 @@ func TestJobPublicOriginIsConfigurationOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestLateSuccessCannotReplaceInterruptedJob(t *testing.T) {
+	db := jobsDB(t)
+	keys := newKeys()
+	auth := &identity.Public{Store: keys}
+	peer := New(db, auth, keys, localTarget, nil, nil, nil)
+	calls := 0
+	execute := func(w http.ResponseWriter, r *http.Request, _ identity.Caller) {
+		calls++
+		// Expire the original owner while it is still waiting for a response.
+		if _, err := db.Exec("UPDATE jobs SET updated_at=now()-interval '10 minutes' WHERE status='running'"); err != nil {
+			t.Fatal(err)
+		}
+		if err := peer.maintain(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
+		publicJSON(w, 200, map[string]string{"answer": "late"})
+	}
+	api := New(db, auth, keys, localTarget, execute, nil, nil)
+	mux := http.NewServeMux()
+	api.Routes(mux)
+	if resp := request(mux, "POST", "/jobs/v1/chat/completions", "fixture-private", `{"model":"local","input":"hello"}`); resp.Code != 202 {
+		t.Fatal(resp.Code, resp.Body.String())
+	}
+	j, err := api.claim(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.process(t.Context(), j)
+	var interrupted bool
+	err = db.QueryRow("SELECT status='failed' AND error_message='Local inference job interrupted' AND result_payload IS NULL FROM jobs WHERE id=$1", j.id).Scan(&interrupted)
+	if err != nil || !interrupted || calls != 1 {
+		t.Fatal("late result changed the terminal state", interrupted, calls, err)
+	}
+	if _, err = peer.claim(t.Context()); err != sql.ErrNoRows {
+		t.Fatal("retried interrupted job", err)
+	}
+}

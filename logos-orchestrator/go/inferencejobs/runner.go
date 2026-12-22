@@ -163,22 +163,16 @@ func (a *API) dispatch(ctx context.Context, job work) (result any, failure strin
 	}
 	requested, _ := payload["model"].(string)
 	ctx = protocols.WithJobRequestedModel(ctx, requested)
-	payload["model"] = doc.Model
-	payload["stream"] = false
-	delete(payload, "stream_options")
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return nil, "Invalid stored job body"
-	}
-	req, err := http.NewRequestWithContext(protocols.WithJobModel(ctx, doc.ModelID), http.MethodPost, "http://local/"+doc.Path, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(protocols.WithJobModel(ctx, doc.ModelID), http.MethodPost, "http://local/"+doc.Path, nil)
 	if err != nil {
 		return nil, "Invalid stored job operation"
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if upload != nil {
-		if err := protocols.ForwardBody(req, payload, upload, doc.Model, true); err != nil {
+	if err := protocols.ForwardBody(req, payload, upload, doc.Model, true); err != nil {
+		if upload != nil {
 			return nil, "Invalid stored audio job"
 		}
+		return nil, "Invalid stored job body"
 	}
 	for _, field := range []string{"policy", "logos-logging", "logos_logging", "x-logos-provider", "x-logos-gateway-local-deployment", "anthropic-version", "anthropic-beta"} {
 		if value := doc.Headers[field]; value != "" {
