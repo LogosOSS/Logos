@@ -4,7 +4,23 @@ set -euo pipefail
 git fetch --depth=1 --no-tags ./reference HEAD
 test "$(git rev-parse FETCH_HEAD)" = "$BASE"
 image="ghcr.io/logososs/logos-orchestrator:$BASE"
-docker pull "$image"
+# Only retry a timed-out registry request. A missing image or revision
+# mismatch must fail before any measurements are recorded.
+for attempt in 1 2 3; do
+  if output=$(docker pull "$image" 2>&1); then
+    printf '%s\n' "$output"
+    break
+  fi
+  printf '%s\n' "$output" >&2
+  case "$output" in
+    *"context deadline exceeded"*|*"Client.Timeout exceeded"*|*"TLS handshake timeout"*|*"i/o timeout"*) ;;
+    *) exit 1 ;;
+  esac
+  if (( attempt == 3 )); then
+    exit 1
+  fi
+  sleep "$((5 * attempt))"
+done
 test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$BASE"
 docker tag "$image" reference-controller:test
 docker build --target benchmark-check -t benchmark-check:test -f logos-orchestrator/Dockerfile .
