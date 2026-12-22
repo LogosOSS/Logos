@@ -100,6 +100,13 @@ func queueInput(content []byte) ([]queueLine, error) {
 	return lines, err
 }
 
+func (g *Gateway) renewQueueLease(ctx context.Context, b queueLease, ttl int) (bool, error) {
+	var cancelled bool
+	err := g.db.QueryRowContext(ctx, `UPDATE batch_objects SET lease_expires_at=now()+$3*interval '1 second',updated_at=now()
+    WHERE id=$1 AND runner_id=$2 RETURNING (cancel_requested OR status='cancelling')`, b.id, b.runner, ttl).Scan(&cancelled)
+	return cancelled, err
+}
+
 func (g *Gateway) runQueue(ctx context.Context, b queueLease, ttl int, slots chan struct{}, dispatch queuedDispatch) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -127,9 +134,7 @@ func (g *Gateway) runQueue(ctx context.Context, b queueLease, ttl int, slots cha
 				return
 			case <-ticker.C:
 			}
-			var cancelled bool
-			err := g.db.QueryRowContext(ctx, `UPDATE batch_objects SET lease_expires_at=now()+$3*interval '1 second',updated_at=now()
-				WHERE id=$1 AND runner_id=$2 RETURNING (cancel_requested OR status='cancelling')`, b.id, b.runner, ttl).Scan(&cancelled)
+			cancelled, err := g.renewQueueLease(ctx, b, ttl)
 			if err != nil {
 				cancel()
 				return
@@ -172,6 +177,16 @@ func (g *Gateway) runQueue(ctx context.Context, b queueLease, ttl int, slots cha
 		return err
 	}
 	rows.Close()
+
+	// The claim can change while the runner reads the file and checkpoints.
+	// Confirm ownership before any line can incur a charge.
+	cancelled, err := g.renewQueueLease(ctx, b, ttl)
+	if err != nil {
+		return err
+	}
+	if cancelled {
+		stop()
+	}
 	pending := make(chan queueLine)
 	var workers sync.WaitGroup
 	var first sync.Once
@@ -186,7 +201,7 @@ func (g *Gateway) runQueue(ctx context.Context, b queueLease, ttl int, slots cha
 					return
 				}
 				result, failed := queueResult(line.customID, status, body)
-				cancelled, err := g.checkpointQueue(ctx, b, line.customID, result, failed, ttl)
+				cancelled, err := g.checkpointDispatchedLine(ctx, b, line.customID, result, failed, ttl)
 				if err != nil {
 					first.Do(func() { workErr = err })
 					cancel()
@@ -299,6 +314,26 @@ func queueResult(custom string, status int, body []byte) ([]byte, bool) {
 	}
 	out, _ := json.Marshal(row)
 	return out, failed
+}
+
+// A finished line may already have incurred a charge when the lease changes.
+// Save only a missing result while the batch is open. The new owner alone
+// can update progress, renew its lease and publish the final output.
+func (g *Gateway) checkpointDispatchedLine(ctx context.Context, b queueLease, custom string, row []byte, failed bool, ttl int) (bool, error) {
+	cancelled, err := g.checkpointQueue(ctx, b, custom, row, failed, ttl)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return cancelled, err
+	}
+	_, saveErr := g.db.ExecContext(ctx, `WITH active AS (
+  SELECT id FROM batch_objects WHERE id=$1 AND runner_id<>$2
+  AND status IN ('in_progress','cancelling') AND finished_at IS NULL AND output_file_id IS NULL FOR UPDATE
+ )
+ INSERT INTO batch_line_results(batch_object_id,custom_id,row,finished_at)
+ SELECT id,$3,$4::jsonb,now() FROM active ON CONFLICT DO NOTHING`, b.id, b.runner, custom, string(row))
+	if saveErr != nil {
+		return false, saveErr
+	}
+	return false, err
 }
 
 // Fence checkpoint insertion and the corresponding progress counters with the

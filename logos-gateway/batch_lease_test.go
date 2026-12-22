@@ -129,12 +129,19 @@ func TestQueuePostgresOnlyWorkerLosesLease(t *testing.T) {
 	if err := g.runQueue(ctx, b, 60, make(chan struct{}, 1), run); !errors.Is(err, sql.ErrNoRows) || calls != 1 {
 		t.Fatalf("calls=%d, run error=%v", calls, err)
 	}
-	var untouched bool
+	requireOnlyFirstLineSaved(t, g, b)
+}
+
+func requireOnlyFirstLineSaved(t *testing.T, g *Gateway, b queueLease) {
+	t.Helper()
+	ctx := t.Context()
+	var preserved bool
 	err := g.db.QueryRowContext(ctx, `SELECT output_file_id IS NULL AND finished_at IS NULL AND settled_at IS NULL
- AND NOT EXISTS (SELECT FROM batch_line_results WHERE batch_object_id=$1)
+ AND status='in_progress' AND runner_id<>$2 AND completed_requests=0 AND failed_requests=0
+ AND (SELECT count(*)=1 AND bool_and(custom_id='a' AND row->>'custom_id'='a') FROM batch_line_results WHERE batch_object_id=$1)
  AND NOT EXISTS (SELECT FROM batch_objects WHERE kind='file' AND status='batch_output')
- FROM batch_objects WHERE id=$1`, b.id).Scan(&untouched)
-	if err != nil || !untouched {
-		t.Fatalf("previous owner left results behind: %v", err)
+ FROM batch_objects WHERE id=$1`, b.id, b.runner).Scan(&preserved)
+	if err != nil || !preserved {
+		t.Fatalf("expected only the completed line, without publishing progress or output: %v", err)
 	}
 }
