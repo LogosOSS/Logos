@@ -71,9 +71,28 @@ func TestRecoveryKeepsLiveReplicaAndGatewayRows(t *testing.T) {
 	_, err = db.Exec(`INSERT INTO log_entry(request_id,orchestrator_owner,timestamp_request) VALUES
  ('live',$1,now()),('crashed',$2,now()),('gw-untouched',NULL,now()-interval '2 days'),
  ('legacy-expired',NULL,now()-interval '2 days'),('legacy-current',NULL,now())`, live.ID, ended.ID)
-	ended.Close()
 	if err != nil {
+		ended.Close()
 		t.Fatal(err)
+	}
+	// The second owner is still live. Recovering another replica must keep
+	// its requests pending, even when the owner ID differs from our own.
+	err = live.Recover(t.Context(), db)
+	var pending bool
+	if err == nil {
+		err = db.QueryRow("SELECT result_status IS NULL AND timestamp_response IS NULL FROM log_entry WHERE request_id='crashed'").Scan(&pending)
+	}
+	ended.Close()
+	if err != nil || !pending {
+		t.Fatal("request of a live peer was lost", err)
+	}
+	// Closing the connection does not wait for PostgreSQL to release the
+	// session lock. Observe the release before simulating the next recovery
+	// cycle. This statement releases its own lock at transaction end.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := db.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1::bigint)", ended.ID); err != nil {
+		t.Fatal("owner lock was not released", err)
 	}
 	for range 2 {
 		if err := live.Recover(t.Context(), db); err != nil {
