@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 )
 
 func TestTerminalCleanupUsesCurrentState(t *testing.T) {
@@ -125,12 +126,17 @@ func TestRecoveryClaimsRunningMetadataInOneTransition(t *testing.T) {
 }
 
 func TestRejectedSessionLaunchReleasesItsContainer(t *testing.T) {
-	for _, scenario := range []string{"rejected start", "lost launch"} {
-		t.Run(scenario, func(t *testing.T) { checkLaunch(t, scenario, false) })
+	for _, scenario := range []string{"rejected start", "lost launch", "rejected start and removal"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { checkLaunch(t, scenario, false) })
+		})
 	}
 }
 
-func checkRejectedLaunch(t *testing.T, s *sessionManager, row record, lost bool) {
+func checkRejectedLaunch(t *testing.T, s *sessionManager, row record, scenario string) {
+	lost := scenario == "lost launch"
+	retry := scenario == "rejected start and removal"
+	attempts := 0
 	t.Helper()
 	var seen []string
 	s.ctx = t.Context()
@@ -174,6 +180,16 @@ func checkRejectedLaunch(t *testing.T, s *sessionManager, row record, lost bool)
 			if req.Method != "DELETE" {
 				t.Error(req.Method)
 			}
+			attempts++
+			if retry {
+				if s.held() != 128 {
+					t.Error("released memory before confirmed removal", s.held())
+				}
+				if attempts == 1 {
+					seen = append(seen, "removal failed")
+					return response(500, nil), nil
+				}
+			}
 			seen = append(seen, "remove agent")
 			return response(204, nil), nil
 		}
@@ -183,6 +199,13 @@ func checkRejectedLaunch(t *testing.T, s *sessionManager, row record, lost bool)
 	want := []string{"remove prepare", "start agent", "failed", "event", "remove agent"}
 	if lost {
 		want = []string{"remove prepare", "start agent", "running", "stop agent", "remove agent"}
+	}
+	if retry {
+		if s.held() != 128 {
+			t.Fatal("missing reservation during delayed cleanup", s.held())
+		}
+		want = slices.Insert(want, len(want)-1, "removal failed")
+		s.tasks.Wait()
 	}
 	if !slices.Equal(seen, want) || s.held() != 0 || len(s.jobs) != 0 {
 		t.Fatal(seen, s.held(), s.jobs)

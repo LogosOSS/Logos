@@ -101,24 +101,24 @@ func runEvery(ctx context.Context, d time.Duration, fn func(context.Context) err
 		}
 	}
 }
-func (w *worker) heartbeat(ctx context.Context) error {
+func (w *worker) heartbeat(ctx context.Context, healthPath string) error {
 	ready := w.ready.Load() && w.engine.healthy(ctx, w.cfg.workspace)
 	commands, err := w.report(ctx, ready)
 	if err != nil {
 		return err
 	}
 	if ready {
-		f, err := os.OpenFile(healthFile, os.O_CREATE|os.O_WRONLY, 0600)
+		f, err := os.OpenFile(healthPath, os.O_CREATE|os.O_WRONLY, 0600)
 		if err != nil {
 			return err
 		}
 		_ = f.Close()
 		now := time.Now()
-		if err = os.Chtimes(healthFile, now, now); err != nil {
+		if err = os.Chtimes(healthPath, now, now); err != nil {
 			return err
 		}
 	} else {
-		_ = os.Remove(healthFile)
+		_ = os.Remove(healthPath)
 	}
 	for _, command := range commands {
 		w.replies.Go(func() { w.reply(ctx, command) })
@@ -175,8 +175,8 @@ func (g *gitHub) verifyIdentity(ctx context.Context) error {
 	}
 	return nil
 }
-func (w *worker) serve(ctx context.Context) error {
-	_ = os.Remove(healthFile)
+func (w *worker) serve(ctx context.Context, healthPath string) error {
+	_ = os.Remove(healthPath)
 	if err := w.sessions.github.verifyIdentity(ctx); err != nil {
 		return err
 	}
@@ -202,7 +202,7 @@ func (w *worker) serve(ctx context.Context) error {
 		stop()
 		tasks.Wait()
 		w.replies.Wait()
-		_ = os.Remove(healthFile)
+		_ = os.Remove(healthPath)
 		closing, done := context.WithTimeout(context.Background(), 3*time.Second)
 		_, _ = w.report(closing, false)
 		done()
@@ -230,7 +230,9 @@ func (w *worker) serve(ctx context.Context) error {
 	}
 	started = true
 	w.ready.Store(true)
-	tasks.Go(func() { runEvery(runtime, 5*time.Second, w.heartbeat) })
+	tasks.Go(func() {
+		runEvery(runtime, 5*time.Second, func(ctx context.Context) error { return w.heartbeat(ctx, healthPath) })
+	})
 	tasks.Go(func() { runEvery(runtime, 30*time.Second, w.cleanup) })
 	tasks.Go(func() { runEvery(runtime, 2*time.Second, w.sampleMemory) })
 	<-runtime.Done()
@@ -262,7 +264,7 @@ func run(ctx context.Context) error {
 	w := &worker{cfg: cfg, core: core, engine: newEngine(id.Installation)}
 	defer w.engine.http.CloseIdleConnections()
 	w.sessions = newSessionManager(w)
-	err = w.serve(ctx)
+	err = w.serve(ctx, healthFile)
 	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
 		return cause
 	}

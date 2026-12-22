@@ -304,8 +304,8 @@ func checkLaunch(t *testing.T, profile string, recovering bool) {
 		}
 	})
 	s := newSessionManager(&worker{cfg: cfg, core: c, engine: e})
-	if profile == "rejected start" || profile == "lost launch" {
-		checkRejectedLaunch(t, s, row, profile == "lost launch")
+	if profile == "rejected start" || profile == "lost launch" || profile == "rejected start and removal" {
+		checkRejectedLaunch(t, s, row, profile)
 		return
 	}
 	wantFailure := []string{"running", "finalizing", "failed"}
