@@ -34,6 +34,7 @@ type warmWaiter struct {
 	tokens            int
 	priority          QueuePriority
 	lease             *WarmLease
+	checked           <-chan struct{}
 }
 
 func (r *Registry) enqueueWarm(model string, w *warmWaiter) {
@@ -76,18 +77,22 @@ func (r *Registry) dispatchWarm(model string) {
 		w.lease.PredictedProvider = w.predictedProvider
 		return true
 	})
-	if len(rest) == 0 {
-		delete(r.warmQueue, model)
-	} else {
-		r.warmQueue[model] = rest
-		for _, waiter := range rest {
-			r.startColdLocked(model, waiter)
-		}
-	}
 	// Dropping the last canceled request also releases a pending drain,
 	// even when no lease or status changes.
 	if len(rest) != len(queue) {
 		r.wakeScheduler()
+	}
+	if len(rest) == 0 {
+		delete(r.warmQueue, model)
+		return
+	}
+	r.warmQueue[model] = rest
+	// One dispatch checks the whole model. All remaining waiters can
+	// sleep until capacity changes again, including those still waking.
+	changed := r.changeLocked()
+	for _, waiter := range rest {
+		waiter.checked = changed
+		r.startColdLocked(model, waiter)
 	}
 }
 
@@ -122,38 +127,51 @@ func (r *Registry) AcquireQueued(ctx context.Context, providers []int64, model s
 	if r.metrics != nil {
 		r.metrics.holds.WithLabelValues(r.holdReason(w, model)).Inc()
 	}
+	if err := r.waitForWarmLocked(model, w); err != nil {
+		r.recordPrefix(keys, preferred, 0)
+		r.mu.Unlock()
+		if w.lease != nil {
+			w.lease.Release()
+		}
+		return nil, err
+	}
+	r.recordPrefix(keys, preferred, w.lease.Provider)
+	if r.metrics != nil {
+		r.metrics.wait.Observe(time.Since(w.arrived).Seconds())
+	}
+	r.prefix.record(keys, w.lease.Provider, time.Now())
+	r.mu.Unlock()
+	return w.lease, nil
+}
+
+// Enter and return with r.mu held. Release it only while waiting for
+// cancellation or a change to the worker snapshot.
+func (r *Registry) waitForWarmLocked(model string, w *warmWaiter) error {
+	r.dispatchWarm(model)
 	for first := true; ; first = false {
-		r.dispatchWarm(model)
-		if err := ctx.Err(); err != nil {
-			lease := w.lease
-			r.recordPrefix(keys, preferred, 0)
-			r.mu.Unlock()
-			if lease != nil {
-				lease.Release()
+		if err := w.ctx.Err(); err != nil {
+			// Cancellation can race with the eligibility check itself.
+			// Don't leave demand behind until another worker update.
+			if w.lease == nil && slices.Contains(r.warmQueue[model], w) {
+				r.dispatchWarm(model)
 			}
-			return nil, err
+			return err
 		}
 		if w.lease != nil {
-			r.recordPrefix(keys, preferred, w.lease.Provider)
-			if r.metrics != nil {
-				r.metrics.wait.Observe(time.Since(w.arrived).Seconds())
-			}
-			r.prefix.record(keys, w.lease.Provider, time.Now())
-			r.mu.Unlock()
-			return w.lease, nil
+			return nil
 		}
 		if first {
 			r.hintDemandCycle(model, w)
 		}
-		if r.warmChanged == nil {
-			r.warmChanged = make(chan struct{})
-		}
-		changed := r.warmChanged
+		changed := w.checked
 		r.mu.Unlock()
 		select {
-		case <-ctx.Done():
+		case <-w.ctx.Done():
 		case <-changed:
 		}
 		r.mu.Lock()
+		if w.lease == nil && w.checked != r.warmChanged {
+			r.dispatchWarm(model)
+		}
 	}
 }
