@@ -28,14 +28,51 @@ class RegistryWorkflowsTest(unittest.TestCase):
         self.assertNotIn("github.event_name == 'pull_request'", source)
         self.assertIn("github.event_name == 'pull_request_target'", source)
 
+        self.assertIn(
+            "format('pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha)",
+            build["run-name"],
+        )
+
+    def test_only_same_repository_pull_requests_check_out_the_head(self):
+        jobs = workflow("logos_build-and-push-docker.yml")["jobs"]
+        for job in jobs.values():
+            if "github.event_name != 'pull_request_target'" not in job["if"] or "||" in job["if"]:
+                self.assertIn("github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos'", job["if"])
+        builder = workflow("logos_build-image.yml")["jobs"]["build"]
+        for job in (builder, jobs["build-workernode-mlx"], jobs["check-workernode-build"]):
+            checkout = next(s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+            self.assertEqual(checkout["with"]["ref"], "${{ github.event.pull_request.head.sha || github.sha }}")
+            self.assertIs(checkout["with"]["persist-credentials"], False)
+            self.assertNotIn("allow-unsafe-pr-checkout", checkout["with"])
+
+    def test_worker_reuse_compares_the_built_commit_even_after_the_pull_request_advances(self):
+        jobs = workflow("logos_build-and-push-docker.yml")["jobs"]
         previous_build = next(
             step
-            for step in build["jobs"]["check-workernode-build"]["steps"]
+            for step in jobs["check-workernode-build"]["steps"]
             if step.get("name") == "Find previous successful worker build"
         )["with"]["script"]
-        self.assertIn("context.payload.pull_request.base.ref", previous_build)
-        self.assertIn("pull?.head?.sha", previous_build)
-        self.assertNotIn('setOutput("head-sha", run.head_sha)', previous_build)
+        harness = """
+            const context = {repo: {}, runId: 3, payload: {pull_request: {number: 7}}};
+            const core = {setOutput: (name, value) => console.log(value)};
+            const runs = [
+              {id: 3, display_title: 'pr-7-' + 'c'.repeat(40)},
+              {id: 2, display_title: 'pr-77-' + 'd'.repeat(40)},
+              {id: 1, display_title: 'pr-7-' + 'b'.repeat(40), head_sha: 'a'.repeat(40),
+               pull_requests: [{number: 7, head: {sha: 'c'.repeat(40)}}]},
+            ];
+            const github = {
+              rest: {actions: {listWorkflowRuns: ({event}) =>
+                ({data: {workflow_runs: event === 'pull_request_target' ? runs : []}})}},
+              paginate: () => [{name: 'Build Logos Worker Node (vLLM) / build (0)', conclusion: 'success'}]
+            };
+        """
+        script = harness + "(async () => {" + previous_build + "})();"
+        output = subprocess.check_output(["node", "-e", script], text=True)
+        self.assertEqual(output.strip(), "b" * 40)
+        copy = jobs["tag-workernode-vllm"]["steps"][-1]
+        self.assertIn('"$IMAGE:pr-$PULL_REQUEST-$PREVIOUS_SHA"', copy["run"])
+        self.assertEqual(copy["env"]["PREVIOUS_SHA"], "${{ needs.check-workernode-build.outputs.previous-sha }}")
 
     def test_builds_do_not_expose_package_write_credentials_to_dockerfiles(self):
         builder = workflow("logos_build-image.yml")

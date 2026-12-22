@@ -7,6 +7,9 @@
 # jobs explicitly check out the untrusted PR head without exposing credentials to it.
 
 name: Logos - Build
+# Keep the exact image tag for deployments and worker reuse. The pull request
+# linked to a historical run can already point at a newer commit.
+run-name: ${{ github.event_name == 'pull_request_target' && format('pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) || '' }}
 
 on:
   pull_request_target:
@@ -34,12 +37,14 @@ concurrency:
 jobs:
   check-workernode-build:
     name: Check whether the vLLM worker must be built
+    if: ${{ github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: read
     outputs:
       build: ${{ steps.decision.outputs.build }}
+      previous-sha: ${{ steps.previous-build.outputs.head-sha }}
     steps:
       - name: Checkout pull request head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,17 +69,14 @@ jobs:
               owner,
               repo,
               workflow_id: "logos_build-and-push-docker.yml",
-              branch: context.payload.pull_request.base.ref,
               event: "pull_request_target",
-              per_page: 30,
+              per_page: 100,
             });
 
-            const previousRuns = response.data.workflow_runs.filter(run =>
-              run.id !== context.runId &&
-              run.pull_requests?.some(pull => pull.number === pullNumber)
-            );
-
-            for (const run of previousRuns) {
+            const tag = new RegExp(`^pr-${pullNumber}-([0-9a-f]{40})$`);
+            for (const run of response.data.workflow_runs) {
+              const match = tag.exec(run.display_title);
+              if (!match || run.id === context.runId) continue;
               const jobs = await github.paginate(
                 github.rest.actions.listJobsForWorkflowRun,
                 { owner, repo, run_id: run.id, filter: "latest", per_page: 100 },
@@ -85,11 +87,8 @@ jobs:
               );
 
               if (successfulWorker) {
-                const pull = run.pull_requests.find(candidate => candidate.number === pullNumber);
-                if (pull?.head?.sha) {
-                  core.setOutput("head-sha", pull.head.sha);
-                  return;
-                }
+                core.setOutput("head-sha", match[1]);
+                return;
               }
             }
 
@@ -103,7 +102,7 @@ jobs:
           CURRENT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           PREVIOUS_SUCCESSFUL_SHA: ${{ steps.previous-build.outputs.head-sha }}
           ACTOR: ${{ github.actor }}
-          PULL_REQUEST_IMAGE: ghcr.io/logososs/logos-workernode-vllm:pr-${{ github.event.pull_request.number }}
+          PULL_REQUEST_IMAGE: ghcr.io/logososs/logos-workernode-vllm:pr-${{ github.event.pull_request.number }}-${{ steps.previous-build.outputs.head-sha }}
         run: |
           set -euo pipefail
 
@@ -142,7 +141,7 @@ jobs:
             ':(exclude,glob)logos-workernode/tools/**/*.md' \
             .github/workflows/logos_build-and-push-docker.yml \
             .github/workflows/logos_build-image.yml; then
-            # A skipped build still tags the pr-<number> image with the commit, so that image has to exist. A run that
+            # A skipped build retags the exact image that we compared against, so that image has to exist. A run that
             # published nothing, such as one of Dependabot, leaves none. Dependabot cannot publish, so it never
             # needs one.
             if [ "$ACTOR" != "dependabot[bot]" ] && ! docker buildx imagetools inspect "$PULL_REQUEST_IMAGE" > /dev/null; then
@@ -416,10 +415,12 @@ jobs:
           IMAGE: ghcr.io/logososs/logos-workernode-vllm
           PULL_REQUEST: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PREVIOUS_SHA: ${{ needs.check-workernode-build.outputs.previous-sha }}
         run: |
           docker buildx imagetools create \
             --tag "$IMAGE:pr-$PULL_REQUEST-$HEAD_SHA" \
-            "$IMAGE:pr-$PULL_REQUEST"
+            --tag "$IMAGE:pr-$PULL_REQUEST" \
+            "$IMAGE:pr-$PULL_REQUEST-$PREVIOUS_SHA"
 
   build-workernode-mlx:
     name: Build Logos Worker Node (MLX / Apple Silicon)
