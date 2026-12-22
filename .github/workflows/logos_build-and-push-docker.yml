@@ -1,10 +1,10 @@
 # Logos images are published exclusively to ghcr.io/logososs.
 # Main publishes latest and the full commit hash; releases publish version tags;
 # same-repository PRs publish pr-<number> and pr-<number>-<commit hash>.
-# Dependabot builds without publishing.
+# Dependabot (GitHub user ID 49699333) builds without publishing.
 # Set new packages to Public once so deployments can pull without credentials.
 # pull_request_target keeps the package-writing workflow graph on protected main;
-# jobs explicitly check out the untrusted PR head without exposing credentials to it.
+# BuildKit reads the public Git context directly at the exact source commit.
 
 name: Logos - Build
 # Keep the exact image tag for deployments and worker reuse. The pull request
@@ -37,7 +37,7 @@ concurrency:
 jobs:
   check-workernode-build:
     name: Check whether the vLLM worker must be built
-    if: ${{ github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.id == github.event.repository.id }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -46,12 +46,14 @@ jobs:
       build: ${{ steps.decision.outputs.build }}
       previous-sha: ${{ steps.previous-build.outputs.head-sha }}
     steps:
-      - name: Checkout pull request head
+      # Use the base checkout for git diff. The full history includes the
+      # same-repository head without putting any PR files on the runner.
+      - name: Fetch history for the worker comparison
+        if: ${{ github.event_name == 'pull_request_target' && github.event.action == 'synchronize' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       # A pull request keeps the same pr-<number> image tag for its lifetime.
       # Use the commit of the last successful worker job as the baseline. This
@@ -101,7 +103,7 @@ jobs:
           EVENT_ACTION: ${{ github.event.action }}
           CURRENT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           PREVIOUS_SUCCESSFUL_SHA: ${{ steps.previous-build.outputs.head-sha }}
-          ACTOR: ${{ github.actor }}
+          PUBLISH: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
           PULL_REQUEST_IMAGE: ghcr.io/logososs/logos-workernode-vllm:pr-${{ github.event.pull_request.number }}-${{ steps.previous-build.outputs.head-sha }}
         run: |
           set -euo pipefail
@@ -144,7 +146,7 @@ jobs:
             # A skipped build retags the exact image that we compared against, so that image has to exist. A run that
             # published nothing, such as one of Dependabot, leaves none. Dependabot cannot publish, so it never
             # needs one.
-            if [ "$ACTOR" != "dependabot[bot]" ] && ! docker buildx imagetools inspect "$PULL_REQUEST_IMAGE" > /dev/null; then
+            if [ "$PUBLISH" = true ] && ! docker buildx imagetools inspect "$PULL_REQUEST_IMAGE" > /dev/null; then
               echo "build=true" >> "$GITHUB_OUTPUT"
               echo "Building worker: $PULL_REQUEST_IMAGE cannot be read, so there is nothing to tag."
             else
@@ -156,17 +158,16 @@ jobs:
             echo "Building worker: build inputs changed since $PREVIOUS_SUCCESSFUL_SHA."
           fi
 
-  # The local builder uses a checkout without credentials and passes no token
-  # to Dockerfiles. Keep display names stable for required checks and worker reuse.
+  # Keep display names stable for required checks and worker reuse.
   build-server-pr:
     name: Build Logos Server
-    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.id == github.event.repository.id }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
       context: .
       file: logos-orchestrator/Dockerfile
       # GHA build cache. Without this the reusable workflow defaults to
@@ -195,7 +196,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
       context: .
       file: logos-orchestrator/Dockerfile
       # GHA build cache. Without this the reusable workflow defaults to
@@ -217,30 +218,30 @@ jobs:
 
   build-inference-gateway:
     name: Build Logos Inference Gateway
-    if: ${{ github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.id == github.event.repository.id }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
-      context: ./logos-gateway
-      file: ./logos-gateway/Dockerfile
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      context: logos-gateway
+      file: Dockerfile
       cache: true
       cache-scope: logos-gateway
       image: logos-gateway
 
   build-webservice-pr:
     name: Build Logos Webservice
-    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.id == github.event.repository.id }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
-      context: ./logos-webservice
-      file: ./logos-webservice/Dockerfile
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      context: logos-webservice
+      file: Dockerfile
       # Same cold-runner problem: the expensive mvn build runs in the
       # non-final `builder` stage, so max mode is needed to export those
       # layers (default min would only cache the final JRE stage).
@@ -257,9 +258,9 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
-      context: ./logos-webservice
-      file: ./logos-webservice/Dockerfile
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      context: logos-webservice
+      file: Dockerfile
       # Same cold-runner problem: the expensive mvn build runs in the
       # non-final `builder` stage, so max mode is needed to export those
       # layers (default min would only cache the final JRE stage).
@@ -270,15 +271,15 @@ jobs:
 
   build-ui-pr:
     name: Build Logos UI
-    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.id == github.event.repository.id }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
-      context: ./logos-ui
-      file: ./logos-ui/Dockerfile
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      context: logos-ui
+      file: Dockerfile
       # Same cold-runner problem: `npm ci` and `ng build` run in the
       # non-final `build` stage, so max mode is needed to export those
       # layers (default min would only cache the final nginx stage).
@@ -295,9 +296,9 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
-      context: ./logos-ui
-      file: ./logos-ui/Dockerfile
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      context: logos-ui
+      file: Dockerfile
       # Same cold-runner problem: `npm ci` and `ng build` run in the
       # non-final `build` stage, so max mode is needed to export those
       # layers (default min would only cache the final nginx stage).
@@ -308,15 +309,15 @@ jobs:
 
   build-db-pr:
     name: Build Logos DB
-    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.id == github.event.repository.id }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
-      context: ./db
-      file: ./db/Dockerfile
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      context: db
+      file: Dockerfile
       # min mode (the default) is sufficient: everything runs in the final
       # stage, so the resulting image's layers are the whole cache.
       cache: true
@@ -331,9 +332,9 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
-      context: ./db
-      file: ./db/Dockerfile
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      context: db
+      file: Dockerfile
       # min mode (the default) is sufficient: everything runs in the final
       # stage, so the resulting image's layers are the whole cache.
       cache: true
@@ -343,15 +344,15 @@ jobs:
   build-workernode-vllm-pr:
     name: Build Logos Worker Node (vLLM)
     needs: check-workernode-build
-    if: ${{ needs.check-workernode-build.outputs.build == 'true' && (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos') }}
+    if: ${{ needs.check-workernode-build.outputs.build == 'true' && (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.id == github.event.repository.id) }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
-      context: ./logos-workernode
-      file: ./logos-workernode/Dockerfile
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      context: logos-workernode
+      file: Dockerfile
       # min mode (the default) stays here: everything runs in the final
       # stage, and this is by far the largest image — max mode would
       # export every intermediate CUDA/vLLM layer and could consume the
@@ -374,9 +375,9 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
-      context: ./logos-workernode
-      file: ./logos-workernode/Dockerfile
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      context: logos-workernode
+      file: Dockerfile
       # min mode (the default) stays here: everything runs in the final
       # stage, and this is by far the largest image — max mode would
       # export every intermediate CUDA/vLLM layer and could consume the
@@ -395,7 +396,7 @@ jobs:
   tag-workernode-vllm:
     name: Tag Logos Worker Node (vLLM)
     needs: check-workernode-build
-    if: ${{ needs.check-workernode-build.outputs.build == 'false' && github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' && github.actor != 'dependabot[bot]' }}
+    if: ${{ needs.check-workernode-build.outputs.build == 'false' && github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.id == github.event.repository.id && github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
     runs-on: ubuntu-latest
     permissions:
       packages: write
@@ -424,20 +425,14 @@ jobs:
 
   build-workernode-mlx:
     name: Build Logos Worker Node (MLX / Apple Silicon)
-    if: ${{ github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.id == github.event.repository.id }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-
       - name: Log in to GitHub Container Registry
-        if: ${{ github.actor != 'dependabot[bot]' }}
+        if: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -455,6 +450,7 @@ jobs:
           # the consumer, and nothing in CI catches a publish/consumer
           # mismatch.
           images: ghcr.io/logososs/logos-workernode-mlx
+          labels: org.opencontainers.image.revision=${{ github.event.pull_request.head.sha || github.sha }}
           # The same tags as the images of logos_build-image.yml.
           tags: |
             type=raw,value=pr-${{ github.event.pull_request.number }},enable=${{ github.event_name == 'pull_request_target' }}
@@ -478,10 +474,10 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           github-token: ""
-          context: ./logos-workernode
-          file: ./logos-workernode/Dockerfile.mlx
+          context: ${{ github.server_url }}/${{ github.repository }}.git#${{ github.event.pull_request.head.sha || github.sha }}:logos-workernode
+          file: Dockerfile.mlx
           platforms: linux/arm64
-          push: ${{ github.actor != 'dependabot[bot]' }}
+          push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # The commit shown as this worker's version; see the vLLM worker job.
@@ -492,13 +488,13 @@ jobs:
 
   build-node-manager-pr:
     name: Build Logos Node Manager
-    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.id == github.event.repository.id }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
       # The repository root, because the image also carries the compose files of the commit.
       context: .
       file: logos-node-manager/Dockerfile
@@ -512,7 +508,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
       # The repository root, because the image also carries the compose files of the commit.
       context: .
       file: logos-node-manager/Dockerfile
@@ -520,13 +516,13 @@ jobs:
 
   build-agent-pr:
     name: Build Logos Agent Runner
-    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.id == github.event.repository.id }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
       # Built from the repository root: the Dockerfile copies paths under
       # logos-agent, matching how the orchestrator image is built.
       context: .
@@ -541,7 +537,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
       # Built from the repository root: the Dockerfile copies paths under
       # logos-agent, matching how the orchestrator image is built.
       context: .
@@ -550,13 +546,13 @@ jobs:
 
   build-agent-gateway-pr:
     name: Build Logos Agent Gateway
-    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.id == github.event.repository.id }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
       # Built from the repository root like the other agent images: the
       # `file` path is resolved relative to the context, so a context of the
       # gateway's own directory would look for the Dockerfile inside itself.
@@ -572,7 +568,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
       # Built from the repository root like the other agent images: the
       # `file` path is resolved relative to the context, so a context of the
       # gateway's own directory would look for the Dockerfile inside itself.
@@ -582,13 +578,13 @@ jobs:
 
   build-rate-gateway-pr:
     name: Build Logos Rate Gateway
-    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.id == github.event.repository.id }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
       # Same root context as the agent gateway: the nginx configuration and
       # entrypoint are COPYed from rate-limit-gateway/ (and must be
       # whitelisted in .dockerignore for that to work).
@@ -604,7 +600,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
       # Same root context as the agent gateway: the nginx configuration and
       # entrypoint are COPYed from rate-limit-gateway/ (and must be
       # whitelisted in .dockerignore for that to work).
@@ -614,13 +610,13 @@ jobs:
 
   build-agent-workspace-pr:
     name: Build Logos Agent Workspace
-    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.id == github.event.repository.id }}
     uses: ./.github/workflows/logos_build-image.yml
     permissions:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
       context: .
       file: logos-agent/workspace/Dockerfile
       image: logos-agent-workspace
@@ -633,7 +629,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor != 'dependabot[bot]' }}
+      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
       context: .
       file: logos-agent/workspace/Dockerfile
       image: logos-agent-workspace

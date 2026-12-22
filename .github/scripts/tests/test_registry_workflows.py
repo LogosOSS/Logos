@@ -33,17 +33,28 @@ class RegistryWorkflowsTest(unittest.TestCase):
             build["run-name"],
         )
 
-    def test_only_same_repository_pull_requests_check_out_the_head(self):
+    def test_only_same_repository_pull_requests_are_built_and_only_trusted_history_is_checked_out(self):
         jobs = workflow("logos_build-and-push-docker.yml")["jobs"]
         for job in jobs.values():
             if "github.event_name != 'pull_request_target'" not in job["if"] or "||" in job["if"]:
-                self.assertIn("github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos'", job["if"])
-        builder = workflow("logos_build-image.yml")["jobs"]["build"]
-        for job in (builder, jobs["build-workernode-mlx"], jobs["check-workernode-build"]):
-            checkout = next(s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@"))
-            self.assertEqual(checkout["with"]["ref"], "${{ github.event.pull_request.head.sha || github.sha }}")
-            self.assertIs(checkout["with"]["persist-credentials"], False)
-            self.assertNotIn("allow-unsafe-pr-checkout", checkout["with"])
+                self.assertIn("github.event.pull_request.head.repo.id == github.event.repository.id", job["if"])
+        checkout = jobs["check-workernode-build"]["steps"][0]
+        self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
+        self.assertNotIn("ref", checkout["with"])
+        self.assertEqual(checkout["with"]["fetch-depth"], 0)
+        self.assertIs(checkout["with"]["persist-credentials"], False)
+
+    def test_dependabot_cannot_publish_or_retag_images(self):
+        jobs = workflow("logos_build-and-push-docker.yml")["jobs"]
+        guard = "github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333"
+        for job in jobs.values():
+            if "uses" in job:
+                self.assertIn(guard, job["with"]["push"])
+        self.assertIn(guard, jobs["tag-workernode-vllm"]["if"])
+        self.assertIn(guard, jobs["check-workernode-build"]["steps"][-1]["env"]["PUBLISH"])
+        mlx = jobs["build-workernode-mlx"]["steps"]
+        self.assertIn(guard, next(s["if"] for s in mlx if s.get("uses", "").startswith("docker/login-action@")))
+        self.assertIn(guard, mlx[-1]["with"]["push"])
 
     def test_worker_reuse_compares_the_built_commit_even_after_the_pull_request_advances(self):
         jobs = workflow("logos_build-and-push-docker.yml")["jobs"]
@@ -77,11 +88,15 @@ class RegistryWorkflowsTest(unittest.TestCase):
     def test_builds_do_not_expose_package_write_credentials_to_dockerfiles(self):
         builder = workflow("logos_build-image.yml")
         callers = workflow("logos_build-and-push-docker.yml")["jobs"]
+        context = (
+            "${{ github.server_url }}/${{ github.repository }}.git#"
+            "${{ github.event.pull_request.head.sha || github.sha }}"
+        )
         for job in (builder["jobs"]["build"], callers["build-workernode-mlx"]):
             steps = job["steps"]
-            checkout = next(s for s in steps if s.get("uses", "").startswith("actions/checkout@"))
-            self.assertIs(checkout["with"]["persist-credentials"], False)
+            self.assertNotIn("actions/checkout@", json.dumps(steps))
             build = next(s for s in steps if s.get("uses", "").startswith("docker/build-push-action@"))
+            self.assertTrue(build["with"]["context"].startswith(context))
             self.assertEqual(build["with"]["github-token"], "")
             for secret_input in ("secrets", "secret-envs", "secret-files"):
                 self.assertNotIn(secret_input, build["with"])
@@ -89,6 +104,20 @@ class RegistryWorkflowsTest(unittest.TestCase):
             meta = next(s for s in steps if s.get("uses", "").startswith("docker/metadata-action@"))
             latest = next(line for line in meta["with"]["tags"].splitlines() if "value=latest" in line)
             self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", latest)
+
+    def test_dockerfiles_are_relative_to_the_git_context(self):
+        jobs = workflow("logos_build-and-push-docker.yml")["jobs"]
+        builder = workflow("logos_build-image.yml")["jobs"]["build"]["steps"][-1]["with"]
+        self.assertIn("inputs.context != '.' && format(':{0}', inputs.context) || ''", builder["context"])
+        self.assertEqual(builder["file"], "${{ inputs.file }}")
+        for name, job in jobs.items():
+            if "uses" in job:
+                context = ROOT / job["with"]["context"]
+                self.assertTrue((context / job["with"]["file"]).is_file(), name)
+        mlx = jobs["build-workernode-mlx"]["steps"][-1]["with"]
+        self.assertTrue(mlx["context"].endswith(":logos-workernode"))
+        self.assertEqual(mlx["file"], "Dockerfile.mlx")
+        self.assertTrue((ROOT / "logos-workernode" / mlx["file"]).is_file())
 
     def test_pull_request_build_caches_are_isolated_from_trusted_builds(self):
         builder = workflow("logos_build-image.yml")["jobs"]["build"]
@@ -142,6 +171,9 @@ class RegistryWorkflowsTest(unittest.TestCase):
         events = cleanup.get("on", cleanup.get(True))
         self.assertEqual(events["pull_request_target"]["branches"], ["main"])
         self.assertEqual(cleanup["concurrency"]["group"], "Logos - Build-${{ github.event.pull_request.number }}")
+        self.assertIn(
+            "github.event.pull_request.head.repo.id == github.event.repository.id", cleanup["jobs"]["cleanup"]["if"]
+        )
         checkout = cleanup["jobs"]["cleanup"]["steps"][0]
         self.assertEqual(checkout["with"]["ref"], "${{ github.event.repository.default_branch }}")
         self.assertIs(checkout["with"]["persist-credentials"], False)

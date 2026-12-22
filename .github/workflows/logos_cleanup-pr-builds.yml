@@ -19,7 +19,7 @@ permissions:
 jobs:
   cleanup:
     name: Delete PR builds from GHCR
-    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ github.event.pull_request.head.repo.id == github.event.repository.id }}
     runs-on: ubuntu-latest
     steps:
       # This privileged workflow must never check out or execute the PR head.
