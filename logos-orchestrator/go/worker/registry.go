@@ -72,6 +72,7 @@ type Registry struct {
 	coldCooldown                 map[coldKey]time.Time
 	maintenance                  *maintenanceLeases
 	warmChanged                  chan struct{}
+	reconnect                    reconnectWindow
 	warmQueue                    map[string][]*warmWaiter
 	warmRound                    map[string]int
 	Profiles                     liveProfileStore
@@ -161,6 +162,7 @@ func NewRegistry(stale time.Duration) *Registry {
 	r := &Registry{StreamLimits: DefaultStreamLimits(), tickets: make(map[string]ticket), sessions: make(map[int64]*session), stale: stale}
 	r.configureCold()
 	r.planner = newResidencyPolicy()
+	r.reconnect.started = time.Now()
 	r.prefix.disabled = prefixDisabled()
 	return r
 }
@@ -234,6 +236,7 @@ func (r *Registry) attach(ctx context.Context, conn *websocket.Conn, a Admission
 	}
 	old := r.sessions[a.Provider]
 	r.sessions[a.Provider] = s
+	r.wakeScheduler()
 	r.mu.Unlock()
 	if old != nil {
 		old.stop(errors.New("Worker session replaced"))
@@ -244,10 +247,7 @@ func (r *Registry) attach(ctx context.Context, conn *websocket.Conn, a Admission
 
 func (r *Registry) detach(s *session) {
 	r.mu.Lock()
-	if r.sessions[s.Provider] == s {
-		delete(r.sessions, s.Provider)
-		r.wakeScheduler()
-	}
+	r.disconnectLocked(s)
 	r.mu.Unlock()
 	s.stop(ErrOffline)
 	s.conn.CloseNow()
@@ -350,6 +350,7 @@ func (r *Registry) receive(s *session, f Frame) error {
 			s.Worker = strings.TrimSpace(f.Worker)
 		}
 		if f.Type == "hello" {
+			r.wakeScheduler()
 			s.actions = helloActions(f.Actions)
 			s.canCancel = s.actions["cancel_command"]
 			s.calibration.model = f.CalibratingModel

@@ -159,7 +159,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		requiredKind = "logosnode"
 	}
 	choiceStart := time.Now()
-	choices, bad := a.choices(r.Context(), key, r.Header, strings.TrimSpace(requested), p, requiredKind)
+	choices, bad := a.selectDeployments(r.Context(), key, r.Header, strings.TrimSpace(requested), p, requiredKind, true)
 	choiceTime := time.Since(choiceStart)
 	if bad == nil && choices[0].kind == "cloud" {
 		if a.Gateway == nil || strings.HasPrefix(strings.ToLower(choices[0].name), "logos-v") {
@@ -180,7 +180,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		return
 	}
 	clientTimeout := requestTimeout(p["timeout_s"])
-	store := ledger{db: a.DB, owner: a.RequestOwner}
+	store := ledger{db: a.DB, owner: a.RequestOwner, route: a.observeQueue(choices)}
 	ip := ""
 	if a.ClientIP != nil {
 		ip = a.ClientIP(r)
@@ -267,6 +267,8 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	}
 	acquire, stop := context.WithTimeout(r.Context(), queueTimeout)
 	beforeQueue := a.readiness(providers, model, promptTokens)
+	_, modelDepth := a.Workers.QueueDepth(model)
+	store.route.capture(choices, beforeQueue, modelDepth)
 	for _, d := range choices {
 		if _, ok := beforeQueue[d.provider]; !ok {
 			a.Metrics.Unavailable(d.name, d.providerName)
@@ -292,6 +294,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		return
 	}
 	track.Start(lease.Provider)
+	store.route.scheduled, _ = a.Workers.QueueDepth(model)
 	defer lease.Release()
 	// Authorization, maintenance and the requested policy may have changed while
 	// the request was waiting for capacity. Revalidate before spending its quota.
@@ -359,8 +362,11 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	if !stream {
 		ctx, stop := context.WithTimeout(r.Context(), timeout)
 		relayStart := time.Now()
+		outcome.called = &relayStart
 		result, problem := effort.infer(func() (worker.Frame, error) { return lease.Infer(ctx, params) })
-		a.Traces.Add(trace, "rpc.send_command", time.Since(relayStart), 1)
+		returned := time.Now()
+		outcome.returned = &returned
+		a.Traces.Add(trace, "rpc.send_command", returned.Sub(relayStart), 1)
 		stop()
 		if problem != nil {
 			switch {
@@ -385,8 +391,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 				fail(502, "Invalid audio response")
 				return
 			}
-			now := time.Now()
-			outcome.first = &now
+			outcome.first = &returned
 			status, reason = "success", ""
 			w.Header().Set("Content-Type", media)
 			w.WriteHeader(result.Status)
@@ -400,8 +405,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 				fail(502, "Invalid provider response")
 				return
 			}
-			now := time.Now()
-			outcome.first = &now
+			outcome.first = &returned
 			if outcome.failed {
 				reason = "GPU worker reported a provider error"
 			} else {
@@ -424,6 +428,8 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	var prefix []byte
 	var binarySize int64
 	binaryMedia := ""
+	streamStart := time.Now()
+	outcome.called = &streamStart
 	err = streamWithRetry(r.Context(), lease, model, window, params, idle, effort, func(chunk []byte, _ int, media string) error {
 		if path == "v1/audio/speech" && len(chunk) > 0 {
 			mt, _, parseErr := mime.ParseMediaType(media)
@@ -475,6 +481,8 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		}
 		return http.NewResponseController(w).Flush()
 	})
+	returned := time.Now()
+	outcome.returned = &returned
 	if binaryMedia != "" {
 		if outcome.full {
 			outcome.response, _ = json.Marshal(map[string]any{"binary_response": true, "content_type": binaryMedia, "size": binarySize})

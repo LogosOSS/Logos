@@ -82,7 +82,7 @@ func (a *API) cachedAnswer(w http.ResponseWriter, r *http.Request, c identity.Ca
 	if a.ClientIP != nil {
 		ip = a.ClientIP(r)
 	}
-	rec, err := beginRecord(ctx, tx, a.RequestOwner, c, r, raw, ip, at, timeout)
+	rec, err := beginRecord(ctx, tx, a.RequestOwner, routingObservation{}, c, r, raw, ip, at, timeout)
 	if err != nil {
 		return nil, false
 	}

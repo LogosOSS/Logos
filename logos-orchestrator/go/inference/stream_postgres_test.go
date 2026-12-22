@@ -253,5 +253,22 @@ func TestLocalKeepaliveBeforeWorkerReply(t *testing.T) {
 		t.Fatalf("logged %q tokens=%d: %v", content, count, err)
 	}
 	checkStreamSettlement(t, f, id, "success")
+	var recorded bool
+	err = f.db.QueryRow(`SELECT coalesce(
+  initial_priority = priority_when_scheduled AND initial_priority IN ('low','normal','high')
+  AND queue_depth_at_enqueue=0 AND queue_depth_at_schedule=0 AND queue_depth_at_arrival=0
+  AND timestamp_provider_call >= timestamp_forwarding AND timestamp_provider_response >= time_at_first_token
+  AND timestamp_provider_response <= timestamp_response
+  AND jsonb_array_length(candidates)=1 AND (candidates->0->>'model_id')::int=model_id
+  AND (candidates->0->>'provider_id')::int=provider_id AND candidates->0->>'provider_type'='logosnode'
+  AND candidates->0->>'state' IS NOT NULL AND candidates->0->>'queue_depth'='0'
+  AND (candidates->0->>'expected_wait_s')::real>=0, false)
+  FROM log_entry CROSS JOIN LATERAL (SELECT classification_statistics#>'{routing_decision,candidates}' AS candidates) d
+  WHERE request_id=$1`, id).Scan(&recorded)
+	if err != nil || !recorded {
+		var state string
+		_ = f.db.QueryRow(`SELECT json_build_array(initial_priority,priority_when_scheduled,queue_depth_at_enqueue,queue_depth_at_schedule,queue_depth_at_arrival,timestamp_forwarding,timestamp_provider_call,time_at_first_token,timestamp_provider_response,timestamp_response,classification_statistics,model_id,provider_id)::text FROM log_entry WHERE request_id=$1`, id).Scan(&state)
+		t.Fatalf("missing routing details or inconsistent dispatch timestamps: %v, %s", err, state)
+	}
 	checkStreamCleanup(t, mux)
 }

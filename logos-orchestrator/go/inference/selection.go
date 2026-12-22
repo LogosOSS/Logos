@@ -181,6 +181,11 @@ func bestReadyModel(all []deployment, ranked []classification.Candidate, policy 
 }
 
 func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, model string, payload map[string]any, requiredKind string) ([]deployment, *fault) {
+	// Cache lookups, job submission and grant rechecks only inspect eligibility.
+	return a.selectDeployments(ctx, c, h, model, payload, requiredKind, false)
+}
+
+func (a *API) selectDeployments(ctx context.Context, c identity.Caller, h http.Header, model string, payload map[string]any, requiredKind string, execute bool) ([]deployment, *fault) {
 	if benchmark, ok := ctx.Value(benchmarkKey{}).(BenchmarkTarget); ok {
 		return a.benchmarkDeployment(ctx, benchmark, model)
 	}
@@ -241,8 +246,9 @@ func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, mod
 		all = slices.DeleteFunc(all, func(d deployment) bool { return d.kind != requiredKind })
 	}
 	var eligible []deployment
+	named := model != ""
 	multipleModels := false
-	if model == "" {
+	if !named {
 		if pin != nil {
 			return nil, &fault{400, "A local deployment selection requires a named model"}
 		}
@@ -267,13 +273,9 @@ func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, mod
 			return nil, &fault{404, "No permitted deployment for this request"}
 		}
 		multipleModels = len(ranked) > 1
-		promptTokens := promptEstimate(payload)
-		selected := bestReadyModel(all, ranked, p, func(provider int64, model string) (float64, bool) {
-			state, ok := a.Workers.Estimate(provider, model, promptTokens)
-			return state.Seconds, ok
-		})
-		if selected.model == 0 {
-			return nil, &fault{503, "No eligible deployment is ready for this request"}
+		selected, problem := a.automaticDeployment(ctx, all, ranked, p, payload, execute)
+		if problem != nil {
+			return nil, problem
 		}
 		if preferred := ranked[0].ModelID; preferred != selected.model {
 			for _, d := range all {
@@ -316,6 +318,11 @@ func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, mod
 			return nil, &fault{404, "Selected local deployment is no longer available for this key"}
 		}
 		return nil, &fault{404, "No permitted deployment for this model"}
+	}
+	if execute && named {
+		if problem := a.awaitConnection(ctx, eligible, payload, false); problem != nil {
+			return nil, problem
+		}
 	}
 	return eligible, nil
 }

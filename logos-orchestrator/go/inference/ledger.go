@@ -19,6 +19,7 @@ import (
 type ledger struct {
 	db    *sql.DB
 	owner int64
+	route routingObservation
 }
 type requestRecord struct {
 	requested, effort string
@@ -98,14 +99,14 @@ func auditJSON(raw json.RawMessage) any {
 }
 
 func (l ledger) begin(ctx context.Context, key identity.Caller, r *http.Request, payload json.RawMessage, ip string, at time.Time, clientTimeout time.Duration) (requestRecord, error) {
-	return beginRecord(ctx, l.db, l.owner, key, r, payload, ip, at, clientTimeout)
+	return beginRecord(ctx, l.db, l.owner, l.route, key, r, payload, ip, at, clientTimeout)
 }
 
 type rowReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func beginRecord(ctx context.Context, db rowReader, owner int64, key identity.Caller, r *http.Request, payload json.RawMessage, ip string, at time.Time, clientTimeout time.Duration) (requestRecord, error) {
+func beginRecord(ctx context.Context, db rowReader, owner int64, route routingObservation, key identity.Caller, r *http.Request, payload json.RawMessage, ip string, at time.Time, clientTimeout time.Duration) (requestRecord, error) {
 	rec := requestRecord{level: logLevel(r.Header, key.LogLevel), start: at}
 	var apiKey, benchmarkID any = key.ID, nil
 	if t, ok := ctx.Value(benchmarkKey{}).(BenchmarkTarget); ok {
@@ -139,23 +140,35 @@ func beginRecord(ctx context.Context, db rowReader, owner int64, key identity.Ca
 	if clientTimeout > 0 && clientTimeout.Seconds() <= 2147483647 {
 		timeoutSeconds = clientTimeout.Seconds()
 	}
-	err := db.QueryRowContext(ctx, `INSERT INTO log_entry(timestamp_request,api_key_id,team_id,user_id,environment,privacy_level,client_ip,input_payload,headers,request_id,timeout_s,benchmark_job_id,orchestrator_owner)
- VALUES($1,$2,$3,$4,nullif($5,''),$6::logging_enum,$7,CASE WHEN pg_input_is_valid($8::text,'jsonb') THEN $8::jsonb END,$9::jsonb,gen_random_uuid()::text,$10::double precision,$11,nullif($12::bigint,0))
- RETURNING id,request_id`, at, apiKey, key.Team, key.User, key.Environment, rec.level, addr, input, headers, timeoutSeconds, benchmarkID, owner).Scan(&rec.id, &rec.request)
+	err := db.QueryRowContext(ctx, `INSERT INTO log_entry(timestamp_request,api_key_id,team_id,user_id,environment,privacy_level,client_ip,input_payload,headers,request_id,timeout_s,benchmark_job_id,orchestrator_owner,model_id,initial_priority,queue_depth_at_enqueue)
+ VALUES($1,$2,$3,$4,nullif($5,''),$6::logging_enum,$7,CASE WHEN pg_input_is_valid($8::text,'jsonb') THEN $8::jsonb END,$9::jsonb,gen_random_uuid()::text,$10::double precision,$11,nullif($12::bigint,0),nullif($13::bigint,0),nullif($14,''),CASE WHEN $13<>0 THEN $15::int END)
+ RETURNING id,request_id`, at, apiKey, key.Team, key.User, key.Environment, rec.level, addr, input, headers, timeoutSeconds, benchmarkID, owner, route.model, route.priority, route.enqueued).Scan(&rec.id, &rec.request)
 	return rec, err
 }
 
 func (l ledger) routed(ctx context.Context, rec requestRecord, model, provider int64, admitted bool, cold bool) error {
-	_, err := l.db.ExecContext(ctx, `UPDATE log_entry SET model_id=$2,provider_id=$3,timestamp_forwarding=clock_timestamp(),timestamp_provider_call=CASE WHEN $4 THEN clock_timestamp() END,
- queue_wait_ms=greatest(0,extract(epoch from (clock_timestamp()-timestamp_request))*1000),was_cold_start=$5,rate_limit_admitted=$4,requested_model=nullif($6,'') WHERE id=$1 AND result_status IS NULL`, rec.id, model, provider, admitted, cold, strings.ReplaceAll(rec.requested, "\x00", ""))
+	// Use the process clock throughout. The PostgreSQL host can have a
+	// different clock offset. The initial dispatch marker is visible while
+	// in flight and is refined with the RPC boundaries on settlement.
+	candidates, err := json.Marshal(l.route.candidates)
+	if err != nil {
+		return err
+	}
+	_, err = l.db.ExecContext(ctx, `UPDATE log_entry SET model_id=$2,provider_id=$3,timestamp_forwarding=$9::timestamptz,timestamp_provider_call=CASE WHEN $4 THEN $9::timestamptz END,
+ queue_wait_ms=greatest(0,extract(epoch from ($9::timestamptz-timestamp_request))*1000),was_cold_start=$5,rate_limit_admitted=$4,requested_model=nullif($6,''),
+ priority_when_scheduled=initial_priority,queue_depth_at_schedule=$7,queue_depth_at_arrival=$7,
+ classification_statistics=CASE WHEN jsonb_typeof($8::jsonb)='array'
+ THEN coalesce(classification_statistics,'{}'::jsonb) || jsonb_build_object('routing_decision',jsonb_build_object('candidates',$8::jsonb))
+ ELSE classification_statistics END WHERE id=$1 AND result_status IS NULL`, rec.id, model, provider, admitted, cold, strings.ReplaceAll(rec.requested, "\x00", ""), l.route.scheduled, string(candidates), time.Now())
 	return err
 }
 
 type observation struct {
-	counts   billingcounts.Counts
-	first    *time.Time
-	tier     string
-	response json.RawMessage
+	called, returned *time.Time
+	counts           billingcounts.Counts
+	first            *time.Time
+	tier             string
+	response         json.RawMessage
 }
 
 func (l ledger) settle(ctx context.Context, rec requestRecord, out observation, status, message string) error {
@@ -188,9 +201,9 @@ func (l ledger) recordOutcome(ctx context.Context, rec requestRecord, out observ
 	if len([]rune(message)) > 500 {
 		message = string([]rune(message)[:500])
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE log_entry SET result_status=$2::result_status_enum,timestamp_response=clock_timestamp(),
- timestamp_provider_response=CASE WHEN timestamp_provider_call IS NOT NULL THEN clock_timestamp() END,time_at_first_token=$3,service_tier=nullif($4,''),
- reasoning_effort=nullif($7,''),error_message=nullif($5,''),response_payload=CASE WHEN pg_input_is_valid($6::text,'jsonb') THEN $6::jsonb END WHERE id=$1 AND result_status IS NULL`, rec.id, status, out.first, out.tier, strings.ReplaceAll(message, "\x00", ""), response, strings.ReplaceAll(rec.effort, "\x00", ""))
+	result, err := tx.ExecContext(ctx, `UPDATE log_entry SET result_status=$2::result_status_enum,timestamp_response=$10,
+ timestamp_provider_call=coalesce($8,timestamp_provider_call),timestamp_provider_response=$9,time_at_first_token=$3,service_tier=nullif($4,''),
+ reasoning_effort=nullif($7,''),error_message=nullif($5,''),response_payload=CASE WHEN pg_input_is_valid($6::text,'jsonb') THEN $6::jsonb END WHERE id=$1 AND result_status IS NULL`, rec.id, status, out.first, out.tier, strings.ReplaceAll(message, "\x00", ""), response, strings.ReplaceAll(rec.effort, "\x00", ""), out.called, out.returned, time.Now())
 	if err != nil {
 		return err
 	}
