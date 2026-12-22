@@ -285,6 +285,10 @@ func (o Operations) lockChanged(w http.ResponseWriter, q *http.Request) {
 }
 
 func (r *Registry) reconcileLockedLanes(s *session) {
+	// Deletion rewrites the durable records while captures are held. A capture
+	// must not store a snapshot prepared before that rewrite afterwards.
+	r.modelUpdates.RLock()
+	defer r.modelUpdates.RUnlock()
 	store, ok := r.ColdGuards.(restoreStore)
 	if !ok {
 		return
@@ -294,7 +298,7 @@ func (r *Registry) reconcileLockedLanes(s *session) {
 		r.mu.Unlock()
 		return
 	}
-	lanes := slices.Clone(s.residency.rows)
+	lanes := slices.DeleteFunc(slices.Clone(s.residency.rows), s.deletedLane)
 	retry := maps.Clone(s.restoreRetry)
 	r.mu.Unlock()
 	ctx, cancel := context.WithTimeout(s.life, 5*time.Second)
@@ -322,7 +326,7 @@ func (r *Registry) canRestore(s *session, job *restoreWork, action *residencyAct
 	if update, ok := s.lockUpdates[job.lock]; ok && (update.revision > job.revision || update.revision == job.revision && !update.held) {
 		return false
 	}
-	if r.benchmarkHeldLocked(s.Provider, job.model, job.id) || !s.actions[job.command] {
+	if s.deletedModels[job.model] || r.benchmarkHeldLocked(s.Provider, job.model, job.id) || !s.actions[job.command] {
 		return false
 	}
 	l, found := s.residency.lane(job.id)
@@ -383,12 +387,13 @@ func (r *Registry) restoreLane(store restoreStore, s *session, a *residencyActio
 	for {
 		r.mu.Lock()
 		l, live := s.residency.lane(job.id)
+		deleted := s.deletedModels[job.model]
 		settled := s.statuses > at && live && l.Model == job.model && l.Transition == ""
 		success = settled && ((job.command == "sleep_lane" && (l.Sleep == "sleeping" || l.State == "sleeping")) || (job.command == "add_lane" && (l.State == "running" || l.State == "loaded")))
 		failed := settled && l.State == "error"
 		changed := r.changeLocked()
 		r.mu.Unlock()
-		if success || failed {
+		if success || failed || deleted {
 			return
 		}
 		select {

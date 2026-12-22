@@ -46,6 +46,10 @@ type Snapshot struct {
 }
 
 type Registry struct {
+	AnnounceRemoteCode           func(context.Context, int64, string, int64) bool
+	ResolveRemoteCode            func(context.Context, int64, string)
+	remoteNotices                map[coldKey]*remoteNotice
+	modelUpdates                 sync.RWMutex
 	MLXWorkerKey                 func(context.Context, int64) (string, error)
 	pressure                     map[string]*pressureWindow
 	latencyDB                    *sql.DB
@@ -86,6 +90,7 @@ type Registry struct {
 }
 
 type session struct {
+	deletedModels        map[string]bool
 	extraWindow          *pressureWindow
 	laneHistory          map[laneProcess]laneHistory
 	residencyMetricModel string
@@ -358,14 +363,14 @@ func (r *Registry) receive(s *session, f Frame) error {
 			}
 		}
 		if f.Capabilities != nil {
-			names := modelNames(f.Capabilities)
+			names := s.filterDeleted(modelNames(f.Capabilities))
 			if !slices.Equal(s.Capabilities, names) {
 				s.catalogSynced = false
 				s.Capabilities = names
 			}
 		}
 		if f.Configured != nil {
-			s.Configured = modelNames(f.Configured)
+			s.Configured = s.filterDeleted(modelNames(f.Configured))
 		}
 		if f.Type == "status" {
 			s.Runtime = f.Runtime
@@ -487,7 +492,7 @@ func (r *Registry) commandObserved(ctx context.Context, provider int64, action s
 		r.mu.Unlock()
 		return Frame{}, ErrOffline
 	}
-	if allow != nil && !allow() {
+	if s.wouldLoadDeletedModel(action, params) || allow != nil && !allow() {
 		r.mu.Unlock()
 		return Frame{}, errColdSuperseded
 	}

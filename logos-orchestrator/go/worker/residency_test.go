@@ -147,7 +147,7 @@ func TestReplicasRequireMeasuredFreeCapacityAndLeaveEveryLaneIntact(t *testing.T
 	if p == nil || p.lane != "planner-resident-2" || p.params["gpu_devices"] != "1" {
 		t.Fatal(p)
 	}
-	rows, ok := desiredLaneSet(s.Runtime, "", p.params)
+	rows, ok := s.desiredLaneSet("", p.params)
 	if !ok || len(rows) != 2 || rows[0].(map[string]any)["lane_id"] != "main" {
 		t.Fatal(rows)
 	}

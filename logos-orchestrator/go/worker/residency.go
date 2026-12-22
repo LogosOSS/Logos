@@ -290,14 +290,15 @@ func canSleep(s *session, l coldLane, level int) bool {
 	}
 	return host.Available >= 4096+max(cost, p.HostResidual-l.Host)
 }
-func desiredLaneSet(runtime map[string]json.RawMessage, remove string, add map[string]any) ([]any, bool) {
+func (s *session) desiredLaneSet(remove string, add map[string]any) ([]any, bool) {
+	runtime := s.Runtime
 	var lanes []coldLane
 	if json.Unmarshal(runtime["lanes"], &lanes) != nil {
 		return nil, false
 	}
 	out := make([]any, 0, len(lanes)+1)
 	for _, l := range lanes {
-		if l.ID == remove {
+		if l.ID == remove || s.deletedLane(l) {
 			continue
 		}
 		if l.ID == "" || l.Config == nil {

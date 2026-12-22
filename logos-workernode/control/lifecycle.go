@@ -139,6 +139,9 @@ func (e *laneEngine) claim(request laneStart, static bool, budget *budgetObserva
 			}
 		}
 	}
+	if _, err := e.modelSourceLocked(c.Model, c.Engine.Args); err != nil {
+		return nil, lane.Launch{}, err
+	}
 	if err := compilerSetup(c, e.cfg.Worker.GPUs); err != nil {
 		return nil, lane.Launch{}, err
 	}
@@ -266,7 +269,10 @@ func (e *laneEngine) spawn(ctx context.Context, c laneStart, static bool, budget
 		e.mu.Unlock()
 		return nil, ctx.Err()
 	}
-	err = cmd.Start()
+	// A pending launch may outlive its approval while preparing the cache.
+	if _, err = e.modelSourceLocked(l.config.Model, l.config.Engine.Args); err == nil {
+		err = cmd.Start()
+	}
 	if err != nil {
 		abandon()
 		close(l.done)

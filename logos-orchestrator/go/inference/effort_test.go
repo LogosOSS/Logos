@@ -1,8 +1,10 @@
 package inference
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -45,7 +47,7 @@ func TestLocalInferenceLearnsScaleOnlyForRejectedModel(t *testing.T) {
 		}
 		return worker.Frame{Success: true, Result: json.RawMessage(`{"status_code":200,"body":{"text":"ok"}}`)}, nil
 	})
-	if err != "" || calls != 2 || rec.effort != "xhigh" || result.Status != 200 {
+	if err != nil || calls != 2 || rec.effort != "xhigh" || result.Status != 200 {
 		t.Fatal(err, calls, rec, result)
 	}
 	template := map[string]any{"reasoning_effort": "minimal"}
@@ -79,18 +81,49 @@ func TestLocalEffortRetryBoundAndErrorNormalization(t *testing.T) {
 			calls++
 			return worker.Frame{Success: true, Result: json.RawMessage(`{"status_code":500,"body":` + tc.body + `}`)}, nil
 		})
-		if err != "" || calls != tc.calls || result.Status != tc.status || !strings.Contains(string(result.Body), tc.expected) {
+		if err != nil || calls != tc.calls || result.Status != tc.status || !strings.Contains(string(result.Body), tc.expected) {
 			t.Fatal(calls, result.Status, string(result.Body), err)
 		}
 	}
 	for _, bad := range []worker.Frame{{}, {Success: true}} {
-		if _, err := (&effortAttempt{}).infer(func() (worker.Frame, error) { return bad, nil }); err == "" {
+		if _, err := (&effortAttempt{}).infer(func() (worker.Frame, error) { return bad, nil }); err == nil {
 			t.Fatal("accepted invalid worker response")
 		}
 	}
 	status, body := providerFailure(500, []byte("maximum context length exceeded"))
 	if status != 400 || !strings.Contains(string(body), `"code":"context_length_exceeded"`) {
 		t.Fatal(status, string(body))
+	}
+}
+
+func TestInferenceDeadlineAndCancellation(t *testing.T) {
+	for _, cause := range []error{context.DeadlineExceeded, context.Canceled, worker.ErrOffline} {
+		_, err := (&effortAttempt{}).infer(func() (worker.Frame, error) {
+			return worker.Frame{}, fmt.Errorf("worker: %w", cause)
+		})
+		if !errors.Is(err, cause) {
+			t.Errorf("got %v, want cause %v", err, cause)
+		}
+	}
+	for _, tc := range []struct {
+		code    int
+		message string
+		timeout bool
+	}{
+		{0, "Command timeout waiting for worker response", true},
+		{0, "Worker TIMED OUT", true},
+		{0, "context deadline exceeded", true},
+		{504, "no reply", true},
+		{400, "invalid timeout value", false},
+		{502, "upstream failed", false},
+		{0, "context canceled", false},
+	} {
+		_, err := (&effortAttempt{}).infer(func() (worker.Frame, error) {
+			return worker.Frame{StatusCode: tc.code, Error: tc.message}, nil
+		})
+		if err == nil || errors.Is(err, context.DeadlineExceeded) != tc.timeout {
+			t.Errorf("status %d, message %q: %v", tc.code, tc.message, err)
+		}
 	}
 }
 

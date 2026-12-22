@@ -1735,6 +1735,39 @@ def test_list_uncalibrated_skips_calibration_unsupported(tmp_path):
     assert client._list_uncalibrated_models() == ["good/model"]  # noqa: SLF001
 
 
+def _remote_code_verdict_client(tmp_path, overrides):
+    from logos_worker_node.model_profiles import ModelProfileRecord
+
+    app = _make_app_for_calibration(tmp_path)
+    cfg = LogosConfig(
+        enabled=True,
+        logos_url="https://logos.example",
+        shared_key="secret",
+        configured_models=["custom/model"],
+    )
+    app.state.config.logos.node_entries = [{"model_name": "custom/model", "capability": {}, "overrides": overrides}]
+    app.state.model_profiles._profiles["custom/model"] = ModelProfileRecord(
+        calibration_unsupported=True,
+        calibration_unsupported_reason="requires-trust-remote-code",
+    )
+    return app, LogosBridgeClient(app, cfg)
+
+
+def test_list_uncalibrated_clears_remote_code_verdict_once_the_model_allows_it(tmp_path):
+    """The admin's flag on the model's own configuration lifts the verdict."""
+    app, client = _remote_code_verdict_client(tmp_path, {"extra_args": ["--trust-remote-code"]})
+
+    assert client._list_uncalibrated_models() == ["custom/model"]  # noqa: SLF001
+    assert not app.state.model_profiles.get_profile("custom/model").calibration_unsupported
+
+
+def test_list_uncalibrated_keeps_remote_code_verdict_without_the_flag(tmp_path):
+    app, client = _remote_code_verdict_client(tmp_path, {"extra_args": ["--max-num-seqs", "4"]})
+
+    assert client._list_uncalibrated_models() == []  # noqa: SLF001
+    assert app.state.model_profiles.get_profile("custom/model").calibration_unsupported
+
+
 def test_list_uncalibrated_skips_sleep_disabled_models_already_calibrated(tmp_path):
     """A model whose worker config forbids sleep and that is already
     calibrated has nothing more to calibrate — the sleep fields are N/A

@@ -18,8 +18,9 @@ func TestCheckpointConversionPublishesOnlyCompleteShards(t *testing.T) {
 	c.Engine.TP = 2
 	c.GPUs = "1,2"
 	c.Engine.Quant = "fp8"
-	c.Engine.Args = []string{"--trust-remote-code"}
-	target := filepath.Join(root, ".sharded_cache", c.Model, "tp2")
+	pin := strings.Repeat("a", 40)
+	c.Engine.Args = []string{"--trust_remote_code", "--revision=" + pin, "--code_revision", pin}
+	target := filepath.Join(root, ".sharded_cache", c.Model, "rev-"+pin, "tp2")
 	if err := os.MkdirAll(target, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -40,6 +41,11 @@ set -eu
 test "$CUDA_VISIBLE_DEVICES" = "1,2"
 test "$4" = "--tensor-parallel-size" && test "$5" = "2"
 test "$6" = "--output"
+test "${14}" = "--trust-remote-code"
+test "${15}" = "--revision"
+test "${16}" = "$EXPECTED_COMMIT"
+test "${17}" = "--code-revision"
+test "${18}" = "$EXPECTED_COMMIT"
 if [ "$MAKE_SHARD" = "yes" ]; then
  printf 'fixture' > "$7/model.safetensors"
 fi
@@ -48,6 +54,7 @@ fi
 	if err := os.WriteFile(bin, []byte(converter), 0700); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("EXPECTED_COMMIT", pin)
 	t.Setenv("MAKE_SHARD", "no")
 	if _, err := e.prepareShards(t.Context(), c, true); err == nil || !strings.Contains(err.Error(), "did not write") {
 		t.Fatal(err)
@@ -69,6 +76,12 @@ fi
 	t.Setenv("MAKE_SHARD", "no")
 	if got, err := e.prepareShards(t.Context(), c, false); err != nil || got != target {
 		t.Fatal(got, err)
+	}
+	for _, args := range [][]string{nil, {"--revision=" + strings.Repeat("b", 40)}} {
+		c.Engine.Args = args
+		if got, err := e.prepareShards(t.Context(), c, false); err != nil || got != "" {
+			t.Fatal("checkpoint reused for a different revision", got, err)
+		}
 	}
 	c.Engine.Args = []string{"--speculative-config=custom"}
 	if got, err := e.prepareShards(t.Context(), c, true); err != nil || got != "" {

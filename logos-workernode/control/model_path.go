@@ -60,14 +60,7 @@ func expandModelPath(ctx context.Context, c lane.Config, command *lane.Launch) e
 		if _, err := modelHubPath(c.Model); err != nil {
 			return err
 		}
-		rev := "main"
-		for i, arg := range command.Args {
-			if after, ok := strings.CutPrefix(arg, "--revision="); ok {
-				rev = after
-			} else if arg == "--revision" && i+1 < len(command.Args) {
-				rev = command.Args[i+1]
-			}
-		}
+		rev := cmp.Or(parseModelSource(command.Args).revision, "main")
 		if !filepath.IsLocal(rev) || filepath.Clean(rev) != rev || rev == "." {
 			return errors.New("invalid snapshot revision")
 		}

@@ -45,6 +45,10 @@ type commandStream struct {
 // slot, so a busy consumer never blocks the WebSocket reader for other calls.
 func (r *Registry) enqueue(s *session, q *commandStream, f Frame) error {
 	if f.Type == "stream_end" {
+		// An empty upstream error may carry its HTTP status only in stream_start.
+		if f.StatusCode == 0 && q.status >= 400 {
+			f.StatusCode = q.status
+		}
 		q.ended = true
 		q.events <- streamEvent{final: &f}
 		return nil
@@ -131,10 +135,10 @@ func (r *Registry) stream(ctx context.Context, provider int64, action string, pa
 		case <-s.life.Done():
 			return context.Cause(s.life)
 		case <-timer.C:
-			return fmt.Errorf("stream timeout waiting for worker response after %s", idle)
+			return fmt.Errorf("stream timeout waiting for worker response after %s: %w", idle, context.DeadlineExceeded)
 		case e := <-q.events:
 			if e.final != nil {
-				if e.final.Success {
+				if e.final.Success && e.final.StatusCode < 400 {
 					return nil
 				}
 				message := e.final.Error

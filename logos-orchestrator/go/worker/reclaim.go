@@ -237,7 +237,7 @@ func (r *Registry) runResidency(s *session, a *residencyAction) {
 	if action == "delete_lane" && r.coldApply {
 		action = "apply_lanes"
 		r.mu.Lock()
-		rows, ok := desiredLaneSet(s.Runtime, a.lane, nil)
+		rows, ok := s.desiredLaneSet(a.lane, nil)
 		r.mu.Unlock()
 		if !ok {
 			return
@@ -261,7 +261,7 @@ func (r *Registry) runResidency(s *session, a *residencyAction) {
 			return l.SleepEnabled && canSleep(s, l, a.level)
 		}
 		if action == "apply_lanes" {
-			rows, valid := desiredLaneSet(s.Runtime, a.lane, nil)
+			rows, valid := s.desiredLaneSet(a.lane, nil)
 			return valid && reflect.DeepEqual(rows, params["lanes"])
 		}
 		return true

@@ -169,7 +169,17 @@ func (e *laneEngine) needsProbeLocked(name string, s *activeCalibration) bool {
 	}
 	p := e.profiles[name]
 	if p["calibration_unsupported"] == true {
-		return false
+		if p["calibration_unsupported_reason"] != requiresRemoteCode {
+			return false
+		}
+		args, _ := textList(e.planLocked(name)["extra_args"])
+		source, err := e.modelSourceLocked(name, args)
+		if err != nil || !source.approved() {
+			return false
+		}
+		p["calibration_unsupported"] = false
+		p["calibration_unsupported_reason"] = nil
+		e.changedLocked()
 	}
 	sleep := s.level > 0 && e.central.keys[name].Key["sleep_enabled"] != false && p["sleep_mode_disabled"] != true
 	pairs, _ := p["kv_cache_to_max_model_len_pairs"].([]any)
@@ -207,10 +217,21 @@ func (e *laneEngine) calibrate(ctx context.Context, s *activeCalibration, measur
 	models := []string{}
 	p2p := e.cfg.Engines.VLLM.NCCLP2P
 	for _, name := range e.cfg.Logos.Configured {
-		if e.needsProbeLocked(name, s) {
-			models = append(models, name)
-			plans[name] = e.planLocked(name)
+		if !e.needsProbeLocked(name, s) {
+			continue
 		}
+		plan := e.planLocked(name)
+		args, ok := textList(plan["extra_args"])
+		if !ok && plan["extra_args"] != nil {
+			e.calibrationEventLocked("calibration_model_skipped", name, "extra_args must be a list of strings")
+			continue
+		}
+		if _, err := e.modelSourceLocked(name, args); err != nil {
+			e.calibrationEventLocked("calibration_model_skipped", name, err.Error())
+			continue
+		}
+		models = append(models, name)
+		plans[name] = plan
 	}
 	e.calibrationEventLocked("calibration_session_started", "", fmt.Sprintf("models=%d sleep_level=%d", len(models), s.level))
 	e.mu.Unlock()

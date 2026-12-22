@@ -70,6 +70,46 @@
         }
       }
     },
+    "/internal/model_deleted": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Model Deleted",
+        "description": "Remove a deleted model from worker configurations, saved lanes and profiles after its catalog deletion commits.",
+        "operationId": "internal_model_deleted_internal_model_deleted_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelDeletedRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/internal/lane_lock_changed": {
       "post": {
         "tags": [
@@ -4654,6 +4694,20 @@
           "lane_id"
         ],
         "title": "InternalWakeLaneRequest"
+      },
+      "ModelDeletedRequest": {
+        "properties": {
+          "model_name": {
+            "type": "string",
+            "title": "Model Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "model_name"
+        ],
+        "title": "ModelDeletedRequest",
+        "description": "A model the application server removed from the catalog."
       },
       "LaneLockChangedRequest": {
         "properties": {

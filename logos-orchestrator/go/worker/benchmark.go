@@ -29,7 +29,7 @@ func (r *Registry) ReserveBenchmark(provider int64, sessionID, model string, own
 	if e != nil {
 		return nil, e
 	}
-	if s.ID != sessionID || !s.HasStatus || model == "" || owner == 0 {
+	if s.ID != sessionID || !s.HasStatus || model == "" || s.deletedModels[model] || owner == 0 {
 		return nil, ErrBenchmarkOwner
 	}
 	if parent != nil {
@@ -93,6 +93,9 @@ func (b *BenchmarkReservation) Context(ctx context.Context) context.Context {
 }
 
 func (r *Registry) benchmarkAllows(s *session, model, lane string, permit *BenchmarkReservation) bool {
+	if s.deletedModels[model] {
+		return false
+	}
 	if permit != nil {
 		return permit.r == r && permit.s == s && permit == s.benchmark && permit.owner > 0 && permit.model == model && (lane == "" || permit.lane == "" || lane == permit.lane)
 	}

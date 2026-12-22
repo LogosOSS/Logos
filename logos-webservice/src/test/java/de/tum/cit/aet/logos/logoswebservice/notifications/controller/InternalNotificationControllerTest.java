@@ -6,8 +6,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -113,13 +111,12 @@ class InternalNotificationControllerTest {
            .andExpect(status().isUnauthorized());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"nope", "trust_remote_code_required", "trust_remote_code_update"})
-    void unsupportedTypeIsBadRequest(String type) throws Exception {
+    @Test
+    void unknownTypeIsBadRequest() throws Exception {
         mvc.perform(post("/internal/notifications")
                 .header("Authorization", "Bearer test-internal-secret")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"type\":\"" + type + "\",\"title\":\"x\","
+                .content("{\"type\":\"nope\",\"title\":\"x\","
                     + "\"targets\":[{\"kind\":\"role\",\"role\":\"app_admin\"}]}"))
            .andExpect(status().isBadRequest());
     }
@@ -141,6 +138,61 @@ class InternalNotificationControllerTest {
                 .header("Authorization", "Bearer test-internal-secret")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"type\":\"budget_hit\",\"title\":\"x\",\"targets\":[]}"))
+           .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void resolveClosesTheRemoteCodeApprovalOfOneModelOnOneWorker() throws Exception {
+        mvc.perform(post("/internal/notifications")
+                .header("Authorization", "Bearer test-internal-secret")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"type\":\"trust_remote_code_required\",\"title\":\"Approval needed\","
+                    + "\"payload\":{\"model\":\"acme/custom\",\"provider_id\":7},"
+                    + "\"targets\":[{\"kind\":\"role\",\"role\":\"logos_admin\"}]}"))
+           .andExpect(status().isOk());
+
+        mvc.perform(post("/internal/notifications/resolve")
+                .header("Authorization", "Bearer test-internal-secret")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"type\":\"trust_remote_code_required\",\"model\":\"acme/custom\",\"provider_id\":7}"))
+           .andExpect(status().isOk());
+
+        assertThat(notifications.findAll().stream()
+            .filter(n -> n.getType() == NotificationType.trust_remote_code_required)
+            .allMatch(n -> n.isResolved())).isTrue();
+    }
+
+    @Test
+    void resolveClosesTheNewerCommitNoticeOfOneModel() throws Exception {
+        mvc.perform(post("/internal/notifications")
+                .header("Authorization", "Bearer test-internal-secret")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"type\":\"trust_remote_code_update\",\"title\":\"Newer commit\","
+                    + "\"payload\":{\"model\":\"acme/custom\",\"provider_id\":7},"
+                    + "\"targets\":[{\"kind\":\"role\",\"role\":\"logos_admin\"}]}"))
+           .andExpect(status().isOk());
+
+        mvc.perform(post("/internal/notifications/resolve")
+                .header("Authorization", "Bearer test-internal-secret")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"type\":\"trust_remote_code_update\",\"model\":\"acme/custom\"}"))
+           .andExpect(status().isOk());
+
+        assertThat(notifications.findAll().stream()
+            .filter(n -> n.getType() == NotificationType.trust_remote_code_update)
+            .allMatch(n -> n.isResolved())).isTrue();
+    }
+
+    @Test
+    void resolveRequiresTheInternalSecretAndAKnownType() throws Exception {
+        mvc.perform(post("/internal/notifications/resolve")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"type\":\"trust_remote_code_required\",\"model\":\"m\",\"provider_id\":1}"))
+           .andExpect(status().isUnauthorized());
+        mvc.perform(post("/internal/notifications/resolve")
+                .header("Authorization", "Bearer test-internal-secret")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"type\":\"budget_hit\",\"model\":\"m\",\"provider_id\":1}"))
            .andExpect(status().isBadRequest());
     }
 }

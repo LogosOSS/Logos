@@ -80,6 +80,8 @@ func (r *Registry) persistCapabilities(s *session) {
 	if r.Capabilities == nil {
 		return
 	}
+	r.modelUpdates.RLock()
+	defer r.modelUpdates.RUnlock()
 	gate := &r.syncLocks[uint64(s.Provider)%uint64(len(r.syncLocks))]
 	gate.Lock()
 	defer gate.Unlock()

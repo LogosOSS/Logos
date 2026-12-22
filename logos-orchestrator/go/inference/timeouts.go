@@ -3,10 +3,21 @@ package inference
 import (
 	"encoding/json"
 	"math"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// A provider's HTTP status takes precedence over its error text. Workers
+// can also report command failures without an HTTP response.
+func workerTimedOut(code int, message string) bool {
+	if code != 0 {
+		return code == http.StatusGatewayTimeout
+	}
+	lower := strings.ToLower(message)
+	return strings.Contains(lower, "timeout") || strings.Contains(lower, "timed out") || strings.Contains(lower, "deadline exceeded")
+}
 
 // Seconds accepts numeric deployment settings and the public timeout_s field.
 // Reject unrepresentable durations before converting them to nanoseconds.

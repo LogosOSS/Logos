@@ -95,6 +95,13 @@ func (p Postgres) MarkUnload(ctx context.Context, id int64, lane string, stamp f
 // The response may arrive after the servlet deadline. Keep listening on the
 // original socket so a late refusal can make a pinned lane restorable again.
 func (o Operations) unload(ctx context.Context, s *session, lane string, allow func() bool) (Frame, error) {
+	return o.unloadExpected(ctx, s, lane, "", allow)
+}
+func (o Operations) unloadExpected(ctx context.Context, s *session, lane, expected string, allow func() bool) (Frame, error) {
+	params := map[string]any{"lane_id": lane}
+	if expected != "" {
+		params["expected_model"] = expected
+	}
 	r := o.Registry
 	r.mu.Lock()
 	stamp := max(time.Now().UnixMicro(), r.unloadStamp+1)
@@ -113,7 +120,17 @@ func (o Operations) unload(ctx context.Context, s *session, lane string, allow f
 		bg, stop := context.WithTimeout(s.life, 30*time.Minute)
 		defer stop()
 		sent := false
-		frame, err := r.commandObserved(bg, s.Provider, "delete_lane", map[string]any{"lane_id": lane}, s, func() bool { return ctx.Err() == nil && !r.benchmarkLaneHeld(s, lane) && (allow == nil || allow()) }, func() { sent = true })
+		frame, err := r.commandObserved(bg, s.Provider, "delete_lane", params, s, func() bool {
+			if ctx.Err() != nil {
+				return false
+			}
+			// A committed catalog deletion supersedes even a stale reservation.
+			// The worker verifies the model again before stopping the lane.
+			if expected != "" {
+				return s.deletedModels[expected]
+			}
+			return !r.benchmarkLaneHeld(s, lane) && (allow == nil || allow())
+		}, func() { sent = true })
 		if !sent || err == nil && !frame.Success {
 			for {
 				writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

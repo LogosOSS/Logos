@@ -47,26 +47,31 @@ public enum NotificationType {
     benchmark_result_ready,
     /** A calibration run failed (audience: Logos admin). */
     calibration_failed,
+    /**
+     * A model's calibration stopped because vLLM needs {@code --trust-remote-code}
+     * and only an admin may allow it, per model (audience: Logos admin). The
+     * payload carries {@code model} and {@code provider_id}; it is resolved
+     * once the model allows the flag.
+     */
+    trust_remote_code_required,
+    /**
+     * The repository of a model approved to run custom code has a commit newer than the pinned one (audience:
+     * Logos admin). The payload carries {@code model}, {@code provider_id}, {@code pinned} and {@code latest}; it is
+     * resolved once an admin decides about the commit by approving a commit or withdrawing the approval.
+     */
+    trust_remote_code_update,
     /** Successful cloud requests settled with an estimated charge. */
     cloud_billing_fallback,
     /** Successful cloud requests for which a complete charge is unknown. */
-    cloud_billing_unknown,
-    /** Stored approval requests remain readable across deployments that do not publish them. */
-    trust_remote_code_required,
-    /** Stored notifications about changes to previously approved model code. */
-    trust_remote_code_update;
+    cloud_billing_unknown;
 
-    /** @return the publishable type whose value equals {@code value}, if any. */
+    /** @return the type whose value equals {@code value}, if any. */
     public static Optional<NotificationType> fromValue(String value) {
         if (value == null) {
             return Optional.empty();
         }
         try {
-            NotificationType type = NotificationType.valueOf(value);
-            return switch (type) {
-                case trust_remote_code_required, trust_remote_code_update -> Optional.empty();
-                default -> Optional.of(type);
-            };
+            return Optional.of(NotificationType.valueOf(value));
         } catch (IllegalArgumentException e) {
             return Optional.empty();
         }

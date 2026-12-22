@@ -7,19 +7,6 @@ import (
 	"strings"
 )
 
-func planRevision(args []string) string {
-	revision := ""
-	for i := 0; i < len(args); i++ {
-		if args[i] == "--revision" && i+1 < len(args) {
-			i++
-			revision = args[i]
-		} else if v, ok := strings.CutPrefix(args[i], "--revision="); ok {
-			revision = v
-		}
-	}
-	return revision
-}
-
 func feasibleTP(weights int, available float64, hardware, configured int, kv float64, heads int) any {
 	candidates := []int{}
 	for n := 1; n <= hardware; n *= 2 {
@@ -43,7 +30,7 @@ func feasibleTP(weights int, available float64, hardware, configured int, kv flo
 
 func (e *laneEngine) compatibilityPrecheck(ctx context.Context, name string, plan map[string]any) map[string]any {
 	args, _ := textList(plan["extra_args"])
-	m := e.hfMetadata.get(ctx, name, planRevision(args))
+	m := e.hfMetadata.get(ctx, name, parseModelSource(args).revision)
 	arches, _ := textList(m["architectures"])
 	out := map[string]any{"model": name, "hf_source": m["source"], "model_kind": classifyModel(stringField(m, "pipeline_tag"), arches, stringField(m, "model_type"))}
 	for _, k := range []string{"weight_bytes", "host_resident_bytes", "kv_per_token_bytes", "max_context_length", "quantization_method", "per_gpu_total_mb", "per_gpu_free_mb", "hardware_max_tp", "fit_tp_idle", "fit_tp_current", "unsupported_reason"} {

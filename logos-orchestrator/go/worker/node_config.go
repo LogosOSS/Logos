@@ -50,7 +50,7 @@ type NodeConfig struct {
 }
 type NodeConfigStore interface {
 	Config(context.Context, int64) (NodeConfig, error)
-	ImportConfig(context.Context, int64, []ConfigEntry) (bool, error)
+	ImportConfig(context.Context, int64, []ConfigEntry) (bool, ConfigEffects, error)
 }
 
 func (p Postgres) Config(ctx context.Context, id int64) (NodeConfig, error) {
@@ -60,34 +60,44 @@ func (p Postgres) Config(ctx context.Context, id int64) (NodeConfig, error) {
 	FROM node_model_config WHERE provider_id=p.id),'[]'::jsonb) FROM providers p LEFT JOIN node_config_state s ON s.provider_id=p.id WHERE p.id=$1`, id).Scan(&c.Revision, &c.Imported, &c.Entries)
 	return c, err
 }
-func (p Postgres) ImportConfig(ctx context.Context, id int64, entries []ConfigEntry) (bool, error) {
-	raw, err := json.Marshal(entries)
-	if err != nil {
-		return false, err
-	}
+func (p Postgres) ImportConfig(ctx context.Context, id int64, entries []ConfigEntry) (bool, ConfigEffects, error) {
+	var effects ConfigEffects
 	tx, err := p.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return false, effects, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, "INSERT INTO node_config_state(provider_id) VALUES($1) ON CONFLICT DO NOTHING", id); err != nil {
-		return false, err
+	names := modelList(entries)
+	if err = lockConfigStates(ctx, tx, id, names); err != nil {
+		return false, effects, err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE node_config_state SET yaml_imported_at=CURRENT_TIMESTAMP,config_revision=config_revision+1
-	WHERE provider_id=$1 AND yaml_imported_at IS NULL AND config_revision=0 AND NOT EXISTS(SELECT FROM node_model_config WHERE provider_id=$1)`, id)
+        WHERE provider_id=$1 AND yaml_imported_at IS NULL AND config_revision=0 AND NOT EXISTS(SELECT FROM node_model_config WHERE provider_id=$1)`, id)
 	if err != nil {
-		return false, err
+		return false, effects, err
 	}
-	n, err := result.RowsAffected()
-	if err != nil || n == 0 {
-		return false, err
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return false, effects, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO node_model_config(provider_id,model_name,position,capability,overrides,source)
-	SELECT $1,entry->>'model_name',idx-1,entry->'capability',entry->'overrides','yaml_import'
-	FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS rows(entry,idx)`, id, string(raw)); err != nil {
-		return false, err
+	other, err := otherEntries(ctx, tx, id, names)
+	if err != nil {
+		return false, effects, err
 	}
-	return true, tx.Commit()
+	stored := ConfigPlan{submitted: entries}.carry(other)
+	if err = insertEntries(ctx, tx, id, stored, "yaml_import", nil); err != nil {
+		return false, effects, err
+	}
+	for i, entry := range stored {
+		if entry.allowsRemoteCode() && !entries[i].allowsRemoteCode() {
+			if err = effects.approve(ctx, tx, id, entry.Model); err != nil {
+				return false, effects, err
+			}
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return false, ConfigEffects{}, err
+	}
+	return true, effects, nil
 }
 
 func configNames(entries []ConfigEntry) []string {
@@ -188,13 +198,14 @@ func (a *API) nodeConfig(w http.ResponseWriter, r *http.Request, importing bool)
 		writeJSON(w, 400, map[string]string{"error": strings.Join(problems, "; ")})
 		return
 	}
-	won, err := a.NodeConfig.ImportConfig(r.Context(), node.Provider, input.Entries)
+	won, effects, err := a.NodeConfig.ImportConfig(r.Context(), node.Provider, input.Entries)
 	if err != nil {
 		writeJSON(w, 503, map[string]string{"detail": "Provider database unavailable"})
 		return
 	}
 	warnings := []string{}
 	if won {
+		Operations{Registry: a.Registry}.applyConfigEffects(r.Context(), effects)
 		warnings = configWarnings(input.Entries)
 	}
 	writeJSON(w, 200, map[string]any{"imported": won, "warnings": warnings})

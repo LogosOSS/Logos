@@ -12,37 +12,6 @@ import (
 	"strings"
 )
 
-func (p Postgres) ReplaceConfig(ctx context.Context, id, expected int64, user *int64, entries []ConfigEntry) (int64, bool, error) {
-	tx, e := p.DB.BeginTx(ctx, nil)
-	if e != nil {
-		return 0, false, e
-	}
-	defer tx.Rollback()
-	if _, e = tx.ExecContext(ctx, `INSERT INTO node_config_state(provider_id) VALUES($1) ON CONFLICT DO NOTHING`, id); e != nil {
-		return 0, false, e
-	}
-	var rev int64
-	e = tx.QueryRowContext(ctx, `UPDATE node_config_state SET config_revision=config_revision+1,yaml_imported_at=coalesce(yaml_imported_at,CURRENT_TIMESTAMP) WHERE provider_id=$1 AND config_revision=$2 RETURNING config_revision`, id, expected).Scan(&rev)
-	if errors.Is(e, sql.ErrNoRows) {
-		e = tx.QueryRowContext(ctx, "SELECT config_revision FROM node_config_state WHERE provider_id=$1", id).Scan(&rev)
-		return rev, false, e
-	}
-	if e != nil {
-		return 0, false, e
-	}
-	if _, e = tx.ExecContext(ctx, `DELETE FROM node_model_config WHERE provider_id=$1`, id); e != nil {
-		return 0, false, e
-	}
-	raw, e := json.Marshal(entries)
-	if e != nil {
-		return 0, false, e
-	}
-	_, e = tx.ExecContext(ctx, `INSERT INTO node_model_config(provider_id,model_name,position,capability,overrides,source,updated_by) SELECT $1,entry->>'model_name',idx-1,entry->'capability',entry->'overrides','ui',(SELECT id FROM users WHERE id=$3) FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS rows(entry,idx)`, id, string(raw), user)
-	if e != nil {
-		return 0, false, e
-	}
-	return rev, true, tx.Commit()
-}
 func (p Postgres) ReplaceSettings(ctx context.Context, id, expected int64, user *int64, settings map[string]json.RawMessage) (int64, bool, error) {
 	tx, e := p.DB.BeginTx(ctx, nil)
 	if e != nil {
@@ -132,19 +101,7 @@ func settingProblems(values map[string]json.RawMessage) []string {
 		reason := ""
 		switch k {
 		case "global_extra_args":
-			var args []string
-			if json.Unmarshal(raw, &args) != nil || args == nil || slices.ContainsFunc(args, func(s string) bool { return strings.TrimSpace(s) == "" }) {
-				reason = "must be a list of non-empty strings"
-			} else if len(args) > 200 {
-				reason = "at most 200 arguments"
-			} else {
-				for i, arg := range args {
-					if !strings.HasPrefix(arg, "-") && (i == 0 || !strings.HasPrefix(args[i-1], "-") || strings.Contains(args[i-1], "=")) {
-						reason = "every argument starts with - (or is the value of the one before)"
-						break
-					}
-				}
-			}
+			reason = extraArgsProblem(raw)
 		case "gpu_devices":
 			var str string
 			if json.Unmarshal(raw, &str) != nil || !operatorGPU.MatchString(strings.TrimSpace(str)) {
@@ -167,4 +124,23 @@ func settingProblems(values map[string]json.RawMessage) []string {
 		}
 	}
 	return failures
+}
+
+func extraArgsProblem(raw json.RawMessage) string {
+	var args []string
+	if json.Unmarshal(raw, &args) != nil || args == nil || slices.ContainsFunc(args, func(s string) bool { return strings.TrimSpace(s) == "" }) {
+		return "must be a list of non-empty strings"
+	}
+	if len(args) > 200 {
+		return "at most 200 arguments"
+	}
+	for i, arg := range args {
+		if flag, _, _ := strings.Cut(normalizedArg(arg), "="); flag == trustFlag {
+			return "--trust-remote-code is allowed per model only, in the model's own arguments"
+		}
+		if !strings.HasPrefix(arg, "-") && (i == 0 || !strings.HasPrefix(args[i-1], "-") || strings.Contains(args[i-1], "=")) {
+			return "every argument starts with - (or is the value of the one before)"
+		}
+	}
+	return ""
 }

@@ -23,15 +23,15 @@ func (f *fakeConfig) Config(_ context.Context, id int64) (NodeConfig, error) {
 	raw, err := json.Marshal(f.values)
 	return NodeConfig{Revision: 1, Imported: true, Entries: raw}, errors.Join(err, f.err)
 }
-func (f *fakeConfig) ImportConfig(_ context.Context, id int64, values []ConfigEntry) (bool, error) {
+func (f *fakeConfig) ImportConfig(_ context.Context, id int64, values []ConfigEntry) (bool, ConfigEffects, error) {
 	if id != 3 {
-		return false, sql.ErrNoRows
+		return false, ConfigEffects{}, sql.ErrNoRows
 	}
 	if f.values != nil {
-		return false, nil
+		return false, ConfigEffects{}, nil
 	}
 	f.values = values
-	return true, f.err
+	return true, ConfigEffects{}, f.err
 }
 func TestNodeConfigUsesOneBootstrapAndOrderedNormalizedModels(t *testing.T) {
 	f := &fakeConfig{}

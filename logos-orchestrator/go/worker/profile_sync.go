@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"slices"
 	"time"
 
 	"logos.local/orchestrator/profiles"
@@ -120,11 +121,16 @@ func (r *Registry) syncReported(s *session, f Frame) error {
 	if r.Profiles == nil {
 		return nil
 	}
+	r.modelUpdates.RLock()
+	defer r.modelUpdates.RUnlock()
 	gate := &r.profileLocks[uint64(s.Provider)%uint64(len(r.profileLocks))]
 	gate.Lock()
 	defer gate.Unlock()
 	r.mu.Lock()
 	valid := r.sessions[s.Provider] == s
+	for model := range s.deletedModels {
+		delete(f.Report.Keys, model)
+	}
 	r.mu.Unlock()
 	if !valid {
 		return nil
@@ -165,6 +171,11 @@ func (r *Registry) syncReported(s *session, f Frame) error {
 	if err := json.Unmarshal(raw, &echoes); err != nil {
 		return err
 	}
+	r.mu.Lock()
+	for model := range s.deletedModels {
+		delete(echoes, model)
+	}
+	r.mu.Unlock()
 	if len(echoes) == 0 {
 		return nil
 	}
@@ -178,6 +189,7 @@ func (r *Registry) syncReported(s *session, f Frame) error {
 		delete(s.calibration.pending, model)
 	}
 	r.mu.Unlock()
+	r.announceVerdicts(s, echoes, result.Rejected)
 	if len(result.Changed)+len(result.Rejected) > 0 {
 		r.refresh(s, "sync_model_profiles")
 	}
@@ -197,4 +209,60 @@ func helloActions(names []string) map[string]bool {
 		out[action] = true
 	}
 	return out
+}
+
+// A pending send also suppresses duplicate sends. A failed send invalidates the
+// sample digest so an identical subsequent report can retry it.
+type remoteNotice struct{ revision int64 }
+
+func (r *Registry) clearRemoteNotice(key coldKey) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.remoteNotices, key)
+}
+
+func (r *Registry) announceVerdicts(s *session, echoes map[string]profiles.Profile, rejected []string) {
+	if r.AnnounceRemoteCode == nil {
+		return
+	}
+	for model, profile := range echoes {
+		if slices.Contains(rejected, model) {
+			continue
+		}
+		key := coldKey{s.Provider, model}
+		var reason string
+		if string(profile["calibration_unsupported"]) != "true" || json.Unmarshal(profile["calibration_unsupported_reason"], &reason) != nil || reason != remoteCodeReason {
+			r.clearRemoteNotice(key)
+			continue
+		}
+		var revision int64
+		_ = json.Unmarshal(profile["sync_revision"], &revision)
+		r.queueRemoteNotice(s, key, revision)
+	}
+}
+
+func (r *Registry) queueRemoteNotice(s *session, key coldKey, revision int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sessions[s.Provider] != s || s.deletedModels[key.model] || r.remoteNotices[key] != nil {
+		return
+	}
+	if r.remoteNotices == nil {
+		r.remoteNotices = map[coldKey]*remoteNotice{}
+	}
+	notice := &remoteNotice{revision: revision}
+	r.remoteNotices[key] = notice
+	go func() {
+		if r.AnnounceRemoteCode(s.life, key.provider, key.model, notice.revision) {
+			return
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.remoteNotices[key] == notice {
+			delete(r.remoteNotices, key)
+			if live := r.sessions[key.provider]; live != nil {
+				live.profileDigest = [32]byte{}
+			}
+		}
+	}()
 }

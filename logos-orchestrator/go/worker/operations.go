@@ -23,7 +23,9 @@ type operatorStore interface {
 	MarkUnload(context.Context, int64, string, float64, bool) error
 	Config(context.Context, int64) (NodeConfig, error)
 	Settings(context.Context, int64) (NodeSettings, error)
-	ReplaceConfig(context.Context, int64, int64, *int64, []ConfigEntry) (int64, bool, error)
+	PrepareConfig(context.Context, int64, NodeConfig, []ConfigEntry) (ConfigPlan, []string, error)
+	SaveConfig(context.Context, int64, int64, *int64, ConfigPlan) (int64, bool, ConfigEffects, error)
+	ForgetDeletedModel(context.Context, string) ([]int64, []int64, error)
 	ReplaceSettings(context.Context, int64, int64, *int64, map[string]json.RawMessage) (int64, bool, error)
 	LaneHolds(context.Context, int64) ([]LaneHold, error)
 }
@@ -47,6 +49,7 @@ func (o Operations) Routes(m *http.ServeMux) {
 		m.HandleFunc(operatorNode+path, func(w http.ResponseWriter, q *http.Request) { o.calibrate(w, q, path) })
 	}
 	m.HandleFunc("POST /internal/lane_lock_changed", o.lockChanged)
+	m.HandleFunc("POST /internal/model_deleted", o.modelDeleted)
 	for path, cmd := range map[string]string{"sleep": "sleep_lane", "wake": "wake_lane", "delete": "delete_lane", "drain": "drain", "restart": "restart"} {
 		m.HandleFunc(operatorNode+"lanes/"+path, func(w http.ResponseWriter, r *http.Request) { o.laneCall(w, r, cmd) })
 	}
@@ -144,102 +147,122 @@ func (o Operations) applyConfiguration(w http.ResponseWriter, r *http.Request, k
 		return
 	}
 	s, _ := o.opSession(id)
-	var rev int64
-	var saved bool
 	if kind == "node_config" {
-		problems := validateOperatorEntries(in.Entries)
-		if len(problems) > 0 {
-			configError(w, problems, in.Entries)
-			return
-		}
-		if len(in.Entries) > 0 {
-			if s == nil {
-				opError(w, 503, "Worker not connected")
-				return
-			}
-			if !o.supports(s, "validate_node_config") {
-				opError(w, 409, "The worker is too old to validate a configuration; update it first")
-				return
-			}
-			f, e := o.workerCommand(ctx, s, "validate_node_config", map[string]any{"entries": in.Entries}, 30*time.Second)
-			if e != nil {
-				if errors.Is(e, ErrOffline) || errors.Is(e, ErrStale) {
-					opError(w, 503, "Worker not connected")
-				} else {
-					opError(w, 502, "The worker could not validate the configuration: "+e.Error())
-				}
-				return
-			}
-			if !f.Success {
-				problems = f.Errors
-				if len(problems) == 0 {
-					problems = strings.Split(f.Error, "; ")
-				}
-				configError(w, problems, in.Entries)
-				return
-			}
-		}
-		rev, saved, err = o.Store.ReplaceConfig(ctx, id, *in.Revision, in.User, in.Entries)
-	} else {
-		changed := maps.Clone(in.Settings)
-		if settings.Revision == *in.Revision {
-			for k, v := range changed {
-				var a, b any
-				if prev, ok := settings.Settings[k]; ok && json.Unmarshal(v, &a) == nil && json.Unmarshal(prev, &b) == nil && reflect.DeepEqual(a, b) {
-					delete(changed, k)
-				}
-			}
-		}
-		if problems := settingProblems(changed); len(problems) > 0 {
-			items := []map[string]string{}
-			for _, p := range problems {
-				k, text, _ := strings.Cut(p, ": ")
-				items = append(items, map[string]string{"key": k, "message": text})
-			}
-			writeJSON(w, 400, map[string]any{"error": strings.Join(problems, "; "), "errors": items})
-			return
-		}
-		rev, saved, err = o.Store.ReplaceSettings(ctx, id, *in.Revision, in.User, in.Settings)
+		o.saveNodeConfig(w, ctx, s, id, config, in)
+		return
 	}
+	o.saveNodeSettings(w, ctx, s, id, settings, in)
+}
+
+func (o Operations) workerAcceptsEntries(w http.ResponseWriter, ctx context.Context, s *session, entries []ConfigEntry) bool {
+	if len(entries) == 0 {
+		return true
+	}
+	if s == nil {
+		opError(w, 503, "Worker not connected")
+		return false
+	}
+	if !o.supports(s, "validate_node_config") {
+		opError(w, 409, "The worker is too old to validate a configuration; update it first")
+		return false
+	}
+	f, err := o.workerCommand(ctx, s, "validate_node_config", map[string]any{"entries": entries}, 30*time.Second)
+	if errors.Is(err, ErrOffline) || errors.Is(err, ErrStale) {
+		opError(w, 503, "Worker not connected")
+		return false
+	}
+	if err != nil {
+		opError(w, 502, "The worker could not validate the configuration: "+err.Error())
+		return false
+	}
+	if !f.Success {
+		problems := f.Errors
+		if len(problems) == 0 {
+			problems = strings.Split(f.Error, "; ")
+		}
+		configError(w, problems, entries)
+	}
+	return f.Success
+}
+
+func (o Operations) saveNodeConfig(w http.ResponseWriter, ctx context.Context, s *session, id int64, config NodeConfig, in configurationInput) {
+	if problems := validateOperatorEntries(in.Entries); len(problems) > 0 {
+		configError(w, problems, in.Entries)
+		return
+	}
+	plan, problems, err := o.Store.PrepareConfig(ctx, id, config, in.Entries)
+	if err != nil {
+		opError(w, 503, "Provider database unavailable")
+		return
+	}
+	if len(problems) > 0 {
+		configError(w, problems, in.Entries)
+		return
+	}
+	if !o.workerAcceptsEntries(w, ctx, s, plan.Entries) {
+		return
+	}
+	rev, saved, effects, err := o.Store.SaveConfig(ctx, id, *in.Revision, in.User, plan)
 	if err != nil {
 		opError(w, 503, "Provider database unavailable")
 		return
 	}
 	if !saved {
-		if kind == "node_config" {
-			opError(w, 409, fmt.Sprintf("Configuration changed meanwhile (revision %d); reload it", rev))
-		} else {
-			opError(w, 409, fmt.Sprintf("Settings changed meanwhile (revision %d); reload them", rev))
-		}
+		opError(w, 409, fmt.Sprintf("Configuration changed meanwhile (revision %d); reload it", rev))
 		return
 	}
-	action := "sync_" + kind
+	if o.supports(s, "sync_node_config") {
+		_, _ = o.workerCommand(ctx, s, "sync_node_config", map[string]any{"revision": rev, "yaml_imported": true, "entries": plan.Entries}, 20*time.Second)
+	}
+	o.applyConfigEffects(ctx, effects)
+	writeJSON(w, 200, map[string]any{"provider_id": id, "config_revision": rev})
+}
+
+func (o Operations) saveNodeSettings(w http.ResponseWriter, ctx context.Context, s *session, id int64, settings NodeSettings, in configurationInput) {
+	changed := maps.Clone(in.Settings)
+	if settings.Revision == *in.Revision {
+		for k, v := range changed {
+			var a, b any
+			if prev, ok := settings.Settings[k]; ok && json.Unmarshal(v, &a) == nil && json.Unmarshal(prev, &b) == nil && reflect.DeepEqual(a, b) {
+				delete(changed, k)
+			}
+		}
+	}
+	if problems := settingProblems(changed); len(problems) > 0 {
+		items := []map[string]string{}
+		for _, p := range problems {
+			k, text, _ := strings.Cut(p, ": ")
+			items = append(items, map[string]string{"key": k, "message": text})
+		}
+		writeJSON(w, 400, map[string]any{"error": strings.Join(problems, "; "), "errors": items})
+		return
+	}
+	rev, saved, err := o.Store.ReplaceSettings(ctx, id, *in.Revision, in.User, in.Settings)
+	if err != nil {
+		opError(w, 503, "Provider database unavailable")
+		return
+	}
+	if !saved {
+		opError(w, 409, fmt.Sprintf("Settings changed meanwhile (revision %d); reload them", rev))
+		return
+	}
 	var push struct {
 		Applied  bool     `json:"applied"`
 		Deferred bool     `json:"deferred"`
 		Restart  []string `json:"restart_needed"`
 	}
-	if o.supports(s, action) {
-		params := map[string]any{"revision": rev, "yaml_imported": true}
-		if kind == "node_config" {
-			params["entries"] = in.Entries
-		} else {
-			params["settings"] = in.Settings
-		}
-		f, e := o.workerCommand(ctx, s, action, params, 20*time.Second)
+	if o.supports(s, "sync_node_settings") {
+		f, e := o.workerCommand(ctx, s, "sync_node_settings", map[string]any{"revision": rev, "yaml_imported": true, "settings": in.Settings}, 20*time.Second)
 		if e == nil && f.Success {
 			_ = json.Unmarshal(f.Result, &push)
 		}
-	}
-	if kind == "node_config" {
-		writeJSON(w, 200, map[string]any{"provider_id": id, "config_revision": rev})
-		return
 	}
 	if push.Restart == nil {
 		push.Restart = []string{}
 	}
 	writeJSON(w, 200, map[string]any{"provider_id": id, "settings_revision": rev, "applied": push.Applied, "deferred": push.Deferred, "restart_needed": push.Restart})
 }
+
 func configError(w http.ResponseWriter, errors []string, entries []ConfigEntry) {
 	items := []map[string]any{}
 	names := make([]string, 0, len(entries))

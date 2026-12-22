@@ -1,7 +1,7 @@
 # The Docker command line and the Compose plugin come from the official CLI image. The tag is pinned like the other
 # build tools in this repo, so an engine release cannot change what lands in the image without a bump here. The command
 # line talks to the engine of the host through the mounted socket and is compatible with older engines.
-FROM docker:29.10.1-cli AS docker-cli
+FROM docker:29.10.2-cli AS docker-cli
 
 FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS build
 WORKDIR /src

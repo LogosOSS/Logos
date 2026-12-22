@@ -135,6 +135,12 @@ func validateNodeEntries(raw any) []string {
 			}
 		}
 		ov, _ := row["overrides"].(map[string]any)
+		for _, fields := range []map[string]any{caps, ov} {
+			args, _ := textList(fields["extra_args"])
+			if err := parseModelSource(args).validate(); err != nil {
+				problems = append(problems, name+": "+err.Error())
+			}
+		}
 		for _, k := range slices.Sorted(maps.Keys(ov)) {
 			v := ov[k]
 			reason := ""

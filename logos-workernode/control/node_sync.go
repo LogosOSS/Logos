@@ -274,6 +274,11 @@ func (e *laneEngine) runtimeProfilesLocked() map[string]any {
 		for k, v := range p {
 			row[k] = v
 		}
+		// First observations must participate in the revision-checked echo
+		// even when there were no stored profiles at bootstrap.
+		if row["sync_revision"] == nil {
+			row["sync_revision"] = 0
+		}
 		if key, ok := p["calibration_key"].(map[string]any); ok {
 			row["calibration_key_hash"] = digest(key)
 		} else if k, ok := e.central.keys[name]; ok {

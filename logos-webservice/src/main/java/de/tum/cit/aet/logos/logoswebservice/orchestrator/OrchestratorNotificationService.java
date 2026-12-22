@@ -116,6 +116,43 @@ public class OrchestratorNotificationService {
         self.getObject().sendLaneLock(providerId, laneId, locked, revision, restoreLanes);
     }
 
+    /**
+     * Tell the orchestrator that a model left the catalog, once the deletion is committed, so it takes the
+     * model out of every node's configuration and profiles. A lost push leaves the model on the nodes' pages
+     * until an admin removes it there.
+     */
+    public void notifyModelDeleted(String modelName) {
+        if (modelName == null || modelName.isBlank()) {
+            return;
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    self.getObject().sendModelDeleted(modelName);
+                }
+            });
+            return;
+        }
+        self.getObject().sendModelDeleted(modelName);
+    }
+
+    @Async
+    public void sendModelDeleted(String modelName) {
+        if (orchestratorUrl.isBlank() || internalSecret.isBlank()) {
+            return;
+        }
+        try {
+            HttpHeaders headers = new HttpHeaders();
+            headers.set("Authorization", "Bearer " + internalSecret);
+            headers.set("Content-Type", "application/json");
+            HttpEntity<Map<String, Object>> request = new HttpEntity<>(Map.of("model_name", modelName), headers);
+            restTemplate.postForEntity(orchestratorUrl + "/internal/model_deleted", request, Void.class);
+        } catch (Exception e) {
+            log.warn("Failed to notify orchestrator of a deleted model: {}", e.getMessage());
+        }
+    }
+
     @Async
     public void sendLaneLock(int providerId, String laneId, boolean locked, long revision, String restoreLanes) {
         if (orchestratorUrl.isBlank() || internalSecret.isBlank()) {

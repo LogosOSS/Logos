@@ -1,6 +1,7 @@
 package inference
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -127,15 +128,23 @@ func providerFailure(status int, raw []byte) (int, []byte) {
 	return status, data
 }
 
-func (a *effortAttempt) infer(call func() (worker.Frame, error)) (laneReply, string) {
+var errInvalidWorkerResponse = errors.New("Invalid worker response")
+
+func (a *effortAttempt) infer(call func() (worker.Frame, error)) (laneReply, error) {
 	for {
 		frame, err := call()
-		if err != nil || !frame.Success {
-			return laneReply{}, "Worker inference failed"
+		if err != nil {
+			return laneReply{}, err
+		}
+		if !frame.Success {
+			if workerTimedOut(frame.StatusCode, frame.Error) {
+				return laneReply{}, context.DeadlineExceeded
+			}
+			return laneReply{}, errors.New("Worker inference failed")
 		}
 		var result laneReply
 		if json.Unmarshal(frame.Result, &result) != nil || result.Status < 100 || result.Status > 599 || len(result.Body) == 0 {
-			return laneReply{}, "Invalid worker response"
+			return laneReply{}, errInvalidWorkerResponse
 		}
 		if result.Status >= 400 {
 			if a.adapt(result.Body) {
@@ -143,7 +152,7 @@ func (a *effortAttempt) infer(call func() (worker.Frame, error)) (laneReply, str
 			}
 			result.Status, result.Body = providerFailure(result.Status, result.Body)
 		}
-		return result, ""
+		return result, nil
 	}
 }
 

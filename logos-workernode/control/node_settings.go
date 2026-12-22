@@ -53,6 +53,9 @@ func nodeSetting(key string, v any) (any, bool) {
 	switch key {
 	case "global_extra_args":
 		args, ok := textList(v)
+		if source := parseModelSource(args); source.trust || source.invalid {
+			return nil, false
+		}
 		for _, arg := range args {
 			if strings.TrimSpace(arg) == "" {
 				return nil, false

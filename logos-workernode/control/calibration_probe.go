@@ -125,33 +125,21 @@ func sweepTP(ctx context.Context, plan map[string]any, n, level int, p2p bool, d
 	if ceiling, ok := nodeInt(plan["_hf_max_tp_ceiling"]); ok && ceiling > 0 {
 		tp = min(tp, ceiling)
 	}
-	attempt := func(tp int, retry bool) (probeMeasurement, error) {
+	attempt := func(tp int) (probeMeasurement, error) {
 		if err := ctx.Err(); err != nil {
 			return probeMeasurement{}, err
 		}
 		plan["tensor_parallel_size"] = tp
-		result, err := measure(ctx, plan, level, p2p, dir)
-		if err != nil {
-			return result, err
-		}
-		message := stringField(result.Result, "error")
-		if retry && result.Result["success"] != true && (strings.Contains(message, "requires-trust-remote-code") || strings.Contains(message, "contains custom code")) {
-			args, _ := textList(plan["extra_args"])
-			if !slices.Contains(args, "--trust-remote-code") {
-				plan["extra_args"] = append(slices.Clone(args), "--trust-remote-code")
-			}
-			return measure(ctx, plan, level, p2p, dir)
-		}
-		return result, nil
+		return measure(ctx, plan, level, p2p, dir)
 	}
-	current, err := attempt(tp, true)
+	current, err := attempt(tp)
 	if err == nil && current.Result["success"] != true && !fatalMeasurement(current) && tp < hardware {
 		tp = hardware
-		current, err = attempt(tp, true)
+		current, err = attempt(tp)
 	}
 	for err == nil && current.Result["success"] != true && !fatalMeasurement(current) && current.Result["capacity_oom"] != true && tp > 1 {
 		tp /= 2
-		current, err = attempt(tp, true)
+		current, err = attempt(tp)
 	}
 	if err != nil || current.Result["success"] != true || fatalMeasurement(current) {
 		return current, err
@@ -166,7 +154,7 @@ func sweepTP(ctx context.Context, plan map[string]any, n, level int, p2p bool, d
 	record(tp, best)
 	for tp > 1 {
 		tp /= 2
-		trial, err := attempt(tp, false)
+		trial, err := attempt(tp)
 		if err != nil {
 			return best, err
 		}

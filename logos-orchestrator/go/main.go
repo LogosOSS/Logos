@@ -140,6 +140,7 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("load scheduling latency observations: %w", err)
 	}
 	api.Registry.ProbeLogs = pg
+	updates := worker.NewRemoteCodeUpdates(pg, api.Registry)
 	for _, conf := range []struct {
 		key   string
 		limit *int
@@ -270,6 +271,7 @@ func run(ctx context.Context) error {
 	var background sync.WaitGroup
 	background.Go(func() { jobs.Run(jobCtx) })
 	background.Go(func() { discover.Run(jobCtx) })
+	background.Go(func() { updates.Run(jobCtx) })
 	background.Go(func() { benchmarks.Run(jobCtx) })
 	defer func() {
 		stopJobs()

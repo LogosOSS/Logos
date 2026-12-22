@@ -148,7 +148,7 @@ func (r *Registry) runCold(s *session, p *coldProposal) {
 	if action == "add_lane" && r.coldApply {
 		action = "apply_lanes"
 		r.mu.Lock()
-		rows, valid := desiredLaneSet(s.Runtime, "", p.params)
+		rows, valid := s.desiredLaneSet("", p.params)
 		r.mu.Unlock()
 		if !valid {
 			fail = true
@@ -158,7 +158,7 @@ func (r *Registry) runCold(s *session, p *coldProposal) {
 	}
 	reply, err := r.commandGuarded(ctx, s.Provider, action, params, s, func() bool {
 		if action == "apply_lanes" {
-			rows, valid := desiredLaneSet(s.Runtime, "", p.params)
+			rows, valid := s.desiredLaneSet("", p.params)
 			if !valid || !reflect.DeepEqual(rows, params["lanes"]) {
 				return false
 			}
@@ -188,7 +188,7 @@ func (r *Registry) waitForCold(ctx context.Context, s *session, p *coldProposal)
 	for {
 		r.mu.Lock()
 		ready := slices.ContainsFunc(s.warm.lanes, func(l warmLane) bool { return l.id == p.lane && l.model == p.model })
-		closed := s.cold != p
+		closed := s.cold != p || s.deletedModels[p.model]
 		l, exists := s.residency.lane(p.lane)
 		failed := exists && l.State == "error"
 		if r.warmChanged == nil {

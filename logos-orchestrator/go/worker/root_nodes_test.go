@@ -26,9 +26,9 @@ func (*rootFixture) AdminUser(_ context.Context, key string) (*int64, error) {
 	n := int64(24)
 	return &n, nil
 }
-func (f *rootFixture) ReplaceConfig(_ context.Context, _ int64, _ int64, user *int64, _ []ConfigEntry) (int64, bool, error) {
+func (f *rootFixture) SaveConfig(_ context.Context, _ int64, _ int64, user *int64, _ ConfigPlan) (int64, bool, ConfigEffects, error) {
 	f.recorded = user
-	return 7, true, nil
+	return 7, true, ConfigEffects{}, nil
 }
 func (*rootFixture) InvalidateProfile(_ context.Context, id int64, reason string) ([]profiles.Affected, error) {
 	if id != 4 || reason != "invalidated by admin" {

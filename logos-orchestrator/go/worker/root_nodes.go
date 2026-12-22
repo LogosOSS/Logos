@@ -33,9 +33,14 @@ func (p Postgres) AdminUser(ctx context.Context, key string) (*int64, error) {
 	return &id, nil
 }
 func (p Postgres) ClearUnsupportedRevision(ctx context.Context, id int64, model string) (*int64, error) {
+	return clearUnsupportedRevision(ctx, p.DB, id, model, "")
+}
+
+func clearUnsupportedRevision(ctx context.Context, db configReader, id int64, model, reason string) (*int64, error) {
 	var revision int64
-	err := p.DB.QueryRowContext(ctx, `UPDATE model_profiles SET profile=profile-'calibration_unsupported'-'calibration_unsupported_reason',sync_revision=sync_revision+1,updated_at=CURRENT_TIMESTAMP
-        WHERE provider_id=$1 AND model_name=$2 AND profile->>'calibration_unsupported' IS NOT NULL RETURNING sync_revision`, id, model).Scan(&revision)
+	err := db.QueryRowContext(ctx, `UPDATE model_profiles SET profile=profile-'calibration_unsupported'-'calibration_unsupported_reason',sync_revision=sync_revision+1,updated_at=CURRENT_TIMESTAMP
+        WHERE provider_id=$1 AND model_name=$2 AND profile->>'calibration_unsupported' IS NOT NULL
+        AND ($3::text='' OR profile->>'calibration_unsupported_reason'=$3) RETURNING sync_revision`, id, model, reason).Scan(&revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -44,11 +49,14 @@ func (p Postgres) ClearUnsupportedRevision(ctx context.Context, id int64, model 
 	}
 	return &revision, nil
 }
-func (p Postgres) ResetProfiles(ctx context.Context, id int64, names []string) ([]string, error) {
-	rows, err := p.DB.QueryContext(ctx, `UPDATE model_profiles SET profile='{}'::jsonb,base_residency_mb=NULL,loaded_vram_mb=NULL,sleeping_residual_mb=NULL,kv_budget_mb=NULL,disk_size_bytes=NULL,
+
+const resetProfilesSQL = `UPDATE model_profiles SET profile='{}'::jsonb,base_residency_mb=NULL,loaded_vram_mb=NULL,sleeping_residual_mb=NULL,kv_budget_mb=NULL,disk_size_bytes=NULL,
         engine=NULL,tensor_parallel_size=NULL,kv_per_token_bytes=NULL,max_context_length=NULL,residency_source=NULL,last_measured_at=NULL,observed_gpu_memory_utilization=NULL,
         min_gpu_memory_utilization_to_load=NULL,measurement_count=0,calibration_id=NULL,sync_revision=sync_revision+1,updated_at=CURRENT_TIMESTAMP
-        WHERE provider_id=$1 AND ($2::text[] IS NULL OR model_name=ANY($2)) RETURNING model_name`, id, pq.Array(names))
+        `
+
+func (p Postgres) ResetProfiles(ctx context.Context, id int64, names []string) ([]string, error) {
+	rows, err := p.DB.QueryContext(ctx, resetProfilesSQL+`WHERE provider_id=$1 AND ($2::text[] IS NULL OR model_name=ANY($2)) RETURNING model_name`, id, pq.Array(names))
 	if err != nil {
 		return nil, err
 	}

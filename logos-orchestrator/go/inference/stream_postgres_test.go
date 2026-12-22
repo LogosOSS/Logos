@@ -51,6 +51,90 @@ func streamWorker(t *testing.T, ctx context.Context, registry *worker.Registry, 
 	}
 }
 
+func beginLocalRequest(t *testing.T, f routingFixture, path string, stream bool) (*websocket.Conn, *http.ServeMux, <-chan *http.Response, func(worker.Frame)) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	t.Cleanup(cancel)
+	live := &monitoring.Live{Secret: "fixture"}
+	api := API{
+		DB: f.db, Candidates: f.candidates, Auth: &identity.Public{Store: identity.Postgres{DB: f.db}},
+		Workers: worker.NewRegistry(time.Minute), Live: live, Timeout: time.Second, StreamIdle: time.Second,
+	}
+	peer := streamWorker(t, ctx, api.Workers, f)
+	mux := http.NewServeMux()
+	api.Routes(mux)
+	live.Routes(mux)
+	server := httptest.NewServer(protocols.CanonicalPublicPaths(live.Tagged(mux)))
+	t.Cleanup(server.Close)
+	req, err := http.NewRequestWithContext(ctx, "POST", server.URL+"/v1/"+path, strings.NewReader(fmt.Sprintf(`{"model":%q,"stream":%t}`, f.name, stream)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+f.name)
+	req.Header.Set("X-Logos-Client-Tag", "fixture")
+	req.Header.Set("Content-Type", "application/json")
+	response := make(chan *http.Response, 1)
+	go func() {
+		res, err := server.Client().Do(req)
+		if err != nil {
+			t.Error(err)
+		}
+		response <- res
+	}()
+	var cmd worker.Frame
+	if err := wsjson.Read(ctx, peer, &cmd); err != nil {
+		t.Fatal(err)
+	}
+	send := func(frame worker.Frame) {
+		t.Helper()
+		frame.ID = cmd.ID
+		if err := wsjson.Write(ctx, peer, frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return peer, mux, response, send
+}
+
+func TestLocalWorkerRejectionsAndDeadlines(t *testing.T) {
+	f := newRoutingFixture(t)
+	for _, tc := range []struct {
+		name   string
+		stream bool
+		frames []worker.Frame
+		code   int
+		status string
+	}{
+		{"sync deadline", false, nil, 504, "timeout"},
+		{"stream first byte deadline", true, nil, 504, "timeout"},
+		{"sync worker timeout", false, []worker.Frame{{Type: "command_result", Error: "Command timeout waiting for worker response"}}, 504, "timeout"},
+		{"sync worker failure", false, []worker.Frame{{Type: "command_result", Error: "offline"}}, 502, "error"},
+		{"sync provider timeout", false, []worker.Frame{{Type: "command_result", Success: true, Result: json.RawMessage(`{"status_code":504,"body":{"error":{"message":"no response"}}}`)}}, 504, "timeout"},
+		{"sync invalid parameter", false, []worker.Frame{{Type: "command_result", Success: true, Result: json.RawMessage(`{"status_code":400,"body":{"error":{"message":"invalid timeout value"}}}`)}}, 400, "error"},
+		{"stream rejection", true, []worker.Frame{{Type: "stream_end", StatusCode: 429, Error: "capacity", Body: json.RawMessage(`{"detail":"capacity"}`)}}, 429, "error"},
+		{"stream provider timeout", true, []worker.Frame{{Type: "stream_end", StatusCode: 504, Error: "no reply"}}, 504, "timeout"},
+		{"empty provider timeout", true, []worker.Frame{{Type: "stream_start", StatusCode: 504}, {Type: "stream_end", Error: "lane returned HTTP 504"}}, 504, "timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, mux, response, send := beginLocalRequest(t, f, "chat/completions", tc.stream)
+			for _, frame := range tc.frames {
+				send(frame)
+			}
+			res := <-response
+			if res == nil {
+				t.Fatal("no response headers")
+			}
+			defer res.Body.Close()
+			data, err := io.ReadAll(res.Body)
+			if err != nil || res.StatusCode != tc.code || !json.Valid(data) {
+				t.Errorf("status %d, want %d, body %s, error %v", res.StatusCode, tc.code, data, err)
+			}
+			checkStreamSettlement(t, f, res.Header.Get("X-Request-ID"), tc.status)
+			checkStreamCleanup(t, mux)
+		})
+	}
+}
+
 func TestLocalStreamTermination(t *testing.T) {
 	f := newRoutingFixture(t)
 	const delta = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n"
@@ -62,57 +146,16 @@ func TestLocalStreamTermination(t *testing.T) {
 		{"complete", "chat/completions", "text/event-stream", delta + "data: [DONE]\n\n", "end", nil, "success"},
 		{"missing final event", "chat/completions", "text/event-stream", delta, "end", io.ErrUnexpectedEOF, "error"},
 		{"worker disconnected", "chat/completions", "text/event-stream", delta, "disconnect", io.ErrUnexpectedEOF, "error"},
-		{"worker timed out", "chat/completions", "text/event-stream", delta, "timeout", io.ErrUnexpectedEOF, "error"},
+		{"worker timed out", "chat/completions", "text/event-stream", delta, "timeout", io.ErrUnexpectedEOF, "timeout"},
+		{"provider timeout", "chat/completions", "text/event-stream", delta, "late504", io.ErrUnexpectedEOF, "timeout"},
+		{"client cancellation", "chat/completions", "text/event-stream", delta, "cancel", io.ErrUnexpectedEOF, "error"},
 		{"interrupted speech", "audio/speech", "audio/mpeg", "partial", "disconnect", io.ErrUnexpectedEOF, "error"},
 		{"terminal provider error", "messages", "text/event-stream", "event: error\ndata: {\"type\":\"error\"}\n\n", "end", nil, "error"},
-		{"initial rejection", "chat/completions", "application/json", "", "reject", nil, "error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
-			defer cancel()
-			live := &monitoring.Live{Secret: "fixture"}
-			api := API{
-				DB: f.db, Candidates: f.candidates, Auth: &identity.Public{Store: identity.Postgres{DB: f.db}},
-				Workers: worker.NewRegistry(time.Minute), Live: live, StreamIdle: time.Second,
-			}
-			peer := streamWorker(t, ctx, api.Workers, f)
-			mux := http.NewServeMux()
-			api.Routes(mux)
-			live.Routes(mux)
-			server := httptest.NewServer(protocols.CanonicalPublicPaths(live.Tagged(mux)))
-			defer server.Close()
-			req, err := http.NewRequestWithContext(ctx, "POST", server.URL+"/v1/"+tc.path, strings.NewReader(fmt.Sprintf(`{"model":%q,"stream":true}`, f.name)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			req.Header.Set("Authorization", "Bearer "+f.name)
-			req.Header.Set("X-Logos-Client-Tag", "fixture")
-			req.Header.Set("Content-Type", "application/json")
-			response := make(chan *http.Response, 1)
-			go func() {
-				res, err := server.Client().Do(req)
-				if err != nil {
-					t.Error(err)
-				}
-				response <- res
-			}()
-			var cmd worker.Frame
-			if err := wsjson.Read(ctx, peer, &cmd); err != nil {
-				t.Fatal(err)
-			}
-			send := func(frame worker.Frame) {
-				t.Helper()
-				frame.ID = cmd.ID
-				if err := wsjson.Write(ctx, peer, frame); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tc.ending == "reject" {
-				send(worker.Frame{Type: "stream_end", StatusCode: 429, Error: "capacity", Body: json.RawMessage(`{"detail":"capacity"}`)})
-			} else {
-				send(worker.Frame{Type: "stream_start", StatusCode: 200, ContentType: tc.media})
-				send(worker.Frame{Type: "stream_chunk", Chunk: base64.StdEncoding.EncodeToString([]byte(tc.chunk))})
-			}
+			peer, mux, response, send := beginLocalRequest(t, f, tc.path, true)
+			send(worker.Frame{Type: "stream_start", StatusCode: 200, ContentType: tc.media})
+			send(worker.Frame{Type: "stream_chunk", Chunk: base64.StdEncoding.EncodeToString([]byte(tc.chunk))})
 			// Wait for the HTTP client to see committed headers before disconnecting.
 			res := <-response
 			if res == nil {
@@ -124,16 +167,22 @@ func TestLocalStreamTermination(t *testing.T) {
 				send(worker.Frame{Type: "stream_end", Success: true})
 			case "disconnect":
 				peer.CloseNow()
+			case "late504":
+				send(worker.Frame{Type: "stream_end", StatusCode: 504, Error: "no reply"})
+			case "cancel":
+				r := httptest.NewRequest("POST", "/internal/client_tags/cancel", strings.NewReader(`{"tag":"fixture"}`))
+				r.Header.Set("Authorization", "Bearer fixture")
+				w := httptest.NewRecorder()
+				mux.ServeHTTP(w, r)
+				if strings.TrimSpace(w.Body.String()) != `{"cancelled":1}` {
+					t.Fatal(w.Body.String())
+				}
 			}
 			data, err := io.ReadAll(res.Body)
 			if !errors.Is(err, tc.readErr) {
 				t.Fatalf("body %q, read error %v", data, err)
 			}
-			if tc.ending == "reject" {
-				if res.StatusCode != 429 || !json.Valid(data) {
-					t.Fatal(res.StatusCode, string(data))
-				}
-			} else if res.StatusCode != 200 || string(data) != tc.chunk {
+			if res.StatusCode != 200 || string(data) != tc.chunk {
 				t.Fatal(res.StatusCode, string(data))
 			}
 			checkStreamSettlement(t, f, res.Header.Get("X-Request-ID"), tc.status)
@@ -149,7 +198,7 @@ func checkStreamSettlement(t *testing.T, f routingFixture, id, want string) {
 	if err := f.db.QueryRow("SELECT result_status,coalesce(error_message,''),cost_finalized FROM log_entry WHERE request_id=$1", id).Scan(&status, &reason, &finalized); err != nil {
 		t.Fatal(err)
 	}
-	if !finalized || status != want || (reason != "") != (status == "error") {
+	if !finalized || status != want || (reason != "") != (status != "success") {
 		t.Errorf("ledger status %q, reason %q, finalized %v; want %q", status, reason, finalized, want)
 	}
 }

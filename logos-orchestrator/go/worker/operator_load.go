@@ -40,6 +40,9 @@ func (m *manualLoad) payload(k coldKey) map[string]any {
 	return result
 }
 func (r *Registry) manualRejection(s *session, model string) string {
+	if s != nil && s.deletedModels[model] {
+		return "Model is no longer configured on this worker."
+	}
 	if s != nil && s.calibrating {
 		return "Provider is calibrating; its VRAM is reserved for the calibration probes."
 	}
@@ -332,7 +335,7 @@ func (o Operations) runManual(s *session, k coldKey, m *manualLoad) {
 	if r.coldApply {
 		action = "apply_lanes"
 		r.mu.Lock()
-		rows, ok := desiredLaneSet(s.Runtime, "", params)
+		rows, ok := s.desiredLaneSet("", params)
 		r.mu.Unlock()
 		if !ok {
 			err = errors.New("worker did not report every resident lane configuration")
@@ -346,7 +349,7 @@ func (o Operations) runManual(s *session, k coldKey, m *manualLoad) {
 	}
 	reply, e := r.commandGuarded(ctx, s.Provider, action, params, s, func() bool {
 		if action == "apply_lanes" {
-			rows, ok := desiredLaneSet(s.Runtime, "", plan.params)
+			rows, ok := s.desiredLaneSet("", plan.params)
 			if !ok || !reflect.DeepEqual(rows, params["lanes"]) {
 				return false
 			}

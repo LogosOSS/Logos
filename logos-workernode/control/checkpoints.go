@@ -25,12 +25,31 @@ import (
 
 const shardMarker = ".logos_sharded_complete"
 
+var unsafeRevision = regexp.MustCompile(`[^A-Za-z0-9._-]`)
+
+// Share the layout with sharded_checkpoint.py. The converted directory can
+// contain executable files from the repository as well as model weights.
+func (s modelSource) shardDirectory(base string, tp int) string {
+	if s.revision != "" || s.codeRevision != "" {
+		part := "rev-" + unsafeRevision.ReplaceAllString(cmp.Or(s.revision, "default"), "_")
+		if s.codeRevision != "" && s.codeRevision != s.revision {
+			part += "-code-" + unsafeRevision.ReplaceAllString(s.codeRevision, "_")
+		}
+		base = filepath.Join(base, part)
+	}
+	return filepath.Join(base, "tp"+strconv.Itoa(tp))
+}
+
 func (e *laneEngine) prepareShards(ctx context.Context, c lane.Config, afterCalibration bool) (path string, err error) {
 	e.mu.Lock()
 	v := e.cfg.Engines.VLLM
 	root := cmp.Or(os.Getenv("LOGOS_WORKER_CACHE_ROOT"), e.cfg.Worker.Cache, e.cfg.Worker.Models)
 	version := e.version
+	source, err := e.modelSourceLocked(c.Model, c.Engine.Args)
 	e.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
 	enabled := v.Shard
 	if c.Engine.Shard != nil {
 		enabled = *c.Engine.Shard
@@ -48,7 +67,7 @@ func (e *laneEngine) prepareShards(ctx context.Context, c lane.Config, afterCali
 	if !filepath.IsLocal(name) || name == "." {
 		return "", errors.New("invalid sharded model directory")
 	}
-	target := filepath.Join(root, ".sharded_cache", name, "tp"+strconv.Itoa(c.Engine.TP))
+	target := source.shardDirectory(filepath.Join(root, ".sharded_cache", name), c.Engine.TP)
 	ready := func() bool {
 		st, err := os.Stat(filepath.Join(target, shardMarker))
 		return err == nil && st.Mode().IsRegular()
@@ -121,8 +140,14 @@ func (e *laneEngine) prepareShards(ctx context.Context, c lane.Config, afterCali
 	if c.Engine.Quant != "" {
 		args = append(args, "--quantization", c.Engine.Quant)
 	}
-	if slices.Contains(c.Engine.Args, "--trust-remote-code") {
+	if source.trust {
 		args = append(args, "--trust-remote-code")
+	}
+	if source.revision != "" {
+		args = append(args, "--revision", source.revision)
+	}
+	if source.codeRevision != "" {
+		args = append(args, "--code-revision", source.codeRevision)
 	}
 	deadline, cancel := context.WithTimeout(ctx, time.Hour)
 	defer cancel()
@@ -141,7 +166,16 @@ func (e *laneEngine) prepareShards(ctx context.Context, c lane.Config, afterCali
 	for k, val := range c.Engine.Env {
 		cmd.Env = append(cmd.Env, k+"="+val)
 	}
-	if err = cmd.Run(); err != nil {
+	// A conversion lock may have been held while the approval was revoked.
+	e.mu.Lock()
+	if _, err = e.modelSourceLocked(c.Model, c.Engine.Args); err == nil {
+		err = cmd.Start()
+	}
+	e.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	if err = cmd.Wait(); err != nil {
 		return "", err
 	}
 	hasShards := false
@@ -155,7 +189,8 @@ func (e *laneEngine) prepareShards(ctx context.Context, c lane.Config, afterCali
 	if !hasShards {
 		return "", errors.New("vLLM conversion did not write any shards")
 	}
-	if err = os.WriteFile(filepath.Join(tmp, shardMarker), []byte(fmt.Sprintf("model=%s\ntp=%d\n", c.Model, c.Engine.TP)), 0644); err != nil {
+	marker := fmt.Sprintf("model=%s\ntp=%d\nrevision=%s\ncode_revision=%s\n", c.Model, c.Engine.TP, source.revision, source.codeRevision)
+	if err = os.WriteFile(filepath.Join(tmp, shardMarker), []byte(marker), 0644); err != nil {
 		return "", err
 	}
 	// Older converters may have left an incomplete directory. Keep it until

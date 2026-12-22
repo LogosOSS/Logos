@@ -28,8 +28,13 @@ func (s *operatorFixture) Config(_ context.Context, id int64) (NodeConfig, error
 func (s *operatorFixture) Settings(context.Context, int64) (NodeSettings, error) {
 	return NodeSettings{Settings: s.settings, Revision: s.rev}, nil
 }
-func (s *operatorFixture) ReplaceConfig(context.Context, int64, int64, *int64, []ConfigEntry) (int64, bool, error) {
-	return 3, true, nil
+func (*operatorFixture) PrepareConfig(_ context.Context, _ int64, stored NodeConfig, entries []ConfigEntry) (ConfigPlan, []string, error) {
+	plan, problems, err := newConfigPlan(stored, entries)
+	plan.Entries = entries
+	return plan, problems, err
+}
+func (s *operatorFixture) SaveConfig(context.Context, int64, int64, *int64, ConfigPlan) (int64, bool, ConfigEffects, error) {
+	return 3, true, ConfigEffects{}, nil
 }
 func (s *operatorFixture) ReplaceSettings(_ context.Context, id, expected int64, u *int64, v map[string]json.RawMessage) (int64, bool, error) {
 	if expected != s.rev {
@@ -58,7 +63,8 @@ func TestOperatorConfigRevisionAndLegacyImport(t *testing.T) {
 		}
 	}
 }
-func TestConcurrentOperatorReplacementUsesCompareAndSwap(t *testing.T) {
+func operatorDB(t *testing.T) *sql.DB {
+	t.Helper()
 	dsn := os.Getenv("LOGOS_ORCHESTRATOR_TEST_DSN")
 	if dsn == "" {
 		t.Skip("requires PostgreSQL fixture")
@@ -67,12 +73,19 @@ func TestConcurrentOperatorReplacementUsesCompareAndSwap(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	ctx := t.Context()
 	var current string
 	if e = db.QueryRowContext(ctx, "SELECT current_database()").Scan(&current); e != nil || current != "logos_orchestrator_test" && !strings.HasPrefix(current, "logos_ops_check_") {
 		t.Fatalf("use a disposable operator database: %s %v", current, e)
 	}
+	return db
+}
+
+func TestConcurrentOperatorReplacementUsesCompareAndSwap(t *testing.T) {
+	db := operatorDB(t)
+	ctx := t.Context()
+	var e error
 	var id int64
 	if e = db.QueryRowContext(ctx, `INSERT INTO providers(name,auth_name,auth_format) VALUES($1,'','{}') RETURNING id`, "operator-"+randomID()).Scan(&id); e != nil {
 		t.Fatal(e)
@@ -84,7 +97,11 @@ func TestConcurrentOperatorReplacementUsesCompareAndSwap(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, model := range []string{"a", "b"} {
 		wg.Go(func() {
-			rev, saved, e := store.ReplaceConfig(ctx, id, 0, &unknown, []ConfigEntry{{Model: model, Capability: map[string]any{}, Overrides: map[string]any{}}})
+			plan, issues, err := store.PrepareConfig(ctx, id, NodeConfig{}, []ConfigEntry{{Model: model, Capability: map[string]any{}, Overrides: map[string]any{}}})
+			if err != nil || len(issues) > 0 {
+				t.Errorf("prepare: %v %v", issues, err)
+			}
+			rev, saved, _, e := store.SaveConfig(ctx, id, 0, &unknown, plan)
 			if e != nil || rev != 1 {
 				t.Errorf("config: %d %v", rev, e)
 			}

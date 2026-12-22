@@ -129,3 +129,32 @@ def test_host_ram_pressure_after_caching_defers_probe_without_blacklisting_or_re
     blacklist.assert_not_called()
     samples.assert_called_once()
     cache.release_cache_use.assert_called_once_with("org/model")
+
+
+def test_remote_code_verdict_stops_tp_search_with_host_ram_budget(tmp_path):
+    def reject(plan, **kwargs):
+        assert plan["_host_ram_mb"] == 12288.0
+        assert "--trust-remote-code" not in plan.get("extra_args", [])
+        return calibration.CalibrationResult(
+            model=plan["model"],
+            tensor_parallel_size=plan["tensor_parallel_size"],
+            gpu_devices="",
+            kv_cache_sent_mb=0.0,
+            success=False,
+            unsupported_reason="requires-trust-remote-code",
+        )
+
+    with patch.object(calibration, "calibrate_model", side_effect=reject) as probe:
+        result = calibration.calibrate_with_tp_escalation(
+            {"model": "org/model"},
+            host_ram_for_tp=lambda tp: {1: 4096.0, 2: 12288.0}[tp],
+            vllm_binary="vllm",
+            port=11499,
+            log_dir=tmp_path,
+            sleep_level=0,
+            ready_timeout_s=60.0,
+            available_gpus=2,
+        )
+
+    assert result.unsupported_reason == "requires-trust-remote-code"
+    probe.assert_called_once()
