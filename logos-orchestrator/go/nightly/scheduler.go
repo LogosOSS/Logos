@@ -279,6 +279,11 @@ func (a *API) runPair(ctx context.Context, cluster *sql.Conn, id int64) error {
 	locked, e := a.withPair(ctx, id, func(conn *sql.Conn) error {
 		x := execution{api: a, pair: id, cluster: cluster, lock: conn}
 		target, _, _, err := a.eligible(ctx, id)
+		// The worker can lose its budget capability or become locked between
+		// selection and this second check. Reuse the capacity retry path so
+		// finishRound releases a fresh slot only if nothing was dispatched.
+		var unavailable invalidInput
+		rejectedBeforeStart := errors.As(err, &unavailable)
 		x.target = target
 		var search data
 		var state string
@@ -293,7 +298,7 @@ func (a *API) runPair(ctx context.Context, cluster *sql.Conn, id int64) error {
 				state = string(stop)
 			case errors.Is(err, context.Canceled):
 				state = "interrupted_recovered"
-			case errors.As(err, &denial) && denial.reason == "nightly_gpu_budget":
+			case rejectedBeforeStart, errors.As(err, &denial) && denial.reason == "nightly_gpu_budget":
 				state = capacityWaiting
 			default:
 				state = "failed"

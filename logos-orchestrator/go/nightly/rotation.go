@@ -361,10 +361,8 @@ func (a *API) overview(w http.ResponseWriter, r *http.Request) {
 		case !s.enabled:
 		case blocked:
 			state, reason = "blocked", "Automatic benchmarks wait for the reserved worker"
-		case s.day == next && !rescheduled:
+		case s.day == next && !rescheduled && s.state != capacityWaiting:
 			switch {
-			case s.state == capacityWaiting:
-				state, reason = "waiting", "Waiting for enough free memory for the benchmark"
 			case s.state == "continuing" || s.state == "running":
 				state, reason = "next", "Another optimization round in this window; production configuration confirmed"
 			case recent:
@@ -381,6 +379,8 @@ func (a *API) overview(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				state, reason = "blocked", e.Error()
+			} else if s.day == next && !rescheduled && s.state == capacityWaiting {
+				state, reason = "waiting", "Waiting for enough free memory for the benchmark"
 			} else if rescheduled && next == today {
 				state, reason = "next", "The updated benchmark window can run today"
 			} else {
