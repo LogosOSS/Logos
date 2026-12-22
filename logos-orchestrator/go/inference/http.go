@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -424,79 +423,13 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	if idle <= 0 {
 		idle = timeout
 	}
-	sent := false
-	var prefix []byte
-	var binarySize int64
-	binaryMedia := ""
+	reply := streamResponse{dst: w, live: a.Live, request: rec.request, usage: &outcome}
 	streamStart := time.Now()
 	outcome.called = &streamStart
-	err = streamWithRetry(r.Context(), lease, model, window, params, idle, effort, func(chunk []byte, _ int, media string) error {
-		if path == "v1/audio/speech" && len(chunk) > 0 {
-			mt, _, parseErr := mime.ParseMediaType(media)
-			if parseErr == nil && (strings.HasPrefix(mt, "audio/") || mt == "application/octet-stream") {
-				if !sent {
-					now := time.Now()
-					outcome.first = &now
-					binaryMedia = mt
-					w.Header().Set("Content-Type", media)
-					w.WriteHeader(200)
-					sent = true
-				}
-				binarySize += int64(len(chunk))
-				if _, err := w.Write(chunk); err != nil {
-					return err
-				}
-				return http.NewResponseController(w).Flush()
-			}
-		}
-		if len(chunk) == 0 {
-			return nil
-		}
-		if !sent {
-			prefix = append(prefix, chunk...)
-			trim := bytes.TrimSpace(prefix)
-			if len(prefix) > 1<<20 {
-				return errors.New("invalid upstream stream prefix")
-			}
-			if len(trim) < 5 {
-				return nil
-			}
-			if !bytes.HasPrefix(trim, []byte("data:")) && !bytes.HasPrefix(trim, []byte("event:")) && trim[0] != ':' {
-				return nil
-			}
-			chunk, prefix = prefix, nil
-		}
-		if err := outcome.feed(chunk); err != nil {
-			return err
-		}
-		a.Live.Progress(rec.request, outcome.counts["prompt_tokens"], max(outcome.deltas, outcome.counts["completion_tokens"]))
-		if !sent {
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.Header().Set("Cache-Control", "no-cache")
-			w.WriteHeader(200)
-			sent = true
-		}
-		if _, err := w.Write(chunk); err != nil {
-			return err
-		}
-		return http.NewResponseController(w).Flush()
-	})
+	err = streamWithRetry(r.Context(), lease, model, window, params, idle, effort, reply.consume)
 	returned := time.Now()
 	outcome.returned = &returned
-	if binaryMedia != "" {
-		if outcome.full {
-			outcome.response, _ = json.Marshal(map[string]any{"binary_response": true, "content_type": binaryMedia, "size": binarySize})
-		}
-	} else {
-		if upload == nil && path != "v1/audio/speech" && outcome.clientDisconnect(r.Context(), err, p) {
-			reason = "Client disconnected mid-stream; upstream generation cancelled"
-			if sent {
-				panic(http.ErrAbortHandler)
-			}
-			return
-		}
-		err = outcome.end(r.Context(), err)
-	}
+	err = reply.finish(r.Context(), err, p, upload == nil && path != "v1/audio/speech")
 	if err != nil {
 		reason = err.Error()
 		var provider *worker.StreamError
@@ -504,12 +437,15 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		if errors.Is(err, context.DeadlineExceeded) || upstream && workerTimedOut(provider.Status, provider.Message) {
 			status = "timeout"
 		}
-		if sent {
+		if reply.sent {
 			// A terminal provider error was already delivered in the stream.
 			// Abort truncated bodies so clients can distinguish them from EOF.
 			if !errors.Is(err, errTerminalProviderEvent) {
 				panic(http.ErrAbortHandler)
 			}
+			return
+		}
+		if outcome.disconnected {
 			return
 		}
 		if upstream && provider.Status >= 400 && provider.Status <= 599 {
