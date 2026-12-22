@@ -43,17 +43,21 @@ public class TeamMembershipService {
         this.auditLog = auditLog;
     }
 
+    /**
+     * Adds the membership and ensures its developer key exists without
+     * returning that personal credential to the membership manager.
+     */
     @Transactional
-    public Optional<String> join(Integer userId, Integer teamId, boolean isOwner) {
+    public boolean join(Integer userId, Integer teamId, boolean isOwner) {
         // Validate invariants before any persistence so that a rejected join
         // doesn't leak a half-baked team_members row.
         var userOpt = userRepository.findById(userId);
         var teamOpt = teamRepository.findById(teamId);
-        if (userOpt.isEmpty() || teamOpt.isEmpty()) return Optional.empty();
+        if (userOpt.isEmpty() || teamOpt.isEmpty()) return false;
         var user = userOpt.get();
         var team = teamOpt.get();
         if ("root".equals(user.getUsername()) || team.getName() == null || team.getName().isBlank()) {
-            return Optional.empty();
+            return false;
         }
 
         TeamMemberId memberId = new TeamMemberId(userId, teamId);
@@ -84,12 +88,12 @@ public class TeamMembershipService {
                 key.setIsActive(true);
                 apiKeyRepository.save(key);
             }
-            return Optional.of(key.getKeyValue());
+            return true;
         }
 
         ApiKey newKey = apiKeyFactory.createDeveloperKey(user, team);
         apiKeyRepository.save(newKey);
-        return Optional.of(newKey.getKeyValue());
+        return true;
     }
 
     /** What the audit trail keeps of a membership. */

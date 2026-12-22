@@ -297,7 +297,7 @@ public class TeamService {
     }
 
     @Transactional
-    public Optional<String> addMember(Integer teamId, AddTeamMemberRequestDTO body) {
+    public boolean addMember(Integer teamId, AddTeamMemberRequestDTO body) {
         boolean isOwner = body.is_owner() != null && body.is_owner();
         if (isOwner) requireOwnerCapableRole(body.user_id());
         return membershipService.join(body.user_id(), teamId, isOwner);

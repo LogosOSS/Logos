@@ -102,7 +102,19 @@ class UserControllerTest {
                 .with(TestJwt.adminUser())
                 .contentType("application/json")
                 .content("{\"username\":\"u2\",\"prename\":\"A\",\"name\":\"B\",\"email\":\"a@b.com\",\"role\":\"app_developer\",\"team_ids\":[2001]}"))
-        .andExpect(status().isOk());
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.teams[0].id").value(2001))
+        .andExpect(jsonPath("$.logos_keys").isEmpty());
+
+        assertThat(jdbc.queryForObject("""
+            SELECT count(*)
+              FROM api_keys k
+              JOIN users u ON u.id = k.user_id
+             WHERE u.email = 'a@b.com'
+               AND k.team_id = 2001
+               AND k.key_type = 'developer'
+               AND k.is_active = TRUE
+            """, Integer.class)).isEqualTo(1);
     }
 
     @Test
