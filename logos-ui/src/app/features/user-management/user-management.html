@@ -1,7 +1,7 @@
 <div class="user-management">
   <!-- ── Header ──────────────────────────────────────────────────────── -->
   <h1 class="page-title">User Management</h1>
-  <p class="page-subtitle">Manage all platform users</p>
+  <p class="page-subtitle">{{ isLogosAdmin() ? 'Manage all platform users' : 'Manage users in teams you own' }}</p>
 
   <!-- ── Toolbar ─────────────────────────────────────────────────────── -->
   <div class="toolbar">

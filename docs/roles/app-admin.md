@@ -27,10 +27,9 @@ Enter the Hugging Face repository name, select your team, and select **Vote for 
 
 ## Users
 
-This page shows the users of the deployment, with their role, teams and
-status. An App Admin can create users and assign them to teams. An App Admin
-can create only App Developers, and no higher roles. The name and email of an
-existing user can only be changed by a Logos Admin.
+This page shows active users in the teams you own. It shows only their membership in those teams.
+You can create App Developers and assign them to your teams.
+Only a Logos Admin can change the name or email address of an existing user.
 
 ![Users page](/img/roles/app-admin-user-management.png)
 
@@ -65,6 +64,18 @@ When you open your own developer key, Logos can ask you to [choose a logging lev
 Open **Members → Import CSV** to add people to this team. **Add Member** remains available for a single account. The tab also shows owners and each person’s budget and rate-limit overrides.
 
 ![Team members and the Import CSV action](/img/roles/team-detail-members.png)
+
+To add one person, select **Add Member**. Select a user from a team you own.
+For an account outside these teams, enter the full email address and select **Add as member**.
+
+![Add Member with the email address of an existing user](/img/roles/team-add-member.png)
+
+To add an owner, select **Add Owner**. Enter the full email address of an App Admin or Logos Admin.
+Select **Add as owner**. Only a Logos Admin can promote an existing member to owner.
+
+![Add Owner with the email address of an administrator](/img/roles/team-add-owner.png)
+
+For a CSV import, select **Import CSV**.
 
 Choose a file, map the first name, last name and email columns, and select the rows to import. Existing accounts are matched by email, including Keycloak accounts. A repeated row leaves the membership and its developer key in place. Membership grants no global role or ownership.
 

@@ -308,6 +308,25 @@ public class TeamService {
     }
 
     /**
+     * Resolve an exact email only as part of adding a new member. Lock identity
+     * before team, as in CSV imports, so role and membership checks stay valid.
+     */
+    @Transactional
+    public boolean addMemberByEmail(Integer teamId, String email, boolean owner) {
+        if (email == null || email.isBlank()) return false;
+        var user = userRepository.findByEmailForUpdate(email.strip()).orElse(null);
+        if (user == null || !user.isActive() || (owner && !canOwnTeam(user.getRole()))) return false;
+        if (teamRepository.findByIdForUpdate(teamId).isEmpty() || isMember(teamId, user.getId())) return false;
+
+        membershipService.join(user.getId(), teamId, owner);
+        return memberRepository.findById(new TeamMemberId(user.getId(), teamId)).isPresent();
+    }
+
+    private static boolean canOwnTeam(String role) {
+        return Role.APP_ADMIN.matches(role) || Role.LOGOS_ADMIN.matches(role);
+    }
+
+    /**
      * Team management (endpoints and UI) is gated on the app_admin/logos_admin
      * role, so an app_developer owner could never manage the team they own.
      * Reject every attempt to grant ownership to a user without such a role.
@@ -319,7 +338,7 @@ public class TeamService {
      */
     private void requireOwnerCapableRole(Integer userId) {
         userRepository.findByIdForUpdate(userId).ifPresent(user -> {
-            if (!Role.APP_ADMIN.matches(user.getRole()) && !Role.LOGOS_ADMIN.matches(user.getRole())) {
+            if (!canOwnTeam(user.getRole())) {
                 throw new ConflictException("User '" + user.getUsername()
                     + "' cannot own a team: owners need the app_admin or logos_admin role.");
             }

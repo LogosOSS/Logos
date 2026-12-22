@@ -476,6 +476,8 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `team-detail-overview.png` | owner or `logos_admin` | `/teams/<id>` — **Overview** | `roles/app-admin.md#teams` |
 | `team-members-csv.png` | `alexandra.szuminska` | **Members → Import CSV**, file mapped and existing team selected | `roles/app-admin.md#members` |
 | `team-detail-members.png` | same | `/teams/<id>` — **Members** | same |
+| `team-add-member.png` | same | **Members → Add Member** with a full email address | same |
+| `team-add-owner.png` | same | **Members → Add Owner** with a full email address | same |
 | `team-detail-key-permissions.png` | team owner | **Application Keys → Edit key → Override Team Permissions** with automatic cloud and local access and an individual model | same |
 | `team-detail-application-keys.png` | owner or `logos_admin` | `/teams/<id>` — **Application Keys**, **Show permissions** for a default key | same |
 | `team-detail-repositories.png` | owner or `logos_admin` | `/teams/<id>` — **Repositories** | same |

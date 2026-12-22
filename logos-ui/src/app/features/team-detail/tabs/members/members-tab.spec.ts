@@ -23,6 +23,7 @@ describe('MembersTabComponent', () => {
     needsChoice.mockResolvedValue(true);
     teamService = {
       getAdminUsers: vi.fn().mockResolvedValue([]),
+      addTeamMember: vi.fn().mockResolvedValue(undefined),
       getAllUsers: vi.fn().mockResolvedValue([]),
       getAllProviders: vi.fn().mockResolvedValue([]),
       getTeamProviderPermissions: vi.fn().mockResolvedValue([]),
@@ -53,6 +54,36 @@ describe('MembersTabComponent', () => {
   it('loads the candidate members when the add-member dialog opens', async () => {
     component.openAddMember();
     await vi.waitFor(() => expect(teamService['getAllUsers']).toHaveBeenCalled());
+  });
+
+  it('offers email entry for scoped lists without sending the search text', () => {
+    expect(component.emailToAdd('jane')).toBeNull();
+    expect(component.emailToAdd('jane@')).toBeNull();
+    expect(component.emailToAdd(' jane@example.org ')).toBe('jane@example.org');
+    expect(teamService['addTeamMember']).not.toHaveBeenCalled();
+    currentUser.set({ user_id: 21, role: 'logos_admin' } as User);
+    expect(component.emailToAdd('jane@example.org')).toBeNull();
+  });
+
+  it('adds an existing user by email and refreshes the team only on success', async () => {
+    const refresh = vi.spyOn(component.refresh, 'emit');
+    component.openAddMember();
+    teamService['addTeamMember'].mockRejectedValueOnce(new Error('unavailable'));
+    await component.addMember('jane@example.org', 'member');
+    expect(component.addMemberOpen()).toBe(true);
+    expect(component.addMemberError()).toContain('Check the email');
+    expect(refresh).not.toHaveBeenCalled();
+    await component.addMember('jane@example.org', 'member');
+    expect(teamService['addTeamMember']).toHaveBeenCalledWith(9, 'jane@example.org', 'member');
+    expect(component.addMemberOpen()).toBe(false);
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
+  it('adds an owner by exact email without promoting an existing member', async () => {
+    component.openAddOwner();
+    await component.addMember('owner@example.org', 'owner');
+    expect(teamService['addTeamMember']).toHaveBeenCalledExactlyOnceWith(9, 'owner@example.org', 'owner');
+    expect(component.addOwnerOpen()).toBe(false);
   });
 
   it('asks about the current team when the caller expands their own key', async () => {
