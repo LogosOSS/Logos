@@ -206,9 +206,21 @@ func (x *execution) waitLane(ctx context.Context, id string, match func(data) bo
 		return match(laneNamed(r, id)), nil
 	})
 }
+
+// During a rolling upgrade the worker can still return a Python KeyError.
 func isMissing(err error, lane string) bool {
-	return err != nil && strings.Contains(err.Error(), "Lane '"+lane+"' not found")
+	if err == nil {
+		return false
+	}
+	return err.Error() == fmt.Sprintf("lane %q not found", lane) || strings.Contains(err.Error(), "Lane '"+lane+"' not found")
 }
+
+func reassignedLane(err error, expected string) bool {
+	var reply refused
+	return expected != "" && errors.As(err, &reply) &&
+		(reply.reason == "nightly_lane_identity_mismatch" || reply.reason == "nightly_lane_identity")
+}
+
 func (x *execution) restoreLane(ctx context.Context, journal data, force bool) error {
 	id, model := str(journal["lane_id"]), str(journal["model"])
 	config := maps.Clone(obj(journal["lane_config"]))
@@ -321,8 +333,7 @@ func (x *execution) restore(ctx context.Context, j data) error {
 			p["expected_model"] = j["model"]
 		}
 		_, e := x.call(ctx, "delete_lane", p)
-		var r refused
-		if e != nil && !isMissing(e, id) && !(errors.As(e, &r) && r.reason == "nightly_lane_identity" && p["expected_model"] != nil) {
+		if e != nil && !isMissing(e, id) && !reassignedLane(e, str(p["expected_model"])) {
 			return e
 		}
 		if e = x.waitLane(ctx, id, func(l data) bool { return l == nil || p["expected_model"] != nil && l["model"] != p["expected_model"] }); e != nil {
