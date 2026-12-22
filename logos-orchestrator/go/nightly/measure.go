@@ -237,6 +237,11 @@ func (x *execution) trial(ctx context.Context, s, search data, meta *snapshot, b
 				return m, nil
 			}
 		}
+		// A stopped scheduler cannot save through its cancelled context.
+		// Let runPair recheck both leases and restore before resuming the block.
+		if err := ctx.Err(); err != nil {
+			return measurement{}, err
+		}
 		var denied refused
 		if errors.As(e, &denied) && denied.reason == "nightly_gpu_budget" {
 			return measurement{}, denied

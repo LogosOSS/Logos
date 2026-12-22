@@ -36,7 +36,7 @@ func serveRecoverySteps(t *testing.T, ctx context.Context, registry *worker.Regi
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = peer.CloseNow() })
-	actions := []string{"get_runtime", "get_lanes", "delete_lane", "add_lane", "check_nightly_gpu_budget", "release_nightly_gpu_budget"}
+	actions := []string{"get_runtime", "get_lanes", "delete_lane", "add_lane", "wake_lane", "reconfigure_lane", "check_nightly_gpu_budget", "release_nightly_gpu_budget"}
 	if err = wsjson.Write(ctx, peer, data{"type": "hello", "configured_models": []string{"demo", "other"}, "actions": actions}); err != nil {
 		t.Fatal(err)
 	}

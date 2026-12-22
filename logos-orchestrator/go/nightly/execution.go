@@ -26,10 +26,22 @@ type execution struct {
 }
 
 func (x *execution) held(ctx context.Context) bool {
-	return x.cluster != nil && x.lock != nil && leaseHeld(ctx, x.cluster, 0) && leaseHeld(ctx, x.lock, x.pair)
+	if x.cluster == nil || x.lock == nil || ctx.Err() != nil {
+		return false
+	}
+	// Cancelling a PostgreSQL query can discard its session and both the
+	// advisory lock and the ability to restore. Bound the probe independently.
+	probe, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	return leaseHeld(probe, x.cluster, 0) && leaseHeld(probe, x.lock, x.pair) && ctx.Err() == nil
 }
 func (x *execution) save(ctx context.Context, state string) error {
 	if !x.held(ctx) {
+		// A cancelled lock query does not prove the lease was lost.
+		// The cleanup context checks ownership again before restoring.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return stopped("lease_lost")
 	}
 	return x.api.saveJournal(ctx, x.pair, state, x.report, x.journal)
@@ -312,6 +324,38 @@ func (x *execution) restoreOther(ctx context.Context, config data, slept bool) e
 	}
 	return x.waitLane(ctx, id, func(l data) bool { return readyLane(l, config, nil, true) })
 }
+
+// Older worker-wide journals can describe only displaced lanes. Validate the
+// lists before sending commands so a malformed entry cannot be skipped.
+func validateRestoreLanes(j data) error {
+	if j["model_scoped"] == true && strings.TrimSpace(str(j["model"])) == "" {
+		return errors.New("missing model for scoped lane restoration")
+	}
+	displaced := false
+	for _, key := range []string{"slept_lanes", "removed_lanes"} {
+		lanes, ok := j[key].([]any)
+		if !ok && j[key] != nil {
+			return errors.New("invalid displaced lane list in the recovery journal")
+		}
+		for _, v := range lanes {
+			config := obj(v)
+			if strings.TrimSpace(str(config["model"])) == "" {
+				return errors.New("incomplete original lane configuration")
+			}
+			if _, ok := config["lane_id"].(string); !ok && config["lane_id"] != nil {
+				return errors.New("invalid displaced lane ID")
+			}
+			displaced = true
+		}
+	}
+	displacedOnly := displaced && j["benchmark_lane_mutated"] == false &&
+		j["model_scoped"] != true && j["temporary_lane"] != true && j["gpu_budget"] != true
+	if str(j["lane_id"]) == "" && !displacedOnly {
+		return errors.New("missing lane for restoration")
+	}
+	return nil
+}
+
 func (x *execution) restore(ctx context.Context, j data) error {
 	mutated := j["mutated"] != false
 	budget := j["gpu_budget"] == true
@@ -323,10 +367,10 @@ func (x *execution) restore(ctx context.Context, j data) error {
 	if e != nil || !snapshot.HasStatus || sub(runtimeData(snapshot), "node_health", "healthy") == false || x.api.Registry.IsCordoned(pid) || slices.Contains(x.api.Registry.CalibratingProviders(), pid) {
 		return errors.New("Worker is offline, calibrating or cordoned; restoration is pending")
 	}
-	id := str(j["lane_id"])
-	if id == "" {
-		return errors.New("missing lane for restoration")
+	if e := validateRestoreLanes(j); e != nil {
+		return e
 	}
+	id := str(j["lane_id"])
 	if mutated && j["temporary_lane"] == true {
 		p := data{"lane_id": id}
 		if j["model_scoped"] == true {

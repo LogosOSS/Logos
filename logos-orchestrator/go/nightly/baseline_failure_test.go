@@ -26,7 +26,7 @@ func TestBaselineFailureRestoresBeforeReleasingReservation(t *testing.T) {
 			t.Setenv("LOGOS_CALIB_ENABLED", "false")
 			err := withRecoveryExecution(t, func(ctx context.Context, x *execution) error {
 				var seqs atomic.Int32
-				workload, err := baselineFailureFixture(t, ctx, x.api, &seqs, tc.failure)
+				workload, err := baselineFixture(t, ctx, x.api, &seqs, tc.failure, nil)
 				if err != nil {
 					return err
 				}
@@ -73,7 +73,7 @@ func TestBaselineFailureRestoresBeforeReleasingReservation(t *testing.T) {
 	}
 }
 
-func baselineFailureFixture(t *testing.T, ctx context.Context, a *API, seqs *atomic.Int32, failure string) (string, error) {
+func baselineFixture(t *testing.T, ctx context.Context, a *API, seqs *atomic.Int32, failure string, onMeasurement func(), siblings ...data) (string, error) {
 	t.Helper()
 	if _, err := a.DB.ExecContext(ctx, `ALTER TABLE providers ADD base_url text, ADD api_key text;
     ALTER TABLE model_provider ADD endpoint text,ADD api_key text;
@@ -87,6 +87,6 @@ func baselineFailureFixture(t *testing.T, ctx context.Context, a *API, seqs *ato
 	a.Registry.ColdGuards = calibrationGuard(true)
 	a.Secret = "fixture"
 	seqs.Store(16)
-	recheckWorker(t, ctx, a.Registry, seqs)
-	return replayWorkload(t, ctx, a, nil).ID, nil
+	recheckWorker(t, ctx, a.Registry, seqs, siblings...)
+	return replayWorkload(t, ctx, a, onMeasurement).ID, nil
 }

@@ -23,7 +23,7 @@ func recheckLane(seqs int) data {
 	return data{"lane_id": "warm", "model": "demo", "occupied_gpu_devices": "0", "runtime_state": "loaded", "sleep_state": "awake", "active_requests": 0, "lane_config": config}
 }
 
-func recheckWorker(t *testing.T, ctx context.Context, registry *worker.Registry, seqs *atomic.Int32) string {
+func recheckWorker(t *testing.T, ctx context.Context, registry *worker.Registry, seqs *atomic.Int32, siblings ...data) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
@@ -39,9 +39,13 @@ func recheckWorker(t *testing.T, ctx context.Context, registry *worker.Registry,
 	t.Cleanup(func() { _ = peer.CloseNow() })
 	runtime := func() data {
 		gpu := data{"kind": "nvidia", "name": "fixture", "memory_total_mb": 16000}
-		return data{"lanes": []any{recheckLane(int(seqs.Load()))}, "node_health": data{"healthy": true}, "devices": data{"nvidia_smi_available": true, "devices": []any{gpu}}}
+		lanes := []data{recheckLane(int(seqs.Load()))}
+		if len(siblings) > 0 {
+			lanes[0]["is_static"] = true
+		}
+		return data{"supports_nightly_gpu_budget": true, "lanes": append(lanes, siblings...), "node_health": data{"healthy": true}, "devices": data{"nvidia_smi_available": true, "devices": []any{gpu}}}
 	}
-	hello := data{"type": "hello", "configured_models": []string{"demo"}, "actions": []string{"get_runtime", "get_lanes", "reconfigure_lane", "release_nightly_gpu_budget"}}
+	hello := data{"type": "hello", "configured_models": []string{"demo"}, "actions": []string{"get_runtime", "get_lanes", "reconfigure_lane", "check_nightly_gpu_budget", "release_nightly_gpu_budget"}}
 	if err = wsjson.Write(ctx, peer, hello); err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +79,11 @@ func recheckWorker(t *testing.T, ctx context.Context, registry *worker.Registry,
 					return
 				}
 				out = data{"restarted": true, "lane_config": recheckLane(int(next))["lane_config"]}
+			case "check_nightly_gpu_budget":
+				if cmd.Params["lane_id"] != "warm" {
+					t.Error("unexpected budget lane", cmd.Params)
+				}
+				out = data{"ok": true, "required_mib_by_gpu": data{"0": 2048}}
 			case "release_nightly_gpu_budget":
 				if seqs.Load() != 16 {
 					t.Error("released before restoration")
