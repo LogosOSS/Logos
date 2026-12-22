@@ -39,6 +39,7 @@ type sessionManager struct {
 	tasks        sync.WaitGroup
 	mu           sync.Mutex
 	reserved     map[string]int
+	cancellingMB int
 	admission    sync.Mutex
 	yield        sync.Mutex
 	capacityMu   sync.Mutex
@@ -61,7 +62,7 @@ func newSessionManager(w *worker) *sessionManager {
 func (s *sessionManager) held() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := 0
+	n := s.cancellingMB
 	for _, mb := range s.reserved {
 		n += mb
 	}
@@ -116,9 +117,11 @@ func (s *sessionManager) cleanupID(ctx context.Context, id int64, mb int) error 
 			if r.Labels["logos.agent.session"] != key || isHelper != helper {
 				continue
 			}
-			s.mu.Lock()
-			s.reserved[r.ID] = mb
-			s.mu.Unlock()
+			if mb > 0 {
+				s.mu.Lock()
+				s.reserved[r.ID] = mb
+				s.mu.Unlock()
+			}
 			if err = s.stopContainer(ctx, r); err != nil {
 				return err
 			}
@@ -129,53 +132,7 @@ func (s *sessionManager) cleanupID(ctx context.Context, id int64, mb int) error 
 	}
 	return nil
 }
-func (s *sessionManager) cancel(ctx context.Context, id int64) (bool, error) {
-	for ctx.Err() == nil {
-		var row record
-		if err := s.w.core.store(ctx, "get_session", record{"session_id": id}, false, &row); err != nil {
-			return false, err
-		}
-		status := stringAt(row, "status")
-		switch status {
-		case "starting", "running", "paused", "finalizing", "queued":
-		default:
-			return false, nil
-		}
-		mb := int(idAt(row, "memory_mb"))
-		if mb == 0 {
-			mb = s.w.cfg.defaultMB
-		}
-		ok, err := s.transition(ctx, id, "cancelled", record{"expected_status": status, "finished_at": clockString()})
-		if err != nil || !ok {
-			if err != nil {
-				return false, err
-			}
-			continue
-		}
-		s.mu.Lock()
-		j := s.jobs[id]
-		if j != nil {
-			j.cancel()
-		}
-		s.mu.Unlock()
-		recordErr := s.event(ctx, id, "status", record{"status": "cancelled"})
-		if err = s.cleanupID(ctx, id, mb); err != nil {
-			return false, err
-		}
-		if j != nil {
-			select {
-			case <-j.done:
-			case <-ctx.Done():
-				return false, ctx.Err()
-			}
-			if err = s.cleanupID(ctx, id, mb); err != nil {
-				return false, err
-			}
-		}
-		return true, recordErr
-	}
-	return false, ctx.Err()
-}
+
 func (s *sessionManager) start(ctx context.Context) error {
 	s.ctx, s.stopCalls = context.WithCancel(ctx)
 	if err := s.reconcile(s.ctx); err != nil {
@@ -207,8 +164,15 @@ func (s *sessionManager) stop() {
 			continue
 		}
 		row, err := s.get(ctx, id)
-		if err == nil && supportedJob(row) && stringAt(row, "status") == "running" {
-			err = s.freeze(ctx, row, "the runner is restarting")
+		if err == nil && supportedJob(row) {
+			switch stringAt(row, "status") {
+			case "running":
+				err = s.freeze(ctx, row, "the runner is restarting")
+			case "starting":
+				// Docker started before the container ID was committed. Recovery
+				// adopts the paused container and advances the row through running.
+				err = s.w.engine.request(ctx, "POST", "/containers/"+url.PathEscape(r.ID)+"/pause", nil, nil)
+			}
 		}
 		if err != nil {
 			log.Print(err)
