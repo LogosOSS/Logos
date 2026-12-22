@@ -2120,7 +2120,7 @@ class TestWhatFitsInATask:
         return entries
 
     async def test_a_maintainer_at_the_end_of_a_long_thread_survives(self, monkeypatch):
-        repo = FakeRepo(assigned_issues=[issue(797, "A bug", "See the thread.")])
+        repo = FakeRepo(assigned_issues=[issue(797, "A bug", "See the thread.")], assignment_actors={797: "tobias"})
         repo.issue_comments_thread = self._thread(60, "The fix belongs in app/capacity.py.")
         repo.writers = {"tobias"}
         repo.install(monkeypatch)
@@ -2141,7 +2141,7 @@ class TestWhatFitsInATask:
             {"author": "tobias", "at": now, "state": "", "body": f"Comment {n}"}
             for n in range(triggers.MAX_CONVERSATION + 5)
         ]
-        repo = FakeRepo(assigned_issues=[issue(797, "A bug", "See the thread.")])
+        repo = FakeRepo(assigned_issues=[issue(797, "A bug", "See the thread.")], assignment_actors={797: "tobias"})
         repo.issue_comments_thread = entries
         repo.writers = {"tobias"}
         repo.install(monkeypatch)
