@@ -212,7 +212,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	}()
 	defer func() {
 		now := time.Now()
-		if status == "success" {
+		if status == "success" || outcome.disconnected {
 			outcome.addQuantities(p)
 		}
 		tokens := outcome.counts["total_tokens"]
@@ -488,6 +488,13 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 			outcome.response, _ = json.Marshal(map[string]any{"binary_response": true, "content_type": binaryMedia, "size": binarySize})
 		}
 	} else {
+		if upload == nil && path != "v1/audio/speech" && outcome.clientDisconnect(r.Context(), err, p) {
+			reason = "Client disconnected mid-stream; upstream generation cancelled"
+			if sent {
+				panic(http.ErrAbortHandler)
+			}
+			return
+		}
 		err = outcome.end(r.Context(), err)
 	}
 	if err != nil {

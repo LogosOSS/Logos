@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 const Responses = "v1/responses"
@@ -70,13 +71,15 @@ func PrepareLocal(path string, p map[string]any) {
 }
 
 type Event struct {
-	Usage    map[string]json.RawMessage
-	Tier     string
-	Text     string
-	Content  bool
-	Terminal bool
-	Failed   bool
-	Final    json.RawMessage
+	GeneratedCharacters int64
+	ProvisionalUsage    bool
+	Usage               map[string]json.RawMessage
+	Tier                string
+	Text                string
+	Content             bool
+	Terminal            bool
+	Failed              bool
+	Final               json.RawMessage
 }
 
 type eventObject struct {
@@ -126,6 +129,7 @@ func Inspect(path, name string, raw []byte) (Event, error) {
 		if strings.HasSuffix(kind, ".delta") {
 			var delta string
 			if json.Unmarshal(e.Delta, &delta) == nil {
+				out.GeneratedCharacters = int64(utf8.RuneCountInString(delta))
 				out.Content = delta != ""
 				if kind == "response.output_text.delta" {
 					out.Text = delta
@@ -133,6 +137,8 @@ func Inspect(path, name string, raw []byte) (Event, error) {
 			}
 		}
 	} else if path == Messages {
+		// message_start advertises a placeholder output count.
+		out.ProvisionalUsage = kind != "message_delta"
 		switch kind {
 		case "message_start":
 			var message eventObject
@@ -159,6 +165,7 @@ func Inspect(path, name string, raw []byte) (Event, error) {
 				Partial  string `json:"partial_json"`
 			}
 			if json.Unmarshal(e.Delta, &delta) == nil {
+				out.GeneratedCharacters = int64(utf8.RuneCountInString(delta.Text) + utf8.RuneCountInString(delta.Thinking) + utf8.RuneCountInString(delta.Partial))
 				out.Text = delta.Text
 				out.Content = delta.Text != "" || delta.Thinking != "" || delta.Partial != ""
 			}

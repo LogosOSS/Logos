@@ -75,7 +75,9 @@ func requestWindow(p map[string]any) int {
 }
 
 type tracking struct {
-	deltas, outputCharacters int64
+	deltas, outputCharacters   int64
+	generatedCharacters        int64
+	settledUsage, disconnected bool
 	observation
 	path        string
 	eventName   string
@@ -102,9 +104,10 @@ func (t *tracking) event(raw []byte) error {
 				Content any `json:"content"`
 			} `json:"message"`
 			Delta struct {
-				Content   string            `json:"content"`
-				Tools     []json.RawMessage `json:"tool_calls"`
-				Reasoning string            `json:"reasoning_content"`
+				Content       string            `json:"content"`
+				Tools         []json.RawMessage `json:"tool_calls"`
+				Reasoning     string            `json:"reasoning_content"`
+				ReasoningText string            `json:"reasoning"`
 			} `json:"delta"`
 			Text string `json:"text"`
 		} `json:"choices"`
@@ -119,6 +122,7 @@ func (t *tracking) event(raw []byte) error {
 		t.tier = e.Tier
 	}
 	if e.Usage != nil {
+		t.settledUsage = t.settledUsage || len(e.Usage) > 0
 		counts := billingcounts.Normalize(e.Usage)
 		if t.counts == nil {
 			t.counts = billingcounts.Counts{}
@@ -132,12 +136,15 @@ func (t *tracking) event(raw []byte) error {
 	}
 	for _, choice := range e.Choices {
 		content := choice.Delta.Content + choice.Text
+		size := int64(utf8.RuneCountInString(content))
+		reasoning := utf8.RuneCountInString(choice.Delta.Reasoning) + utf8.RuneCountInString(choice.Delta.ReasoningText)
+		t.generatedCharacters += size + int64(reasoning) + toolCharacters(choice.Delta.Tools)
 		if choice.Message != nil {
 			t.outputCharacters += textCharacters(choice.Message.Content) + int64(utf8.RuneCountInString(choice.Text))
 		} else {
-			t.outputCharacters += int64(utf8.RuneCountInString(content))
+			t.outputCharacters += size
 		}
-		t.content(content, content != "" || len(choice.Delta.Tools) > 0 || choice.Delta.Reasoning != "")
+		t.content(content, content != "" || len(choice.Delta.Tools) > 0 || reasoning > 0)
 	}
 	return nil
 }
@@ -151,7 +158,9 @@ func (t *tracking) observeNative(raw []byte) error {
 	if event.Tier != "" {
 		t.tier = event.Tier
 	}
+	t.generatedCharacters += event.GeneratedCharacters
 	if len(event.Usage) > 0 {
+		t.settledUsage = t.settledUsage || !event.ProvisionalUsage
 		if t.nativeUsage == nil {
 			t.nativeUsage = make(map[string]json.RawMessage)
 		}
