@@ -15,10 +15,12 @@ from pathlib import Path
 import psycopg2
 
 ROOT = Path(__file__).resolve().parents[2]
-BASE = "619d1ed078fb87f2a2bc4b43a0d3bcc50572e635"
 
 
 def main(args):
+    base = subprocess.check_output(
+        ["git", "-C", ROOT, "rev-parse", "--verify", "--end-of-options", args.base + "^{commit}"], text=True
+    ).strip()
     examples = [
         {
             "question": "Where is café order {{number}} " + f"from shop {i}?",
@@ -35,7 +37,7 @@ def main(args):
         cur.execute("SELECT current_database()")
         if cur.fetchone()[0] != "logos_orchestrator_contract_test":
             raise ValueError("use a disposable, migrated orchestrator contract database with team 501")
-        archive = subprocess.check_output(["git", "-C", ROOT, "archive", BASE, "logos-orchestrator/src"])
+        archive = subprocess.check_output(["git", "-C", ROOT, "archive", base, "logos-orchestrator/src"])
         subprocess.run(["tar", "-xf", "-", "-C", temp], input=archive, check=True)
         env["PYTHONPATH"] = str(Path(temp) / "logos-orchestrator/src")
         reference = [args.python, "-m", "logos.answer_reuse.seed"]
@@ -78,7 +80,7 @@ def main(args):
         arm: statistics.median(r["elapsed_ns"] for r in runs if r["arm"] == arm) / 1e6 for arm in ("python", "go")
     }
     report = {
-        "reference": BASE,
+        "reference": base,
         "os": platform.system(),
         "arch": platform.machine(),
         "metric": "process start to exit, including FP32 model load and import",
@@ -94,6 +96,7 @@ def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", default="origin/main", help="fetched PR base revision")
     parser.add_argument("--python", type=Path, required=True, help="locked reference Python interpreter")
     parser.add_argument("--binary", type=Path, required=True, help="Go release executable")
     parser.add_argument("--output", type=Path, required=True)

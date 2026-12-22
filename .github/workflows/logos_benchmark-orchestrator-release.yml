@@ -18,19 +18,23 @@ jobs:
   compare:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
-    env:
-      BASE: 619d1ed078fb87f2a2bc4b43a0d3bcc50572e635
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check out the PR base or main for a manual run
+        id: reference
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ env.BASE }}
+          ref: ${{ github.event.pull_request.base.sha || 'refs/heads/main' }}
           path: reference
       - name: Prepare release images and benchmark template
         id: prepare
+        env:
+          BASE: ${{ steps.reference.outputs.commit }}
         run: |
           bash benchmarks/orchestrator_native_protocols/prepare.sh
       - name: Compare public audio, operator requests and manual jobs

@@ -12,6 +12,8 @@ import threading
 from collections.abc import Iterator
 from contextlib import suppress
 
+AISIM_VERSION = "0.15.0"
+
 
 class LaneUnavailable(RuntimeError):
     """The lane cannot produce authoritative engine results."""
@@ -83,7 +85,7 @@ class AisimLane:
             if not isinstance(ready, dict) or ready.get("ready") is not True:
                 raise ValueError("unexpected startup frame")
             self.identity = {"engine": ready.get("engine"), "version": ready.get("version")}
-            if self.identity != {"engine": "aisim-core", "version": "0.14.0"}:
+            if self.identity != {"engine": "aisim-core", "version": AISIM_VERSION}:
                 raise ValueError("unexpected AISim engine or version")
             self._started.set()
             for line in self.process.stdout:

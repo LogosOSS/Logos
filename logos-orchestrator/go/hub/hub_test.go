@@ -56,16 +56,29 @@ func TestLicenseReadUsesOneRevisionAndProtectsCredentials(t *testing.T) {
 	}
 }
 
-func TestReachabilityAndUnstorableLicenses(t *testing.T) {
+func TestHubUsesConfiguredTimeout(t *testing.T) {
+	t.Setenv("LOGOS_HF_REACHABILITY_TIMEOUT_S", "3")
+	if got := FromEnvironment("service").Timeout; got != 3*time.Second {
+		t.Fatal(got)
+	}
+}
+
+func TestRepositoryAccessErrors(t *testing.T) {
 	for _, test := range []struct {
 		id                  string
 		status              int
 		code, reason, state string
 	}{
-		{"bad//repo", 200, "", "invalid-repo-id", "rejected"}, {"org/model", 403, "GatedRepo", "model-gated", "rejected"}, {"org/model", 401, "", "model-not-found-or-unauthorized", "rejected"}, {"org/model", 502, "", "", "unknown"}, {"org/model", 200, "", "", "reachable"},
+		{"bad//repo id", 200, "", "invalid-repo-id", "rejected"},
+		{"org/model", 403, "GatedRepo", "model-gated", "rejected"},
+		{"org/model", 401, "", "model-not-found-or-unauthorized", "rejected"},
+		{"org/model", 401, "RepoNotFound", "model-not-found-or-unauthorized", "rejected"},
+		{"org/model", 404, "RepoNotFound", "model-not-found-or-unauthorized", "rejected"},
+		{"org/model", 502, "", "", "unknown"},
+		{"org/model", 200, "", "", "reachable"},
 	} {
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/api/models/org/model/auth-check" {
+			if r.URL.Path != "/api/models/org/model/auth-check" && r.URL.Path != "/api/models/org/model" {
 				t.Error(r.URL.Path)
 			}
 			w.Header().Set("X-Error-Code", test.code)
@@ -73,11 +86,20 @@ func TestReachabilityAndUnstorableLicenses(t *testing.T) {
 		}))
 		a := API{Endpoint: s.URL, Timeout: time.Second}
 		got := a.reachability(t.Context(), test.id)
-		s.Close()
 		if got["status"] != test.state || test.reason != "" && got["reason_code"] != test.reason {
-			t.Fatal(got)
+			t.Errorf("reachability for HTTP %d (%s): %v", test.status, test.code, got)
 		}
+		if test.state != "reachable" {
+			l := a.license(t.Context(), test.id)
+			if l.Error == nil || *l.Error != got["detail"] || l.ID != nil || l.Text != nil {
+				t.Errorf("unexpected license verdict for HTTP %d (%s): %+v", test.status, test.code, l)
+			}
+		}
+		s.Close()
 	}
+}
+
+func TestUnstorableLicenses(t *testing.T) {
 	for _, bad := range []string{"a\x00b", strings.Repeat("x", fileLimit+1)} {
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {

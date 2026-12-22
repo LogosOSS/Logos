@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,8 @@ from report import (  # noqa: E402
 )
 
 SHA = "a" * 40
+_MANIFEST = _HERE.parent / "aisim" / "Cargo.toml"
+AISIM_PIN = tomllib.loads(_MANIFEST.read_text())["dependencies"]["aisim-core"].removeprefix("=")
 
 
 def _valid(policy: str = "demand", *, sha: str = SHA) -> dict:
@@ -249,7 +252,7 @@ def _performance(policy="demand"):
         "workflow_run_id": "31415926535",
         "source_sha": SHA,
         "time_factor": 10,
-        "engine": {"name": "aisim-core", "version": "0.14.0", "binary_sha256": "b" * 64},
+        "engine": {"name": "aisim-core", "version": AISIM_PIN, "binary_sha256": "b" * 64},
         "timing_profile": "example-dual-ada",
         "timing_profile_sha256": "c" * 64,
         "matrix_complete": True,
@@ -261,7 +264,7 @@ def _performance(policy="demand"):
                 "workload_sha256": "a" * 64,
                 "requests": [{"model": f"example-{index % 5}"} for index in range(25)],
                 "events": [
-                    {"event": "aisim_ready", "engine": "aisim-core", "version": "0.14.0", "model": f"example-{index}"}
+                    {"event": "aisim_ready", "engine": "aisim-core", "version": AISIM_PIN, "model": f"example-{index}"}
                     for index in range(5)
                 ],
                 "summary": {
@@ -280,6 +283,17 @@ def _performance(policy="demand"):
             for pattern in ("burst", "poisson", "sequential", "mixed")
         ],
     }
+
+
+def test_performance_gate_rejects_another_engine_version():
+    from report import validate_performance
+
+    perf = _performance()
+    perf["engine"]["version"] = "0.0.0"
+    assert any("engine identity" in reason for reason in validate_performance(perf, "demand", SHA))
+    perf = _performance()
+    perf["cases"][0]["events"][0]["version"] = "0.0.0"
+    assert any("start evidence" in reason for reason in validate_performance(perf, "demand", SHA))
 
 
 def test_performance_gate_rejects_partial_matrix_and_missing_latencies():
@@ -343,7 +357,7 @@ def test_comment_includes_simulated_latency_comparison():
     junit = {policy: {"tests": 1, "failures": 0, "errors": 0} for policy in reports}
     text = build_markdown(reports, junit_by_policy=junit, policy_reasons={})
     assert "TTFT p50/p95/p99" in text
-    assert "aisim-core 0.14.0" in text
+    assert f"aisim-core {AISIM_PIN}" in text
     assert "--seed 31415926535 --requests-per-pattern 25" in text
     assert "example-dual-ada" in text
     assert "No GPU performance or energy claim" in text

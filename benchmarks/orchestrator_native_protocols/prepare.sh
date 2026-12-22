@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Shared fixture for isolated instrumented tests and uninstrumented comparisons.
 set -euo pipefail
-git fetch --no-tags ./reference HEAD
+git fetch --depth=1 --no-tags ./reference HEAD
+test "$(git rev-parse FETCH_HEAD)" = "$BASE"
 image="ghcr.io/logososs/logos-orchestrator:$BASE"
 docker pull "$image"
 test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$BASE"

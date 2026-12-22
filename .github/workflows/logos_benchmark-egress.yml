@@ -23,13 +23,15 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check out the Python worker with socket grants
+      - name: Check out the candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 619d1ed078fb87f2a2bc4b43a0d3bcc50572e635
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check out the PR base or main for a manual run
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || 'refs/heads/main' }}
           path: reference
           persist-credentials: false
           sparse-checkout: logos-agent
@@ -46,6 +48,9 @@ jobs:
         run: |
           set -eu
           rounds="$RUNNER_TEMP/egress/rounds"
+          mkdir -p "$rounds"
+          printf '{"base":"%s","candidate":"%s"}\n' "$(git -C reference rev-parse HEAD)" "$(git rev-parse HEAD)" \
+            > "$RUNNER_TEMP/egress/revisions.json"
           bench=benchmarks/agent_model_relay
           pin=()
           # Keep TLS generation and response verification on separate fixture CPUs.

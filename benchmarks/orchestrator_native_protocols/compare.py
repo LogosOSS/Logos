@@ -47,7 +47,7 @@ def main(workload=None, summarize_rounds=summarize):
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("network", "db-container", "worker-image", "orchestrator-image"):
         parser.add_argument("--" + name, required=True)
-    parser.add_argument("--base", default="cfd5f149ea230b58c5611e14ed18e03e98bdb9b6")
+    parser.add_argument("--base", default="origin/main")
     parser.add_argument("--native-orchestrator")
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--aisim", type=Path, required=True)
@@ -143,6 +143,7 @@ def main(workload=None, summarize_rounds=summarize):
         json.dump(rounds, f)
     report = {
         "base": args.base,
+        "candidate": revision("HEAD") if not args.reference_only else None,
         "rounds": metrics,
         "median": medians,
         "settled": sum(r["settled_requests"] for r in rounds),

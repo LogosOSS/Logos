@@ -50,7 +50,6 @@
 !logos-ui/tsconfig.json
 !logos-ui/tsconfig.app.json
 !logos-ui/tsconfig.spec.json
-!logos-ui/postcss.config.mjs
 !logos-ui/vitest-base.config.mts
 # The E2E node simulator image: the real worker package plus the harness.
 !logos-workernode/requirements-standalone.lock
