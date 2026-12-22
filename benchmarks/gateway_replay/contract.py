@@ -277,8 +277,6 @@ def cases():
             {"model": MODEL, "contract": "large"},
             headers={"logos-logging": "FULL"},
             full=True,
-            cost=1000000,
-            billing_issue="fallback_missing_usage",
         ),
         Case("disconnect", payload=chat(stream=True, contract="disconnect"), cost=CACHED_COST),
         Case("cap-status", "/internal/provider-spend/status", method="GET", key="evaluation-only", **deny),
@@ -419,12 +417,20 @@ SELECT coalesce(json_agg(items ORDER BY id),'[]') FROM (
 """
 
 
-def verify_ledger(rows, responses, legacy):
+def verify_ledger(rows, responses, legacy, *, java=False):
     expected = [case for case in shared_cases(legacy) if case.ledger]
     if len(rows) != len(expected):
         raise AssertionError(f"expected {len(expected)} ledger entries, observed {len(rows)}")
     for row, case in zip(rows, expected):
         row.pop("id")
+        if case.name == "large-json":
+            # Only the current Go gateway reads usage beyond the payload retention limit.
+            if java or legacy:
+                case.cost = 1000000
+                case.billing_issue = "fallback_missing_usage"
+                assert row["usage"] is None, (case.name, row)
+            else:
+                assert row["usage"] == RAW_USAGE, (case.name, row)
         assert row["status"] == case.ledger and row["finalized"] and row["finished"] and row["cost"] == case.cost, (
             case.name,
             row,
@@ -604,7 +610,9 @@ else:
                     ):
                         break
                     time.sleep(0.1)
-                results[variant]["ledger"] = verify_ledger(rows, results[variant]["http"], legacy)
+                results[variant]["ledger"] = verify_ledger(
+                    rows, results[variant]["http"], legacy, java=variant == "java"
+                )
             offline = {}
             local_handoff = {}
             if not legacy:
@@ -648,6 +656,8 @@ else:
             )
             for area, cases in results["java"].items():
                 for name, reference in cases.items():
+                    if area == "ledger" and name == "large-json" and not legacy:
+                        reference = dict(reference, cost=STANDARD_COST, billing_issue=None, usage=RAW_USAGE)
                     assert results["go"][area][name] == reference, (
                         area,
                         name,

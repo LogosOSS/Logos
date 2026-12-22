@@ -219,18 +219,6 @@ func (c *capture) estimate(request []byte) {
 	c.counts = usage{"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion, "usage_estimated": 1}
 }
 
-// When a large non-streaming response has no authoritative usage, response
-// and request bytes are conservative token upper bounds for budget settlement.
-func (c *capture) estimateConservative(request []byte, responseBytes int64) {
-	if c.image != nil || c.final {
-		return
-	}
-	prompt := min(int64(len(request)), int64(math.MaxInt32))
-	completion := min(max(responseBytes, 0), int64(math.MaxInt32))
-	total := min(prompt+completion, int64(math.MaxInt32))
-	c.counts = usage{"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total, "usage_estimated": 1}
-}
-
 type jsonObject = map[string]json.RawMessage
 
 func objectOf(raw json.RawMessage) jsonObject {

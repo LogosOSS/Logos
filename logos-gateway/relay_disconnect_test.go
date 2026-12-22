@@ -46,7 +46,7 @@ func TestRelayReportsDisconnectedJSONAndOpaqueTransfers(t *testing.T) {
 		up := &upstreamReader{ctx: ctx, chunks: chunks}
 		var err error
 		if tc.media == "json" {
-			err = g.relayJSON(ctx, w, deployment{}, up, &c, &ts, false, nil)
+			err = g.relayJSON(ctx, w, deployment{}, up, &c, &ts, false)
 		} else {
 			err = g.relayOpaque(ctx, w, deployment{}, up, &c, &ts, false)
 		}
