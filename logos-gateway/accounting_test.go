@@ -357,6 +357,16 @@ func TestAccountingPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRow(id, 56000, "success", 3, true)
+	t.Run("adapted effort preserves submitted payload", func(t *testing.T) {
+		retryID := newRow()
+		if err := g.settle(retryID, times, capture{resentEffort: "low", counts: usage{"total_tokens": 0}}, ""); err != nil {
+			t.Fatal(err)
+		}
+		var actual, submitted string
+		if err := db.QueryRowContext(ctx, `SELECT reasoning_effort,input_payload->>'reasoning_effort' FROM log_entry WHERE id=$1`, retryID).Scan(&actual, &submitted); err != nil || actual != "low" || submitted != "high" {
+			t.Fatalf("effective %q submitted %q: %v", actual, submitted, err)
+		}
+	})
 	k.level = "BILLING"
 	failed := newRow()
 	if err := g.settle(failed, times, c, "upstream error"); err != nil {

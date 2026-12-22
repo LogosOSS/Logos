@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"logos.local/gateway/effort"
 	"logos.local/orchestrator/worker"
 )
 
@@ -22,7 +23,7 @@ func TestLocalEffortScale(t *testing.T) {
 		{"unsupported effort", "high", "high"}, {"effort supported levels: off", "low", "low"},
 		{"unsupported format. supported values: low", "high", "high"},
 	} {
-		if got := rejectedScale([]byte(tc.text)).level(tc.in); got != tc.want {
+		if got := effort.Rejection([]byte(tc.text)).Level(tc.in); got != tc.want {
 			t.Errorf("%s -> %s, expected %s", tc.in, got, tc.want)
 		}
 	}
@@ -188,5 +189,55 @@ func TestStreamEffortAdaptationBeforeFirstEventOnly(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestEffortRequiresModelAndScaleChange(t *testing.T) {
+	var api API
+	for _, tc := range []struct {
+		name, value, expected string
+		retry                 bool
+	}{
+		{"", "high", "high", false},
+		{"example", "high", "xhigh", true},
+		{"EXAMPLE", "high", "xhigh", false},
+		{"other", "low", "low", false},
+	} {
+		rec := &requestRecord{}
+		payload := map[string]any{"reasoning_effort": tc.value}
+		attempt := api.prepareEffort(tc.name, payload, rec)
+		if got := attempt.adapt([]byte(effortRejection)); got != tc.retry || rec.effort != tc.expected || payload["reasoning_effort"] != tc.expected {
+			t.Fatalf("%q %q: retry=%v sent=%q", tc.name, tc.value, got, rec.effort)
+		}
+	}
+	if api.scales.Load("") != nil {
+		t.Fatal("unnamed model polluted the cache")
+	}
+}
+
+func TestStreamRecordsFinalEffort(t *testing.T) {
+	var api API
+	var rec requestRecord
+	p := map[string]any{"reasoning": map[string]any{"effort": "high", "summary": "auto"}}
+	attempt := api.prepareEffort("example", p, &rec)
+	var sent []string
+	var received strings.Builder
+	err := attempt.stream(func(sink streamConsumer) error {
+		reasoning := p["reasoning"].(map[string]any)
+		if reasoning["summary"] != "auto" {
+			t.Fatal("lost sibling field")
+		}
+		sent = append(sent, reasoning["effort"].(string))
+		if len(sent) == 1 {
+			return sink([]byte(effortRejection), 400, "application/json")
+		}
+		return sink([]byte("data: [DONE]\n\n"), 200, "text/event-stream")
+	}, func(data []byte, _ int, _ string) error { received.Write(data); return nil })
+	if err != nil || strings.Join(sent, ",") != "high,xhigh" || rec.effort != "xhigh" || received.String() != "data: [DONE]\n\n" {
+		t.Fatal(err, sent, rec.effort, received.String())
+	}
+	next := api.prepareEffort("example", map[string]any{"reasoning_effort": "high"}, &rec)
+	if rec.effort != "xhigh" || !next.adapt([]byte("effort. supported levels: high, low")) || rec.effort != "high" {
+		t.Fatal("replacement scale not applied")
 	}
 }

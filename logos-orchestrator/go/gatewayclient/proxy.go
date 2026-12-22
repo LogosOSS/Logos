@@ -3,17 +3,29 @@
 package gatewayclient
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
+	"logos.local/gateway/credentials"
 	"logos.local/orchestrator/identity"
 )
 
 type Proxy struct{ http.Handler }
+
+type selectedModel struct{}
+
+// ServeSelected marks only policy-selected traffic for effort adaptation.
+// Incoming request headers cannot supply this marker.
+func (p *Proxy) ServeSelected(w http.ResponseWriter, r *http.Request, key int, model string) {
+	tag := credentials.SelectionTag(key, model, os.Getenv("LOGOS_INTERNAL_SECRET"))
+	p.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), selectedModel{}, tag)))
+}
 
 func New(raw string) (*Proxy, error) {
 	if raw == "" {
@@ -36,6 +48,9 @@ func New(raw string) (*Proxy, error) {
 			for _, value := range received.Values(name) {
 				p.Out.Header.Add(name, value)
 			}
+		}
+		if tag, _ := p.In.Context().Value(selectedModel{}).(string); tag != "" {
+			p.Out.Header.Set(credentials.SelectionHeader, tag)
 		}
 		p.Out.Trailer = nil
 	}, ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

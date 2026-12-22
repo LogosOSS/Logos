@@ -77,6 +77,7 @@ const settleSQL = `WITH quantities AS MATERIALIZED (
 ), claimed AS (
  UPDATE log_entry SET timestamp_response=$2, timestamp_provider_call=coalesce($3::timestamptz,timestamp_provider_call),
  time_at_first_token=coalesce($4::timestamptz,time_at_first_token),timestamp_provider_response=coalesce($5::timestamptz,timestamp_provider_response),
+ reasoning_effort=coalesce(nullif($16::text,''),reasoning_effort),
  result_status=$6::result_status_enum,service_tier=nullif($7,''),error_message=nullif($8,''),
  response_payload=CASE WHEN privacy_level='FULL' AND pg_input_is_valid($11::text,'jsonb') THEN $11::jsonb ELSE response_payload END,
  cost_finalized=true,(settled_cost_micro_cents,classification_statistics)=(WITH priced AS MATERIALIZED (
@@ -162,7 +163,7 @@ func (g *Gateway) settle(id int, t timing, c capture, failure string) error {
 	if c.image != nil {
 		imageModel = c.image.model
 	}
-	args = append(args, c.image != nil, imageModel, c.image.toolJSON(), c.nothing)
+	args = append(args, c.image != nil, imageModel, c.image.toolJSON(), c.nothing, c.resentEffort)
 	var known bool
 	if err = g.db.QueryRowContext(ctx, settleSQL, args...).Scan(&known); err != nil || known {
 		return err

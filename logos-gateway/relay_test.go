@@ -22,9 +22,11 @@ import (
 )
 
 type priceStub struct {
-	calls      []driver.NamedValue
-	err        error
-	reserveErr error
+	reservations, settlements int
+	effectiveEffort           string
+	calls                     []driver.NamedValue
+	err                       error
+	reserveErr                error
 }
 
 func (s *priceStub) Connect(context.Context) (driver.Conn, error) { return s, nil }
@@ -37,9 +39,15 @@ func (s *priceStub) Close() error              { return nil }
 func (s *priceStub) Begin() (driver.Tx, error) { return nil, errors.New("unexpected transaction") }
 func (s *priceStub) QueryContext(_ context.Context, sql string, args []driver.NamedValue) (driver.Rows, error) {
 	if strings.HasPrefix(sql, "INSERT INTO log_entry") {
+		s.reservations++
+		s.effectiveEffort, _ = args[11].Value.(string)
 		return &stubResult{value: int64(1)}, s.reserveErr
 	}
 	if strings.Contains(sql, "SELECT known FROM complete") {
+		s.settlements++
+		if len(args) > 15 && args[15].Value != "" {
+			s.effectiveEffort, _ = args[15].Value.(string)
+		}
 		return &stubResult{value: true}, nil
 	}
 	if !strings.Contains(sql, "logos_price_usage") {

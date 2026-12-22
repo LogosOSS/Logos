@@ -21,6 +21,7 @@ type capture struct {
 	meter                                 *operationMeter
 	counts                                usage
 	tier, providerError, eventType        string
+	resentEffort                          string
 	eventStream, final, terminal, nothing bool
 	nativeZeroInput                       bool
 	tokenOperation, meteredZero           bool

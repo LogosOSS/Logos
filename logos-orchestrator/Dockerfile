@@ -22,6 +22,7 @@ COPY logos-gateway/minilm /src/logos-gateway/minilm
 COPY logos-gateway/credentials /src/logos-gateway/credentials
 COPY logos-gateway/modelnames /src/logos-gateway/modelnames
 COPY logos-gateway/billingcounts /src/logos-gateway/billingcounts
+COPY logos-gateway/effort /src/logos-gateway/effort
 COPY logos-orchestrator/go ./
 COPY --from=graph /opt/encoder/ /opt/encoder/
 COPY --from=native-library /opt/encoder/ /opt/encoder/

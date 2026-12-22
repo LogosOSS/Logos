@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"logos.local/gateway/answerreuse"
+	"logos.local/gateway/effort"
 )
 
 const limit = 51 << 20
@@ -46,6 +47,7 @@ type Gateway struct {
 	cloudRequests, localRequests     atomic.Uint64
 	occupancy                        relayOccupancy
 	cloudHealth                      cloudHealth
+	effortScales                     effort.Cache[effortTarget]
 	cors                             originPolicy
 }
 

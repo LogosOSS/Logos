@@ -10,12 +10,11 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"logos.local/gateway/billingcounts"
+	"logos.local/gateway/effort"
 	"logos.local/orchestrator/classification"
 	"logos.local/orchestrator/gatewayclient"
 	"logos.local/orchestrator/identity"
@@ -26,7 +25,7 @@ import (
 
 type API struct {
 	Candidates                        *sql.Stmt
-	scales                            sync.Map // canonical model name to immutable effortScale
+	scales                            effort.Cache[string]
 	EncodeAnswer                      func(context.Context, string) ([]float32, error)
 	RequestOwner                      int64
 	Metrics                           *monitoring.Metrics
@@ -168,25 +167,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		return
 	}
 	if bad == nil && choices[0].kind == "cloud" {
-		if a.Gateway == nil || strings.HasPrefix(strings.ToLower(choices[0].name), "logos-v") {
-			identity.PublicError(w, 503, "Cloud routing unavailable")
-			return
-		}
-		// The gateway revalidates the named, policy-filtered deployment and
-		// owns the ledger for the entire call, including partial streams.
-		forwarded := r.Clone(r.Context())
-		if err := protocols.ForwardBody(forwarded, p, upload, choices[0].name, false); err != nil {
-			identity.PublicError(w, 400, "Invalid inference request")
-			return
-		}
-		if choices[0].pinCloud {
-			d := choices[0]
-			forwarded.Header.Set("X-Logos-Provider", strconv.FormatInt(d.provider, 10))
-			if d.azureRoute != "" {
-				w = &quotaResponse{ResponseWriter: w, capacity: &a.azure, target: azureTarget{d.provider, d.azureRoute}}
-			}
-		}
-		a.Gateway.ServeHTTP(w, forwarded)
+		a.forwardCloud(w, r, key.ID, p, upload, requested, choices[0])
 		return
 	}
 	clientTimeout := requestTimeout(p["timeout_s"])

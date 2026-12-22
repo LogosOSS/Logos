@@ -5,6 +5,7 @@
 !logos-gateway/credentials/
 !logos-gateway/modelnames/
 !logos-gateway/billingcounts/
+!logos-gateway/effort/
 !logos-orchestrator/go/
 logos-orchestrator/go/coverage/
 
