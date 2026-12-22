@@ -329,6 +329,7 @@ func (s *sessionManager) runHelper(ctx context.Context, j jobFiles, environment 
 		clean, done := context.WithTimeout(context.Background(), 15*time.Second)
 		defer done()
 		if err := s.w.engine.request(clean, "DELETE", "/containers/"+url.PathEscape(cid)+"?force=true", nil, nil); err != nil && !statusIs(err, 404) {
+			s.releaseWhenStopped(cid, s.holdMemory(j.mb))
 			log.Printf("could not remove session helper %s", cid)
 		}
 	}()
@@ -443,6 +444,29 @@ func (s *sessionManager) grant(ctx context.Context, id int64) (string, error) {
 	}
 	return token, nil
 }
+
+// Recovery may retry checkout only until Docker could have run the agent.
+// Persist both the marker and the possibly new session directory before create.
+func markAgentCreation(dir string) error {
+	intent, err := os.OpenFile(filepath.Join(dir, "agent-create-intent"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	if err = errors.Join(intent.Sync(), intent.Close()); err != nil {
+		return err
+	}
+	for _, path := range []string{dir, filepath.Dir(dir)} {
+		d, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY, 0)
+		if err != nil {
+			return err
+		}
+		if err = errors.Join(d.Sync(), d.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *sessionManager) launch(ctx context.Context, row record) {
 	if err := s.launchJob(ctx, row); err != nil && ctx.Err() == nil {
 		s.settle(ctx, row, -1, err.Error())
@@ -519,25 +543,8 @@ func (s *sessionManager) launchJob(ctx context.Context, row record) error {
 	if err = s.sessionNotes(ctx, row, vars); err != nil {
 		return err
 	}
-	intent, err := os.OpenFile(filepath.Join(j.stateDir, "agent-create-intent"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
+	if err = markAgentCreation(j.stateDir); err != nil {
 		return err
-	}
-	err = intent.Sync()
-	_ = intent.Close()
-	if err != nil {
-		return err
-	}
-	for _, path := range []string{j.stateDir, filepath.Dir(j.stateDir)} {
-		d, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		err = d.Sync()
-		_ = d.Close()
-		if err != nil {
-			return err
-		}
 	}
 	current, err = s.get(ctx, j.id)
 	if err != nil || stringAt(current, "status") != "starting" {
@@ -555,7 +562,9 @@ func (s *sessionManager) launchJob(ctx context.Context, row record) error {
 	}
 	ok, err := s.transition(ctx, j.id, "running", record{"container_id": cid, "branch_name": j.branch, "started_at": clockString()})
 	if err != nil || !ok {
-		_ = s.cleanupID(ctx, j.id, j.mb)
+		if cleanupErr := s.cleanupID(ctx, j.id); cleanupErr != nil {
+			s.releaseWhenStopped(cid, s.holdMemory(j.mb))
+		}
 		return err
 	}
 	if err = s.event(ctx, j.id, "status", record{"status": "running", "branch": j.branch}); err != nil {

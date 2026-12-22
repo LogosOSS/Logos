@@ -80,6 +80,9 @@ type identity struct {
 }
 
 func acquireIdentity(dir, core, worker string) (identity, *os.File, error) {
+	if worker == "" {
+		return identity{}, nil, errors.New("LOGOS_AGENT_WORKER_ID is required")
+	}
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return identity{}, nil, err
 	}
@@ -91,10 +94,11 @@ func acquireIdentity(dir, core, worker string) (identity, *os.File, error) {
 		_ = lock.Close()
 		return identity{}, nil, errors.New("another runner is using this worker identity")
 	}
-	out := identity{Core: core, Worker: worker}
+	var out identity
 	path := filepath.Join(dir, ".worker-identity.json")
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
+		out.Core, out.Worker = core, worker
 		out.Installation, err = uuid()
 		if err == nil {
 			b, err = json.Marshal(out)
@@ -111,6 +115,8 @@ func acquireIdentity(dir, core, worker string) (identity, *os.File, error) {
 		_ = lock.Close()
 		return identity{}, nil, err
 	}
+	// Engine ownership labels use the same canonical UUID as the relays.
+	out.Installation = strings.ToLower(out.Installation)
 	return out, lock, nil
 }
 

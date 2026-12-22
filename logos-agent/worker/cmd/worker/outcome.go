@@ -77,6 +77,23 @@ func (s *sessionManager) settle(ctx context.Context, row record, code int, failu
 	}
 }
 
+// A competing pause still owns its container. A cancellation can leave
+// an exited container behind even if the supervisor lost its transition.
+func (s *sessionManager) lostSettlement(ctx context.Context, id int64, cid string, release func()) error {
+	latest, err := s.get(ctx, id)
+	if err != nil {
+		s.releaseWhenStopped(cid, release)
+		return err
+	}
+	switch stringAt(latest, "status") {
+	case "succeeded", "failed", "cancelled":
+		return s.cleanupTerminal(ctx, id, nil, release)
+	default:
+		release()
+		return nil
+	}
+}
+
 func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, failure string) error {
 	row, err := s.get(ctx, id)
 	if err != nil || row == nil {
@@ -87,12 +104,9 @@ func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, 
 	}
 	state := stringAt(row, "status")
 	mb := int(idAt(row, "memory_mb"))
-	if mb == 0 {
-		mb = s.w.cfg.defaultMB
-	}
 	switch state {
 	case "cancelled", "succeeded", "failed":
-		return s.cleanupID(ctx, id, mb)
+		return s.cleanupTerminal(ctx, id, nil, s.holdMemory(mb))
 	case "starting", "running", "paused", "finalizing":
 	default:
 		return fmt.Errorf("cannot settle session in %q", state)
@@ -111,8 +125,11 @@ func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, 
 	s.collectActivity(ctx, id, row)
 	if success && state == "running" {
 		ok, err := s.transition(ctx, id, "finalizing", record{"expected_status": state})
-		if err != nil || !ok {
+		if err != nil {
 			return err
+		}
+		if !ok {
+			return s.lostSettlement(ctx, id, stringAt(row, "container_id"), s.holdMemory(mb))
 		}
 		state = "finalizing"
 	}
@@ -159,50 +176,28 @@ func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, 
 		}
 	}
 	cid := stringAt(row, "container_id")
-	if cid != "" {
-		s.mu.Lock()
-		s.reserved[cid] = mb
-		s.mu.Unlock()
-	}
+	release := s.holdMemory(mb)
 	target := "failed"
 	if success {
 		target = "succeeded"
 	}
 	ok, err := s.transition(ctx, id, target, fields)
 	if err != nil {
+		s.releaseWhenStopped(cid, release)
 		return err
 	}
 	if !ok {
-		latest, err := s.get(ctx, id)
-		if err != nil {
-			return err
-		}
-		switch stringAt(latest, "status") {
-		case "succeeded", "failed", "cancelled":
-		default:
-			s.mu.Lock()
-			delete(s.reserved, cid)
-			s.mu.Unlock()
-			return nil
-		}
+		return s.lostSettlement(ctx, id, cid, release)
 	}
-	var eventErr error
-	if ok {
-		eventErr = s.event(ctx, id, "status", record{"status": target, "exit_code": fields["exit_code"], "error": fields["error"]})
-		if published := stringAt(publication, "pr_url"); published != "" {
-			eventErr = errors.Join(eventErr, s.event(ctx, id, "pull_request", record{"url": published}))
-		}
+	eventErr := s.event(ctx, id, "status", record{"status": target, "exit_code": fields["exit_code"], "error": fields["error"]})
+	if published := stringAt(publication, "pr_url"); published != "" {
+		eventErr = errors.Join(eventErr, s.event(ctx, id, "pull_request", record{"url": published}))
 	}
-	if err = s.cleanupID(ctx, id, mb); err != nil {
-		return err
+	if err = s.cleanupTerminal(ctx, id, nil, release); err != nil {
+		return errors.Join(eventErr, err)
 	}
-	s.mu.Lock()
-	delete(s.reserved, cid)
-	s.mu.Unlock()
-	if ok {
-		eventErr = errors.Join(eventErr, s.afterJob(ctx, row, publication, success))
-	}
-	if ok && success {
+	eventErr = errors.Join(eventErr, s.afterJob(ctx, row, publication, success))
+	if success {
 		eventErr = errors.Join(eventErr, s.capture(ctx, row))
 	}
 	return eventErr

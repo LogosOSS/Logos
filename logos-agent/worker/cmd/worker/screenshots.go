@@ -27,30 +27,24 @@ func screenshotPage(base, path string) (string, error) {
 	}
 	return full.String(), nil
 }
-func (s *sessionManager) holdCapture(ctx context.Context, mb int) (string, error) {
+func (s *sessionManager) holdCapture(ctx context.Context, mb int) (func(), error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	key, err := uuid()
-	if err != nil {
-		return "", err
-	}
 	for {
 		s.admission.Lock()
 		var occupied int
-		err = s.w.core.store(ctx, "reserved_memory_mb", record{"default_mb": s.w.cfg.defaultMB}, false, &occupied)
+		err := s.w.core.store(ctx, "reserved_memory_mb", record{"default_mb": s.w.cfg.defaultMB}, false, &occupied)
 		if err == nil && mb <= s.w.budgetMB-occupied-s.held() {
-			s.mu.Lock()
-			s.reserved[key] = mb
-			s.mu.Unlock()
+			release := s.holdMemory(mb)
 			s.admission.Unlock()
-			return key, nil
+			return release, nil
 		}
 		s.admission.Unlock()
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if err = wait(ctx, 10*time.Second); err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 }
@@ -91,7 +85,7 @@ func (s *sessionManager) capture(ctx context.Context, row record) error {
 			slug = "page"
 		}
 		name := fmt.Sprintf("%02d-%s.png", idx, boundedText(slug, 160))
-		key, err := s.holdCapture(ctx, j.mb)
+		release, err := s.holdCapture(ctx, j.mb)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -101,9 +95,7 @@ func (s *sessionManager) capture(ctx context.Context, row record) error {
 		capture, stop := context.WithTimeout(ctx, 180*time.Second)
 		err = s.runHelper(capture, j, map[string]string{"LOGOS_SESSION_PHASE": "screenshot", "page": page, "output": "/artifacts/screenshots/" + name}, s.w.cfg.egressNet, nil)
 		stop()
-		s.mu.Lock()
-		delete(s.reserved, key)
-		s.mu.Unlock()
+		release()
 		if err == nil {
 			if err = s.event(ctx, id, "screenshot", record{"name": name}); err != nil {
 				return err

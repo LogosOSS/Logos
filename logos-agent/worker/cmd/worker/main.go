@@ -180,17 +180,9 @@ func (w *worker) serve(ctx context.Context) error {
 	if err := w.sessions.github.verifyIdentity(ctx); err != nil {
 		return err
 	}
-	var info engineInfo
-	if err := w.engine.request(ctx, "GET", "/info", nil, &info); err != nil {
+	info, err := w.readEngineBudget(ctx)
+	if err != nil {
 		return err
-	}
-	w.hostMB = int(info.MemTotal >> 20)
-	w.budgetMB = w.cfg.budgetMB
-	if w.budgetMB <= 0 {
-		w.budgetMB = int(float64(w.hostMB) * max(0, min(w.cfg.hostShare, 1)))
-	}
-	if w.hostMB <= 0 {
-		return errors.New("the Docker engine did not provide a valid host memory budget")
 	}
 	for {
 		if _, err := w.report(ctx, false); err == nil {

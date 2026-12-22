@@ -16,11 +16,16 @@ import (
 )
 
 func TestLaunchCrossesTrustedCheckoutAndInternalAgentPhases(t *testing.T) {
-	for _, profile := range []string{"platform", "default model", "linked", "offline evidence", "registered evidence", "registered patch", "draft without verifier", "mismatched publication"} {
-		t.Run(profile, func(t *testing.T) { checkLaunch(t, profile) })
+	for _, profile := range []string{"platform", "default model", "default memory", "linked", "offline evidence", "registered evidence", "registered patch", "draft without verifier", "mismatched publication"} {
+		t.Run(profile, func(t *testing.T) { checkLaunch(t, profile, false) })
 	}
 }
-func checkLaunch(t *testing.T, profile string) {
+
+func TestRecoveryResumesAnInterruptedDraft(t *testing.T) {
+	checkLaunch(t, "draft without verifier", true)
+}
+
+func checkLaunch(t *testing.T, profile string, recovering bool) {
 	linkedRepo := profile == "linked"
 	emptyRepo := profile == "offline evidence"
 	changed := profile == "draft without verifier" || profile == "mismatched publication"
@@ -41,6 +46,11 @@ func checkLaunch(t *testing.T, profile string) {
 	}
 	c := &coreClient{base: u, keyFile: key, identity: identity{Installation: "owner"}, http: &http.Client{}, contact: make(chan struct{})}
 	row := record{"id": 1, "workspace_id": 4, "status": "starting", "no_push": true, "memory_mb": 128, "model": "test", "task": "Describe the fixture"}
+	wantMemory := int64(128 << 20)
+	if profile == "default memory" {
+		delete(row, "memory_mb")
+		wantMemory = 256 << 20
+	}
 	if profile == "default model" {
 		row["model"] = nil
 	}
@@ -66,6 +76,11 @@ func checkLaunch(t *testing.T, profile string) {
 			return nil, err
 		}
 		switch filepath.Base(req.URL.Path) {
+		case "sessions_in_status":
+			if args["status"] == row["status"] {
+				return response(200, []record{row}), nil
+			}
+			return response(200, []record{}), nil
 		case "get_workspace":
 			return response(200, record{"id": 4, "name": "fixture", "base_branch": "main", "volume_name": "logos_agent_ws_test"}), nil
 		case "sandbox_permissions":
@@ -121,7 +136,15 @@ func checkLaunch(t *testing.T, profile string) {
 		}
 	})
 	e := &engine{owner: "owner", http: &http.Client{}}
-	cfg := config{state: filepath.Join(root, "state"), artifacts: filepath.Join(root, "art"), workspace: "fixture:local", egressNet: "helper", localNet: "internal", artVolume: "artifacts", stateVolume: "state", defaultMB: 128}
+	cfg := config{state: filepath.Join(root, "state"), artifacts: filepath.Join(root, "art"), workspace: "fixture:local", egressNet: "helper", localNet: "internal", artVolume: "artifacts", stateVolume: "state", defaultMB: 256}
+	// The runner and the Docker daemon see the state volume under different paths.
+	stateVolume := filepath.Join(root, "volumes", cfg.stateVolume)
+	if err := os.MkdirAll(stateVolume, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(stateVolume, cfg.state); err != nil {
+		t.Fatal(err)
+	}
 	phases := map[string]bool{}
 	e.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
 		path := strings.TrimPrefix(req.URL.Path, "/v1.45/")
@@ -136,6 +159,7 @@ func checkLaunch(t *testing.T, profile string) {
 				Env        []string
 				Labels     map[string]string
 				HostConfig struct {
+					Memory, MemorySwap          int64
 					NetworkMode                 string
 					Binds, CapDrop, SecurityOpt []string
 					ReadonlyRootfs              bool
@@ -144,9 +168,21 @@ func checkLaunch(t *testing.T, profile string) {
 			if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
 				return nil, err
 			}
+			if payload.HostConfig.Memory != wantMemory || payload.HostConfig.MemorySwap != wantMemory {
+				return nil, fmt.Errorf("container memory %d and swap %d, want %d", payload.HostConfig.Memory, payload.HostConfig.MemorySwap, wantMemory)
+			}
 			phase := payload.Labels["logos.agent.helper"]
 			if phase == "" {
 				phase = "agent"
+				state := filepath.Join(stateVolume, "1")
+				art := filepath.Join(root, "volumes", cfg.artVolume, "1")
+				if !slices.Contains(payload.HostConfig.Binds, state+":/logos/state:ro") || !slices.Contains(payload.HostConfig.Binds, art+":/artifacts") ||
+					!slices.Contains(payload.Env, "LOGOS_STATE_DIR=/logos/state") || !slices.Contains(payload.Env, "LOGOS_ARTIFACT_DIR=/artifacts") {
+					return nil, fmt.Errorf("incorrect session mounts: %v", payload.HostConfig.Binds)
+				}
+				if _, err := os.Stat(filepath.Join(state, "agent-create-intent")); err != nil {
+					return nil, fmt.Errorf("missing intent before Docker create: %w", err)
+				}
 			}
 			if !payload.HostConfig.ReadonlyRootfs || !slices.Contains(payload.HostConfig.CapDrop, "ALL") || !slices.Contains(payload.HostConfig.SecurityOpt, "no-new-privileges:true") {
 				return nil, fmt.Errorf("missing isolation")
@@ -222,6 +258,10 @@ func checkLaunch(t *testing.T, profile string) {
 			if _, err := os.Stat(filepath.Join(cfg.state, "1", "agent-create-intent")); err != nil {
 				return nil, err
 			}
+			markPause(filepath.Join(cfg.state, "1"))
+			if b, err := os.ReadFile(filepath.Join(stateVolume, "1", "interruptions")); err != nil || string(b) != "paused\n" {
+				return nil, fmt.Errorf("pause marker not visible in session mount: %q, %v", b, err)
+			}
 			b := []byte(`{"tokens_in":3,"tokens_out":1,"cost_usd":0.1,"candidate_tree":"untrusted","pr_url":"https://example.invalid/unconfirmed"}`)
 			return response(204, nil), os.WriteFile(filepath.Join(cfg.artifacts, "1", "result.json"), b, 0644)
 		case path == "containers/snapshot/start":
@@ -255,12 +295,19 @@ func checkLaunch(t *testing.T, profile string) {
 		}
 	})
 	s := newSessionManager(&worker{cfg: cfg, core: c, engine: e})
-	if err := s.launchJob(context.Background(), row); err != nil {
+	wantFailure := []string{"running", "finalizing", "failed"}
+	if recovering {
+		recoverDraft(t, s, row)
+		wantFailure = []string{"failed"}
+		if phases["agent"] || phases["prepare"] || !phases["snapshot"] {
+			t.Fatal("unexpected recovery phases", phases)
+		}
+	} else if err := s.launchJob(context.Background(), row); err != nil {
 		t.Fatal(err)
 	}
 	if changed {
 		proof, err := readDoc(filepath.Join(cfg.state, "1"), "verification.json", 65536)
-		if err != nil || proof["status"] != "failed" || !phases["finalize"] || !slices.Equal(states, []string{"running", "finalizing", "failed"}) {
+		if err != nil || proof["status"] != "failed" || !phases["finalize"] || !slices.Equal(states, wantFailure) {
 			t.Fatal(err, proof, phases, states)
 		}
 		receipt, err := readDoc(filepath.Join(cfg.state, "workspaces", "4"), "publication.json", 65536)
@@ -341,5 +388,54 @@ func TestRecoveryCancelsARepositoryUnlinkedDuringDowntime(t *testing.T) {
 	s := newSessionManager(&worker{core: c, engine: e})
 	if err := s.reconcile(t.Context()); err != nil || row["status"] != "cancelled" || !removed || len(s.jobs) != 0 {
 		t.Fatal(row, removed, err)
+	}
+}
+
+// A finalizing session has already exited cleanly. The interrupted helper
+// must be gone before its replacement can use the trusted checkout baseline.
+func recoverDraft(t *testing.T, s *sessionManager, row record) {
+	t.Helper()
+	s.ctx = t.Context()
+	row["status"], row["container_id"] = "finalizing", "agent"
+	dir := filepath.Join(s.w.cfg.state, "1")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.Repeat("a", 40)
+	baseline, err := json.Marshal(record{"checkout_sha": sha, "branch_sha": "", "comparison_sha": sha, "pr_base_branch": "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "checkout_baseline.json"), baseline, 0644); err != nil {
+		t.Fatal(err)
+	}
+	docker := s.w.engine.http.Transport
+	removed := false
+	s.w.engine.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/v1.45/containers/json":
+			if !removed {
+				labels := record{ownerLabel: "owner", "logos.agent.managed": "true", "logos.agent.helper": "finalize", "logos.agent.session": "1"}
+				return response(200, []record{{"Id": "interrupted", "State": "running", "Labels": labels}}), nil
+			}
+		case "/v1.45/containers/interrupted":
+			if req.Method != "DELETE" || req.URL.Query().Get("force") != "true" || removed {
+				t.Error("interrupted helper must be forcibly removed once before retry")
+			}
+			removed = true
+			return response(204, nil), nil
+		case "/v1.45/containers/create":
+			if !removed {
+				t.Error("restarted before old helper removal")
+			}
+		}
+		return docker.RoundTrip(req)
+	})
+	if err := s.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s.tasks.Wait()
+	if !removed || s.held() != 0 || len(s.jobs) != 0 {
+		t.Fatal(removed, s.held(), s.jobs)
 	}
 }

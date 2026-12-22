@@ -25,72 +25,7 @@ func (s *sessionManager) get(ctx context.Context, id int64) (record, error) {
 	err := s.w.core.store(ctx, "get_session", record{"session_id": id}, false, &r)
 	return r, err
 }
-func (s *sessionManager) recoverJob(ctx context.Context, id int64, row record, c containerRow) error {
-	status := stringAt(row, "status")
-	if c.ID == "" {
-		switch status {
-		case "starting":
-			_, err := os.Stat(filepath.Join(s.w.cfg.state, fmt.Sprint(id), "agent-create-intent"))
-			if errors.Is(err, os.ErrNotExist) {
-				s.startJob(id, func(ctx context.Context) { s.launch(ctx, row) })
-				return nil
-			}
-		case "finalizing":
-			s.startJob(id, func(ctx context.Context) { s.settle(ctx, row, 0, "") })
-			return nil
-		}
-		s.startJob(id, func(ctx context.Context) { s.settle(ctx, row, -1, "the session container disappeared") })
-		return nil
-	}
-	fields := record{"container_id": c.ID}
-	if stringAt(row, "branch_name") == "" {
-		fields["branch_name"] = branchName(id, stringAt(row, "workspace_name"))
-	}
-	if c.State == "created" {
-		if status != "starting" {
-			s.startJob(id, func(ctx context.Context) { s.settle(ctx, row, -1, "container was created but never started") })
-			return nil
-		}
-		if err := s.w.engine.request(ctx, "POST", "/containers/"+url.PathEscape(c.ID)+"/start", nil, nil); err != nil {
-			return err
-		}
-		c.State = "running"
-	}
-	if c.State == "running" || c.State == "paused" {
-		target := c.State
-		if status == "starting" && target == "paused" {
-			ok, err := s.transition(ctx, id, "running", fields)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return s.stopContainer(ctx, c)
-			}
-		}
-		if status != target || stringAt(row, "container_id") != c.ID {
-			ok, err := s.transition(ctx, id, target, fields)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return s.stopContainer(ctx, c)
-			}
-		}
-		s.startJob(id, func(ctx context.Context) { s.supervise(ctx, id, c.ID) })
-		return nil
-	}
-	if status == "starting" {
-		ok, err := s.transition(ctx, id, "running", fields)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return s.stopContainer(ctx, c)
-		}
-	}
-	s.startJob(id, func(ctx context.Context) { s.supervise(ctx, id, c.ID) })
-	return nil
-}
+
 func (s *sessionManager) maintain(ctx context.Context) error {
 	var errs []error
 	checks := []struct {
@@ -154,7 +89,7 @@ func (s *sessionManager) supervise(ctx context.Context, id int64, cid string) {
 		}
 		if stringAt(row, "status") == "cancelled" || strings.HasPrefix(stringAt(row, "error"), "cancel_requested:") {
 			if stringAt(row, "status") == "cancelled" {
-				_ = s.cleanupID(ctx, id, s.w.cfg.defaultMB)
+				_ = s.cleanupTerminal(ctx, id, nil, s.holdMemory(int(idAt(row, "memory_mb"))))
 			} else {
 				s.tasks.Go(func() { _, _ = s.cancel(s.ctx, id) })
 			}

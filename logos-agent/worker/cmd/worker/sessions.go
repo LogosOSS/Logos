@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/url"
 	"strconv"
@@ -38,8 +37,7 @@ type sessionManager struct {
 	stopCalls    context.CancelFunc
 	tasks        sync.WaitGroup
 	mu           sync.Mutex
-	reserved     map[string]int
-	cancellingMB int
+	heldMB       int
 	admission    sync.Mutex
 	yield        sync.Mutex
 	capacityMu   sync.Mutex
@@ -57,16 +55,7 @@ type job struct {
 }
 
 func newSessionManager(w *worker) *sessionManager {
-	return &sessionManager{w: w, github: newGitHub(), reserved: map[string]int{}, jobs: map[int64]*job{}, spent: map[string]capacity.Marker{}}
-}
-func (s *sessionManager) held() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	n := s.cancellingMB
-	for _, mb := range s.reserved {
-		n += mb
-	}
-	return n
+	return &sessionManager{w: w, github: newGitHub(), jobs: map[int64]*job{}, spent: map[string]capacity.Marker{}}
 }
 func (s *sessionManager) rows(ctx context.Context, status string) ([]record, error) {
 	var rows []record
@@ -105,7 +94,7 @@ func (s *sessionManager) stopContainer(ctx context.Context, row containerRow) er
 	}
 	return err
 }
-func (s *sessionManager) cleanupID(ctx context.Context, id int64, mb int) error {
+func (s *sessionManager) cleanupID(ctx context.Context, id int64) error {
 	rows, err := s.w.engine.containers(ctx, true)
 	if err != nil {
 		return err
@@ -117,26 +106,54 @@ func (s *sessionManager) cleanupID(ctx context.Context, id int64, mb int) error 
 			if r.Labels["logos.agent.session"] != key || isHelper != helper {
 				continue
 			}
-			if mb > 0 {
-				s.mu.Lock()
-				s.reserved[r.ID] = mb
-				s.mu.Unlock()
-			}
 			if err = s.stopContainer(ctx, r); err != nil {
 				return err
 			}
-			s.mu.Lock()
-			delete(s.reserved, r.ID)
-			s.mu.Unlock()
 		}
 	}
 	return nil
 }
 
+func (s *sessionManager) sweepTerminal(ctx context.Context, id int64, j *job) error {
+	// Only a cancellation may have a concurrent launch to wait for.
+	if err := s.cleanupID(ctx, id); err != nil || j == nil {
+		return err
+	}
+	select {
+	case <-j.done:
+		// Docker may have completed a create while the first pass ran.
+		return s.cleanupID(ctx, id)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// A terminal row is no longer visited by the scheduler. Retry independently
+// of the operator request until shutdown, when reconciliation takes over.
+func (s *sessionManager) cleanupTerminal(ctx context.Context, id int64, j *job, release func()) error {
+	err := s.sweepTerminal(ctx, id, j)
+	if err == nil {
+		release()
+		return nil
+	}
+	s.tasks.Go(func() {
+		defer release()
+		for wait(s.ctx, 5*time.Second) == nil {
+			if s.sweepTerminal(s.ctx, id, j) == nil {
+				return
+			}
+		}
+	})
+	return err
+}
+
 func (s *sessionManager) start(ctx context.Context) error {
 	s.ctx, s.stopCalls = context.WithCancel(ctx)
 	if err := s.reconcile(s.ctx); err != nil {
+		// Earlier rows may already have supervisors or finalizers. A failed
+		// start skips normal shutdown, so drain them before releasing ownership.
 		s.stopCalls()
+		s.tasks.Wait()
 		return err
 	}
 	s.tasks.Go(func() { runEvery(s.ctx, s.w.cfg.scheduler, s.schedule) })
@@ -179,58 +196,7 @@ func (s *sessionManager) stop() {
 		}
 	}
 }
-func (s *sessionManager) reconcile(ctx context.Context) error {
-	containers, err := s.w.engine.containers(ctx, true)
-	if err != nil {
-		return err
-	}
-	active := map[int64]record{}
-	cancelled := map[int64]bool{}
-	for _, status := range []string{"starting", "running", "paused", "finalizing"} {
-		rows, err := s.rows(ctx, status)
-		if err != nil {
-			return err
-		}
-		for _, r := range rows {
-			id := idAt(r, "id")
-			if strings.HasPrefix(stringAt(r, "error"), "cancel_requested:") {
-				stopped, err := s.cancel(ctx, id)
-				if err != nil {
-					return err
-				}
-				cancelled[id] = stopped
-				continue
-			}
-			if !supportedJob(r) {
-				return fmt.Errorf("assigned session %d requires repository workflows; keeping its containers intact", idAt(r, "id"))
-			}
-			active[idAt(r, "id")] = r
-		}
-	}
-	live := map[int64]containerRow{}
-	for _, r := range containers {
-		id, _ := strconv.ParseInt(r.Labels["logos.agent.session"], 10, 64)
-		if cancelled[id] {
-			continue
-		}
-		if active[id] == nil || r.Labels["logos.agent.helper"] != "" || r.Labels["logos.agent.screenshot"] != "" {
-			if err := s.stopContainer(ctx, r); err != nil {
-				return err
-			}
-			continue
-		}
-		if _, exists := live[id]; exists {
-			return fmt.Errorf("multiple agent containers for session %d", id)
-		}
-		live[id] = r
-	}
-	for id, row := range active {
-		if err = s.recoverJob(ctx, id, row, live[id]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
+
 func (s *sessionManager) startJob(id int64, fn func(context.Context)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
