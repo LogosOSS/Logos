@@ -24,6 +24,20 @@ func sampleGrant() *egressGrant {
 
 func setupEgress(t *testing.T, grant *atomic.Pointer[egressGrant]) *egressProxy {
 	t.Helper()
+	return setupGrantBroker(t, func(line string) any {
+		if line != grantQuery(13, "secret") {
+			return nil
+		}
+		return grant.Load()
+	})
+}
+
+func grantQuery(session int64, token string) string {
+	return fmt.Sprintf("%d %x\n", session, sha256.Sum256([]byte(token)))
+}
+
+func setupGrantBroker(t *testing.T, policy func(string) any) *egressProxy {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "g")
 	// Unix domain socket names are limited to 104 bytes on macOS.
 	if len(path) > 100 {
@@ -33,26 +47,39 @@ func setupEgress(t *testing.T, grant *atomic.Pointer[egressGrant]) *egressProxy 
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { server.Close() })
+	stopped := make(chan struct{})
+	t.Cleanup(func() {
+		server.Close()
+		<-stopped
+	})
 	t.Setenv("LOGOS_AGENT_EGRESS_GRANT_SOCKET", path)
 	go func() {
+		defer close(stopped)
 		for {
 			c, err := server.Accept()
 			if err != nil {
 				return
 			}
-			line, _ := bufio.NewReader(c).ReadString('\n')
-			var response *egressGrant
-			if line == fmt.Sprintf("13 %x\n", sha256.Sum256([]byte("secret"))) {
-				response = grant.Load()
+			c.SetDeadline(time.Now().Add(5 * time.Second))
+			line, err := bufio.NewReader(c).ReadString('\n')
+			if err == nil {
+				json.NewEncoder(c).Encode(policy(line))
 			}
-			json.NewEncoder(c).Encode(response)
 			c.Close()
 		}
 	}()
 	p, err := newEgressProxy()
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Every test must opt in to simulated name resolution and dialing.
+	p.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+		t.Error("unexpected name lookup")
+		return nil, net.ErrClosed
+	}
+	p.dial = func(context.Context, string, string) (net.Conn, error) {
+		t.Error("unexpected dial")
+		return nil, net.ErrClosed
 	}
 	return p
 }
@@ -169,8 +196,20 @@ func TestEgressGrantAndAddressRules(t *testing.T) {
 		}
 	}
 	g := sampleGrant()
-	if !g.allows("A.Assets.Example.") || g.allows("assets.example") || g.allows("packages.example.other") {
-		t.Fatal("incorrect exact or wildcard grant")
+	for _, tc := range []struct {
+		host    string
+		allowed bool
+	}{
+		{"packages.example", true},
+		{"A.Assets.Example.", true},
+		{"assets.example", false},
+		{"api.packages.example", false},
+		{"otherpackages.example", false},
+		{"packages.example.other", false},
+	} {
+		if g.allows(tc.host) != tc.allowed {
+			t.Errorf("host %q: want allowed=%t", tc.host, tc.allowed)
+		}
 	}
 	g.Unrestricted = true
 	if !g.allows("other.example") {

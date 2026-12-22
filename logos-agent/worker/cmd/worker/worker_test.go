@@ -232,8 +232,9 @@ func TestEgressBrokerOnlyReturnsTheAuthenticatedSessionPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest := strings.Repeat("a", 64)
-	active := true
+	original, rotated := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	var status string
+	var digest any
 	core.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
 		var input struct {
 			Session int `json:"session_id"`
@@ -241,21 +242,24 @@ func TestEgressBrokerOnlyReturnsTheAuthenticatedSessionPolicy(t *testing.T) {
 		if !strings.HasSuffix(req.URL.Path, "/store/egress_grant") || json.NewDecoder(req.Body).Decode(&input) != nil || input.Session != 7 {
 			t.Error("unexpected core lookup")
 		}
-		status := "running"
-		if !active {
-			status = "finished"
-		}
 		return response(200, record{"status": status, "token_hash": digest, "hosts": []string{"packages.example"}, "unrestricted": false}), nil
 	})
 	w := worker{core: core}
 	for _, tc := range []struct {
-		request         string
-		active, allowed bool
+		request, status string
+		storedHash      any
+		allowed         bool
 	}{
-		{"7 " + digest + "\n", true, true}, {"7 " + strings.Repeat("b", 64) + "\n", true, false},
-		{"7 " + digest + "\n", false, false}, {"invalid\n", true, false},
+		{"7 " + original + "\n", "running", original, true},
+		{"7 " + rotated + "\n", "running", original, false},
+		{"7 " + original + "\n", "running", rotated, false},
+		{"7 " + rotated + "\n", "running", rotated, true},
+		{"7 " + rotated + "\n", "succeeded", rotated, false},
+		{"7 " + original + "\n", "finished", original, false},
+		{"7 " + rotated + "\n", "running", nil, false},
+		{"invalid\n", "running", original, false},
 	} {
-		active = tc.active
+		status, digest = tc.status, tc.storedHash
 		client, server := net.Pipe()
 		done := make(chan struct{})
 		go func() { w.replyGrant(t.Context(), server); close(done) }()
@@ -271,7 +275,7 @@ func TestEgressBrokerOnlyReturnsTheAuthenticatedSessionPolicy(t *testing.T) {
 		}
 		var policy record
 		if json.Unmarshal(raw, &policy) != nil || (policy != nil) != tc.allowed {
-			t.Fatalf("invalid policy %s", raw)
+			t.Fatalf("session status %s, hash present %t: got policy %s, want allowed=%t", tc.status, tc.storedHash != nil, raw, tc.allowed)
 		}
 		if tc.allowed && (len(policy) != 2 || policy["unrestricted"] != false || !reflect.DeepEqual(policy["hosts"], []any{"packages.example"})) {
 			t.Fatalf("unexpected disclosure %s", raw)
