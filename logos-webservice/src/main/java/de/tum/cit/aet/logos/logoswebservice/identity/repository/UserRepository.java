@@ -16,6 +16,16 @@ public interface UserRepository extends JpaRepository<User, Integer> {
 
     List<User> findByIsActiveTrue();
 
+    @Query("""
+        SELECT DISTINCT u FROM User u
+        JOIN TeamMember member ON member.id.userId = u.id
+        JOIN TeamMember owner ON owner.id.teamId = member.id.teamId
+        WHERE u.isActive = true
+          AND owner.id.userId = :ownerId
+          AND owner.isOwner = true
+        """)
+    List<User> findActiveUsersInTeamsOwnedBy(@Param("ownerId") Integer ownerId);
+
     /**
      * Locks the user row until the surrounding transaction ends. Role changes and
      * ownership grants both acquire this lock before their cross-entity check
@@ -28,6 +38,17 @@ public interface UserRepository extends JpaRepository<User, Integer> {
 
     @Query("SELECT u FROM User u WHERE u.isActive = true AND u.role IN ('logos_admin', 'app_admin')")
     List<User> findAdmins();
+
+    @Query("""
+        SELECT DISTINCT u FROM User u
+        JOIN TeamMember member ON member.id.userId = u.id
+        JOIN TeamMember owner ON owner.id.teamId = member.id.teamId
+        WHERE u.isActive = true
+          AND u.role IN ('logos_admin', 'app_admin')
+          AND owner.id.userId = :ownerId
+          AND owner.isOwner = true
+        """)
+    List<User> findActiveAdminsInTeamsOwnedBy(@Param("ownerId") Integer ownerId);
 
     boolean existsByUsername(String username);
 

@@ -14,6 +14,7 @@ import de.tum.cit.aet.logos.logoswebservice.audit.AuditLogService;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
+import de.tum.cit.aet.logos.logoswebservice.auth.AuthContext;
 import de.tum.cit.aet.logos.logoswebservice.common.ConflictException;
 import de.tum.cit.aet.logos.logoswebservice.identity.Csv;
 import de.tum.cit.aet.logos.logoswebservice.identity.dto.AddTeamMemberRequestDTO;
@@ -46,12 +47,22 @@ public class UserService {
         this.teamService = teamService;
     }
 
-    public List<UserResponseDTO> listUsers() {
-        return userRepository.findByIsActiveTrue().stream().map(this::toDto).toList();
+    public List<UserResponseDTO> listUsers(AuthContext auth) {
+        if (Role.LOGOS_ADMIN.matches(auth.role())) {
+            return userRepository.findByIsActiveTrue().stream().map(this::toDto).toList();
+        }
+        return userRepository.findActiveUsersInTeamsOwnedBy(auth.userId()).stream()
+            .map(user -> toOwnedTeamDto(user, auth.userId()))
+            .toList();
     }
 
-    public List<UserResponseDTO> listAdmins() {
-        return userRepository.findAdmins().stream().map(this::toDto).toList();
+    public List<UserResponseDTO> listAdmins(AuthContext auth) {
+        if (Role.LOGOS_ADMIN.matches(auth.role())) {
+            return userRepository.findAdmins().stream().map(this::toDto).toList();
+        }
+        return userRepository.findActiveAdminsInTeamsOwnedBy(auth.userId()).stream()
+            .map(user -> toOwnedTeamDto(user, auth.userId()))
+            .toList();
     }
 
     /**
@@ -266,6 +277,13 @@ public class UserService {
             .map(t -> new TeamResponseDTO(t.getId(), t.getName()))
             .toList();
         return new UserResponseDTO(u.getId(), u.getUsername(), u.getPrename(), u.getName(), u.getRole(), u.getEmail(), teams, u.getKeycloakId() != null);
+    }
+
+    private UserResponseDTO toOwnedTeamDto(User user, Integer ownerId) {
+        List<TeamResponseDTO> teams = teamRepository.findTeamsForUserOwnedBy(user.getId(), ownerId).stream()
+            .map(team -> new TeamResponseDTO(team.getId(), team.getName()))
+            .toList();
+        return new UserResponseDTO(user.getId(), user.getUsername(), user.getPrename(), user.getName(), user.getRole(), user.getEmail(), teams, user.getKeycloakId() != null);
     }
 
     private String generateUsername(String prename, String name) {

@@ -41,13 +41,13 @@ public class UserController {
     @GetMapping
     @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
     public ResponseEntity<?> listUsers(@RequestAttribute("authContext") AuthContext auth) {
-        return ResponseEntity.ok(userService.listUsers());
+        return ResponseEntity.ok(userService.listUsers(auth));
     }
 
     @GetMapping("/admins")
     @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
     public ResponseEntity<?> listAdmins(@RequestAttribute("authContext") AuthContext auth) {
-        return ResponseEntity.ok(userService.listAdmins());
+        return ResponseEntity.ok(userService.listAdmins(auth));
     }
 
     @PostMapping
