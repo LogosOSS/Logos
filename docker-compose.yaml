@@ -6,7 +6,7 @@
 # Self-built installations can override REGISTRY with their own image source.
 services:
   traefik-discovery:
-    image: ghcr.io/codeswhat/sockguard:3.5.5@sha256:17cf86f6138ed8fda0044fbeeed54905225d63a3e3b170c02edf879cfdaeb191
+    image: ghcr.io/codeswhat/sockguard:3.5.12@sha256:1cd224bf25ca47a9ea633161312f32e78cd2bbc4c7bbd22f54350bfb7576ef89
     command: ["serve", "--config", "/etc/sockguard/traefik.yaml"]
     # The daemon socket belongs to root on the deployment hosts. The consumer
     # socket also belongs to root, so Traefik needs no extra capabilities.
@@ -24,7 +24,7 @@ services:
       - traefik-discovery:/run/logos-discovery
 
   traefik:
-    image: traefik:v3.8.1
+    image: traefik:v3.8.2
     security_opt:
       - no-new-privileges:true
     cap_drop:
