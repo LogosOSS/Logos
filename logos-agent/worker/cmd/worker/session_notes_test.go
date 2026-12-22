@@ -107,3 +107,48 @@ func TestProxyEnvironmentEscapesSessionToken(t *testing.T) {
 		t.Error("expected the escaped token in both HTTPS proxy variables")
 	}
 }
+
+func TestFleetConfigurationKeepsTheCheckoutLinkWithoutBrokerOrProxy(t *testing.T) {
+	t.Setenv("LOGOS_AGENT_EGRESS_PROXY_URL", "http://proxy.example:3128")
+	row := record{
+		"id": 7, "team_repository_id": 42, "no_push": true,
+		"trigger_kind": "security-fleet", "trigger_ref": "security-fleet:4:7:configuration",
+		"repo_url": "https://github.com/example/project.git", "repo_slug": "example/project",
+	}
+	if !supportedJob(row) || !linked(row) {
+		t.Fatal("missing linked read-only checkout")
+	}
+	s := followupFixture(t, record{}).s
+	notesSaved := false
+	s.w.core.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+		op := filepath.Base(req.URL.Path)
+		if op != "update_session" {
+			t.Errorf("offline checkout requested %s", op)
+			return response(200, record{}), nil
+		}
+		var args record
+		if err := json.NewDecoder(req.Body).Decode(&args); err != nil {
+			return nil, err
+		}
+		if _, ok := args["egress_token_hash"]; ok {
+			t.Error("unexpected egress token")
+		}
+		notesSaved = stringAt(args, "environment_notes") != ""
+		return response(200, nil), nil
+	})
+	if err := s.serveRequests(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	vars := map[string]string{}
+	if err := s.sessionNotes(t.Context(), row, vars); err != nil {
+		t.Fatal(err)
+	}
+	if !notesSaved {
+		t.Fatal("missing session instructions")
+	}
+	for _, key := range []string{"HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "LOGOS_CACHE_DIR"} {
+		if _, ok := vars[key]; ok {
+			t.Errorf("unexpected %s", key)
+		}
+	}
+}

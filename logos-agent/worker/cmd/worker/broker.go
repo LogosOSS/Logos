@@ -96,7 +96,7 @@ func (s *sessionManager) brokerPass(ctx context.Context) error {
 	return nil
 }
 func (s *sessionManager) serveRequests(ctx context.Context, r record) error {
-	if !supportedJob(r) || !linked(r) || stringAt(r, "trigger_kind") == "analysis" {
+	if !supportedJob(r) || !usesRepositorySandbox(r) {
 		return nil
 	}
 	s.brokerMu.Lock()

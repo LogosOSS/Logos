@@ -41,7 +41,11 @@ const workerSessionProjection = `SELECT s.id, s.workspace_id, w.name AS workspac
 const repositorySource = `((s.team_repository_id IS NULL AND s.repo_url IS NULL AND s.repo_slug IS NULL)
     OR (s.team_repository_id IS NOT NULL AND s.repo_slug IS NOT NULL))`
 const manualJob = `s.trigger_kind IS NULL AND s.trigger_ref IS NULL AND s.reply_target IS NULL AND s.reaction_target IS NULL AND ` + repositorySource
-const advisoryJob = `(s.team_repository_id IS NULL AND NULLIF(s.trigger_ref,'') IS NOT NULL AND s.reply_target IS NULL
+
+// Only fleet assessments can have a linked configuration checkout. The
+// repository URL and slug must still match, and the job must be read-only.
+const advisoryJob = `((s.team_repository_id IS NULL OR (s.trigger_kind='security-fleet' AND NULLIF(s.repo_slug,'') IS NOT NULL))
+    AND NULLIF(s.trigger_ref,'') IS NOT NULL AND s.reply_target IS NULL
     AND s.reaction_target IS NULL AND NOT coalesce(s.deploy_to_dev,false)
     AND coalesce(s.screenshot_paths,'[]'::jsonb)='[]'::jsonb
     AND ((s.trigger_kind IN ('security-fleet','security-analysis') AND s.no_push IS TRUE

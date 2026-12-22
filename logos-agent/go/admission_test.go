@@ -109,4 +109,62 @@ func testAdmissionSQL(t *testing.T, d database) {
 	if row, _, err := take("worker", 31, ""); err != nil || string(row) == "null" {
 		t.Fatal("automatic session was not admitted", string(row), err)
 	}
+	testFleetConfigurationAdmission(t, d, take)
+}
+
+func testFleetConfigurationAdmission(t *testing.T, d database, take func(string, int, string) (json.RawMessage, int64, error)) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := d.Exec(`INSERT INTO agent_workspaces VALUES(33,'fleet');
+		INSERT INTO agent_sessions(id,workspace_id,status,trigger_ref,team_repository_id,deploy_to_dev,screenshot_paths)
+		VALUES(33,33,'queued','security-fleet:1:33:configuration',1,false,'[]')`); err != nil {
+		t.Fatal(err)
+	}
+	type profile struct {
+		kind                string
+		noPush, pullRequest bool
+		slug, url           any
+	}
+	set := func(p profile) {
+		t.Helper()
+		if _, err := d.Exec(`UPDATE agent_sessions SET trigger_kind=$1,no_push=$2,open_pull_request=$3,
+			repo_slug=$4,repo_url=$5 WHERE id=33`, p.kind, p.noPush, p.pullRequest, p.slug, p.url); err != nil {
+			t.Fatal(err)
+		}
+	}
+	params := map[string]any{"repository_jobs_only": true}
+	const options = `,"repository_jobs_only":true`
+	const slug, url = "Owner/Project", "https://github.com/owner/project.git"
+	valid := profile{"security-fleet", true, false, slug, url}
+	set(valid)
+	peek, err := d.peek(ctx, params)
+	if err != nil || !strings.Contains(string(peek), `"id":33`) {
+		t.Fatalf("configuration checkout not selected: %s %v", peek, err)
+	}
+	// The profile must still be valid when the worker claims its earlier selection.
+	for _, invalid := range []profile{
+		{"security-analysis", true, false, slug, url},
+		{"security-fix", false, true, slug, url},
+		{"security-fleet", false, false, slug, url},
+		{"security-fleet", true, false, slug, "https://github.com/owner/other.git"},
+		{"security-fleet", true, false, nil, nil},
+	} {
+		set(invalid)
+		if r, err := d.peek(ctx, params); err != nil || string(r) != "null" {
+			t.Fatalf("selected %+v: %s %v", invalid, r, err)
+		}
+		if r, _, err := take("worker", 33, options); err != nil || string(r) != "null" {
+			t.Fatalf("claimed %+v: %s %v", invalid, r, err)
+		}
+	}
+	set(valid)
+	raw, notify, err := take("worker", 33, options)
+	var session map[string]any
+	if err != nil || notify != 33 || json.Unmarshal(raw, &session) != nil || session["team_repository_id"] != float64(1) ||
+		session["no_push"] != true || session["status"] != "starting" {
+		t.Fatalf("configuration checkout not claimed: %s %d %v", raw, notify, err)
+	}
+	if _, err := d.Exec("DELETE FROM agent_events WHERE session_id=33; DELETE FROM agent_sessions WHERE id=33; DELETE FROM agent_workspaces WHERE id=33"); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -117,7 +117,7 @@ func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, 
 	if success && (state == "starting" || state == "paused") {
 		return nil
 	}
-	if state == "running" && linked(row) {
+	if state == "running" && usesRepositorySandbox(row) {
 		if err := s.serveRequests(ctx, row); err != nil && ctx.Err() != nil {
 			return ctx.Err()
 		}

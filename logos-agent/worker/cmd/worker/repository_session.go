@@ -31,7 +31,7 @@ func forkEnvironment(v map[string]string, slug string) error {
 	return nil
 }
 func (s *sessionManager) repoCheckout(ctx context.Context, row record, branch, base string, proof record, vars map[string]string) error {
-	if !linked(row) || stringAt(row, "trigger_kind") == "analysis" {
+	if !usesRepositorySandbox(row) {
 		return nil
 	}
 	slug := stringAt(row, "repo_slug")
@@ -108,7 +108,7 @@ func (s *sessionManager) sessionNotes(ctx context.Context, row record, vars map[
 	var notes string
 	if advisoryJob(row) && stringAt(row, "repo_slug") != "" {
 		notes = prompts.RepositoryNotes(nil, false, false, false)
-	} else if linked(row) && stringAt(row, "trigger_kind") != "analysis" {
+	} else if usesRepositorySandbox(row) {
 		var grant struct {
 			Hosts        []string `json:"agent_egress_hosts"`
 			Unrestricted bool     `json:"agent_egress_unrestricted"`
@@ -208,7 +208,7 @@ func (s *sessionManager) refreshPublication(ctx context.Context, row record, art
 	if stringAt(row, "repo_slug") != "" {
 		vars["LOGOS_SESSION_PR_REVIEWERS"] = ""
 	}
-	if !linked(row) {
+	if !usesRepositorySandbox(row) {
 		return nil
 	}
 	if row["open_pull_request"] == true {

@@ -53,6 +53,13 @@ func validLinkedURL(raw, slug string) bool {
 func linked(row record) bool {
 	return row["team_repository_id"] != nil && validSlug(stringAt(row, "repo_slug"))
 }
+
+// Analysis and fleet checkouts use their repository link to read the
+// authorized source. It must not also grant the sandbox a broker or proxy.
+func usesRepositorySandbox(row record) bool {
+	return linked(row) && stringAt(row, "trigger_kind") != "analysis" && !advisoryJob(row)
+}
+
 func defaultSlug(row record) string {
 	if slug := stringAt(row, "repo_slug"); slug != "" {
 		return slug
