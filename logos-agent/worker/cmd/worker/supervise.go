@@ -121,9 +121,12 @@ func (s *sessionManager) supervise(ctx context.Context, id int64, cid string) {
 		}
 	}()
 	defer func() { stop(); <-logsDone }()
-	remaining := time.Duration(envFloat("LOGOS_AGENT_SESSION_TIMEOUT_S", 0) * float64(time.Second))
+	budget := time.Duration(envFloat("LOGOS_AGENT_SESSION_TIMEOUT_S", 0) * float64(time.Second))
+	remaining := budget
 	last := time.Now()
+	paused := false
 	for ctx.Err() == nil {
+		now := time.Now()
 		var status struct {
 			State struct {
 				Status   string
@@ -157,23 +160,30 @@ func (s *sessionManager) supervise(ctx context.Context, id int64, cid string) {
 			}
 			return
 		}
-		now := time.Now()
 		if status.State.Status == "running" {
 			if since, err := time.Parse(time.RFC3339Nano, stringAt(row, "active_since")); err == nil {
 				s.publishActiveOrigin(id, since, row)
 			}
 		}
-		if remaining > 0 && status.State.Status != "paused" {
+		// The interval since the last poll belongs to the previous observation.
+		// A just-resumed session must not pay for time it spent paused.
+		if budget > 0 && !paused {
 			remaining -= now.Sub(last)
 			if remaining <= 0 {
+				seconds := strconv.FormatFloat(budget.Seconds(), 'f', -1, 64)
+				_ = s.event(ctx, id, "error", record{"message": fmt.Sprintf("session exceeded %ss, stopping", seconds)})
 				_ = s.w.engine.request(ctx, "POST", "/containers/"+url.PathEscape(cid)+"/stop?t=10", nil, nil)
-				s.settle(ctx, row, -1, "the session ran past its configured time budget and was stopped")
+				s.settle(ctx, row, -1, fmt.Sprintf("the session ran past its %ss budget and was stopped", seconds))
 				return
 			}
 		}
-		last = now
+		last, paused = now, status.State.Status == "paused"
 		s.collectActivity(ctx, id, row)
-		if wait(ctx, 5*time.Second) != nil {
+		interval := 5 * time.Second
+		if remaining > 0 {
+			interval = min(interval, max(time.Second, remaining))
+		}
+		if wait(ctx, interval) != nil {
 			return
 		}
 	}
