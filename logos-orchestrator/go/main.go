@@ -224,6 +224,7 @@ func run(ctx context.Context) error {
 		callTimeout = max(time.Second, global.Truncate(time.Second))
 		idle = callTimeout
 	}
+	api.Registry.StreamTimeout = idle
 	live := &monitoring.Live{Secret: health.Secret}
 	live.Routes(mux)
 	trace := &monitoring.Traces{Secret: health.Secret}

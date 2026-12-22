@@ -24,19 +24,23 @@ func (p QueuePriority) before(other QueuePriority) bool {
 }
 
 type warmWaiter struct {
-	peers     PeerRouting
-	arrived   time.Time
-	preferred int64
-	ctx       context.Context
-	providers []int64
-	tokens    int
-	priority  QueuePriority
-	lease     *WarmLease
+	coldAtQueue bool
+	peers       PeerRouting
+	arrived     time.Time
+	preferred   int64
+	ctx         context.Context
+	providers   []int64
+	tokens      int
+	priority    QueuePriority
+	lease       *WarmLease
 }
 
 func (r *Registry) enqueueWarm(model string, w *warmWaiter) {
 	if r.warmQueue == nil {
 		r.warmQueue = make(map[string][]*warmWaiter)
+	}
+	if r.planner.mode == "demand" || r.planner.mode == "lru" {
+		w.coldAtQueue = r.coldAtQueue(model, w)
 	}
 	queue := r.warmQueue[model]
 	i := slices.IndexFunc(queue, func(other *warmWaiter) bool { return w.priority.before(other.priority) })
@@ -49,11 +53,11 @@ func (r *Registry) enqueueWarm(model string, w *warmWaiter) {
 // Bind every booking under the same lock as its worker snapshot. A request
 // restricted to a busy worker cannot stall requests eligible on another one.
 func (r *Registry) dispatchWarm(model string) {
-	granted := false
+	queue := r.warmQueue[model]
 	// Earlier grants are already reflected in active bookings. Count only
 	// still-waiting predecessors, never this request or later arrivals.
 	ahead := make(map[int64]int)
-	rest := slices.DeleteFunc(r.warmQueue[model], func(w *warmWaiter) bool {
+	rest := slices.DeleteFunc(queue, func(w *warmWaiter) bool {
 		if w.ctx.Err() != nil {
 			return true
 		}
@@ -68,7 +72,6 @@ func (r *Registry) dispatchWarm(model string) {
 			}
 			return false
 		}
-		granted = true
 		return true
 	})
 	if len(rest) == 0 {
@@ -79,7 +82,9 @@ func (r *Registry) dispatchWarm(model string) {
 			r.startColdLocked(model, waiter)
 		}
 	}
-	if granted {
+	// Dropping the last canceled request also releases a pending drain,
+	// even when no lease or status changes.
+	if len(rest) != len(queue) {
 		r.wakeScheduler()
 	}
 }

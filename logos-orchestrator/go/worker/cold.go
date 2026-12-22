@@ -237,7 +237,18 @@ func (r *Registry) waitForCold(ctx context.Context, s *session, p *coldProposal)
 var errColdSuperseded = errors.New("cold placement superseded")
 
 func coldSeconds(key string, fallback time.Duration) time.Duration {
-	v, err := strconv.ParseFloat(os.Getenv(key), 64)
+	return plannerSeconds(key, fallback, false)
+}
+
+func tenureSeconds(key string, fallback time.Duration) time.Duration {
+	return plannerSeconds(key, fallback, true)
+}
+
+func plannerSeconds(key string, fallback time.Duration, allowZero bool) time.Duration {
+	v, err := strconv.ParseFloat(strings.TrimSpace(os.Getenv(key)), 64)
+	if err == nil && v == 0 && allowZero {
+		return 0
+	}
 	if err != nil || !(v > 0) || v > float64((1<<63-1)/time.Second) {
 		return fallback
 	}

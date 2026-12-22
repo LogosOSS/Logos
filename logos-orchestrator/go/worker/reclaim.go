@@ -45,8 +45,6 @@ func (r *Registry) reclaim(s *session, target string, now time.Time, assumeWaiti
 	if json.Unmarshal(s.Runtime["devices"], &dev) != nil || dev.Mode != "nvidia" {
 		return nil
 	}
-	queued, _ := r.waitingOn(s.Provider, target)
-	targetScore := r.demand[target].value(now, r.planner.cycle) + float64(queued)*0.5
 	victims := make([]victim, 0, len(s.residency.rows))
 	for _, l := range s.residency.rows {
 		if r.benchmarkHeldLocked(s.Provider, l.Model, l.ID) || l.Model == target || l.Model == "" || l.ID == "" || l.Cold || l.Transition != "" || l.VRAM <= 0 || (l.State != "running" && l.State != "loaded" && l.State != "sleeping") {
@@ -63,7 +61,7 @@ func (r *Registry) reclaim(s *session, target string, now time.Time, assumeWaiti
 		busy := busyLane(s, l)
 		q, _ := r.waitingOn(s.Provider, l.Model)
 		score := r.demand[l.Model].value(now, r.planner.cycle) + float64(q)*0.5
-		if !assumeWaiting && (now.Before(s.residency.retry[l.ID]) || now.Sub(age.loaded) < r.planner.tenure || q > 0 || busy && (r.planner.mode == "simple" || r.planner.mode == "demand" && targetScore <= 3*score)) {
+		if !assumeWaiting && !r.canReclaim(s, l, target, now, q, busy) {
 			continue
 		}
 		replica := false
@@ -104,7 +102,7 @@ func (r *Registry) reclaim(s *session, target string, now time.Time, assumeWaiti
 		summary := dev
 		summary.Devices = slices.Clone(dev.Devices)
 		rows := slices.Clone(s.residency.rows)
-		var first *residencyAction
+		var selected []reclaimStep
 		for _, v := range victims {
 			l := v.lane
 			cmd := "sleep_lane"
@@ -137,17 +135,46 @@ func (r *Registry) reclaim(s *session, target string, now time.Time, assumeWaiti
 					}
 				}
 			}
-			if first == nil {
-				first = &residencyAction{model: l.Model, lane: l.ID, target: target, command: cmd, level: 1}
+			a := residencyAction{model: l.Model, lane: l.ID, target: target, command: cmd, level: 1}
+			if v.busy || s.residency.committedDrain(l, target) {
+				a.drainLoadedAt = s.residency.ages[l.ID].loaded
 			}
+			selected = append(selected, reclaimStep{a, v.gpus})
 			rt := maps.Clone(s.Runtime)
 			rt["lanes"], _ = json.Marshal(rows)
 			rt["devices"], _ = json.Marshal(summary)
 			snap := s.Snapshot
 			snap.Runtime = rt
 			if plan := planCold(&session{Snapshot: snap}, target); plan != nil && hostFits(s.Runtime, plan.hostMB, s.pendingHost(target)) {
-				return first
+				return s.residency.firstReclaim(selected, plan)
 			}
+		}
+	}
+	return nil
+}
+
+type reclaimStep struct {
+	action residencyAction
+	gpus   []int
+}
+
+// A wake must use its existing placement. An earlier candidate may
+// free memory on a GPU that the selected sleeping lane cannot use.
+func (s *residencyState) firstReclaim(selected []reclaimStep, plan *coldProposal) *residencyAction {
+	if plan.action != "wake_lane" {
+		return &selected[0].action
+	}
+	lane, ok := s.lane(plan.lane)
+	if !ok {
+		return nil
+	}
+	ids, ok := gpuSelector(cmp.Or(lane.Occupied, lane.Effective, lane.GPUs))
+	if !ok {
+		return nil
+	}
+	for i, step := range selected {
+		if ids == nil || slices.ContainsFunc(step.gpus, func(id int) bool { return slices.Contains(ids, id) }) {
+			return &selected[i].action
 		}
 	}
 	return nil
@@ -158,21 +185,43 @@ func (r *Registry) beginResidency(s *session, a *residencyAction) {
 	r.wakeScheduler()
 	go r.runResidency(s, a)
 }
+
 func (r *Registry) needResidency(s *session, a *residencyAction) bool {
 	if !r.canPlan(s) || s.residency.action != a || s.cold != nil || r.benchmarkHeldLocked(s.Provider, a.model, a.lane) {
 		return false
 	}
+	l, ok := s.residency.lane(a.lane)
+	if !ok || l.Model != a.model || l.Transition != "" || l.Cold {
+		return false
+	}
+	var waiting int
 	if a.target != "" {
-		q, _ := r.waitingOn(s.Provider, a.target)
-		if q == 0 {
+		waiting, _ = r.waitingOn(s.Provider, a.target)
+		if waiting == 0 {
 			return false
 		}
 	}
-	q, _ := r.waitingOn(s.Provider, a.model)
-	return q == 0
+	queued, _ := r.waitingOn(s.Provider, a.model)
+	if a.drainLoadedAt.IsZero() {
+		// A booking may arrive while the admission guard is outside the lock.
+		// An idle proposal has no authority to drain a newly busy lane.
+		return queued == 0 && !busyLane(s, l)
+	}
+	// A restart under the same lane ID invalidates a drain decision.
+	age := s.residency.ages[a.lane]
+	if age == nil || age.loaded != a.drainLoadedAt {
+		return false
+	}
+	return s.residency.draining || s.canDrainFor(l, queued, waiting)
 }
+
 func (r *Registry) runResidency(s *session, a *residencyAction) {
-	ctx, cancel := context.WithTimeout(s.life, 115*time.Second)
+	budget, drainBudget := 115*time.Second, 60*time.Second
+	if !a.drainLoadedAt.IsZero() {
+		budget = max(drainBudget, r.StreamTimeout)
+		drainBudget = budget
+	}
+	ctx, cancel := context.WithTimeout(s.life, budget)
 	defer cancel()
 	success := false
 	defer func() {
@@ -202,7 +251,7 @@ func (r *Registry) runResidency(s *session, a *residencyAction) {
 	s.residency.draining = true
 	r.wakeScheduler()
 	r.mu.Unlock()
-	drain, stop := context.WithTimeout(ctx, 60*time.Second)
+	drain, stop := context.WithTimeout(ctx, drainBudget)
 	defer stop()
 	for {
 		r.mu.Lock()

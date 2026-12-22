@@ -77,6 +77,8 @@ func TestReclaimRequiresFeasiblePostActionState(t *testing.T) {
 func TestDrainPolicyProtectsQueuesAndExistingBookings(t *testing.T) {
 	r, s, now := residentRegistry(t, residentFixture())
 	s.warm.active["main"] = 1
+	r.demand = map[string]*modelDemand{"org/model": {score: 4, updated: now}}
+	r.enqueueWarm("org/model", &warmWaiter{ctx: t.Context(), providers: []int64{7}})
 	r.planner.mode = "simple"
 	if r.reclaim(s, "org/model", now, false) != nil {
 		t.Fatal("simple drained busy lane")
@@ -91,15 +93,30 @@ func TestDrainPolicyProtectsQueuesAndExistingBookings(t *testing.T) {
 	if r.acquireWarmLocked([]int64{7}, "resident", 5, 0, nil) != nil {
 		t.Fatal("granted new workload while draining")
 	}
-	r.warmQueue["resident"] = []*warmWaiter{{ctx: t.Context(), providers: []int64{7}}}
+	// An unbooked waiter does not revoke a committed drain. Even one
+	// remaining target still needs the capacity, unlike a fresh decision.
+	r.enqueueWarm("resident", &warmWaiter{ctx: t.Context(), providers: []int64{7}})
+	r.warmQueue["org/model"] = r.warmQueue["org/model"][:1]
+	if !r.needResidency(s, a) || r.reclaim(s, "org/model", now, false) == nil {
+		t.Fatal("an unbooked waiter revoked the committed drain")
+	}
+	// A tied backlog must prevent a new drain, even if it appeared
+	// while the planner was checking the external admission guards.
+	s.residency.draining = false
+	if r.reclaim(s, "org/model", now, false) != nil {
+		t.Fatal("started a fresh drain for one target waiter")
+	}
+	r.enqueueWarm("org/model", &warmWaiter{ctx: t.Context(), providers: []int64{7}})
+	r.enqueueWarm("resident", &warmWaiter{ctx: t.Context(), providers: []int64{7}})
 	if r.needResidency(s, a) || r.reclaim(s, "org/model", now, false) != nil {
 		t.Fatal("ignored victim waiter")
 	}
 	delete(r.warmQueue, "resident")
+	r.warmQueue["org/model"] = r.warmQueue["org/model"][:1]
 	r.planner.mode = "demand"
 	r.demand = map[string]*modelDemand{"resident": {score: 3, updated: now}}
 	if r.reclaim(s, "org/model", now, false) != nil {
-		t.Fatal("drained hotter victim")
+		t.Fatal("drained without sufficient target demand")
 	}
 }
 func TestIdleTiersProtectLastLaneAndTrackActualActivity(t *testing.T) {

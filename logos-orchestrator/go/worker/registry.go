@@ -83,6 +83,7 @@ type Registry struct {
 	Capabilities                 CapabilityStore
 	ProbeLogs                    ProbeWriter
 	StreamLimits                 StreamLimits
+	StreamTimeout                time.Duration
 	syncLocks                    [32]sync.Mutex
 	mu                           sync.Mutex
 	tickets                      map[string]ticket
@@ -159,7 +160,7 @@ type Frame struct {
 }
 
 func NewRegistry(stale time.Duration) *Registry {
-	r := &Registry{StreamLimits: DefaultStreamLimits(), tickets: make(map[string]ticket), sessions: make(map[int64]*session), stale: stale}
+	r := &Registry{StreamTimeout: 120 * time.Second, StreamLimits: DefaultStreamLimits(), tickets: make(map[string]ticket), sessions: make(map[int64]*session), stale: stale}
 	r.configureCold()
 	r.planner = newResidencyPolicy()
 	r.reconnect.started = time.Now()

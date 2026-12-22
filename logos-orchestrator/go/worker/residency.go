@@ -13,9 +13,9 @@ import (
 )
 
 type residencyPolicy struct {
-	mode                string
-	cycle, idle, tenure time.Duration
-	replicate, ettft    bool
+	mode                            string
+	cycle, idle, tenure, coldTenure time.Duration
+	replicate, ettft                bool
 }
 
 func newResidencyPolicy() residencyPolicy {
@@ -36,9 +36,10 @@ func newResidencyPolicy() residencyPolicy {
 	enabled, set := os.LookupEnv("LOGOS_SCHEDULER_ETTFT_ENABLED")
 	return residencyPolicy{
 		mode: mode, replicate: replicate, ettft: !set || strings.EqualFold(enabled, "true"),
-		cycle:  coldSeconds("LOGOS_CAPACITY_CYCLE_S", 10*time.Second),
-		idle:   coldSeconds("LOGOS_IDLE_SLEEP_L1_S", 30*time.Minute),
-		tenure: coldSeconds("LOGOS_LANE_MIN_TENURE_S", 5*time.Second),
+		cycle:      coldSeconds("LOGOS_CAPACITY_CYCLE_S", 10*time.Second),
+		idle:       coldSeconds("LOGOS_IDLE_SLEEP_L1_S", 30*time.Minute),
+		tenure:     tenureSeconds("LOGOS_LANE_MIN_TENURE_S", 5*time.Second),
+		coldTenure: tenureSeconds("LOGOS_LANE_COLD_WAITER_TENURE_S", 15*time.Second),
 	}
 }
 
@@ -73,6 +74,7 @@ type residencyAction struct {
 	model, lane, target, command string
 	level                        int
 	hostMB                       float64
+	drainLoadedAt                time.Time
 }
 type residencyState struct {
 	restarting map[string]bool
