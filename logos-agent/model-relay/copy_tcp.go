@@ -23,6 +23,13 @@ func newTunnelQueue() tunnelQueue {
 	return q
 }
 
+// A busy tunnel only needs a new timer when the previous deadline fires.
+// Keep the expiry relative to the last activity, even after an early timeout.
+func renewTunnelDeadline(src net.Conn, lastActivity time.Time, idleTimeout time.Duration, err error) bool {
+	deadline := lastActivity.Add(idleTimeout)
+	return errors.Is(err, os.ErrDeadlineExceeded) && time.Until(deadline) > 0 && src.SetReadDeadline(deadline) == nil
+}
+
 func (q tunnelQueue) read(src net.Conn, reader io.Reader, idleTimeout time.Duration, stop <-chan struct{}) {
 	defer close(q.ready)
 	lastActivity := time.Now()
@@ -48,8 +55,7 @@ func (q tunnelQueue) read(src net.Conn, reader io.Reader, idleTimeout time.Durat
 		if err == nil {
 			continue
 		}
-		deadline := lastActivity.Add(idleTimeout)
-		if !errors.Is(err, os.ErrDeadlineExceeded) || time.Until(deadline) <= 0 || src.SetReadDeadline(deadline) != nil {
+		if !renewTunnelDeadline(src, lastActivity, idleTimeout, err) {
 			return
 		}
 		// A failed write can race with renewal of the idle deadline.
@@ -90,17 +96,19 @@ func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 	// Small requests and control packets do not need a bulk queue. Switch
 	// each direction independently once a read fills the initial buffer.
 	var first [4096]byte
+	lastActivity := time.Now()
+	if src.SetReadDeadline(lastActivity.Add(idleTimeout)) != nil {
+		return
+	}
 	for {
-		if src.SetReadDeadline(time.Now().Add(idleTimeout)) != nil {
-			return
-		}
 		n, readErr := reader.Read(first[:])
 		if n > 0 {
 			if written, err := dst.Write(first[:n]); err != nil || written != n {
 				return
 			}
+			lastActivity = time.Now()
 		}
-		if readErr != nil {
+		if readErr != nil && !renewTunnelDeadline(src, lastActivity, idleTimeout, readErr) {
 			return
 		}
 		if n == len(first) {

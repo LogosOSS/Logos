@@ -265,3 +265,26 @@ func TestTunnelFirstReadHandlesEOFWithAndWithoutData(t *testing.T) {
 		}
 	}
 }
+
+type deadlineCounter struct {
+	net.Conn
+	updates int
+}
+
+func (c *deadlineCounter) SetReadDeadline(deadline time.Time) error {
+	c.updates++
+	return c.Conn.SetReadDeadline(deadline)
+}
+
+func TestSmallTunnelFramesShareOneIdleTimer(t *testing.T) {
+	_, source := tcpPair(t)
+	sink, target := tcpPair(t)
+	reader := io.MultiReader(bytes.NewBufferString("one"), bytes.NewBufferString("two"), bytes.NewBufferString("three"))
+	counted := &deadlineCounter{Conn: source}
+	forwardStream(target, counted, reader, time.Minute)
+	target.Close()
+	sink.SetReadDeadline(time.Now().Add(time.Second))
+	if got, err := io.ReadAll(sink); err != nil || string(got) != "onetwothree" || counted.updates != 1 {
+		t.Fatalf("got %q, deadline updates %d, error %v", got, counted.updates, err)
+	}
+}
