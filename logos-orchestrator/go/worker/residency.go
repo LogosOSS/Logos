@@ -15,7 +15,16 @@ type residencyPolicy struct {
 	eviction                        evictionPolicy
 	mode                            string
 	cycle, idle, tenure, coldTenure time.Duration
-	replicate, ettft                bool
+	replicate, dedup, ettft         bool
+}
+
+func plannerDefaultOn(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "false", "no", "0":
+		return false
+	default:
+		return true
+	}
 }
 
 func newResidencyPolicy() residencyPolicy {
@@ -28,15 +37,13 @@ func newResidencyPolicy() residencyPolicy {
 		log.Print("Invalid LOGOS_RESIDENCY_POLICY, falling back to 'simple'")
 		mode = "simple"
 	}
-	replicate := true
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_REPLICATE_ON_FREE_VRAM"))) {
-	case "false", "no", "0":
-		replicate = false
-	}
 	enabled, set := os.LookupEnv("LOGOS_SCHEDULER_ETTFT_ENABLED")
 	return residencyPolicy{
-		eviction: newEvictionPolicy(),
-		mode:     mode, replicate: replicate, ettft: !set || strings.EqualFold(enabled, "true"),
+		eviction:   newEvictionPolicy(),
+		mode:       mode,
+		replicate:  plannerDefaultOn("LOGOS_REPLICATE_ON_FREE_VRAM"),
+		dedup:      plannerDefaultOn("LOGOS_PLANNER_CROSS_PROVIDER_DEDUP"),
+		ettft:      !set || strings.EqualFold(enabled, "true"),
 		cycle:      coldSeconds("LOGOS_CAPACITY_CYCLE_S", 10*time.Second),
 		idle:       plannerSeconds("LOGOS_IDLE_SLEEP_L1_S", 30*time.Minute, true),
 		tenure:     tenureSeconds("LOGOS_LANE_MIN_TENURE_S", 5*time.Second),

@@ -141,11 +141,9 @@ func placementFor(s *session, model string) *placement {
 }
 
 func availablePlacement(runtime map[string]json.RawMessage, summary coldDevices, rows []coldLane, model string, profile coldProfile, mem float64, replica bool) *coldProposal {
-	same := false
 	var targets []coldLane
 	for _, l := range rows {
 		if l.Model == model && replica && l.Sleep != "sleeping" && !l.Cold && l.Transition == "" && (l.State == "loaded" || l.State == "running") {
-			same = true
 			continue
 		}
 		if l.Model == model {
@@ -167,11 +165,7 @@ func availablePlacement(runtime map[string]json.RawMessage, summary coldDevices,
 		return nil
 	}
 	p := summary.loadPlan(runtime, rows, model, profile, mem, !replica)
-	// A different model can occupy the same sanitized lane name.
-	if p != nil && (same || slices.ContainsFunc(rows, func(l coldLane) bool { return l.ID == p.lane })) {
-		assignReplicaID(p, rows)
-	}
-	return p
+	return p.withFreeID(rows, replica)
 }
 
 func (summary coldDevices) wakePlan(model string, rows []coldLane, profile coldProfile, mem float64) *coldProposal {
@@ -182,7 +176,7 @@ func (summary coldDevices) wakePlan(model string, rows []coldLane, profile coldP
 	var best *coldLane
 	for i := range rows {
 		l := &rows[i]
-		if l.Model != model || l.ID == "" || l.Cold || l.Transition != "" || l.Sleep != "sleeping" || signalNumber(l.Active) > 0 {
+		if l.Model != model || l.ID == "" || l.Cold || l.State == "error" || l.State == "starting" || l.Transition != "" || l.Sleep != "sleeping" || signalNumber(l.Active) > 0 {
 			return nil
 		}
 		if summary.canWake(l, profile, required) && (best == nil || compareWakeLane(l, best) < 0) {
@@ -457,13 +451,25 @@ func laneIDSuffix(model string) string {
 	return strings.NewReplacer("/", "_", ":", "_", " ", "_").Replace(model)
 }
 
-func assignReplicaID(p *coldProposal, rows []coldLane) {
-	for i := 2; ; i++ {
-		id := p.lane + "-" + strconv.Itoa(i)
-		if !slices.ContainsFunc(rows, func(l coldLane) bool { return l.ID == id }) {
-			p.lane = id
-			p.params["lane_id"] = id
-			return
+// Lane IDs share a worker-wide namespace. Even failed handles and
+// differently named models can occupy the next suffix. A non-planner
+// primary counts as copy one for automatic scaling. Numbered replicas
+// alone leave their departed primary's ID available for reuse.
+func (p *coldProposal) withFreeID(rows []coldLane, replica bool) *coldProposal {
+	if p == nil {
+		return nil
+	}
+	base := p.lane
+	taken := make(map[string]bool, len(rows))
+	for _, l := range rows {
+		taken[l.ID] = true
+		if replica && l.Model == p.model && !strings.HasPrefix(l.ID, base+"-") {
+			taken[base] = true
 		}
 	}
+	for i := 2; taken[p.lane]; i++ {
+		p.lane = base + "-" + strconv.Itoa(i)
+	}
+	p.params["lane_id"] = p.lane
+	return p
 }

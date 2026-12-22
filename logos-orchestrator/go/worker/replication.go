@@ -7,6 +7,28 @@ import (
 	"time"
 )
 
+// Count only existing lanes that can serve independently of a pending load.
+// A first load stays exclusive. A speculative addition on a serving worker
+// can coexist with the first lane on another worker. Recheck both reservations
+// under the same rules even if the second worker has reserved its lane since.
+func (r *Registry) demandConflict(target, peer *session, model string) bool {
+	if target == peer || peer.cold == nil || peer.cold.model != model {
+		return false
+	}
+	additional := r.servesModel(target, model)
+	if additional && target.extra != nil && target.extra.model == model {
+		return false
+	}
+	if peer.cold != peer.extra {
+		return true
+	}
+	return r.planner.dedup && (additional || !r.servesModel(peer, model))
+}
+
+func (r *Registry) servesModel(s *session, model string) bool {
+	return slices.ContainsFunc(s.warm.lanes, func(l warmLane) bool { return r.canUseWarmLane(s, l, model, nil) })
+}
+
 // A speculative replica can consume reported free capacity only. Queued work
 // needing its first lane, including work on another model, takes precedence.
 func (r *Registry) replicaPlan(s *session, model string, now time.Time) *coldProposal {
@@ -24,7 +46,7 @@ func (r *Registry) replicaPlan(s *session, model string, now time.Time) *coldPro
 		if !r.canPlan(session) {
 			continue
 		}
-		if session != s && session.cold != nil && session.cold.model == model {
+		if r.demandConflict(s, session, model) {
 			return nil
 		}
 		for _, l := range session.warm.lanes {
@@ -41,14 +63,14 @@ func (r *Registry) replicaPlan(s *session, model string, now time.Time) *coldPro
 		}
 		return nil
 	}
-	if !r.planner.replicate || score < 2 {
-		return nil
+	// Waking an existing local standby beside a serving lane needs only
+	// the wake floor. Waking a remote copy still requires cluster pressure.
+	sleeping := slices.ContainsFunc(s.residency.rows, func(l coldLane) bool { return l.Model == model && l.Sleep == "sleeping" })
+	if sleeping && r.servesModel(s, model) {
+		return planPlacement(s, model, true)
 	}
-	pressure += len(r.warmQueue[model])
-	for _, l := range s.residency.rows {
-		if l.Model == model && l.Sleep == "sleeping" && pressure < 4 {
-			return nil
-		}
+	if !r.planner.replicate || score < 2 || sleeping && pressure+len(r.warmQueue[model]) < 4 {
+		return nil
 	}
 	return planPlacement(s, model, true)
 }

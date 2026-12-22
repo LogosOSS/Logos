@@ -170,16 +170,15 @@ func (r *Registry) runCold(s *session, p *coldProposal) {
 		r.afterQueuedWake(s, p)
 	}
 	if outcome == coldFailed && r.sessions[s.Provider] == s {
+		now := time.Now()
+		maps.DeleteFunc(r.coldCooldown, func(_ coldKey, until time.Time) bool { return !now.Before(until) })
 		cool := r.coldLoadDelay
 		if p.action == "wake_lane" {
 			cool = r.coldWakeDelay
+			r.holdCold(s, p.model, now, cool)
+		} else {
+			r.markFailedLoad(s, p.model, p.lane, now)
 		}
-		if r.coldCooldown == nil {
-			r.coldCooldown = map[coldKey]time.Time{}
-		}
-		now := time.Now()
-		maps.DeleteFunc(r.coldCooldown, func(_ coldKey, until time.Time) bool { return !now.Before(until) })
-		r.coldCooldown[coldKey{s.Provider, p.model}] = now.Add(cool)
 		time.AfterFunc(cool, func() { r.mu.Lock(); defer r.mu.Unlock(); r.wakeScheduler() })
 	}
 	r.wakeScheduler()

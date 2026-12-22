@@ -10,9 +10,14 @@ import (
 
 // A replica may use idle cards only, even when a busy card still reports
 // enough free memory to fit another lane.
-func (p *placement) spareGPUs(s *session) bool {
+func (p *placement) spareGPUs(s *session, model string) bool {
 	occupied := map[int]bool{}
 	for _, l := range p.rows {
+		// A failed copy still holds its ID. Do not retry under a new
+		// suffix while it remains in the worker's report.
+		if l.Model == model && l.State == "error" {
+			return false
+		}
 		if l.ID == "" || l.Model == "" || l.Transition != "" || l.State == "starting" {
 			return false
 		}
@@ -95,7 +100,7 @@ func (r *Registry) simpleOption(s *session, model string, c contention, now time
 		return best
 	}
 	p := placementFor(s, model)
-	if p == nil || !p.spareGPUs(s) {
+	if p == nil || !p.spareGPUs(s, model) {
 		return best
 	}
 	consider := func(proposal *coldProposal, cost float64) {
@@ -136,10 +141,7 @@ func (p *placement) replicaLoad(s *session, model string, tokens int) *coldPropo
 	if window > 0 && window < tokens {
 		return nil
 	}
-	if slices.ContainsFunc(p.rows, func(l coldLane) bool { return l.Model == model || l.ID == proposal.lane }) {
-		assignReplicaID(proposal, p.rows)
-	}
-	return proposal
+	return proposal.withFreeID(p.rows, true)
 }
 
 // Evaluate the whole set under Registry.mu so independent worker timers

@@ -10,7 +10,6 @@ import (
 	"math"
 	"net/http"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -253,18 +252,7 @@ func manualPlan(s *session, model string, kv int64) *coldProposal {
 		p.Pairs = []coldKV{{MB: float64(kv), Context: ctx}}
 	}
 	proposal := d.loadPlan(runtime, s.residency.rows, model, p, mem, false)
-	if proposal == nil {
-		return nil
-	}
-	base := proposal.lane
-	for i := 2; ; i++ {
-		if !slices.ContainsFunc(s.residency.rows, func(l coldLane) bool { return l.ID == proposal.lane }) {
-			break
-		}
-		proposal.lane = fmt.Sprintf("%s-%d", base, i)
-	}
-	proposal.params["lane_id"] = proposal.lane
-	return proposal
+	return proposal.withFreeID(s.residency.rows, false)
 }
 func (o Operations) runManual(s *session, k coldKey, m *manualLoad) {
 	r := o.Registry

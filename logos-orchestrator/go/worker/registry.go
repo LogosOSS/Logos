@@ -112,6 +112,7 @@ type session struct {
 	residency            residencyState
 	cold                 *coldProposal
 	coldCache            coldCache
+	failedLoads          map[string]string
 	warm                 warmState
 	profileStatus        chan Frame
 	actions              map[string]bool
@@ -390,7 +391,9 @@ func (r *Registry) receive(s *session, f Frame) error {
 			s.HasStatus = true
 			s.statuses++
 			s.warm.observe(s.Runtime)
-			s.residency.observe(s, time.Now())
+			now := time.Now()
+			s.residency.observe(s, now)
+			r.reconcileLoadFailures(s, now)
 			for model := range r.hints {
 				r.considerHintLocked(model)
 			}
