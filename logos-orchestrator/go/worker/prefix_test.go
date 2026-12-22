@@ -90,3 +90,31 @@ func TestPrefixOnlyBreaksReadyPeerTies(t *testing.T) {
 		t.Fatal("disabled")
 	}
 }
+
+func TestPrefixProvidersSeparateModelsAndKeys(t *testing.T) {
+	t.Setenv("LOGOS_PREFIX_AFFINITY_ENABLED", "true")
+	r := NewRegistry(time.Minute)
+	payload := map[string]any{"input": strings.Repeat("x", 2200)}
+	now := time.Now()
+	r.prefix.record(prefixKeys(7, 1, payload), 10, now)
+	r.prefix.record(prefixKeys(7, 2, payload), 20, now)
+	ids := []int64{1, 2, 3}
+	if got := r.PrefixProviders(7, payload, ids); len(got) != 2 || got[1] != 10 || got[2] != 20 {
+		t.Fatal(got)
+	}
+	for _, key := range []int{0, 8} {
+		if len(r.PrefixProviders(key, payload, ids)) != 0 {
+			t.Fatal("cross-key affinity")
+		}
+	}
+}
+
+func TestAutomaticReadinessReportsPeerWeight(t *testing.T) {
+	r := peerFixture(t, "demand")
+	for id, want := range map[int64]float64{1: 100, 2: 300} {
+		state, ok := r.Estimate(id, "m", 0)
+		if !ok || state.GPUWeight != want {
+			t.Errorf("peer %d: %+v", id, state)
+		}
+	}
+}

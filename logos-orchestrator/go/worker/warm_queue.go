@@ -24,6 +24,7 @@ func (p QueuePriority) before(other QueuePriority) bool {
 }
 
 type warmWaiter struct {
+	peers     PeerRouting
 	arrived   time.Time
 	preferred int64
 	ctx       context.Context
@@ -49,12 +50,22 @@ func (r *Registry) enqueueWarm(model string, w *warmWaiter) {
 // restricted to a busy worker cannot stall requests eligible on another one.
 func (r *Registry) dispatchWarm(model string) {
 	granted := false
+	// Earlier grants are already reflected in active bookings. Count only
+	// still-waiting predecessors, never this request or later arrivals.
+	ahead := make(map[int64]int)
 	rest := slices.DeleteFunc(r.warmQueue[model], func(w *warmWaiter) bool {
 		if w.ctx.Err() != nil {
 			return true
 		}
-		w.lease = r.acquireWarmLocked(w.providers, model, w.tokens, w.preferred, benchmarkPermit(w.ctx))
+		permit := benchmarkPermit(w.ctx)
+		peers := w.peers
+		peers.ahead = ahead
+		candidates := r.immediateProviders(w.providers, model, w.tokens, w.preferred, peers, permit)
+		w.lease = r.acquireWarmLocked(candidates, model, w.tokens, w.preferred, permit)
 		if w.lease == nil {
+			for _, id := range w.providers {
+				ahead[id]++
+			}
 			return false
 		}
 		granted = true
@@ -94,7 +105,7 @@ func (r *Registry) AcquireQueued(ctx context.Context, providers []int64, model s
 			return lease, nil
 		}
 	}
-	w := &warmWaiter{arrived: time.Now(), ctx: ctx, providers: providers, tokens: tokens, priority: priority, preferred: preferred}
+	w := &warmWaiter{peers: peers, arrived: time.Now(), ctx: ctx, providers: providers, tokens: tokens, priority: priority, preferred: preferred}
 	r.enqueueWarm(model, w)
 	if r.metrics != nil {
 		r.metrics.holds.WithLabelValues("worker_capacity").Inc()

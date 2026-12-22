@@ -194,3 +194,28 @@ func (c *prefixCache) record(keys []prefixBlock, provider int64, now time.Time) 
 		c.recent.Remove(oldest)
 	}
 }
+
+// PrefixProviders looks up model-specific affinity for automatic routing.
+// Hash the common prompt once outside the registry lock.
+func (r *Registry) PrefixProviders(apiKey int, payload map[string]any, models []int64) map[int64]int64 {
+	if apiKey <= 0 || r.prefix.disabled {
+		return nil
+	}
+	keys := prefixKeys(apiKey, 0, payload)
+	if len(keys) == 0 {
+		return nil
+	}
+	out := make(map[int64]int64)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	for _, model := range models {
+		for i := range keys {
+			keys[i].model = model
+		}
+		if provider := r.prefix.lookup(keys, now); provider != 0 {
+			out[model] = provider
+		}
+	}
+	return out
+}

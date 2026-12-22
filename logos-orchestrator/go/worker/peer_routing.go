@@ -9,6 +9,7 @@ import (
 // PeerRouting distinguishes a single requested or classified model from a
 // classifier ranking. Streaming and multipart requests rank by first token.
 type PeerRouting struct {
+	ahead                      map[int64]int
 	PromptTokens               int
 	Completion, MultipleModels bool
 }
@@ -19,15 +20,20 @@ type readyPeer struct {
 	idle                        bool
 }
 
-func (r *Registry) forecast(s *session, model string, preferred int64, request PeerRouting) readyPeer {
-	p := readyPeer{id: s.Provider, weight: float64(reportedTokens(s.Runtime["gpu_performance_score"]))}
-	if p.weight < 1 {
-		p.weight = 100
+func (s *session) routingWeight() float64 {
+	if weight := reportedTokens(s.Runtime["gpu_performance_score"]); weight > 0 {
+		return float64(weight)
 	}
+	return 100
+}
+
+func (r *Registry) forecast(s *session, model string, preferred int64, request PeerRouting) readyPeer {
+	p := readyPeer{id: s.Provider, weight: s.routingWeight()}
 	if !r.planner.ettft {
 		return p
 	}
-	estimate, _ := r.estimateLocked(s.Provider, model, request.PromptTokens)
+	depth := request.ahead[s.Provider]
+	estimate, _ := r.estimateWithDepth(s.Provider, model, request.PromptTokens, depth)
 	p.wait = estimate.Seconds
 	if request.MultipleModels {
 		// For the same classified model the common weight and scale cancel.
@@ -41,12 +47,13 @@ func (r *Registry) forecast(s *session, model string, preferred int64, request P
 	if !request.Completion {
 		return p
 	}
-	var ready, running, added float64
+	var ready, running, added, concurrency float64
 	for _, l := range s.warm.lanes {
 		if !r.canUseWarmLane(s, l, model, nil) {
 			continue
 		}
 		ready++
+		concurrency += max(1, l.parallel, l.running)
 		running += l.running
 		active := s.warm.active[l.id]
 		fresh := s.warm.fresh[l.id]
@@ -59,7 +66,7 @@ func (r *Registry) forecast(s *session, model string, preferred int64, request P
 	if learned := r.latency[latencyKey{model, s.Provider, "e2e"}].seconds; learned > 0 {
 		p.service = learned
 	}
-	p.work = 1 + added/max(ready, running)
+	p.work = 1 + float64(depth)/max(1, concurrency) + added/max(ready, running)
 	p.idle = p.idle && added == 0
 	return p
 }

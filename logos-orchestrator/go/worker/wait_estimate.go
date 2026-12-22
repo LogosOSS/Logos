@@ -7,6 +7,7 @@ import (
 )
 
 type Readiness struct {
+	GPUWeight                                           float64 `json:"-"`
 	Seconds, Queue, Overhead, Learned, Prefill, Reclaim float64
 	Tier                                                string
 	Warmth                                              int
@@ -20,10 +21,28 @@ func (r *Registry) ReadinessFor(provider int64, model string) (Readiness, bool) 
 func (r *Registry) Estimate(provider int64, model string, prompt int) (Readiness, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.estimateLocked(provider, model, prompt)
+	estimate, ok := r.estimateLocked(provider, model, prompt)
+	if ok && r.planner.mode != "simple" {
+		estimate.GPUWeight = r.sessions[provider].routingWeight()
+	}
+	return estimate, ok
 }
 
 func (r *Registry) estimateLocked(provider int64, model string, prompt int) (Readiness, bool) {
+	return r.estimateWithDepth(provider, model, prompt, r.providerQueueDepth(provider, model))
+}
+
+func (r *Registry) providerQueueDepth(provider int64, model string) int {
+	depth := 0
+	for _, w := range r.warmQueue[model] {
+		if slices.Contains(w.providers, provider) {
+			depth++
+		}
+	}
+	return depth
+}
+
+func (r *Registry) estimateWithDepth(provider int64, model string, prompt, depth int) (Readiness, bool) {
 	s, err := r.active(provider)
 	if err != nil || !s.HasStatus || !s.warm.healthy || s.calibrating || r.cordonedLocked(provider) || !r.benchmarkAllows(s, model, "", nil) ||
 		(len(s.Capabilities) > 0 && !slices.Contains(s.Capabilities, model)) {
@@ -39,12 +58,6 @@ func (r *Registry) estimateLocked(provider int64, model string, prompt int) (Rea
 		running += l.running
 		accepted += float64(s.warm.active[l.id])
 		service = max(service, l.service)
-	}
-	depth := 0
-	for _, w := range r.warmQueue[model] {
-		if slices.Contains(w.providers, provider) {
-			depth++
-		}
 	}
 	if parallel > 0 {
 		if learned := r.latency[latencyKey{model, provider, "e2e"}].seconds; learned > 0 {

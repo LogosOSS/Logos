@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -88,6 +87,7 @@ func handoff(h http.Header) (*scope, *fault) {
 }
 
 type policy struct {
+	affinity map[int64]int64
 	weights  classification.Weights
 	priority int
 	privacy  string
@@ -141,75 +141,6 @@ func (p policy) allows(d deployment) bool {
 	threshold := max(0, slices.Index(privacyLevels, p.privacy))
 	rank := slices.Index(privacyLevels, d.privacy)
 	return rank >= 0 && rank <= threshold && (p.cost == 1024 || p.cost == -1024 || d.cost >= p.cost)
-}
-
-// Only multi-model correction caps at a minute. A single model compares true wait.
-func correctedWeight(weight, span, seconds float64, multiple bool) float64 {
-	if !multiple {
-		return -seconds
-	}
-	return weight - 1.5*span*min(1.0, max(0.0, seconds)/60.0)
-}
-
-func preferSimple(d, current deployment, ready, currentReady bool) bool {
-	if ready != currentReady {
-		return ready
-	}
-	if d.provider != current.provider {
-		return d.provider < current.provider
-	}
-	return d.model < current.model
-}
-
-func (a *API) routingReadiness(d deployment, now time.Time, estimate func(int64, string) (worker.Readiness, bool)) (worker.Readiness, bool) {
-	switch d.kind {
-	case "logosnode":
-		return estimate(d.provider, d.name)
-	case "cloud":
-		seconds, available := 0.3, true
-		if d.azureRoute != "" {
-			seconds, available = a.azure.wait(azureTarget{d.provider, d.azureRoute}, now)
-		}
-		return worker.Readiness{Seconds: seconds, Tier: "warm"}, available
-	default:
-		return worker.Readiness{}, false
-	}
-}
-
-func (a *API) bestReadyModel(all []deployment, ranked []classification.Candidate, policy policy, estimate func(int64, string) (worker.Readiness, bool)) deployment {
-	if len(ranked) == 0 {
-		return deployment{}
-	}
-	weights := map[int64]float64{}
-	low, high := ranked[0].Weight, ranked[0].Weight
-	for _, m := range ranked {
-		weights[m.ModelID] = m.Weight
-		low, high = min(low, m.Weight), max(high, m.Weight)
-	}
-	span := max(high-low, 0.2*max(math.Abs(high), math.Abs(low)), 1)
-	simple, ettft := a.Workers.AutomaticRouting()
-	best, bestReady := math.Inf(-1), false
-	var chosen deployment
-	now := time.Now()
-	for _, d := range all {
-		weight, ok := weights[d.model]
-		if !ok || !policy.allows(d) {
-			continue
-		}
-		state, available := a.routingReadiness(d, now, estimate)
-		if !available {
-			continue
-		}
-		score := weight
-		if ettft {
-			score = correctedWeight(weight, span, state.Seconds, len(weights) > 1)
-		}
-		ready := state.Tier == "warm"
-		if score > best || (score == best && simple && preferSimple(d, chosen, ready, bestReady)) {
-			best, bestReady, chosen = score, ready, d
-		}
-	}
-	return chosen
 }
 
 func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, model string, payload map[string]any, requiredKind string) ([]deployment, *fault) {
@@ -306,6 +237,13 @@ func (a *API) selectDeployments(ctx context.Context, c identity.Caller, h http.H
 			return nil, &fault{404, "No permitted deployment for this request"}
 		}
 		multipleModels = len(ranked) > 1
+		if simple, _ := a.Workers.AutomaticRouting(); execute && multipleModels && !simple {
+			ids := make([]int64, len(ranked))
+			for i, candidate := range ranked {
+				ids[i] = candidate.ModelID
+			}
+			p.affinity = a.Workers.PrefixProviders(c.ID, payload, ids)
+		}
 		selected, problem := a.automaticDeployment(ctx, all, ranked, p, payload, execute)
 		if problem != nil {
 			return nil, problem
