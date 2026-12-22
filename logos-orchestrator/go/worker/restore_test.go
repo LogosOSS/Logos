@@ -55,12 +55,12 @@ type wantedRestore struct {
 }
 
 func (s wantedRestore) settleRestoreSleep(context.Context, int64, *restoreWork) error { return nil }
-func (s wantedRestore) captureLocked(ctx context.Context, _ int64, _ []coldLane, _ map[string]time.Time) (*restoreWork, error) {
+func (s wantedRestore) captureLocked(ctx context.Context, _ int64, _ []coldLane, _ map[string]time.Time) (*restoreWork, map[string]lockRevision, error) {
 	select {
 	case s.captured <- true:
 	default:
 	}
-	return s.job, nil
+	return s.job, nil, nil
 }
 func (s wantedRestore) restoreStillHeld(ctx context.Context, _ int64, _ *restoreWork) (bool, error) {
 	select {
