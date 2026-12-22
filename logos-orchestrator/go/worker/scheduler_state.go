@@ -179,6 +179,7 @@ func metric(raw json.RawMessage) *float64 {
 	}
 	return &n
 }
+
 func (r *Registry) debugModel(s *session, lanes []laneTelemetry, model string, owners ownership, reserved bool) map[string]any {
 	if owners.active == nil {
 		owners = ownership{map[int]int{}, map[int]int{}}
@@ -186,7 +187,6 @@ func (r *Registry) debugModel(s *session, lanes []laneTelemetry, model string, o
 	active, benchmarkActive := totals(owners.active)
 	depth, benchmarkDepth := totals(owners.queued)
 	engines := []map[string]any{}
-	liveLanes, parallel, step := 0, 0, 0
 	var running, waiting, cacheMax float64
 	hasRunning, hasWaiting, hasCache := false, false, false
 	for _, lane := range lanes {
@@ -212,29 +212,7 @@ func (r *Registry) debugModel(s *session, lanes []laneTelemetry, model string, o
 			cacheMax = max(cacheMax, *cache)
 		}
 	}
-	loaded := false
-	full := false
-	if s != nil {
-		liveLanes = s.warm.liveLanes[model]
-		for _, l := range s.warm.lanes {
-			if l.model != model {
-				continue
-			}
-			loaded = true
-			parallel += int(l.parallel)
-			// A model-wide reservation is reported separately from engine headroom.
-			// A pin for another model removes only that particular lane.
-			if !reserved && !r.benchmarkAllows(s, model, l.id, nil) {
-				continue
-			}
-			if l.waiting == 0 && s.warm.healthy && !s.calibrating && (s.cold == nil || s.cold.lane != l.id) {
-				step += max(0, l.step-s.warm.fresh[l.id])
-			}
-		}
-		remaining := bookingLimit(liveLanes) - s.bookedModels[model]
-		full = remaining <= 0
-		step = min(step, max(0, remaining))
-	}
+	state := r.admissionFor(s, model, reserved, nil)
 	signals := map[string]any{}
 	if hasRunning {
 		signals["requests_running_current"] = running
@@ -246,18 +224,20 @@ func (r *Registry) debugModel(s *session, lanes []laneTelemetry, model string, o
 		signals["gpu_cache_usage_percent_max"] = cacheMax
 	}
 	source := "default"
-	if liveLanes > 0 {
+	if state.liveLanes > 0 {
 		source = "runtime"
 	}
-	admission := map[string]any{"can_admit": step > 0, "batch_limit": step, "reason": nil}
-	if step == 0 {
-		if full {
-			admission["reason"] = "worker_capacity"
-		} else if loaded {
-			admission["reason"] = "awaiting_signal"
-		} else {
-			admission["reason"] = "no_ready_lane"
-		}
+	admission := map[string]any{"can_admit": state.step > 0, "batch_limit": state.step, "reason": nil}
+	if state.step == 0 {
+		admission["reason"] = state.reason
 	}
-	return map[string]any{"model_name": model, "loaded": loaded, "active": active, "active_by_api_key": owners.active, "queue_depth": depth, "queued_by_api_key": owners.queued, "benchmark_active": benchmarkActive, "benchmark_queue_depth": benchmarkDepth, "benchmark_reserved": reserved, "max_capacity": bookingLimit(liveLanes), "capacity_source": source, "lane_parallel": parallel, "scheduler_signals": signals, "engine_lanes": engines, "admission": admission}
+	return map[string]any{
+		"model_name": model, "loaded": state.loaded,
+		"active": active, "active_by_api_key": owners.active,
+		"queue_depth": depth, "queued_by_api_key": owners.queued,
+		"benchmark_active": benchmarkActive, "benchmark_queue_depth": benchmarkDepth,
+		"benchmark_reserved": reserved, "max_capacity": bookingLimit(state.liveLanes),
+		"capacity_source": source, "lane_parallel": state.parallel,
+		"scheduler_signals": signals, "engine_lanes": engines, "admission": admission,
+	}
 }

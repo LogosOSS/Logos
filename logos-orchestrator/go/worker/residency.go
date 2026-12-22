@@ -67,6 +67,7 @@ type laneAge struct {
 	model                       string
 	loaded, lastUse, sleepSince time.Time
 	level                       int
+	awaitingServe               bool
 }
 type residencyAction struct {
 	model, lane, target, command string
@@ -91,6 +92,20 @@ func (s *residencyState) mutating() bool {
 func (s *residencyState) blocked(lane string) bool {
 	return s.restarting[lane] || s.draining && s.action != nil && s.action.lane == lane
 }
+
+// A startup can span several status reports, including an engine
+// that is running but has not reported its model yet. Count tenure
+// from the first report eligible for routing.
+func (a *laneAge) observeReadiness(l *laneTelemetry, now time.Time) {
+	if l.State == "starting" || l.State == "cold" || l.Cold || l.Sleep == "sleeping" {
+		a.awaitingServe = true
+	}
+	if a.awaitingServe && l.serving() {
+		a.loaded, a.lastUse = now, now
+		a.awaitingServe = false
+	}
+}
+
 func (s *residencyState) observe(owner *session, now time.Time) {
 	s.rows = nil
 	s.profiles = nil
@@ -110,6 +125,7 @@ func (s *residencyState) observe(owner *session, now time.Time) {
 			a = &laneAge{model: l.Model, loaded: now, lastUse: now}
 			s.ages[l.ID] = a
 		}
+		a.observeReadiness(&l.laneTelemetry, now)
 		if busyLane(owner, l) {
 			a.lastUse = now
 		}
@@ -121,8 +137,6 @@ func (s *residencyState) observe(owner *session, now time.Time) {
 		} else if !a.sleepSince.IsZero() {
 			a.sleepSince = time.Time{}
 			a.level = 0
-			a.loaded = now
-			a.lastUse = now
 		}
 	}
 	maps.DeleteFunc(s.ages, func(id string, _ *laneAge) bool { return !live[id] })

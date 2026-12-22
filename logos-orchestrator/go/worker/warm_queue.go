@@ -94,6 +94,11 @@ func (r *Registry) AcquireQueued(ctx context.Context, providers []int64, model s
 	}
 	keys, _ := ctx.Value(prefixContextKey{}).([]prefixBlock)
 	r.mu.Lock()
+	// A request can be canceled while waiting for the admission lock.
+	if err := ctx.Err(); err != nil {
+		r.mu.Unlock()
+		return nil, err
+	}
 	preferred := r.prefix.lookup(keys, time.Now())
 	if len(r.warmQueue[model]) == 0 {
 		permit := benchmarkPermit(ctx)
@@ -108,7 +113,7 @@ func (r *Registry) AcquireQueued(ctx context.Context, providers []int64, model s
 	w := &warmWaiter{peers: peers, arrived: time.Now(), ctx: ctx, providers: providers, tokens: tokens, priority: priority, preferred: preferred}
 	r.enqueueWarm(model, w)
 	if r.metrics != nil {
-		r.metrics.holds.WithLabelValues("worker_capacity").Inc()
+		r.metrics.holds.WithLabelValues(r.holdReason(w, model)).Inc()
 	}
 	for {
 		r.dispatchWarm(model)

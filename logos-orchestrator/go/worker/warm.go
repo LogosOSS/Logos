@@ -55,6 +55,17 @@ type laneTelemetry struct {
 	} `json:"backend_metrics"`
 }
 
+func (l *laneTelemetry) serving() bool {
+	if l.ID == "" || l.Model == "" || l.Cold || l.Sleep == "sleeping" || (l.State != "loaded" && l.State != "running") {
+		return false
+	}
+	switch l.Transition {
+	case "draining", "falling_asleep", "stopping":
+		return false
+	}
+	return true
+}
+
 func signalNumber(raw json.RawMessage) float64 {
 	n, _ := strconv.ParseFloat(strings.Trim(string(raw), "\""), 64)
 	if !(n >= 0) || math.IsInf(n, 0) {
@@ -87,11 +98,7 @@ func (s *warmState) observe(snapshot map[string]json.RawMessage) {
 		if row.Model != "" && row.ID != "" && row.State != "stopped" && row.State != "error" {
 			s.liveLanes[row.Model]++
 		}
-		if row.ID == "" || row.Model == "" || row.Cold || row.Sleep == "sleeping" || (row.State != "loaded" && row.State != "running") {
-			continue
-		}
-		switch row.Transition {
-		case "draining", "falling_asleep", "stopping":
+		if !row.serving() {
 			continue
 		}
 		window := reportedTokens(row.Backend.Length)
