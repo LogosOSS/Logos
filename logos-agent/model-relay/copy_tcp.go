@@ -14,10 +14,11 @@ import (
 // queued for the writer or still in use by the socket write.
 type tunnelQueue struct {
 	free, ready chan []byte
+	lastWrite   time.Time
 }
 
 func newTunnelQueue() tunnelQueue {
-	q := tunnelQueue{make(chan []byte, 2), make(chan []byte, 2)}
+	q := tunnelQueue{free: make(chan []byte, 2), ready: make(chan []byte, 2)}
 	for range cap(q.free) {
 		q.free <- make([]byte, 128<<10)
 	}
@@ -31,7 +32,21 @@ func renewTunnelDeadline(src net.Conn, lastActivity time.Time, idleTimeout time.
 	return errors.Is(err, os.ErrDeadlineExceeded) && time.Until(deadline) > 0 && src.SetReadDeadline(deadline) == nil
 }
 
-func (q tunnelQueue) read(src net.Conn, reader io.Reader, idleTimeout time.Duration, stop <-chan struct{}) {
+// A timed-out read owns one buffer. Once it also holds the other,
+// all earlier writes have drained and the writer cannot update lastWrite.
+// A blocked write must not consume the next read's idle period.
+func (q *tunnelQueue) drainedAt(stop <-chan struct{}) time.Time {
+	select {
+	case b := <-q.free:
+		at := q.lastWrite
+		q.free <- b
+		return at
+	case <-stop:
+		return time.Time{}
+	}
+}
+
+func (q *tunnelQueue) read(src net.Conn, reader io.Reader, idleTimeout time.Duration, stop <-chan struct{}) {
 	defer close(q.ready)
 	lastActivity := time.Now()
 	if src.SetReadDeadline(lastActivity.Add(idleTimeout)) != nil {
@@ -51,10 +66,17 @@ func (q tunnelQueue) read(src net.Conn, reader io.Reader, idleTimeout time.Durat
 			// Taking a free buffer guarantees space in ready, even on shutdown.
 			q.ready <- data[:n]
 			data = nil
-			lastActivity = time.Now()
 		}
 		if err == nil {
 			continue
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			return
+		}
+		if n > 0 {
+			lastActivity = time.Now()
+		} else if time.Until(lastActivity.Add(idleTimeout)) <= 0 {
+			lastActivity = q.drainedAt(stop)
 		}
 		if !renewTunnelDeadline(src, lastActivity, idleTimeout, err) {
 			return
@@ -70,7 +92,7 @@ func (q tunnelQueue) read(src net.Conn, reader io.Reader, idleTimeout time.Durat
 
 // Combine two reads in one TCP writev when both are already queued.
 // Never wait for more bytes before sending a partial TLS record.
-func (q tunnelQueue) write(dst net.Conn) bool {
+func (q *tunnelQueue) write(dst net.Conn) bool {
 	var pair [2][]byte
 	var pending net.Buffers
 	for first := range q.ready {
@@ -78,6 +100,7 @@ func (q tunnelQueue) write(dst net.Conn) bool {
 			if n, err := dst.Write(first); err != nil || n != len(first) {
 				return false
 			}
+			q.lastWrite = time.Now()
 			q.free <- first[:cap(first)]
 			continue
 		}
@@ -87,6 +110,7 @@ func (q tunnelQueue) write(dst net.Conn) bool {
 		if n, err := pending.WriteTo(dst); err != nil || n != int64(len(first)+len(second)) {
 			return false
 		}
+		q.lastWrite = time.Now()
 		q.free <- first[:cap(first)]
 		q.free <- second[:cap(second)]
 	}
