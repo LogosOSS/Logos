@@ -4,15 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"logos.local/orchestrator/classification"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"logos.local/orchestrator/classification"
+	"logos.local/orchestrator/gatewayclient"
 	"logos.local/orchestrator/identity"
+	"logos.local/orchestrator/monitoring"
+	"logos.local/orchestrator/worker"
 )
 
 func TestUsageAcrossChunkBoundaries(t *testing.T) {
@@ -32,15 +36,50 @@ func TestUsageAcrossChunkBoundaries(t *testing.T) {
 		t.Fatal("truncated stream settled as success")
 	}
 }
+
+func TestLocalStreamReportsCachedPromptTokens(t *testing.T) {
+	cloud := func(context.Context) ([]gatewayclient.ProviderHealth, error) { return nil, nil }
+	api := API{Metrics: monitoring.NewMetrics("fixture", worker.NewRegistry(time.Minute), cloud)}
+	api.Metrics.Begin()
+	tr := tracking{path: "v1/chat/completions"}
+	stream := `data: {"usage":{"prompt_tokens":100,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":60}}}
+
+data: [DONE]
+`
+	if err := tr.feed([]byte(stream)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.end(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	api.finishMetrics("sample", "node", "success", time.Second, tr.counts)
+	mux := http.NewServeMux()
+	api.Metrics.Routes(mux)
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	req.Header.Set("Authorization", "Bearer fixture")
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	for _, line := range []string{
+		`logos_prompt_tokens_total{model="sample",provider="node"} 100`,
+		`logos_generation_tokens_total{model="sample",provider="node"} 40`,
+		`logos_cached_prompt_tokens_total{model="sample",provider="node"} 60`,
+		`logos_request_context_tokens_sum{model="sample"} 140`,
+	} {
+		if !strings.Contains(w.Body.String(), line+"\n") {
+			t.Errorf("missing metric %q, normalized usage %v", line, tr.counts)
+		}
+	}
+}
+
 func TestLocalRateOverridesAndWindow(t *testing.T) {
 	rpm, tpm := int64(100), int64(888)
-	c := identity.Caller{ID: 5, LocalRPM: &rpm, LocalTPM: &tpm, Settings: json.RawMessage(`{"rpm_limit":50,"local_rpm_limit":2,"tpm_limit":12}`)}
+	c := limitsFor(identity.Caller{ID: 5, LocalRPM: &rpm, LocalTPM: &tpm, Settings: json.RawMessage(`{"rpm_limit":50,"local_rpm_limit":2,"tpm_limit":12}`)})
 	q := localQuota{}
 	now := time.Now()
 	if ok, _ := q.admit(c, now); !ok {
 		t.Fatal("first admission rejected")
 	}
-	q.record(5, 12, now)
+	q.record(c, 12, now)
 	for _, elapsed := range []time.Duration{0, time.Minute} {
 		if ok, reason := q.admit(c, now.Add(elapsed)); ok || reason != "TPM limit reached (12/60s)" {
 			t.Fatalf("after %v: admitted=%t, reason=%q", elapsed, ok, reason)

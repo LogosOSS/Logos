@@ -75,7 +75,7 @@ func requestWindow(p map[string]any) int {
 }
 
 type tracking struct {
-	deltas int64
+	deltas, outputCharacters int64
 	observation
 	path        string
 	eventName   string
@@ -98,6 +98,9 @@ func (t *tracking) event(raw []byte) error {
 		Tier    string                     `json:"service_tier"`
 		Error   json.RawMessage            `json:"error"`
 		Choices []struct {
+			Message *struct {
+				Content any `json:"content"`
+			} `json:"message"`
 			Delta struct {
 				Content   string            `json:"content"`
 				Tools     []json.RawMessage `json:"tool_calls"`
@@ -129,6 +132,11 @@ func (t *tracking) event(raw []byte) error {
 	}
 	for _, choice := range e.Choices {
 		content := choice.Delta.Content + choice.Text
+		if choice.Message != nil {
+			t.outputCharacters += textCharacters(choice.Message.Content) + int64(utf8.RuneCountInString(choice.Text))
+		} else {
+			t.outputCharacters += int64(utf8.RuneCountInString(content))
+		}
 		t.content(content, content != "" || len(choice.Delta.Tools) > 0 || choice.Delta.Reasoning != "")
 	}
 	return nil
@@ -163,11 +171,16 @@ func (t *tracking) observeNative(raw []byte) error {
 		}
 	}
 	t.content(event.Text, event.Content)
-	if t.full && len(event.Final) > 0 && string(event.Final) != "null" {
-		if len(event.Final) <= 10<<20 {
-			t.response = event.Final
-		} else {
-			t.truncated = true
+	t.outputCharacters += int64(utf8.RuneCountInString(event.Text))
+	if len(event.Final) > 0 && string(event.Final) != "null" {
+		// The terminal Responses object includes text already sent as deltas.
+		t.outputCharacters = nativeCharacters(event.Final)
+		if t.full {
+			if len(event.Final) <= 10<<20 {
+				t.response = event.Final
+			} else {
+				t.truncated = true
+			}
 		}
 	}
 	return nil

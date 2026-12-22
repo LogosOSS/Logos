@@ -103,6 +103,14 @@ func (a *API) JobTarget(r *http.Request, key identity.Caller, payload map[string
 	return d.name, d.model, id, d.kind == "cloud", 0, ""
 }
 
+func (a *API) finishMetrics(model, provider, status string, elapsed time.Duration, counts billingcounts.Counts) {
+	cached, ok := counts["prompt_cached_tokens"]
+	if !ok {
+		cached = counts["cached_tokens"]
+	}
+	a.Metrics.Finish(model, provider, status, elapsed, counts["prompt_tokens"], counts["completion_tokens"], cached)
+}
+
 func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key identity.Caller, at time.Time, job bool) {
 	p, raw, upload, parseError := protocols.ReadBody(w, r, path)
 	if parseError != nil {
@@ -195,19 +203,23 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	a.Traces.Add(trace, "routing.resolve", choiceTime, 1)
 	defer a.Traces.Finish(trace)
 	outcome := tracking{full: rec.level == "FULL", path: path}
+	var limits localLimits
 	status, reason := "error", "Request interrupted"
 	metricModel, metricProvider := "", ""
 	a.Metrics.Begin()
 	defer func() {
-		a.Metrics.Finish(metricModel, metricProvider, status, time.Since(at), outcome.counts["prompt_tokens"], outcome.counts["completion_tokens"], outcome.counts["cached_tokens"])
+		a.finishMetrics(metricModel, metricProvider, status, time.Since(at), outcome.counts)
 	}()
 	defer func() {
 		now := time.Now()
+		if status == "success" {
+			outcome.addQuantities(p)
+		}
 		tokens := outcome.counts["total_tokens"]
 		if tokens == 0 {
 			tokens = outcome.counts["prompt_tokens"] + outcome.counts["completion_tokens"]
 		}
-		a.quota.record(key.ID, tokens, now)
+		a.quota.record(limits, tokens, now)
 		ctx, stop := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 		defer stop()
 		for i := 0; i < 3; i++ {
@@ -293,7 +305,8 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		fail(404, "Selected local deployment is no longer available for this key")
 		return
 	}
-	admitted, message := a.quota.admit(key, time.Now())
+	limits = limitsFor(key)
+	admitted, message := a.quota.admit(limits, time.Now())
 	if err := store.routed(r.Context(), rec, modelID, lease.Provider, admitted, beforeQueue[lease.Provider].Tier == "cold"); err != nil {
 		fail(503, "Usage database unavailable")
 		return
@@ -378,7 +391,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 				status = "timeout"
 			}
 		} else {
-			if err := outcome.event(result.Body); err != nil {
+			if err := outcome.reply(result.Body); err != nil {
 				fail(502, "Invalid provider response")
 				return
 			}
