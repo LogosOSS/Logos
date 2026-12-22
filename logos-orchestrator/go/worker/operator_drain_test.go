@@ -18,6 +18,8 @@ type drainStore struct {
 	*laneOpsFixture
 	reads       int
 	duringCheck func()
+	duringMark  func()
+	holds       []LaneHold
 }
 
 func (d *drainStore) LaneHolds(context.Context, int64) ([]LaneHold, error) {
@@ -25,7 +27,15 @@ func (d *drainStore) LaneHolds(context.Context, int64) ([]LaneHold, error) {
 	if d.reads == 2 && d.duringCheck != nil {
 		d.duringCheck()
 	}
-	return nil, nil
+	return d.holds, nil
+}
+
+func (d *drainStore) MarkUnload(ctx context.Context, id int64, lane string, stamp float64, add bool) error {
+	if add && d.duringMark != nil {
+		d.duringMark()
+		d.duringMark = nil
+	}
+	return d.laneOpsFixture.MarkUnload(ctx, id, lane, stamp, add)
 }
 
 type drainProbe struct {

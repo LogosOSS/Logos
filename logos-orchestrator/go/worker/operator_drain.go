@@ -74,54 +74,82 @@ func (o Operations) drain(ctx context.Context, s *session, id string) (int, map[
 	}
 	defer r.endDrain(s, action)
 
-	// The full call includes time spent waiting for the planner. The
-	// strict wait starts only once this lane is closed to new bookings.
+	step := drainStep{id: id}
+	return step.run(ctx, o, s)
+}
+
+func (step *drainStep) run(ctx context.Context, o Operations, s *session) (int, map[string]any) {
+	r, id := o.Registry, step.id
+	for attempt := 0; ; attempt++ {
+		if code, body := step.waitIdle(ctx, r, s); code != 0 {
+			return code, body
+		}
+		holds, e := o.Store.LaneHolds(ctx, s.Provider)
+		r.mu.Lock()
+		runtime := s.Runtime
+		r.mu.Unlock()
+		if e != nil {
+			return drainFailure(503, "Could not read benchmark reservations")
+		}
+		if reason := mutationHeld(holds, runtime, step.command(), laneRequest{Lane: &id}); reason != "" {
+			return drainFailure(502, reason)
+		}
+		result, e := step.dispatch(ctx, o, s, holds)
+		// A late worker status can expose activity after a local lease
+		// was released. Only repeat a preflight that sent no command.
+		if errors.Is(e, errColdSuperseded) && attempt == 0 && step.lateActivity {
+			continue
+		}
+		if e != nil || !result.Success {
+			return drainFailure(502, cmp.Or(result.Error, "Worker did not complete drain of lane "+id))
+		}
+		return step.confirm(ctx, r, s)
+	}
+}
+
+func (step *drainStep) waitIdle(ctx context.Context, r *Registry, s *session) (int, map[string]any) {
+	// Both waits share the endpoint deadline, including the time spent
+	// acquiring the planner lock. Only the initial timeout is a 409.
 	strict, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	step := drainStep{id: id}
+	id := step.id
+	terminal := step.target != nil
 	for {
 		r.mu.Lock()
 		l, ok := s.residency.lane(id)
 		online := r.sessions[s.Provider] == s
 		idle := ok && !busyLane(s, l)
 		changed := r.changeLocked()
-		if idle {
-			step.model = l.Model
+		invalid := terminal && !step.current(r, s, l)
+		if idle && !terminal && s.residency.ages[id] != nil {
+			step.target = s.residency.ages[id]
+			step.loadedAt = step.target.loaded
 			step.reason = s.drainUnloadReason(l)
 		}
 		r.mu.Unlock()
-		if !online {
+		switch {
+		case !online:
 			return drainFailure(502, "Worker disconnected during drain")
-		}
-		if !ok {
+		case !ok:
 			return 200, map[string]any{"status": "unloaded", "lane_id": id, "reason": "the lane was removed while the drain was in flight"}
-		}
-		if idle {
-			break
+		case invalid:
+			return drainFailure(502, "Lane changed or became reserved during drain")
+		case idle && terminal && l.Sleep == "sleeping":
+			return 200, map[string]any{"status": "slept", "lane_id": id}
+		case idle:
+			return 0, nil
 		}
 		select {
 		case <-strict.Done():
+			if terminal {
+				return drainFailure(502, "Lane became busy during drain and is still serving")
+			}
 			return drainFailure(409, fmt.Sprintf("Lane %s did not drain within 60s; its requests keep running and the lane keeps serving.", id))
 		case <-s.life.Done():
 			return drainFailure(502, "Worker disconnected during drain")
 		case <-changed:
 		}
 	}
-	holds, e := o.Store.LaneHolds(ctx, s.Provider)
-	r.mu.Lock()
-	runtime := s.Runtime
-	r.mu.Unlock()
-	if e != nil {
-		return drainFailure(503, "Could not read benchmark reservations")
-	}
-	if reason := mutationHeld(holds, runtime, step.command(), laneRequest{Lane: &id}); reason != "" {
-		return drainFailure(502, reason)
-	}
-	result, e := step.dispatch(ctx, o, s, holds)
-	if e != nil || !result.Success {
-		return drainFailure(502, cmp.Or(result.Error, "Worker did not complete drain of lane "+id))
-	}
-	return step.confirm(ctx, r, s)
 }
 
 func (step *drainStep) confirm(ctx context.Context, r *Registry, s *session) (int, map[string]any) {
@@ -177,8 +205,11 @@ func (s *session) drainUnloadReason(l coldLane) string {
 }
 
 type drainStep struct {
-	id, model, reason string
-	at                int
+	id, reason   string
+	target       *laneAge
+	loadedAt     time.Time
+	lateActivity bool
+	at           int
 }
 
 func (d *drainStep) command() string {
@@ -188,12 +219,25 @@ func (d *drainStep) command() string {
 	return "sleep_lane"
 }
 
-// A reservation or a replacement of this lane can arrive while a database
-// check is in flight. Validate the original model under the command lock.
+// A lane keeps its age record across status updates. A replacement,
+// including the same name reappearing after removal, gets a new record.
+// Observing startup followed by readiness changes the load timestamp.
+func (d *drainStep) current(r *Registry, s *session, l coldLane) bool {
+	return d.target != nil && s.residency.ages[d.id] == d.target && d.target.loaded == d.loadedAt &&
+		l.Model == d.target.model && l.Transition == "" && !r.benchmarkLaneHeld(s, d.id)
+}
+
 func (d *drainStep) ready(r *Registry, s *session) (coldLane, bool) {
 	l, ok := s.residency.lane(d.id)
+	if !ok || !d.current(r, s, l) || d.lateActivity && !l.serving() {
+		return l, false
+	}
+	if busyLane(s, l) {
+		d.lateActivity = true
+		return l, false
+	}
 	d.at = s.statuses
-	return l, ok && l.Model == d.model && l.Transition == "" && !busyLane(s, l) && !r.benchmarkLaneHeld(s, d.id)
+	return l, true
 }
 
 func (d *drainStep) dispatch(ctx context.Context, o Operations, s *session, holds []LaneHold) (Frame, error) {
