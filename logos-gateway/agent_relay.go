@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"os"
@@ -260,6 +261,23 @@ SELECT (SELECT limit_micro_cents FROM policy),
 	return id, nil
 }
 
+// A lost response can hide billable work, but DNS, connection, and TLS failures
+// before the request was sent must release the source provider's reservation.
+func (g *Gateway) dispatchAgent(req *http.Request, c *capture) (*http.Response, error) {
+	var sent atomic.Bool
+	trace := &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				sent.Store(true)
+			}
+		},
+	}
+	client := http.Client{Transport: g.client.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	c.chargeUnknown = err == nil || sent.Load()
+	return resp, err
+}
+
 // relayAgentJSON preserves incremental writes while projecting a bounded copy
 // of the complete JSON structure for source-side usage observation.
 func (g *Gateway) relayAgentJSON(ctx context.Context, w http.ResponseWriter, body io.Reader, d deployment, c *capture, t *timing) error {
@@ -288,9 +306,7 @@ func (g *Gateway) relayAgentJSON(ctx context.Context, w http.ResponseWriter, bod
 			}
 			if errors.Is(err, io.EOF) {
 				if !projection.overflow && len(projection.data) > 0 {
-					observer := *g
-					observer.db = nil
-					observer.observe(ctx, d, c, projection.data, t, rd.first)
+					g.observe(ctx, d, c, projection.data, t, rd.first)
 				}
 				if t.first.IsZero() {
 					t.first = rd.first
@@ -396,10 +412,8 @@ func (g *Gateway) agentMessages(w http.ResponseWriter, r *http.Request, hash, ta
 			log.Printf("settle agent relay %d: %T", id, err)
 		}
 	}()
-	client := http.Client{Transport: g.client.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	c.chargeUnknown = true
 	t.call = time.Now()
-	resp, err := client.Do(req)
+	resp, err := g.dispatchAgent(req, &c)
 	t.end = time.Now()
 	if err != nil {
 		failure = "remote inference dispatch failed"
@@ -428,14 +442,14 @@ func (g *Gateway) agentMessages(w http.ResponseWriter, r *http.Request, hash, ta
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(resp.StatusCode)
-	observed := *g
-	observed.db = nil
+	// A DB-less observer records usage without rewriting the remote price.
+	var observer Gateway
 	reader := agentActivityReader{Reader: resp.Body, activity: &activity, start: start}
 	if typ == "application/json" {
-		err = observed.relayAgentJSON(ctx, w, reader, d, &c, &t)
+		err = observer.relayAgentJSON(ctx, w, reader, d, &c, &t)
 	} else {
 		rd := readUpstream(ctx, reader)
-		err = observed.stream(ctx, d, rd, &streamWriter{w: w}, &c, &t)
+		err = observer.stream(ctx, d, rd, &streamWriter{w: w}, &c, &t)
 		if at := rd.latest.Load(); at != nil {
 			t.end = *at
 		}

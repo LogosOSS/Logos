@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -35,6 +36,41 @@ func TestAgentRequestContract(t *testing.T) {
 		if _, ok := agentTarget(base); ok {
 			t.Errorf("accepted target %q", base)
 		}
+	}
+}
+
+func TestAgentDispatchFailureAccounting(t *testing.T) {
+	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		panic(http.ErrAbortHandler) // The provider read the request but its response was lost.
+	}))
+	defer up.Close()
+	dialFailure := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		return nil, &net.DNSError{Err: "no such host", Name: "remote.test", IsNotFound: true}
+	}}
+	for _, tc := range []struct {
+		name          string
+		transport     http.RoundTripper
+		chargeUnknown bool
+	}{
+		{"dial failed", dialFailure, false},
+		{"response lost after dispatch", up.Client().Transport, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := Gateway{client: http.Client{Transport: tc.transport}}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, up.URL, strings.NewReader(`{"model":"test"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var c capture
+			if resp, err := g.dispatchAgent(req, &c); err == nil {
+				resp.Body.Close()
+				t.Fatal("expected a transport error")
+			}
+			if c.chargeUnknown != tc.chargeUnknown {
+				t.Fatalf("chargeUnknown = %v, want %v", c.chargeUnknown, tc.chargeUnknown)
+			}
+		})
 	}
 }
 
@@ -97,6 +133,7 @@ func TestAgentSessionRelayPostgres(t *testing.T) {
 	}
 	pid := insert(`INSERT INTO providers(name,provider_type,cloud_provider_type,base_url,auth_name,auth_format,api_key) VALUES('agent-gateway-test','cloud','logos',$1,'Authorization','Bearer {}','provider-test-key') RETURNING id`, up.URL)
 	defer db.Exec("DELETE FROM providers WHERE id=$1", pid)
+	defer db.Exec("DELETE FROM log_entry WHERE provider_id=$1", pid)
 	mid := insert("INSERT INTO models(name) VALUES ($1) RETURNING id", model)
 	defer db.Exec("DELETE FROM models WHERE id=$1", mid)
 	exec("INSERT INTO model_provider(provider_id,model_id) VALUES ($1,$2)", pid, mid)

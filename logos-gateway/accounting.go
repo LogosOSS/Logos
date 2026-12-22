@@ -143,7 +143,7 @@ func (g *Gateway) settle(id int, t timing, c capture, failure string) error {
 		c.meter.addTo(billable)
 	}
 	if failure != "" && c.image == nil {
-		// Failed transfers retain provider-reported usage only.
+		// Keep estimates for agent requests that may have reached the provider.
 		if billable["usage_estimated"] > 0 && !c.chargeUnknown {
 			clear(billable)
 		}
