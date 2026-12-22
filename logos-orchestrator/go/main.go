@@ -265,7 +265,8 @@ func run(ctx context.Context) error {
 	}
 	issuer := identity.Issuer{Store: identity.Postgres{DB: db}, Secret: os.Getenv("LOGOS_INTERNAL_SECRET"), BatchTTL: time.Duration(ttl) * time.Second}
 	issuer.Routes(mux)
-	server := &http.Server{Addr: configured("LOGOS_ORCHESTRATOR_LISTEN", ":8080"), Handler: protocols.CanonicalPublicPaths(live.Tagged(mux)), ReadHeaderTimeout: 10 * time.Second,
+	handler := publicAPIAliases(protocols.CanonicalPublicPaths(live.Tagged(mux)))
+	server := &http.Server{Addr: configured("LOGOS_ORCHESTRATOR_LISTEN", ":8080"), Handler: handler, ReadHeaderTimeout: 10 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
 	jobCtx, stopJobs := context.WithCancel(ctx)
 	var background sync.WaitGroup
