@@ -1,8 +1,10 @@
 package inference
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -11,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 	"logos.local/gateway/billingcounts"
 	"logos.local/orchestrator/identity"
 	"logos.local/orchestrator/internal/testdb"
@@ -213,5 +215,75 @@ func TestAuditJSONNormalizesOnlyDecodedNULs(t *testing.T) {
 	const want = `{"a":"literal \\u0000, surrogate �, counted12","n":1234567890123456789,"b":"value"}`
 	if got != want {
 		t.Fatalf("got %s, want %s", got, want)
+	}
+}
+
+func TestDisconnectedStreamRetriesContendedUsageWithoutDoubleBilling(t *testing.T) {
+	f := newRoutingFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	store := ledger{db: f.db}
+	rec, err := store.begin(ctx, f.key, httptest.NewRequest("POST", "/v1/chat/completions", nil), nil, "", time.Now(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.routed(ctx, rec, int64(f.model), int64(f.provider), true, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// A competing writer still holds a partial quantity for this request.
+	// Keep the lock timeout on the only other connection in this fixture.
+	f.db.SetMaxOpenConns(2)
+	writer, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback()
+	if _, err := writer.ExecContext(ctx, `INSERT INTO usage_tokens(log_entry_id,type_id,token_count)
+  VALUES($1,(SELECT id FROM token_types WHERE name='billed_output_characters'),1)`, rec.id); err != nil {
+		t.Fatal(err)
+	}
+	f.exec("SET lock_timeout = '200ms'")
+	out := observation{counts: billingcounts.Counts{
+		"billed_requests": 1, "billed_output_characters": 5, "usage_estimated": 1,
+		"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6,
+	}}
+	const message = "Client disconnected"
+	err = store.settle(ctx, rec, out, "error", message)
+	var lock *pq.Error
+	if !errors.As(err, &lock) || lock.Code != "55P03" {
+		t.Fatalf("expected PostgreSQL usage lock timeout, got %v", err)
+	}
+	var pending bool
+	err = f.db.QueryRowContext(ctx, `SELECT result_status IS NULL AND timestamp_response IS NULL
+  AND error_message IS NULL AND NOT cost_finalized AND settled_cost_micro_cents IS NULL
+  AND NOT EXISTS(SELECT FROM usage_tokens WHERE log_entry_id=l.id)
+  FROM log_entry l WHERE id=$1`, rec.id).Scan(&pending)
+	if err != nil || !pending {
+		t.Fatalf("incomplete billing became visible before retry: pending=%v, error=%v", pending, err)
+	}
+	if err := writer.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.settle(ctx, rec, out, "error", message); err != nil {
+		t.Fatal(err)
+	}
+	// A late duplicate must neither overwrite the delivered quantities nor add a second billable request.
+	late := observation{counts: billingcounts.Counts{"billed_requests": 1, "billed_output_characters": 1}}
+	if err := store.settle(ctx, rec, late, "error", "late"); err != nil {
+		t.Fatal(err)
+	}
+	want, err := json.Marshal(out.counts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settled bool
+	err = f.db.QueryRowContext(ctx, `SELECT l.result_status='error' AND l.timestamp_response IS NOT NULL AND l.error_message=$2
+  AND l.cost_finalized AND l.settled_cost_micro_cents IS NULL AND count(*)=$3
+  AND jsonb_object_agg(tt.name,u.token_count)=$4::jsonb
+  FROM log_entry l JOIN usage_tokens u ON u.log_entry_id=l.id JOIN token_types tt ON tt.id=u.type_id
+  WHERE l.id=$1 GROUP BY l.id`, rec.id, message, len(out.counts), string(want)).Scan(&settled)
+	if err != nil || !settled {
+		t.Fatalf("expected one finalized local request with the original usage: settled=%v, error=%v", settled, err)
 	}
 }
