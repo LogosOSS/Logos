@@ -12,13 +12,13 @@ Nightly optimization checks the two reviewed SQL prompts only in synthetic chat 
 
 ## API key authentication
 
-Each orchestrator process reuses a successful raw API key lookup and the owner's
-role for up to one second. Inference and batch requests share this entry.
-PostgreSQL sends a notification after a key rotation, deactivation or owner role
-change commits. Each process clears its cached lookup results when it receives
-the notification. If a notification is missed, the one-second limit still
-applies to the key. Set `LOGOS_REF_CACHE_TTL_S` to a shorter interval or use
-`0` to read on every request. Signed agent and batch credentials are validated on each use.
+The orchestrator reads the current API key and owner role from PostgreSQL on
+each request. It also checks each signed agent or batch credential against
+the active key. A local request that waits for a worker must still have access
+to the selected deployment when the worker becomes available.
+
+`LOGOS_REF_CACHE_TTL_S` controls the gateway cache. The Go orchestrator reads
+the key on each request regardless of this setting.
 
 ## Simple scheduling and spare GPUs
 

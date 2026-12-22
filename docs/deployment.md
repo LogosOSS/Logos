@@ -1017,11 +1017,11 @@ budget snapshots belong to individual gateway instances. All replicas share the 
 
 Gateway settings include the following.
 
-- `LOGOS_REF_CACHE_TTL_S` (default `1`) controls how long each gateway and orchestrator process reuses a successful API key lookup.
-  PostgreSQL sends a notification after a key rotation, deactivation or owner role change commits.
-  Each process discards cached key data when it receives the signal. If the connection drops, cached keys still expire within 1 s of the original lookup.
-  The webservice installs the notification triggers in Liquibase migration 129.
-  Set the value to `0` for a database lookup on each request. The orchestrator also uses this setting for other reference data.
+- `LOGOS_REF_CACHE_TTL_S` controls how long each gateway process keeps the result of a successful API key lookup.
+  The default and maximum duration is 1 s. Set the value to `0` for a database lookup on each request.
+  PostgreSQL sends a notification after a key rotation, key deactivation or change to the role of the owner.
+  Each gateway process clears the key cache when it receives the notification.
+  The Go orchestrator reads the current key from the database on each request.
 - `REDIS_HOST` / `REDIS_PORT` (default `logos-valkey` / `6379` in compose) —
   the shared rate-limit store for the inference gateway. It is ephemeral. A
   Valkey restart clears the window (the limits reset for up to 60 s). If a per-key
