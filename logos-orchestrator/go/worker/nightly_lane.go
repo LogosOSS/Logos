@@ -68,12 +68,15 @@ func (r *Registry) NightlyLaneConfig(ctx context.Context, provider int64, model,
 		}
 		free = max(0., (total-weight)/float64(tp)-1024)
 	}
-	kv, ok := profile.kvConfig(free, 0)
+	// The temporary lane may use a different rank count than the saved profile.
+	budget := profile
+	budget.TP = tp
+	kv, ok := budget.kvConfig(free, 0)
 	if !ok {
 		// Requests for a temporary lane may reclaim GPUs. Preserve a whole
 		// calibrated KV/context pair when current headroom misses the floor.
-		profile.ContextFloor = 0
-		kv, ok = profile.kvConfig(free, 0)
+		budget.ContextFloor = 0
+		kv, ok = budget.kvConfig(free, 0)
 		if !ok {
 			lowest := math.Inf(1)
 			for _, p := range profile.Pairs {
@@ -81,7 +84,9 @@ func (r *Registry) NightlyLaneConfig(ctx context.Context, provider int64, model,
 					lowest = min(lowest, p.MB)
 				}
 			}
-			kv, ok = profile.kvConfig(lowest, 0)
+			if !math.IsInf(lowest, 1) {
+				kv, ok = budget.kvConfig(lowest, 0)
+			}
 		}
 	}
 	if !ok {

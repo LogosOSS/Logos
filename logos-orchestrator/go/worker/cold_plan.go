@@ -36,6 +36,8 @@ type coldProfile struct {
 	MinGMU            float64           `json:"min_gpu_memory_utilization_to_load"`
 	GMU               float64           `json:"gpu_memory_utilization"`
 	KV                float64           `json:"kv_budget_mb"`
+	KVBytesPerToken   float64           `json:"kv_per_token_bytes"`
+	KVHeads           int               `json:"num_key_value_heads"`
 	MinKV             float64           `json:"min_kv_cache_mb"`
 	MaxKV             float64           `json:"max_kv_cache_mb"`
 	MaxContext        int               `json:"max_context_length"`
@@ -171,16 +173,27 @@ func availablePlacement(runtime map[string]json.RawMessage, summary coldDevices,
 }
 
 func (summary coldDevices) wakePlan(model string, rows []coldLane, profile coldProfile, mem float64) *coldProposal {
-	for _, l := range rows {
-		if l.Model != model || l.ID == "" || l.Cold || l.Transition != "" || l.Sleep != "sleeping" || signalNumber(l.Active) > 0 {
-			return nil
-		}
-	}
-	l := rows[0]
 	required := max(0.0, mem-profile.Residual)
 	if summary.Free < required {
 		return nil
 	}
+	var best *coldLane
+	for i := range rows {
+		l := &rows[i]
+		if l.Model != model || l.ID == "" || l.Cold || l.Transition != "" || l.Sleep != "sleeping" || signalNumber(l.Active) > 0 {
+			return nil
+		}
+		if summary.canWake(l, profile, required) && (best == nil || compareWakeLane(l, best) < 0) {
+			best = l
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	return &coldProposal{action: "wake_lane", model: model, lane: best.ID, params: map[string]any{"lane_id": best.ID}}
+}
+
+func (summary coldDevices) canWake(l *coldLane, profile coldProfile, required float64) bool {
 	ids, ok := gpuSelector(cmp.Or(l.Occupied, l.Effective, l.GPUs))
 	if ok && ids == nil && len(summary.Devices) == max(profile.TP, 1) {
 		for _, d := range summary.Devices {
@@ -188,17 +201,17 @@ func (summary coldDevices) wakePlan(model string, rows []coldLane, profile coldP
 		}
 	}
 	if !ok || len(ids) == 0 {
-		return nil
+		return false
 	}
 	perGPU := required / float64(len(ids))
 	for _, id := range ids {
 		if !slices.ContainsFunc(summary.Devices, func(d coldDevice) bool {
 			return d.Extra.Index == id && (d.Health == "ok" || d.Health == "") && d.Free >= perGPU
 		}) {
-			return nil
+			return false
 		}
 	}
-	return &coldProposal{action: "wake_lane", model: model, lane: l.ID, params: map[string]any{"lane_id": l.ID}}
+	return true
 }
 
 func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, rows []coldLane, model string, profile coldProfile, mem float64, diskFallback bool) *coldProposal {
@@ -334,6 +347,28 @@ func (p coldProfile) minimumContext() int {
 	return int(max(0., min(1., p.ContextFloor)) * float64(native))
 }
 
+// Observed budgets are per GPU. Model metadata describes all KV heads
+// together, with at least one head replicated onto every rank.
+func (p coldProfile) estimatedRankKV() float64 {
+	if p.KV > 0 {
+		return p.KV
+	}
+	tp := max(p.TP, 1)
+	if p.KVBytesPerToken <= 0 {
+		return max(0, p.Base) * 0.35 / float64(tp)
+	}
+	// Bound the initial estimate to four sequences of at most 8192 tokens.
+	window := 8192
+	if p.MaxContext > 0 {
+		window = min(window, p.MaxContext)
+	}
+	mb := p.KVBytesPerToken * float64(window) * 4 / (1 << 20)
+	if p.KVHeads > 0 && tp > 1 {
+		mb *= float64(max(1, p.KVHeads/tp)) / float64(p.KVHeads)
+	}
+	return mb
+}
+
 func (p coldProfile) kvConfig(available, pin float64) (map[string]any, bool) {
 	if pin > available {
 		return nil, false
@@ -368,7 +403,7 @@ func (p coldProfile) kvConfig(available, pin float64) (map[string]any, bool) {
 			}
 			size = min(available, p.MaxKV)
 		} else {
-			size = p.KV
+			size = p.estimatedRankKV()
 		}
 	}
 	// The engine uses its configured per-rank allocation. Calibration still

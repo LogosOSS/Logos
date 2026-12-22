@@ -46,6 +46,7 @@ type laneTelemetry struct {
 	Backend    struct {
 		Length      json.RawMessage `json:"max_model_len"`
 		TPOT        json.RawMessage `json:"tpot_histogram"`
+		TTFT        json.RawMessage `json:"ttft_histogram"`
 		Service     json.RawMessage `json:"e2e_latency_p50_seconds"`
 		Running     json.RawMessage `json:"requests_running"`
 		Waiting     json.RawMessage `json:"queue_waiting"`

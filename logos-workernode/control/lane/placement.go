@@ -54,6 +54,11 @@ func Estimate(c Config, profile map[string]any) float64 {
 		return VRAM(profile, measured, n, cache)
 	}
 	if c.Engine.KV != "" {
+		// vLLM reserves the explicit cache on each GPU. Placement divides
+		// the full lane footprint across those same ranks.
+		if ranks, err := c.GPUCount(nil); err == nil {
+			cache *= float64(ranks)
+		}
 		if base <= 0 && loaded > 0 {
 			return max(loaded, cache)
 		}
