@@ -183,8 +183,12 @@ func (e *engine) deployPhase(ctx context.Context, c change) error {
 		return c.advance("pulling", "deploying tag "+tag)
 	case "pulling":
 		var err error
+		note := "pulled the images for " + tag
 		if e.kind == "worker" {
 			err = e.pullService(ctx, c)
+			if err == nil {
+				note = c.takeOverPrefetch(ctx)
+			}
 		} else {
 			_, err = e.compose(ctx, pullTimeout(), tag, "pull")
 			if err == nil {
@@ -197,7 +201,7 @@ func (e *engine) deployPhase(ctx context.Context, c change) error {
 		if err != nil {
 			return c.finish("failed", "pull_failed", err.Error()+". The running containers were not touched.")
 		}
-		return c.advance("draining", "pulled the images for "+tag)
+		return c.advance("draining", note)
 	case "draining":
 		if e.kind == "worker" {
 			return e.drain(ctx, c)

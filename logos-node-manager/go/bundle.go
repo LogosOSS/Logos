@@ -48,7 +48,7 @@ func (e engine) fetchBundle(ctx context.Context, id, tag string) (string, string
 		if e.kind != "agent_worker" && missing.MatchString(strings.ToLower(err.Error())) {
 			return "", "", nil
 		}
-		return "", "", err
+		return "", "", fmt.Errorf("the image %s could not be downloaded: %w", image, err)
 	}
 	raw, err := docker(ctx, queryTimeout, nil, "image", "inspect", "--format", "{{json .Config.Labels}}", image)
 	if err != nil {
@@ -162,6 +162,20 @@ func (e *engine) loadPins(c change) {
 	}
 }
 
+func checkRecordedBundle(path string) error {
+	if path == "" {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("the compose file of this deployment is missing: %s", path)
+	}
+	return nil
+}
+
 func (e *engine) prepare(ctx context.Context, c change) error {
 	e.activeFile = c.stringValue("compose_file")
 	e.loadPins(c)
@@ -172,11 +186,7 @@ func (e *engine) prepare(ctx context.Context, c change) error {
 		return nil
 	}
 	if !e.self && (c.Record["compose_settled"] == true || (phase != "queued" && phase != "pulling")) {
-		if e.activeFile != "" {
-			_, err := os.Stat(e.activeFile)
-			return err
-		}
-		return nil
+		return checkRecordedBundle(e.activeFile)
 	}
 	id, tag := c.stringValue("id"), c.stringValue("tag")
 	path, hash, err := e.fetchBundle(ctx, id, tag)
@@ -186,8 +196,6 @@ func (e *engine) prepare(ctx context.Context, c change) error {
 	e.activeFile = path
 	if path == "" && (e.kind == "agent_worker" || flagEnabled(envFileValue(e.envFile, "NODE_MANAGER_COMPOSE_FROM_TAG"))) {
 		c.event("the image of the tag carries no compose file: using the compose file of the host")
-	} else if path != "" {
-		c.event("using the compose file " + filepath.Base(path) + " of tag " + tag + " (sha256 " + hash[:12] + ")")
 	}
 	if path != "" && e.kind == "agent_worker" && !e.self {
 		registry := e.pins["REGISTRY"]
@@ -223,8 +231,10 @@ func (e *engine) prepare(ctx context.Context, c change) error {
 	}
 	if path != "" {
 		if _, err = e.compose(ctx, time.Minute, tag, "config", "-q"); err != nil {
-			return err
+			e.activeFile = ""
+			return fmt.Errorf("the compose file of tag %s does not work with the .env file of this host: %w", tag, err)
 		}
+		c.event("using the compose file " + filepath.Base(path) + " of tag " + tag + " (sha256 " + hash[:12] + ")")
 	} else if e.self {
 		if _, err = os.Stat(e.file); err != nil {
 			return err

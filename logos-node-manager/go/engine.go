@@ -122,6 +122,35 @@ var dockerCommand = func(args ...string) *exec.Cmd {
 	return exec.Command("/usr/local/bin/docker", args...)
 }
 
+// Keep the command output separate so a short status report can show the
+// actual error without the progress lines or the process exit prefix.
+type dockerFailure struct {
+	command string
+	cause   error
+	output  string
+}
+
+func (e *dockerFailure) Error() string {
+	return fmt.Sprintf("docker %s: %v: %s", e.command, e.cause, e.output)
+}
+func (e *dockerFailure) Unwrap() error { return e.cause }
+
+func dockerTail(err error, count int) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "the command timed out"
+	}
+	if failed, ok := errors.AsType[*dockerFailure](err); ok {
+		lines := strings.FieldsFunc(failed.output, func(r rune) bool { return r == '\n' || r == '\r' })
+		if len(lines) > 0 {
+			return strings.Join(lines[max(0, len(lines)-count):], "\n")
+		}
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+			return fmt.Sprintf("exit code %d", exit.ExitCode())
+		}
+	}
+	return err.Error()
+}
+
 // Docker's Compose plugin starts child processes. Cancel the group so a timed out
 // command cannot outlive its caller and race its retry.
 func docker(ctx context.Context, timeout time.Duration, env map[string]string, args ...string) (string, error) {
@@ -162,7 +191,7 @@ func docker(ctx context.Context, timeout time.Duration, env map[string]string, a
 	}
 	if err != nil {
 		lines := strings.Split(strings.TrimSpace(stderr.String()+"\n"+stdout.String()), "\n")
-		return "", fmt.Errorf("docker %s: %w: %s", args[0], err, strings.Join(lines[max(0, len(lines)-12):], "\n"))
+		return "", &dockerFailure{args[0], err, strings.Join(lines[max(0, len(lines)-12):], "\n")}
 	}
 	if args[0] == "logs" || args[0] == "compose" && slices.Contains(args, "logs") {
 		return strings.TrimSpace(stdout.String() + "\n" + stderr.String()), nil
