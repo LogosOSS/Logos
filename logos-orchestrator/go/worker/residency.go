@@ -58,6 +58,8 @@ type laneAge struct {
 	awaitingServe               bool
 }
 type residencyAction struct {
+	// Populated only by the read-only simulation of a complete reclaim plan.
+	reclaimSeconds               float64
 	model, lane, target, command string
 	targetLane, targetCommand    string
 	level                        int

@@ -11,11 +11,12 @@ import (
 )
 
 type victim struct {
-	lane  coldLane
-	gpus  []int
-	age   time.Time
-	score float64
-	busy  bool
+	reclaimSeconds float64
+	lane           coldLane
+	gpus           []int
+	age            time.Time
+	score          float64
+	busy           bool
 }
 
 // Model the whole change before sending its first command. Reported per-device
@@ -103,9 +104,18 @@ func (r *Registry) evictionCandidates(s *session, target string, now time.Time, 
 		if !assumeWaiting && !r.canReclaim(s, l, target, now, q, busy) {
 			continue
 		}
-		victims = append(victims, victim{lane: l, gpus: ids, age: age.lastUse, score: score, busy: busy})
+		candidate := victim{lane: l, gpus: ids, age: age.lastUse, score: score, busy: busy}
+		if assumeWaiting {
+			candidate.reclaimSeconds = estimateDrain(l, s.warm.active[l.ID])
+		}
+		victims = append(victims, candidate)
 	}
 	slices.SortFunc(victims, func(a, b victim) int {
+		// Prefer short drains when estimating. Live dispatch still uses
+		// the configured demand and tenure rules.
+		if a.reclaimSeconds != b.reclaimSeconds {
+			return cmp.Compare(a.reclaimSeconds, b.reclaimSeconds)
+		}
 		if a.busy != b.busy {
 			if a.busy {
 				return 1
@@ -156,8 +166,8 @@ func (r *Registry) tryReclaim(s *session, target string, p *placement, victims [
 					}
 				}
 			}
-			a := residencyAction{model: l.Model, lane: l.ID, target: target, command: cmd, level: 1}
-			if v.busy || s.residency.committedDrain(l, target) {
+			a := residencyAction{model: l.Model, lane: l.ID, target: target, command: cmd, level: 1, reclaimSeconds: v.reclaimSeconds}
+			if !assumeWaiting && (v.busy || s.residency.committedDrain(l, target)) {
 				a.drainLoadedAt = s.residency.ages[l.ID].loaded
 			}
 			step.action = a

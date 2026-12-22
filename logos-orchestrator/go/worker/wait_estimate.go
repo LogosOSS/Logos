@@ -48,67 +48,105 @@ func (r *Registry) estimateWithDepth(provider int64, model string, prompt, depth
 		(len(s.Capabilities) > 0 && !slices.Contains(s.Capabilities, model)) {
 		return Readiness{}, false
 	}
-	var parallel, queued, running, accepted, service float64
-	for _, l := range s.warm.lanes {
-		if !r.canUseWarmLane(s, l, model, nil) {
-			continue
-		}
-		parallel += l.parallel
-		queued += l.waiting
-		running += l.running
-		accepted += float64(s.warm.active[l.id])
-		service = max(service, l.service)
-	}
-	if parallel > 0 {
-		if learned := r.latency[latencyKey{model, provider, "e2e"}].seconds; learned > 0 {
-			service = learned
-		}
-		if service <= 0 {
-			service = 3
-		}
-		inUse := max(running, accepted-queued)
-		warmth := 0
-		if inUse >= 1 {
-			warmth = 1 + depth + int(queued)
-		}
-		queue := (float64(depth) + queued + max(0, inUse-parallel)) * service / parallel
-		return r.applyLearned(Readiness{Seconds: queue, Queue: queue, Tier: "warm", Warmth: warmth}, provider, model, prompt), true
+
+	if state, ok := r.warmReadiness(s, model, depth); ok {
+		return r.applyLearned(state, provider, model, prompt), true
 	}
 	if r.coldDisabled || r.ColdGuards == nil {
 		return Readiness{}, false
 	}
-	p := s.coldPlan(model)
-	if p != nil && (!r.benchmarkAllows(s, model, p.lane, nil) || !hostFits(s.Runtime, p.hostMB, s.pendingHost(model))) {
-		return Readiness{}, false
-	}
-	if p == nil {
+	plan := s.coldPlan(model)
+	var action string
+	var reclaim float64
+	if plan == nil {
 		proposal := r.reclaim(s, model, time.Now(), true)
 		if proposal == nil {
 			return Readiness{}, false
 		}
-		seconds, tier, warmth := 48., "cold_reclaim", -1
-		for _, l := range s.residency.rows {
-			if l.Model == model && l.Sleep == "sleeping" {
-				seconds, tier, warmth = 5.5, "sleeping_reclaim", 0
-			}
+		action, reclaim = proposal.targetCommand, proposal.reclaimSeconds
+	} else {
+		if !r.benchmarkAllows(s, model, plan.lane, nil) || !hostFits(s.Runtime, plan.hostMB, s.pendingHost(model)) {
+			return Readiness{}, false
 		}
-		if l, ok := s.residency.lane(proposal.lane); ok && busyLane(s, l) {
-			seconds += 27
-		}
-		queue := 3 * float64(depth)
-		overhead := 45.
-		if tier == "sleeping_reclaim" {
-			overhead = 2.5
-		}
-		return r.applyLearned(Readiness{Queue: queue, Overhead: overhead, Reclaim: seconds - overhead, Tier: tier, Warmth: warmth}, provider, model, prompt), true
+		action = plan.action
 	}
-	estimate := Readiness{Seconds: 45, Overhead: 45, Tier: "cold", Warmth: -1}
-	if p.action == "wake_lane" {
-		estimate = Readiness{Seconds: 2.5, Overhead: 2.5, Tier: "sleeping"}
+	state := Readiness{Overhead: 45, Tier: "cold", Warmth: -1, Reclaim: reclaim}
+	if action == "wake_lane" {
+		state.Tier, state.Overhead, state.Warmth = "sleeping", 2.5, 0
 	}
-	estimate.Queue = 3 * math.Max(0, float64(depth))
-	estimate.Seconds += estimate.Queue
-	return r.applyLearned(estimate, provider, model, prompt), true
+	if reclaim > 0 {
+		state.Tier += "_reclaim"
+	}
+	var load laneLoad
+	for _, l := range s.residency.rows {
+		if l.Model == model {
+			load.addTelemetry(l, s.warm.active[l.ID])
+		}
+	}
+	state.Queue = load.wait(depth, r.latency[latencyKey{model, provider, "e2e"}].seconds)
+	return r.applyLearned(state, provider, model, prompt), true
+}
+
+func (r *Registry) warmReadiness(s *session, model string, depth int) (Readiness, bool) {
+	var load laneLoad
+	for _, l := range s.warm.lanes {
+		if !r.canUseWarmLane(s, l, model, nil) {
+			continue
+		}
+		load.parallel += l.parallel
+		load.waiting += l.waiting
+		load.running += l.engineRunning
+		load.accepted += max(l.running, float64(s.warm.active[l.id]))
+		load.service = max(load.service, l.service)
+	}
+	if load.parallel == 0 {
+		return Readiness{}, false
+	}
+	warmth := 0
+	if load.accepted > 0 {
+		warmth = 1 + max(0, depth) + int(load.waiting)
+	}
+	queue := load.wait(depth, r.latency[latencyKey{model, s.Provider, "e2e"}].seconds)
+	return Readiness{Tier: "warm", Warmth: warmth, Queue: queue}, true
+}
+
+type laneLoad struct{ parallel, waiting, running, accepted, service float64 }
+
+func (l *laneLoad) addTelemetry(lane coldLane, booked int) {
+	l.parallel += max(1, signalNumber(lane.Parallel))
+	l.waiting += signalNumber(lane.Backend.Waiting)
+	l.running += signalNumber(lane.Backend.Running)
+	l.accepted += max(signalNumber(lane.Active), float64(booked))
+	l.service = max(l.service, signalNumber(lane.Backend.Service))
+}
+
+// Reservations include requests waiting inside the engine. Subtract them
+// before counting overflow, even if the latest engine scrape is behind.
+func (l laneLoad) inUse() float64 { return max(l.running, l.accepted-l.waiting) }
+
+func (l laneLoad) seconds(learned float64) float64 {
+	if learned > 0 {
+		return learned
+	}
+	if l.service > 0 {
+		return l.service
+	}
+	return 3
+}
+
+func (l laneLoad) wait(depth int, learned float64) float64 {
+	parallel := max(1, l.parallel)
+	ahead := float64(max(0, depth)) + l.waiting + max(0, l.inUse()-parallel)
+	return ahead * l.seconds(learned) / parallel
+}
+
+// Eviction must also wait for the running batch and its final partial round.
+func estimateDrain(lane coldLane, booked int) float64 {
+	var load laneLoad
+	load.addTelemetry(lane, booked)
+	rounds := math.Ceil((load.inUse() + load.waiting) / load.parallel)
+	const unloadSeconds = 3
+	return unloadSeconds + rounds*load.seconds(0)
 }
 
 func (r *Registry) ExpectedWait(provider int64, model string) (float64, bool) {

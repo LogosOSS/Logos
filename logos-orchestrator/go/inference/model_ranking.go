@@ -74,7 +74,10 @@ type modelRanking struct {
 func (a *API) ranking(ranked []classification.Candidate) modelRanking {
 	simple, ettft := a.Workers.AutomaticRouting()
 	weights := make(map[int64]float64, len(ranked))
-	low, high := ranked[0].Weight, ranked[0].Weight
+	low, high := 0., 0.
+	if len(ranked) > 0 {
+		low, high = ranked[0].Weight, ranked[0].Weight
+	}
 	for _, m := range ranked {
 		weights[m.ModelID] = m.Weight
 		low, high = min(low, m.Weight), max(high, m.Weight)

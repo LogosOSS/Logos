@@ -32,6 +32,9 @@ type warmLane struct {
 	id, model                           string
 	window, step                        int
 	running, parallel, waiting, service float64
+	// running tracks occupied slots for admission. The engine's own gauge
+	// excludes accepted requests still waiting for a slot.
+	engineRunning float64
 }
 type laneTelemetry struct {
 	ID         string          `json:"lane_id"`
@@ -119,8 +122,12 @@ func (s *warmState) observe(snapshot map[string]json.RawMessage) {
 		if len(usage) == 0 || string(usage) == "null" {
 			usage = row.Backend.LegacyUsage
 		}
-		s.lanes = append(s.lanes, warmLane{id: row.ID, model: row.Model, window: window, step: max(1, int(parallel*max(0.0, 1-signalNumber(usage)/100))),
-			running: max(signalNumber(row.Active), signalNumber(row.Backend.Running)), parallel: parallel, waiting: signalNumber(row.Backend.Waiting), service: signalNumber(row.Backend.Service)})
+		engineRunning := signalNumber(row.Backend.Running)
+		s.lanes = append(s.lanes, warmLane{
+			id: row.ID, model: row.Model, window: window, step: max(1, int(parallel*max(0.0, 1-signalNumber(usage)/100))),
+			running: max(signalNumber(row.Active), engineRunning), engineRunning: engineRunning, parallel: parallel,
+			waiting: signalNumber(row.Backend.Waiting), service: signalNumber(row.Backend.Service),
+		})
 	}
 	for id := range s.turns {
 		if !live[id] {

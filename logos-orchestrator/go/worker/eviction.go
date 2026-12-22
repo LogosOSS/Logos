@@ -121,7 +121,10 @@ func (s *session) neededSteps(steps []reclaimStep, plan *coldProposal, p *placem
 // A queued target bypasses the ratio only if every displaced lane
 // falls below the floor. Otherwise it must beat the sum of their scores.
 func (r *Registry) selectReclaim(s *session, steps []reclaimStep, plan *coldProposal, p *placement, now time.Time, estimate bool) *residencyAction {
-	if estimate || !r.planner.competitiveEviction() {
+	if estimate {
+		return s.estimatedReclaim(steps, plan, p)
+	}
+	if !r.planner.competitiveEviction() {
 		return s.residency.firstReclaim(steps, plan)
 	}
 	steps = s.neededSteps(s.residency.placementSteps(steps, plan), plan, p)
@@ -148,4 +151,18 @@ func (r *Registry) selectReclaim(s *session, steps []reclaimStep, plan *coldProp
 		return next
 	}
 	return nil
+}
+
+// The controller releases lanes sequentially. Every required step
+// contributes its own drain time and unload overhead.
+func (s *session) estimatedReclaim(steps []reclaimStep, plan *coldProposal, p *placement) *residencyAction {
+	steps = s.neededSteps(s.residency.placementSteps(steps, plan), plan, p)
+	if len(steps) == 0 {
+		return nil
+	}
+	next := steps[0].action
+	for _, step := range steps[1:] {
+		next.reclaimSeconds += step.action.reclaimSeconds
+	}
+	return &next
 }
