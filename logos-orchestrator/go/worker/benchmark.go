@@ -114,6 +114,23 @@ func (b *BenchmarkReservation) Current() bool {
 	return err == nil && s == b.s && s.benchmark == b
 }
 
+// The worker executes a queued drain by lane ID. A benchmark without a
+// pinned lane must account for both the selected and the current model.
+func (b *BenchmarkReservation) waitsForAction(s *session) bool {
+	a := s.residency.action
+	if a == nil {
+		return false
+	}
+	if b.model == "*" || a.model == b.model || a.target == b.model || b.lane != "" && a.lane == b.lane {
+		return true
+	}
+	if a.manualDrainModel == "" {
+		return false
+	}
+	current, _ := s.residency.lane(a.lane)
+	return a.manualDrainModel == b.model || current.Model == b.model
+}
+
 // WaitDrained waits for work admitted before acquisition, including a lane that
 // temporarily vanishes from telemetry. Heartbeats also report engine-side requests.
 func (b *BenchmarkReservation) WaitDrained(ctx context.Context) error {
@@ -130,7 +147,7 @@ func (b *BenchmarkReservation) WaitDrained(ctx context.Context) error {
 		if p := s.cold; p != nil && (b.model == "*" || p.model == b.model || b.lane != "" && p.lane == b.lane) {
 			busy = true
 		}
-		if p := s.residency.action; p != nil && (b.model == "*" || p.model == b.model || p.target == b.model || b.lane != "" && p.lane == b.lane) {
+		if b.waitsForAction(s) {
 			busy = true
 		}
 		for _, lane := range s.warm.lanes {

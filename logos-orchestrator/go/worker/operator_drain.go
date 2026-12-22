@@ -123,6 +123,9 @@ func (step *drainStep) waitIdle(ctx context.Context, r *Registry, s *session) (i
 		invalid := terminal && !step.current(r, s, l)
 		if idle && !terminal && s.residency.ages[id] != nil {
 			step.target = s.residency.ages[id]
+			// Retain the selected model even when a status omits this lane.
+			// A manual drain does not suspend replication on other workers.
+			s.residency.action.manualDrainModel = l.Model
 			step.loadedAt = step.target.loaded
 			step.reason = s.drainUnloadReason(l)
 		}

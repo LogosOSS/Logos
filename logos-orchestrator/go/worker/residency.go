@@ -63,6 +63,7 @@ type residencyAction struct {
 	level                        int
 	hostMB                       float64
 	drainLoadedAt                time.Time
+	manualDrainModel             string
 }
 type residencyState struct {
 	restarting     map[string]bool
