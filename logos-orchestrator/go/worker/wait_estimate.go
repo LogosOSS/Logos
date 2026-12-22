@@ -21,13 +21,13 @@ func (r *Registry) Estimate(provider int64, model string, prompt int) (Readiness
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s, err := r.active(provider)
-	if err != nil || !s.HasStatus || !s.warm.healthy || s.calibrating || r.cordonedLocked(provider) ||
+	if err != nil || !s.HasStatus || !s.warm.healthy || s.calibrating || r.cordonedLocked(provider) || !r.benchmarkAllows(s, model, "", nil) ||
 		(len(s.Capabilities) > 0 && !slices.Contains(s.Capabilities, model)) {
 		return Readiness{}, false
 	}
 	var parallel, queued, running, accepted, service float64
 	for _, l := range s.warm.lanes {
-		if l.model != model || s.residency.blocked(l.id) {
+		if !r.canUseWarmLane(s, l, model, nil) {
 			continue
 		}
 		parallel += l.parallel
@@ -61,7 +61,7 @@ func (r *Registry) Estimate(provider int64, model string, prompt int) (Readiness
 		return Readiness{}, false
 	}
 	p := s.coldPlan(model)
-	if p != nil && !hostFits(s.Runtime, p.hostMB, s.pendingHost(model)) {
+	if p != nil && (!r.benchmarkAllows(s, model, p.lane, nil) || !hostFits(s.Runtime, p.hostMB, s.pendingHost(model))) {
 		return Readiness{}, false
 	}
 	if p == nil {

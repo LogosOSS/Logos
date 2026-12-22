@@ -172,7 +172,8 @@ func (r *Registry) debugState(rows []placementRow, policy string) map[string]any
 		if d.model == nil || d.modelName == nil {
 			continue
 		}
-		p.Models[*d.model] = debugModel(s, lanes, *d.modelName, counts[[2]int64{d.provider, *d.model}], d.reserved)
+		reserved := d.reserved || r.benchmarkHeldLocked(d.provider, *d.modelName, "")
+		p.Models[*d.model] = r.debugModel(s, lanes, *d.modelName, counts[[2]int64{d.provider, *d.model}], reserved)
 	}
 	return map[string]any{"queue_total": depth, "residency_policy": policy, "logosnode": map[string]any{"providers": providers, "tracked_requests": requests}}
 }
@@ -184,7 +185,7 @@ func metric(raw json.RawMessage) *float64 {
 	}
 	return &n
 }
-func debugModel(s *session, lanes []laneTelemetry, model string, owners ownership, reserved bool) map[string]any {
+func (r *Registry) debugModel(s *session, lanes []laneTelemetry, model string, owners ownership, reserved bool) map[string]any {
 	if owners.active == nil {
 		owners = ownership{map[int]int{}, map[int]int{}}
 	}
@@ -200,9 +201,6 @@ func debugModel(s *session, lanes []laneTelemetry, model string, owners ownershi
 		}
 		run, wait := metric(lane.Backend.Running), metric(lane.Backend.Waiting)
 		engines = append(engines, map[string]any{"lane_id": lane.ID, "runtime_state": lane.State, "requests_running": run, "queue_waiting": wait})
-		if lane.State != "stopped" && lane.State != "error" {
-			liveLanes++
-		}
 		if run != nil {
 			running += *run
 			hasRunning = true
@@ -221,16 +219,27 @@ func debugModel(s *session, lanes []laneTelemetry, model string, owners ownershi
 		}
 	}
 	loaded := false
+	full := false
 	if s != nil {
+		liveLanes = s.warm.liveLanes[model]
 		for _, l := range s.warm.lanes {
-			if l.model == model {
-				loaded = true
-				parallel += int(l.parallel)
-				if l.waiting == 0 && s.warm.healthy && !s.calibrating && (s.cold == nil || s.cold.lane != l.id) {
-					step += max(0, l.step-s.warm.fresh[l.id])
-				}
+			if l.model != model {
+				continue
+			}
+			loaded = true
+			parallel += int(l.parallel)
+			// A model-wide reservation is reported separately from engine headroom.
+			// A pin for another model removes only that particular lane.
+			if !reserved && !r.benchmarkAllows(s, model, l.id, nil) {
+				continue
+			}
+			if l.waiting == 0 && s.warm.healthy && !s.calibrating && (s.cold == nil || s.cold.lane != l.id) {
+				step += max(0, l.step-s.warm.fresh[l.id])
 			}
 		}
+		remaining := bookingLimit(liveLanes) - s.bookedModels[model]
+		full = remaining <= 0
+		step = min(step, max(0, remaining))
 	}
 	signals := map[string]any{}
 	if hasRunning {
@@ -248,11 +257,13 @@ func debugModel(s *session, lanes []laneTelemetry, model string, owners ownershi
 	}
 	admission := map[string]any{"can_admit": step > 0, "batch_limit": step, "reason": nil}
 	if step == 0 {
-		if loaded {
+		if full {
+			admission["reason"] = "worker_capacity"
+		} else if loaded {
 			admission["reason"] = "awaiting_signal"
 		} else {
 			admission["reason"] = "no_ready_lane"
 		}
 	}
-	return map[string]any{"model_name": model, "loaded": loaded, "active": active, "active_by_api_key": owners.active, "queue_depth": depth, "queued_by_api_key": owners.queued, "benchmark_active": benchmarkActive, "benchmark_queue_depth": benchmarkDepth, "benchmark_reserved": reserved, "max_capacity": 200 * max(1, liveLanes), "capacity_source": source, "lane_parallel": parallel, "scheduler_signals": signals, "engine_lanes": engines, "admission": admission}
+	return map[string]any{"model_name": model, "loaded": loaded, "active": active, "active_by_api_key": owners.active, "queue_depth": depth, "queued_by_api_key": owners.queued, "benchmark_active": benchmarkActive, "benchmark_queue_depth": benchmarkDepth, "benchmark_reserved": reserved, "max_capacity": bookingLimit(liveLanes), "capacity_source": source, "lane_parallel": parallel, "scheduler_signals": signals, "engine_lanes": engines, "admission": admission}
 }

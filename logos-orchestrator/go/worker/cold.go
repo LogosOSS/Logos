@@ -58,24 +58,35 @@ func (r *Registry) startColdLocked(model string, w *warmWaiter) {
 	if r.ColdGuards == nil || r.coldDisabled || w.ctx.Err() != nil {
 		return
 	}
-	for _, id := range w.providers {
+	chosen, best := r.coldCandidateLocked(model, w.providers, benchmarkPermit(w.ctx))
+	if chosen != nil {
+		chosen.cold = best
+		go r.runCold(chosen, best)
+	}
+}
+
+func (r *Registry) coldCandidateLocked(model string, providers []int64, permit *BenchmarkReservation) (*session, *coldProposal) {
+	for _, id := range providers {
 		s, err := r.active(id)
-		if err != nil || !s.HasStatus || s.calibrating || !slices.Contains(s.Capabilities, model) || !s.warm.healthy || r.cordonedLocked(id) || !r.benchmarkAllows(s, model, "", benchmarkPermit(w.ctx)) {
+		if err != nil || !s.HasStatus || s.calibrating || !slices.Contains(s.Capabilities, model) || !s.warm.healthy || r.cordonedLocked(id) || !r.benchmarkAllows(s, model, "", permit) {
 			continue
 		}
-		if s.cold != nil && s.cold.model == model || slices.ContainsFunc(s.warm.lanes, func(l warmLane) bool { return l.model == model }) {
-			return
+		if s.cold != nil && s.cold.model == model && r.benchmarkAllows(s, model, s.cold.lane, permit) {
+			return nil, nil
+		}
+		if slices.ContainsFunc(s.warm.lanes, func(l warmLane) bool { return r.canUseWarmLane(s, l, model, permit) }) {
+			return nil, nil
 		}
 	}
 	var best *coldProposal
 	var chosen *session
-	for _, id := range w.providers {
+	for _, id := range providers {
 		s, err := r.active(id)
 		if err != nil || !s.HasStatus || s.cold != nil || s.residency.mutating() || s.calibrating || !slices.Contains(s.Capabilities, model) || !s.warm.healthy || r.cordonedLocked(id) || time.Now().Before(r.coldCooldown[coldKey{id, model}]) {
 			continue
 		}
 		p := s.coldPlan(model)
-		if p == nil || !r.benchmarkAllows(s, model, p.lane, benchmarkPermit(w.ctx)) {
+		if p == nil || !r.benchmarkAllows(s, model, p.lane, permit) {
 			continue
 		}
 		if !s.actions[r.replicaCommand(p)] {
@@ -85,10 +96,7 @@ func (r *Registry) startColdLocked(model string, w *warmWaiter) {
 			best, chosen = p, s
 		}
 	}
-	if chosen != nil {
-		chosen.cold = best
-		go r.runCold(chosen, best)
-	}
+	return chosen, best
 }
 
 func (r *Registry) stillNeedsCold(s *session, p *coldProposal) bool {

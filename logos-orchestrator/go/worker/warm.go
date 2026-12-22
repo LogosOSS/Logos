@@ -18,8 +18,16 @@ type warmState struct {
 	bookings             map[*WarmLease]replicaWork
 	lanes                []warmLane
 	active, fresh, turns map[string]int
+	liveLanes            map[string]int
 	healthy              bool
 }
+
+// Each runtime lane contributes a fixed share to the model's in-flight limit.
+// num_parallel and free KV space pace new work between reports independently.
+func bookingLimit(liveLanes int) int {
+	return 200 * max(1, liveLanes)
+}
+
 type warmLane struct {
 	id, model                           string
 	window, step                        int
@@ -68,11 +76,16 @@ func (s *warmState) observe(snapshot map[string]json.RawMessage) {
 		s.turns = map[string]int{}
 		s.active = map[string]int{}
 		s.fresh = map[string]int{}
+		s.liveLanes = map[string]int{}
 	}
 	clear(s.fresh)
+	clear(s.liveLanes)
 	live := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		live[row.ID] = true
+		if row.Model != "" && row.ID != "" && row.State != "stopped" && row.State != "error" {
+			s.liveLanes[row.Model]++
+		}
 		if row.ID == "" || row.Model == "" || row.Cold || row.Sleep == "sleeping" || (row.State != "loaded" && row.State != "running") {
 			continue
 		}
@@ -137,6 +150,10 @@ func (r *Registry) wakeScheduler() {
 		r.warmChanged = nil
 	}
 }
+func (r *Registry) canUseWarmLane(s *session, l warmLane, model string, permit *BenchmarkReservation) bool {
+	return l.model == model && (s.cold == nil || s.cold.lane != l.id) && !s.residency.blocked(l.id) && r.benchmarkAllows(s, model, l.id, permit)
+}
+
 func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int, preferred int64, permit *BenchmarkReservation) *WarmLease {
 	var chosen *session
 	var best laneRank
@@ -148,8 +165,9 @@ func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int
 		if len(s.Capabilities) > 0 && !slices.Contains(s.Capabilities, model) {
 			continue
 		}
+		full := s.bookedModels[model] >= bookingLimit(s.warm.liveLanes[model])
 		for _, l := range s.warm.lanes {
-			if l.model != model || s.cold != nil && s.cold.lane == l.id || s.residency.blocked(l.id) || !r.benchmarkAllows(s, model, l.id, permit) {
+			if !r.canUseWarmLane(s, l, model, permit) {
 				continue
 			}
 			fresh := s.warm.fresh[l.id]
@@ -163,7 +181,7 @@ func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int
 			}
 			// A shorter idle lane must not displace a fitting lane whose queue can drain.
 			// Wait for the worker's next status if the best fit has engine pressure.
-			if fresh >= l.step {
+			if full || fresh >= l.step {
 				rank.waiting = max(1.0, rank.waiting)
 			}
 			if chosen == nil || rank.compare(best) < 0 {
