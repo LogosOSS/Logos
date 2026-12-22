@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 
-	"logos.local/orchestrator/protocols"
 	"logos.local/orchestrator/worker"
 )
 
@@ -118,16 +117,6 @@ func (a *effortAttempt) adapt(body []byte) bool {
 	return a.retried
 }
 
-func providerFailure(status int, raw []byte) (int, []byte) {
-	var body any
-	if len(raw) > 0 && json.Unmarshal(raw, &body) != nil {
-		body = string(raw)
-	}
-	status, out := protocols.NormalizeError(status, body)
-	data, _ := json.Marshal(out)
-	return status, data
-}
-
 var errInvalidWorkerResponse = errors.New("Invalid worker response")
 
 func (a *effortAttempt) infer(call func() (worker.Frame, error)) (laneReply, error) {
@@ -150,7 +139,7 @@ func (a *effortAttempt) infer(call func() (worker.Frame, error)) (laneReply, err
 			if a.adapt(result.Body) {
 				continue
 			}
-			result.Status, result.Body = providerFailure(result.Status, result.Body)
+			result.normalizeFailure()
 		}
 		return result, nil
 	}

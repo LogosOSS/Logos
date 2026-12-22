@@ -8,17 +8,7 @@ import (
 	"strings"
 
 	"logos.local/gateway/billingcounts"
-	"logos.local/orchestrator/monitoring"
 )
-
-type laneReply struct {
-	Perf     map[string]monitoring.Span `json:"perf"`
-	Status   int                        `json:"status_code"`
-	Headers  map[string]string          `json:"headers"`
-	Body     json.RawMessage            `json:"body"`
-	Encoding *string                    `json:"body_encoding"`
-	Base64   *string                    `json:"body_base64"`
-}
 
 // Preserve the upstream representation on HTTP. Local jobs get a JSON value
 // so their poll result can carry binary data without changing its encoding.

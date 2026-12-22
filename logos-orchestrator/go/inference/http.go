@@ -386,10 +386,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 			return
 		}
 		if result.Status >= 400 {
-			reason = fmt.Sprintf("Provider HTTP %d", result.Status)
-			if result.Status == http.StatusGatewayTimeout {
-				status = "timeout"
-			}
+			status, reason = result.failure()
 		} else {
 			if err := outcome.reply(result.Body); err != nil {
 				fail(502, "Invalid provider response")
