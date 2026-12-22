@@ -85,6 +85,17 @@ func previousIDs(c change) []string {
 	}
 }
 
+// An existing container can recover while its dependencies restart. Only
+// replacements have to pass their first health check without a restart.
+func failedCoreStartup(item containerInfo, before []string) bool {
+	if slices.Contains(before, item.ID) {
+		return false
+	}
+	exited := item.State.Status == "exited" || item.State.Status == "dead"
+	return (exited && item.State.ExitCode != 0) || item.State.Restarting ||
+		item.RestartCount > 0 || item.State.Health.Status == "unhealthy"
+}
+
 func (e engine) checkProject(ctx context.Context, c change) (bool, []string, error) {
 	servicesRaw, err := e.compose(ctx, time.Minute, "", "config", "--services")
 	if err != nil {
@@ -100,11 +111,8 @@ func (e engine) checkProject(ctx context.Context, c change) (bool, []string, err
 	for _, item := range items {
 		service := item.Config.Labels[serviceLabel]
 		grouped[service] = append(grouped[service], item)
-		if e.kind == "core" {
-			fresh := !slices.Contains(before, item.ID)
-			if fresh && ((item.State.Status == "exited" || item.State.Status == "dead") && item.State.ExitCode != 0 || item.State.Restarting || item.RestartCount > 0) || item.State.Health.Status == "unhealthy" {
-				return false, []string{service}, fmt.Errorf("%s failed the container health check (status %s, exit %d, restarts %d)", service, item.State.Status, item.State.ExitCode, item.RestartCount)
-			}
+		if e.kind == "core" && failedCoreStartup(item, before) {
+			return false, []string{service}, fmt.Errorf("%s failed the container health check (status %s, exit %d, restarts %d)", service, item.State.Status, item.State.ExitCode, item.RestartCount)
 		}
 	}
 	var waiting []string
@@ -182,7 +190,7 @@ func (e engine) verifyProject(ctx context.Context, c change) error {
 			err = fmt.Errorf("not ready after %s: %s", timeout, strings.Join(services, ", "))
 		}
 		if err != nil {
-			if len(services) > 0 {
+			if len(services) > 0 && c.stringValue("failure_logs") == "" {
 				args := append([]string{"logs", "--no-color", "--tail", "30"}, services...)
 				output, _ := e.compose(ctx, queryTimeout, "", args...)
 				c.Record["failure_logs"] = output[max(0, len(output)-6000):]

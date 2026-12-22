@@ -87,6 +87,8 @@ func recordDefaults(directory string) Record {
 	}
 	record["sole_replica_models"] = []any{}
 	record["previous_container_ids"] = []any{}
+	record["rollback_images_kept"] = false
+	record["previous_tag"] = ""
 	record["failure_logs"] = ""
 	record["from_logos"] = false
 	record["compose_settled"] = false

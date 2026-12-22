@@ -126,7 +126,7 @@ func (c change) beforeFinish(outcome string) {
 		return
 	}
 	e := configuredEngine(false)
-	if e.kind != "worker" {
+	if e.kind == "agent_worker" {
 		return
 	}
 	if maintenanceEnabled() && c.stringValue("cordoned_at") != "" && c.stringValue("cordon_released_at") == "" {
@@ -173,6 +173,12 @@ func (e *engine) deployPhase(ctx context.Context, c change) error {
 				ids = append(ids, item.ID)
 			}
 			c.Record["previous_container_ids"] = ids
+			if e.kind == "core" {
+				e.prepareCoreRollback(ctx, c, items)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+			}
 		}
 		return c.advance("pulling", "deploying tag "+tag)
 	case "pulling":
@@ -181,6 +187,9 @@ func (e *engine) deployPhase(ctx context.Context, c change) error {
 			err = e.pullService(ctx, c)
 		} else {
 			_, err = e.compose(ctx, interval("PULL_TIMEOUT_S", 30*time.Minute, false), tag, "pull")
+			if err == nil {
+				err = e.checkBindSources(ctx, tag)
+			}
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -202,7 +211,7 @@ func (e *engine) deployPhase(ctx context.Context, c change) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return c.finish("failed", "swap_failed", err.Error())
+			return c.failProject("swap_failed", err.Error())
 		}
 		return c.advance("verifying", "checking services for "+tag)
 	case "verifying":
@@ -229,7 +238,7 @@ func (e *engine) deployPhase(ctx context.Context, c change) error {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				return c.finish("failed", "verify_failed", err.Error())
+				return c.failProject("verify_failed", err.Error())
 			}
 			before := previousIDs(c)
 			if len(before) > 0 {
@@ -250,6 +259,9 @@ func (e *engine) deployPhase(ctx context.Context, c change) error {
 		}
 		return c.finish("succeeded", "", "now running tag "+tag)
 	case "rolling_back":
+		if e.kind == "core" {
+			return e.rollbackCore(ctx, c)
+		}
 		if e.kind == "worker" {
 			return c.rollback(ctx, *e, "previous_compose_file")
 		}
@@ -305,9 +317,13 @@ func recordError(ctx context.Context, c change, e engine, cause error) {
 		reason := fmt.Sprintf("the node manager failed %d times: %v", n, cause)
 		if c.stringValue("phase") == "rolling_back" {
 			err = c.finish("failed", "rollback_failed", reason)
-		} else if e.kind == "worker" && (c.stringValue("phase") == "swapping" || c.stringValue("phase") == "verifying") {
-			c.captureLogs(ctx, e)
-			err = c.failOver("internal_error", reason)
+		} else if c.stringValue("phase") == "swapping" || c.stringValue("phase") == "verifying" {
+			if e.kind == "worker" {
+				c.captureLogs(ctx, e)
+				err = c.failOver("internal_error", reason)
+			} else {
+				err = c.failProject("internal_error", reason)
+			}
 		} else {
 			err = c.finish("failed", "internal_error", reason)
 		}

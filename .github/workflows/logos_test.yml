@@ -152,14 +152,18 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Test the Go node manager
+        env:
+          CORE_TEST_IMAGE: golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52
         run: |
           mkdir -p "$RUNNER_TEMP/node-manager-coverage" logos-node-manager/go/coverage
           docker run --rm --network none -e GOTOOLCHAIN=local \
             -v "$PWD/logos-node-manager/go:/src:ro" -w /src -v "$RUNNER_TEMP/node-manager-coverage:/out" \
-            golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
+            "$CORE_TEST_IMAGE" sh -ec '
               go vet -mod=readonly ./...
               go test -mod=readonly -race -count=1 -coverprofile=/out/node-manager.out ./...
+              go test -mod=readonly -tags=dockerintegration -c -o /out/core-rollback .
             '
+          "$RUNNER_TEMP/node-manager-coverage/core-rollback" -test.run '^TestCoreRollbackWithDockerCompose$' -test.v -test.timeout 2m
 
       - name: Exercise GPU worker and node manager replacements and rollbacks
         env:

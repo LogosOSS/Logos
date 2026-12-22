@@ -163,6 +163,11 @@ func (e *engine) prepare(ctx context.Context, c change) error {
 	e.activeFile = c.stringValue("compose_file")
 	e.loadPins(c)
 	phase := c.stringValue("phase")
+	// Recovery needs only the previous release, even if the rejected
+	// bundle has already disappeared when the manager restarts.
+	if !e.self && e.kind == "core" && phase == "rolling_back" {
+		return nil
+	}
 	if !e.self && (c.Record["compose_settled"] == true || (phase != "queued" && phase != "pulling")) {
 		if e.activeFile != "" {
 			_, err := os.Stat(e.activeFile)

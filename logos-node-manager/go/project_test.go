@@ -30,6 +30,7 @@ func TestCoreDeploymentChecksAllReplicasAndPublicAPI(t *testing.T) {
 case "$*" in
     'ps '*) echo ids ;;
     'inspect '*) cat "$NODE_MANAGER_PROJECT_DIR/current" ;;
+    *'config --format json') echo '{"services":{}}' ;;
     *'config --services') printf '%s\n' logos-webservice logos-gateway logos-agent ;;
     *' up '*) cp "$NODE_MANAGER_PROJECT_DIR/next" "$NODE_MANAGER_PROJECT_DIR/current" ;;
     *'logs --no-color'*) echo incident ;;
