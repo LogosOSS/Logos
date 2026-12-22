@@ -297,14 +297,70 @@ func calibrationBusy(s *session) bool {
 	return false
 }
 
+func (r *Registry) automaticCalibrationEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_CALIB_ENABLED"))) {
+	case "false", "0", "no", "off":
+		return false
+	}
+	return r.ColdGuards != nil
+}
+
+// Check the same worker capabilities, model profiles and administrative locks
+// for admission and dispatch. A draining lane postpones dispatch only.
+func (r *Registry) calibrationCandidate(ctx context.Context, id int64) (*session, calibrationInfo, bool, error) {
+	r.mu.Lock()
+	s, err := r.active(id)
+	eligible := err == nil && s.HasStatus && s.warm.healthy && !s.calibrating && !r.cordonedLocked(id) && !r.benchmarkHeldLocked(id, "", "") &&
+		s.actions["start_calibration_session"] && s.actions["stop_calibration_session"] && s.actions["get_calibration_status"]
+	var info calibrationInfo
+	var busy bool
+	if eligible {
+		info = r.calibrationInfoLocked(s)
+		eligible = slices.ContainsFunc(info.needing, func(m string) bool { return !slices.Contains(info.skip, m) })
+		busy = calibrationBusy(s) || s.residency.mutating() || s.cold != nil
+	}
+	r.mu.Unlock()
+	if !eligible {
+		return nil, info, false, nil
+	}
+	allowed, err := r.ColdGuards.ColdAllowed(ctx, id, "", "*", true)
+	if err != nil || !allowed {
+		return nil, info, false, err
+	}
+	return s, info, busy, nil
+}
+
+// PendingCalibration checks priority without starting work or consuming an attempt.
+func (r *Registry) PendingCalibration(ctx context.Context, inWindow bool) (bool, error) {
+	if !inWindow || !r.automaticCalibrationEnabled() {
+		return false, nil
+	}
+	if !r.calibrationTickMu.TryLock() {
+		return true, nil
+	}
+	defer r.calibrationTickMu.Unlock()
+	r.mu.Lock()
+	ids := slices.Sorted(maps.Keys(r.sessions))
+	r.mu.Unlock()
+	for _, id := range ids {
+		if r.calibrationWindow.inside && r.calibrationWindow.attempted[id] {
+			continue
+		}
+		s, _, _, err := r.calibrationCandidate(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		if s != nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // CalibrationTick runs before nightly benchmarks in their shared maintenance
 // window. A queued calibration also holds the benchmark slot while a lane drains.
 func (r *Registry) CalibrationTick(ctx context.Context, inWindow bool, limit int) (bool, error) {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_CALIB_ENABLED"))) {
-	case "false", "0", "no", "off":
-		return false, nil
-	}
-	if r.ColdGuards == nil {
+	if !r.automaticCalibrationEnabled() {
 		return false, nil
 	}
 	r.calibrationTickMu.Lock()
@@ -355,25 +411,11 @@ func (r *Registry) CalibrationTick(ctx context.Context, inWindow bool, limit int
 		if c.attempted[id] {
 			continue
 		}
-		r.mu.Lock()
-		s, e := r.active(id)
-		eligible := e == nil && s.HasStatus && s.warm.healthy && !s.calibrating && !r.cordonedLocked(id) && !r.benchmarkHeldLocked(id, "", "") && s.actions["start_calibration_session"] && s.actions["stop_calibration_session"] && s.actions["get_calibration_status"]
-		var info calibrationInfo
-		var busy bool
-		if eligible {
-			info = r.calibrationInfoLocked(s)
-			eligible = slices.ContainsFunc(info.needing, func(m string) bool { return !slices.Contains(info.skip, m) })
-			busy = calibrationBusy(s) || s.residency.mutating() || s.cold != nil
-		}
-		r.mu.Unlock()
-		if !eligible {
-			continue
-		}
-		allowed, e := r.ColdGuards.ColdAllowed(ctx, id, "", "*", true)
+		s, info, busy, e := r.calibrationCandidate(ctx, id)
 		if e != nil {
 			return true, e
 		}
-		if !allowed {
+		if s == nil {
 			continue
 		}
 		wait = true

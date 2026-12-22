@@ -160,8 +160,11 @@ func (a *API) waves(ctx context.Context, cluster *sql.Conn, limit int) error {
 		if e != nil {
 			return e
 		}
-		if active || len(a.Registry.CalibratingProviders()) > 0 {
+		if active {
 			return nil
+		}
+		if pending, err := a.benchmarksMustWait(ctx, true); err != nil || pending {
+			return err
 		}
 		rows, e := a.schedules(ctx, false)
 		if e != nil {

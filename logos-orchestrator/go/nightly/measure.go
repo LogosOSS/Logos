@@ -115,6 +115,11 @@ func (x *execution) trial(ctx context.Context, s, search data, meta *snapshot, b
 		if _, e := x.api.checked(ctx, x.pair, time.Now()); e != nil {
 			return measurement{}, e
 		}
+		if pending, e := x.api.benchmarksMustWait(ctx, true); e != nil {
+			return measurement{}, e
+		} else if pending {
+			return measurement{}, stopped("calibration_pending")
+		}
 		snapshot, e := x.api.Registry.Snapshot(x.target.Provider)
 		if e != nil || !snapshot.HasStatus || sub(runtimeData(snapshot), "node_health", "healthy") == false {
 			return measurement{}, errors.New("worker is no longer healthy")
@@ -295,7 +300,9 @@ func (x *execution) measureRound(ctx context.Context, s, r, l data, canAdopt boo
 		}
 	}
 	for index := startIndex; index <= limit+1; index++ {
-		if len(x.api.Registry.CalibratingProviders()) > 0 {
+		if pending, e := x.api.benchmarksMustWait(ctx, true); e != nil {
+			return res, e
+		} else if pending {
 			res.state = "calibration_pending"
 			break
 		}
@@ -425,7 +432,9 @@ func (x *execution) run(ctx context.Context) (string, data, error) {
 		if x.journal["adoption"] != nil {
 			return "continuing", res.search, nil
 		}
-		if len(x.api.Registry.CalibratingProviders()) > 0 {
+		if pending, e := x.api.benchmarksMustWait(ctx, true); e != nil {
+			return "", res.search, e
+		} else if pending {
 			return "calibration_pending", res.search, nil
 		}
 		j := maps.Clone(x.journal)

@@ -90,6 +90,18 @@ type admittedRun struct {
 	providerName, model string
 }
 
+// Live calibration always has priority. Queued work holds its place only
+// within the maintenance window, including while its worker is draining.
+func (a *API) benchmarksMustWait(ctx context.Context, inWindow bool) (bool, error) {
+	if a.Registry == nil {
+		return false, nil
+	}
+	if len(a.Registry.CalibratingProviders()) > 0 {
+		return true, nil
+	}
+	return a.Registry.PendingCalibration(ctx, inWindow)
+}
+
 func (a *API) submitBenchmark(ctx context.Context, req runRequest, kind string, parent *worker.BenchmarkReservation, baseline data) (int64, <-chan struct{}, error) {
 	accepted, e := a.admitBenchmark(ctx, req, kind, parent, baseline)
 	return accepted.id, accepted.done, e
@@ -115,13 +127,23 @@ func (a *API) admitBenchmark(ctx context.Context, req runRequest, kind string, p
 			return admittedRun{}, e
 		}
 	}
+	if kind == "" && a.Registry != nil {
+		inWindow, err := a.canStart(ctx, time.Now())
+		if err != nil {
+			return admittedRun{}, err
+		}
+		pending, err := a.benchmarksMustWait(ctx, inWindow)
+		if err != nil {
+			return admittedRun{}, err
+		}
+		if pending {
+			return admittedRun{}, busy("Calibration has priority over benchmarks")
+		}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.stopping {
 		return admittedRun{}, busy("Benchmark service is stopping")
-	}
-	if kind == "" && a.Registry != nil && len(a.Registry.CalibratingProviders()) > 0 {
-		return admittedRun{}, busy("Calibration has priority over benchmarks")
 	}
 	if kind != "" {
 		ready, e := a.canStart(ctx, time.Now())
