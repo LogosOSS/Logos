@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -26,6 +27,7 @@ import (
 
 const agentBodyLimit = 32 << 20
 const agentIdle = 30 * time.Minute
+const agentRelayLockNamespace = 0x4c4f474f
 
 type agentState struct{ activeRemote atomic.Int32 }
 
@@ -36,6 +38,7 @@ var agentRetryAfter = regexp.MustCompile("^[0-9]{1,5}$")
 
 type agentIdentity struct {
 	session           int64
+	workspace         int
 	provider, modelID int
 	model, target     string
 }
@@ -45,7 +48,7 @@ func (g *Gateway) lookupAgentGrant(ctx context.Context, hash, tag string, withCr
 	var grant agentIdentity
 	var credential, base string
 	var permitted bool
-	err := g.db.QueryRowContext(ctx, `SELECT s.id,p.id,m.id,m.name,p.base_url,
+	err := g.db.QueryRowContext(ctx, `SELECT s.id,s.workspace_id,p.id,m.id,m.name,p.base_url,
  CASE WHEN $3 THEN coalesce(nullif(mp.api_key,''),p.api_key,'') ELSE '' END,
  ((s.team_repository_id IS NULL AND s.repo_slug IS NULL AND s.trigger_kind IS DISTINCT FROM 'analysis')
 	OR EXISTS (SELECT 1 FROM team_repositories tr JOIN team_privacy_providers pp ON pp.team_id=tr.team_id
@@ -62,7 +65,7 @@ func (g *Gateway) lookupAgentGrant(ctx context.Context, hash, tag string, withCr
 	AND ((lower(btrim(coalesce(p.auth_name,'')))='' AND coalesce(p.auth_format,'')='')
 	     OR (lower(btrim(coalesce(p.auth_name,''))) IN ('','authorization') AND p.auth_format='Bearer {}'))
 	AND s.status IN ('starting','running') AND COALESCE(s.error,'') NOT LIKE 'cancel_requested:%'`, hash, tag, withCredential).Scan(
-		&grant.session, &grant.provider, &grant.modelID, &grant.model, &base, &credential, &permitted)
+		&grant.session, &grant.workspace, &grant.provider, &grant.modelID, &grant.model, &base, &credential, &permitted)
 	if err == nil {
 		grant.target, _ = agentTarget(base)
 	}
@@ -188,6 +191,117 @@ func (g *Gateway) releaseAgentRelay() {
 	g.release()
 }
 
+type agentActivityReader struct {
+	io.Reader
+	activity *atomic.Int64
+	start    time.Time
+}
+
+func (r agentActivityReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.activity.Store(int64(time.Since(r.start)))
+	}
+	return n, err
+}
+
+// reserveAgentRelay serializes agent reservations for one source provider and
+// checks its current policy in the same transaction that creates the hold.
+func (g *Gateway) reserveAgentRelay(ctx context.Context, grant agentIdentity, start time.Time) (int, *admissionFailure) {
+	tx, err := g.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, &admissionFailure{503, "Agent relay is unavailable", err}
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1,$2)`, agentRelayLockNamespace, grant.provider); err != nil {
+		return 0, &admissionFailure{503, "Agent relay is unavailable", err}
+	}
+	var limit sql.NullInt64
+	var spent int64
+	err = tx.QueryRowContext(ctx, `WITH month AS (
+ SELECT date_trunc('month',statement_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS start
+), policy AS (
+ SELECT p.limit_micro_cents FROM provider_spend_policies p CROSS JOIN month
+ WHERE p.provider_id=$1 AND p.effective_month<=(month.start AT TIME ZONE 'UTC')::date
+ ORDER BY p.effective_month DESC LIMIT 1
+)
+SELECT (SELECT limit_micro_cents FROM policy),
+ (SELECT coalesce(sum(settled_cost_micro_cents),0) FROM log_entry CROSS JOIN month
+   WHERE provider_id=$1 AND timestamp_request>=month.start AND timestamp_request<month.start+interval '1 month'
+    AND cost_finalized AND settled_cost_micro_cents>0 AND result_status IN ('success','error','timeout'))+
+ (SELECT coalesce(sum(lec.cost_micro_cents),0) FROM log_entry le JOIN log_entry_cost lec ON lec.log_entry_id=le.id CROSS JOIN month
+   WHERE le.provider_id=$1 AND le.timestamp_request>=month.start AND le.timestamp_request<month.start+interval '1 month'
+    AND le.cost_finalized IS NOT TRUE AND le.result_status IN ('success','error','timeout'))+
+ (SELECT coalesce(sum(settled_cost_micro_cents),0) FROM log_entry CROSS JOIN month
+   WHERE provider_id=$1 AND timestamp_request>=month.start AND timestamp_request<month.start+interval '1 month'
+    AND result_status IS NULL AND request_id LIKE 'gw-%' AND settled_cost_micro_cents>0)`, grant.provider).Scan(&limit, &spent)
+	if err != nil {
+		return 0, &admissionFailure{503, "Agent relay is unavailable", err}
+	}
+	if limit.Valid && spent >= limit.Int64 {
+		return 0, &admissionFailure{402, "Provider monthly spend limit reached", nil}
+	}
+	forwarded := time.Now()
+	if start.IsZero() || start.After(forwarded) {
+		start = forwarded
+	}
+	var id int
+	err = tx.QueryRowContext(ctx, `INSERT INTO log_entry
+ (timestamp_request,timestamp_forwarding,model_id,provider_id,request_id,cost_finalized,settled_cost_micro_cents,privacy_level,classification_statistics)
+ VALUES($1,$2,$3,$4,'gw-agent-'||gen_random_uuid(),true,$5,'BILLING',
+  jsonb_build_object('source',jsonb_build_object('kind','agent_relay','session_id',$6::bigint,'workspace_id',$7::integer))) RETURNING id`,
+		optionalTime(start), optionalTime(forwarded), grant.modelID, grant.provider, g.admission.config.estimate(), grant.session, grant.workspace).Scan(&id)
+	if err != nil {
+		return 0, &admissionFailure{503, "Agent relay is unavailable", err}
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, &admissionFailure{503, "Agent relay is unavailable", err}
+	}
+	return id, nil
+}
+
+// relayAgentJSON preserves incremental writes while projecting a bounded copy
+// of the complete JSON structure for source-side usage observation.
+func (g *Gateway) relayAgentJSON(ctx context.Context, w http.ResponseWriter, body io.Reader, d deployment, c *capture, t *timing) error {
+	rd := readUpstream(ctx, body)
+	projection := imageProjection{}
+	var responseBytes int64
+	buf := make([]byte, chunkBytes)
+	for {
+		n, err := rd.Read(buf)
+		if n > 0 {
+			responseBytes += int64(n)
+			c.outputChars = max(c.outputChars, responseBytes)
+			for _, b := range buf[:n] {
+				projection.put(b)
+			}
+			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+				return writeErr
+			}
+			if flushErr := http.NewResponseController(w).Flush(); flushErr != nil {
+				return flushErr
+			}
+		}
+		if err != nil {
+			if at := rd.latest.Load(); at != nil {
+				t.end = *at
+			}
+			if errors.Is(err, io.EOF) {
+				if !projection.overflow && len(projection.data) > 0 {
+					observer := *g
+					observer.db = nil
+					observer.observe(ctx, d, c, projection.data, t, rd.first)
+				}
+				if t.first.IsZero() {
+					t.first = rd.first
+				}
+				return nil
+			}
+			return err
+		}
+	}
+}
+
 func (g *Gateway) agentMessages(w http.ResponseWriter, r *http.Request, hash, tag, beta string) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -268,9 +382,27 @@ func (g *Gateway) agentMessages(w http.ResponseWriter, r *http.Request, hash, ta
 	if beta != "" {
 		req.Header.Set("anthropic-beta", beta)
 	}
+	id, reservationFailure := g.reserveAgentRelay(ctx, grant, start)
+	if reservationFailure != nil {
+		reject(w, reservationFailure.message, reservationFailure.status)
+		return
+	}
+	d := deployment{model: grant.modelID, provider: grant.provider, dialect: nativeMessages}
+	t := timing{}
+	c := capture{tokenOperation: true}
+	failure := ""
+	defer func() {
+		if err := g.settle(id, t, c, failure); err != nil {
+			log.Printf("settle agent relay %d: %T", id, err)
+		}
+	}()
 	client := http.Client{Transport: g.client.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	c.chargeUnknown = true
+	t.call = time.Now()
 	resp, err := client.Do(req)
+	t.end = time.Now()
 	if err != nil {
+		failure = "remote inference dispatch failed"
 		if ctx.Err() != nil {
 			reject(w, "Agent inference grant is invalid", 401)
 		} else {
@@ -280,12 +412,15 @@ func (g *Gateway) agentMessages(w http.ResponseWriter, r *http.Request, hash, ta
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		c.chargeUnknown = false
+		failure = "remote inference HTTP " + strconv.Itoa(resp.StatusCode)
 		agentHTTPError(w, resp)
 		return
 	}
 	ct := resp.Header.Get("Content-Type")
 	typ, _, err := mime.ParseMediaType(ct)
 	if len(ct) > 128 || err != nil || (typ != "application/json" && typ != "text/event-stream") {
+		failure = "invalid remote inference response"
 		reject(w, "Invalid remote inference response", 502)
 		return
 	}
@@ -293,25 +428,36 @@ func (g *Gateway) agentMessages(w http.ResponseWriter, r *http.Request, hash, ta
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(resp.StatusCode)
-	control := http.NewResponseController(w)
-	buf := make([]byte, 8192)
-	for {
-		n, e := resp.Body.Read(buf)
-		if n > 0 {
-			activity.Store(int64(time.Since(start)))
-			if _, e := w.Write(buf[:n]); e != nil {
-				return
-			}
-			if e := control.Flush(); e != nil {
-				return
-			}
+	observed := *g
+	observed.db = nil
+	reader := agentActivityReader{Reader: resp.Body, activity: &activity, start: start}
+	if typ == "application/json" {
+		err = observed.relayAgentJSON(ctx, w, reader, d, &c, &t)
+	} else {
+		rd := readUpstream(ctx, reader)
+		err = observed.stream(ctx, d, rd, &streamWriter{w: w}, &c, &t)
+		if at := rd.latest.Load(); at != nil {
+			t.end = *at
 		}
-		if e != nil {
-			if !errors.Is(e, io.EOF) {
-				panic(http.ErrAbortHandler)
-			}
-			return
+		if t.first.IsZero() {
+			t.first = rd.first
 		}
+	}
+	if c.providerError != "" {
+		failure = c.providerError
+	}
+	if err != nil {
+		failure = "remote inference response interrupted"
+		if !c.final {
+			c.estimate(body)
+		}
+		if ctx.Err() == nil {
+			panic(http.ErrAbortHandler)
+		}
+		return
+	}
+	if !c.final {
+		c.estimate(body)
 	}
 }
 

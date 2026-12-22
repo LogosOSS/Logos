@@ -61,9 +61,21 @@ func TestAgentSessionRelayPostgres(t *testing.T) {
 			w.WriteHeader(400)
 			return
 		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			upstreamErr <- err
+			w.WriteHeader(400)
+			return
+		}
 		upstreamErr <- nil
+		if !strings.Contains(string(body), `"stream":true`) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"type":"message","content":[{"type":"text","text":"ready"}],"usage":{"input_tokens":10,"output_tokens":4}}`)
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		io.WriteString(w, "data: ready\n\n")
+		io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":6,\"output_tokens\":0}}}\n\n")
+		io.WriteString(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":3}}\n\n")
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 		close(disconnected)
@@ -103,9 +115,13 @@ func TestAgentSessionRelayPostgres(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
-	request := func(tag string) *http.Response {
+	request := func(tag string, stream bool) *http.Response {
 		t.Helper()
-		r, e := http.NewRequestWithContext(ctx, "POST", server.URL+"/v1/messages?beta=true", strings.NewReader(`{"model":"agent-gateway-test"}`))
+		body := `{"model":"agent-gateway-test"}`
+		if stream {
+			body = `{"model":"agent-gateway-test","stream":true}`
+		}
+		r, e := http.NewRequestWithContext(ctx, "POST", server.URL+"/v1/messages?beta=true", strings.NewReader(body))
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -121,16 +137,67 @@ func TestAgentSessionRelayPostgres(t *testing.T) {
 		}
 		return resp
 	}
-	resp := request("agent:127.0.0.1")
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		msg, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status %d %s", resp.StatusCode, msg)
+	jsonResponse := request("agent:127.0.0.1", false)
+	jsonBody, _ := io.ReadAll(jsonResponse.Body)
+	jsonResponse.Body.Close()
+	if jsonResponse.StatusCode != 200 || !strings.Contains(string(jsonBody), `"input_tokens":10`) {
+		t.Fatalf("JSON status %d %s", jsonResponse.StatusCode, jsonBody)
 	}
 	if e := <-upstreamErr; e != nil {
 		t.Fatal(e)
 	}
-	foreign := request("agent:127.0.0.2")
+	var firstID, recordedProvider, recordedModel int
+	var firstCost int64
+	var firstStatus, sourceKind string
+	var sourceSession int64
+	var sourceWorkspace int
+	var firstFinal bool
+	e = db.QueryRow(`SELECT id,provider_id,model_id,settled_cost_micro_cents,result_status,cost_finalized,
+		classification_statistics #>> '{source,kind}',(classification_statistics #>> '{source,session_id}')::bigint,
+		(classification_statistics #>> '{source,workspace_id}')::integer
+		FROM log_entry WHERE request_id LIKE 'gw-agent-%' AND classification_statistics #>> '{source,session_id}'=$1
+		ORDER BY id LIMIT 1`, fmt.Sprint(sid)).Scan(&firstID, &recordedProvider, &recordedModel, &firstCost, &firstStatus, &firstFinal,
+		&sourceKind, &sourceSession, &sourceWorkspace)
+	if e != nil || recordedProvider != pid || recordedModel != mid || firstCost <= 0 || firstStatus != "success" || !firstFinal ||
+		sourceKind != "agent_relay" || sourceSession != int64(sid) || sourceWorkspace != wid {
+		t.Fatalf("JSON relay accounting: id=%d provider=%d model=%d cost=%d status=%s final=%v source=%s/%d/%d err=%v",
+			firstID, recordedProvider, recordedModel, firstCost, firstStatus, firstFinal, sourceKind, sourceSession, sourceWorkspace, e)
+	}
+	exec(`INSERT INTO provider_spend_policies(provider_id,effective_month,limit_micro_cents)
+		VALUES($1,date_trunc('month',CURRENT_DATE)::date,$2)`, pid, firstCost)
+	a.caps.blocked.Store(&providerLease{expires: time.Now().Add(time.Minute), providers: map[int]bool{}})
+	blocked := request("agent:127.0.0.1", false)
+	blocked.Body.Close()
+	if blocked.StatusCode != 402 {
+		t.Fatalf("stale cap snapshot admitted a second relay: %d", blocked.StatusCode)
+	}
+	exec("DELETE FROM provider_spend_policies WHERE provider_id=$1", pid)
+	if e := a.refreshProviderCaps(t.Context()); e != nil {
+		t.Fatal(e)
+	}
+	resp := request("agent:127.0.0.1", true)
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		msg, _ := io.ReadAll(resp.Body)
+		t.Fatalf("SSE status %d %s", resp.StatusCode, msg)
+	}
+	if e := <-upstreamErr; e != nil {
+		t.Fatal(e)
+	}
+	var streamID int
+	if e := db.QueryRow(`SELECT id FROM log_entry WHERE request_id LIKE 'gw-agent-%' AND id<>$1 AND result_status IS NULL
+		AND classification_statistics #>> '{source,session_id}'=$2 ORDER BY id DESC LIMIT 1`, firstID, fmt.Sprint(sid)).Scan(&streamID); e != nil {
+		t.Fatal(e)
+	}
+	exec("UPDATE log_entry SET timestamp_request=now()-interval '2 days' WHERE id=$1", streamID)
+	if e := a.reconcileStale(t.Context()); e != nil {
+		t.Fatal(e)
+	}
+	var activeStatus sql.NullString
+	if e := db.QueryRow("SELECT result_status FROM log_entry WHERE id=$1", streamID).Scan(&activeStatus); e != nil || activeStatus.Valid {
+		t.Fatalf("active relay reservation was swept: %v, %v", activeStatus, e)
+	}
+	foreign := request("agent:127.0.0.2", false)
 	foreign.Body.Close()
 	if foreign.StatusCode != 401 {
 		t.Fatalf("unexpected tag returned %d", foreign.StatusCode)
@@ -140,5 +207,19 @@ func TestAgentSessionRelayPostgres(t *testing.T) {
 	case <-disconnected:
 	case <-ctx.Done():
 		t.Fatal("provider stream survived grant revocation")
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	var streamCost int64
+	var streamStatus string
+	var streamFinal bool
+	var prompt, completion int64
+	e = db.QueryRow(`SELECT le.settled_cost_micro_cents,le.result_status,le.cost_finalized,
+		coalesce(max(ut.token_count) FILTER (WHERE tt.name='prompt_tokens'),-1),
+		coalesce(max(ut.token_count) FILTER (WHERE tt.name='completion_tokens'),-1)
+		FROM log_entry le LEFT JOIN usage_tokens ut ON ut.log_entry_id=le.id LEFT JOIN token_types tt ON tt.id=ut.type_id
+		WHERE le.request_id LIKE 'gw-agent-%' AND le.id<>$1 AND le.classification_statistics #>> '{source,session_id}'=$2
+		GROUP BY le.id ORDER BY le.id DESC LIMIT 1`, firstID, fmt.Sprint(sid)).Scan(&streamCost, &streamStatus, &streamFinal, &prompt, &completion)
+	if e != nil || streamCost <= 0 || streamStatus != "error" || !streamFinal || prompt != 6 || completion != 3 {
+		t.Fatalf("SSE relay accounting: cost=%d status=%s final=%v usage=%d/%d err=%v", streamCost, streamStatus, streamFinal, prompt, completion, e)
 	}
 }
