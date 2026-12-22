@@ -259,12 +259,10 @@
       <p class="success-info">
         Username: <strong>{{ createResult()!.username }}</strong>
       </p>
-      <p class="success-hint">Copy the API key now. It won't be shown again.</p>
-      @for (key of createResult()!.logos_keys; track key) {
-        <div class="api-key-box">{{ key }}</div>
-      }
-      @if (!createResult()!.logos_keys.length) {
-        <p class="no-keys-note">No API key generated (user has no team assignment).</p>
+      @if (createResult()!.teams.length) {
+        <p class="success-hint">The user can find their developer keys in <strong>My Workspace</strong>.</p>
+      } @else {
+        <p class="success-hint">Assign the user to a team to create a developer key.</p>
       }
     }
   </div>
@@ -291,9 +289,6 @@
         Create
       </button>
     } @else {
-      @if (createResult()!.logos_keys.length) {
-        <app-copy-button label="Copy key" [text]="createResult()!.logos_keys.join('\n')" />
-      }
       <button class="btn-primary" type="button" (click)="closeCreateDialog()">Done</button>
     }
   </div>

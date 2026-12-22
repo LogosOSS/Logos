@@ -72,6 +72,25 @@ class TeamMembershipServiceTest {
     }
 
     @Test
+    void join_requiresAnExistingUserAndTeam() {
+        when(teamRepository.findById(10)).thenReturn(Optional.of(team));
+        assertThat(service.join(1, 10, false)).isFalse();
+        when(userRepository.findById(1)).thenReturn(Optional.of(user));
+        assertThat(service.join(1, 11, false)).isFalse();
+        verify(memberRepository, never()).save(any());
+        verify(apiKeyRepository, never()).save(any());
+    }
+
+    @Test
+    void join_rejectsAnInvalidTeamBeforeCreatingCredentials() {
+        stubUserAndTeam();
+        team.setName(" ");
+        assertThat(service.join(1, 10, false)).isFalse();
+        verify(memberRepository, never()).save(any());
+        verify(apiKeyRepository, never()).save(any());
+    }
+
+    @Test
     void join_createsMembershipWithSourceAndDeveloperKey() {
         when(memberRepository.findById(any())).thenReturn(Optional.empty());
         when(userRepository.findById(any())).thenReturn(Optional.of(user));
