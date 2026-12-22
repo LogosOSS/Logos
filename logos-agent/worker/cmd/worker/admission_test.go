@@ -65,6 +65,14 @@ func (a *admissionFixture) store(req *http.Request) (*http.Response, error) {
 		value = a.snapshot
 	case "get_controls":
 		value = record{"mode": a.mode, "max_parallel": 3}
+	case "get_session":
+		for _, row := range a.sessions {
+			if idAt(row, "id") == idAt(args, "session_id") {
+				value = row
+			}
+		}
+	case "add_event":
+		value = nil
 	case "sessions_in_status":
 		var matching []record
 		for _, row := range a.sessions {
@@ -114,7 +122,7 @@ func (a *admissionFixture) docker(req *http.Request) (*http.Response, error) {
 			net["local"] = record{"IPAddress": "192.0.2.1"}
 		}
 		return response(200, record{"NetworkSettings": record{"Networks": net}}), nil
-	case "containers/box/pause", "containers/box/unpause", "networks/cloud/connect", "networks/local/connect", "networks/cloud/disconnect", "networks/local/disconnect":
+	case "containers/box/stop", "containers/box", "containers/box/pause", "containers/box/unpause", "networks/cloud/connect", "networks/local/connect", "networks/cloud/disconnect", "networks/local/disconnect":
 		a.actions = append(a.actions, path)
 		if a.failUnpause && strings.HasSuffix(path, "/unpause") {
 			return response(500, record{"message": "fixture refused resume"}), nil
@@ -183,6 +191,15 @@ func TestLocalPauseAndResumeRevalidateOwnership(t *testing.T) {
 	a.containerState = "running"
 	row := record{"id": 42, "status": "running", "model": "small", "container_id": "box", "active_seconds": 42}
 	a.sessions = []record{row}
+	// Reproduce a worker started with umask 077 without changing the process-wide mask.
+	dir := filepath.Join(s.w.cfg.state, "42")
+	marker := filepath.Join(dir, "interruptions")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("paused\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	snapshot := a.snapshot
 	a.snapshot = record{"logosnode": record{"providers": record{"1": record{"models": record{"7": record{"loaded": true, "active": 4, "queue_depth": 3, "max_capacity": 4}}}}}}
 	if err := s.watchCapacity(t.Context()); err != nil {
@@ -191,9 +208,15 @@ func TestLocalPauseAndResumeRevalidateOwnership(t *testing.T) {
 	if row["status"] != "paused" || !slices.Equal(a.actions, []string{"containers/box/pause", "networks/local/disconnect", "cancel", "paused"}) {
 		t.Fatal(row, a.actions)
 	}
-	data, err := os.ReadFile(filepath.Join(s.w.cfg.state, "42", "interruptions"))
-	if err != nil || len(data) == 0 {
-		t.Fatal(err)
+	data, err := os.ReadFile(marker)
+	if err != nil || strings.Count(string(data), "\n") != 2 {
+		t.Fatal(err, string(data))
+	}
+	for path, bit := range map[string]os.FileMode{dir: 0001, marker: 0004} {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm()&bit == 0 || info.Mode().Perm()&0022 != 0 {
+			t.Errorf("workspace cannot read its pause count safely: %v %v", info, err)
+		}
 	}
 	a.actions = nil
 	a.containerState = "paused"
@@ -209,16 +232,26 @@ func TestLocalPauseAndResumeRevalidateOwnership(t *testing.T) {
 	}
 }
 
-func TestRemoteResumeRequiresPinAndRollsBackOnFailure(t *testing.T) {
+func TestRemoteResumeRequiresPin(t *testing.T) {
+	a := newAdmission(t)
+	row := record{"id": 42, "status": "paused", "inference_provider_id": 1, "container_id": "box", "no_push": true}
+	a.sessions = []record{row}
+	a.containerState = "paused"
+	a.permission = false
+	if err := a.manager.schedule(t.Context()); err != nil || row["status"] != "failed" || a.manager.held() != 0 {
+		t.Fatal(err, row, a.actions)
+	}
+	// The paused process can only be thawed for cleanup after losing its pin.
+	if !slices.Equal(a.actions, []string{"failed", "containers/box/unpause", "containers/box/stop", "containers/box"}) {
+		t.Fatal("revoked session was reattached or left alive", a.actions)
+	}
+}
+
+func TestRemoteResumeRollsBackOnFailure(t *testing.T) {
 	a := newAdmission(t)
 	row := record{"id": 42, "status": "paused", "inference_provider_id": 1, "container_id": "box"}
 	a.sessions = []record{row}
 	a.containerState = "paused"
-	a.permission = false
-	if err := a.manager.schedule(t.Context()); err != nil || len(a.actions) != 0 {
-		t.Fatal(err, a.actions)
-	}
-	a.permission = true
 	a.failUnpause = true
 	if err := a.manager.schedule(t.Context()); err == nil {
 		t.Fatal("lost daemon error")
@@ -329,5 +362,153 @@ func TestOperatorPauseSkipsCapacityWait(t *testing.T) {
 		if err := run(t.Context()); err != nil || a.sessions[0]["status"] != "paused" {
 			t.Fatal(err, a.sessions)
 		}
+	}
+}
+
+func TestSessionLoadUsesCanonicalNameAndDefaultLane(t *testing.T) {
+	a := newAdmission(t)
+	a.deployments = append(a.deployments, record{"model_name": "other", "provider_type": "logosnode", "provider_id": 1, "model_id": 8})
+	m := record{"loaded": true, "model_name": "small", "active": 2, "max_capacity": 2}
+	a.snapshot = record{"logosnode": record{"providers": record{"1": record{"models": record{
+		"7": m,
+		"8": record{"loaded": true, "model_name": "other", "active": 1, "queue_depth": 4, "max_capacity": 1},
+	}}}}}
+	p, err := a.manager.policy(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	running := []record{{"model": " SMALL-V1 "}, {"model": nil}, {"model": "small", "inference_provider_id": 2}}
+	got := a.manager.capacityFor(t.Context(), p, running, nil)
+	if !got.OK || got.OwnSlots != 2 || got.BusySlots != 0 || got.QueueTotal != 0 {
+		t.Fatalf("unrelated traffic or the runner's own requests caused pressure: %+v", got)
+	}
+	m["queue_depth"] = 1
+	got = a.manager.capacityFor(t.Context(), p, running, nil)
+	if got.QueueTotal != 1 {
+		t.Fatalf("a remote session hid a local user waiter: %+v", got)
+	}
+}
+
+func TestAdmissionChecksOnlyTheCandidateWhenNoLocalSessionIsRunning(t *testing.T) {
+	for _, remoteRunning := range []bool{false, true} {
+		a := newAdmission(t)
+		a.deployments = append(a.deployments, record{"model_name": "other", "provider_type": "logosnode", "provider_id": 1, "model_id": 8})
+		a.candidate = record{"id": 42, "model": nil}
+		if remoteRunning {
+			a.sessions = []record{{"id": 43, "status": "running", "inference_provider_id": 2}}
+		}
+		m := readyModel("small")
+		a.snapshot = liveSnapshot(record{"1": liveProvider(time.Now(), record{
+			"7": m, "8": record{"model_name": "other", "loaded": true},
+		})})
+		if err := a.manager.schedule(t.Context()); err != nil || len(a.claims) != 1 {
+			t.Errorf("missing telemetry on an unrelated lane prevented admission, remote running=%v: %v %v", remoteRunning, err, a.claims)
+		}
+		delete(m, "engine_lanes")
+		a.claims = nil
+		if err := a.manager.schedule(t.Context()); err != nil || len(a.claims) != 0 {
+			t.Errorf("admitted without candidate telemetry: %v %v", err, a.claims)
+		}
+	}
+}
+
+func TestRemoteRunningSessionDoesNotPreventLocalResume(t *testing.T) {
+	a := newAdmission(t)
+	a.containerState = "paused"
+	row := record{"id": 42, "status": "paused", "container_id": "box", "model": "small"}
+	a.sessions = []record{row, {"id": 43, "status": "running", "inference_provider_id": 2}}
+	if err := a.manager.schedule(t.Context()); err != nil || row["status"] != "running" {
+		t.Fatal(err, row, a.actions)
+	}
+}
+
+func readyModel(name string) record {
+	return record{
+		"loaded": true, "model_name": name,
+		"engine_lanes": []record{{"runtime_state": "running", "requests_running": 0, "queue_waiting": 0}},
+		"admission":    record{"can_admit": true, "batch_limit": 2},
+	}
+}
+
+func liveProvider(observed time.Time, models record) record {
+	return record{
+		"runtime": record{"online": true, "session_id": "fixture", "observed_at": observed},
+		"models":  models,
+	}
+}
+
+func liveSnapshot(providers record) record {
+	return record{"logosnode": record{"providers": providers}}
+}
+
+func TestAdmissionUsesConfiguredObservationAge(t *testing.T) {
+	for _, tc := range []struct {
+		limit  string
+		age    time.Duration
+		claims int
+	}{
+		{"5", 15 * time.Second, 0},
+		{"90", 45 * time.Second, 1},
+	} {
+		t.Setenv("LOGOS_AGENT_CAPACITY_STALE_AFTER_S", tc.limit)
+		a := newAdmission(t)
+		a.candidate = record{"id": 42}
+		a.snapshot = liveSnapshot(record{"1": liveProvider(time.Now().Add(-tc.age), record{"7": readyModel("small")})})
+		if err := a.manager.schedule(t.Context()); err != nil || len(a.claims) != tc.claims {
+			t.Errorf("limit=%ss observation age=%s claims=%d want %d err=%v", tc.limit, tc.age, len(a.claims), tc.claims, err)
+		}
+	}
+}
+
+func TestPausedSessionRequiresNewLocalObservationBeforeQueuedWork(t *testing.T) {
+	t.Setenv("LOGOS_AGENT_CAPACITY_RESUME_QUIET_S", "0")
+	for _, withPeer := range []bool{false, true} {
+		a := newAdmission(t)
+		a.containerState = "paused"
+		paused := record{"id": 42, "status": "paused", "container_id": "box", "model": "small"}
+		a.sessions = []record{paused}
+		a.candidate = record{"id": 44, "model": "small"}
+		now := time.Now()
+		providers := record{"1": liveProvider(now.Add(-time.Second), record{"7": readyModel("small")})}
+		a.snapshot = liveSnapshot(providers)
+		if withPeer {
+			a.sessions = append(a.sessions, record{"id": 43, "status": "running", "model": "other"})
+			a.deployments = append(a.deployments, record{"model_name": "other", "provider_type": "logosnode", "provider_id": 2, "model_id": 8})
+			providers["2"] = liveProvider(now, record{"8": readyModel("other")})
+		}
+		if err := a.manager.schedule(t.Context()); err != nil || len(a.claims) != 0 || paused["status"] != "paused" {
+			t.Errorf("first observation allowed work, peer=%v: %v %v %v", withPeer, err, a.claims, paused)
+			continue
+		}
+		providers["1"] = liveProvider(now, record{"7": readyModel("small")})
+		if err := a.manager.schedule(t.Context()); err != nil || len(a.claims) != 0 || paused["status"] != "running" {
+			t.Errorf("fresh observation failed to resume existing work first, peer=%v: %v %v %v", withPeer, err, a.claims, paused)
+		}
+	}
+}
+
+func TestLostRemoteTransitionDetachesBeforeThaw(t *testing.T) {
+	a := newAdmission(t)
+	a.containerState = "paused"
+	row := record{"id": 42, "status": "paused", "inference_provider_id": 1, "container_id": "box"}
+	a.manager.w.core.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+		if filepath.Base(req.URL.Path) == "transition_session" {
+			return response(200, false), nil
+		}
+		return a.store(req)
+	})
+	ok, err := a.manager.resume(t.Context(), row, "test")
+	if err != nil || ok || !slices.Equal(a.actions, []string{"clear_agent_inference_client_tag", "networks/cloud/connect", "networks/cloud/disconnect"}) {
+		t.Fatal(err, ok, a.actions)
+	}
+}
+
+func TestOneLogicalModelAcrossProvidersNeedsNoDefault(t *testing.T) {
+	a := newAdmission(t)
+	delete(a.deployments[0], "aliases")
+	a.deployments = append(a.deployments, record{"model_name": "SMALL", "provider_type": "logosnode", "provider_id": 2, "model_id": 8})
+	p, err := a.manager.policy(t.Context())
+	if err != nil || p.defaultName != "small" || len(p.lane(p.defaultName)) != 2 {
+		t.Fatal(err, p)
 	}
 }

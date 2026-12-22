@@ -22,7 +22,7 @@ type triggerUrgency struct {
 	refused bool
 }
 
-func priorityOf(kind string, labels []struct{ Name string }) triggerUrgency {
+func priorityOf(kind string, labels []gitLabel) triggerUrgency {
 	base, known := map[string]int{"review": 80, "comment": 70, "takeover": 60, "issue": 50}[kind]
 	if !known {
 		base = 50

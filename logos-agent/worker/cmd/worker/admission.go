@@ -5,25 +5,32 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"logos.local/agent/capacity"
 )
 
+type modelLane struct {
+	canonical   string
+	deployments map[capacity.Deployment]bool
+}
+
 type policy struct {
 	allowed     bool
 	key         string
 	all         map[capacity.Deployment]bool
-	names       map[string]map[capacity.Deployment]bool
+	names       map[string]*modelLane
 	defaultName string
 }
 
 func (s *sessionManager) policy(ctx context.Context) (policy, error) {
-	p := policy{names: map[string]map[capacity.Deployment]bool{}, all: map[capacity.Deployment]bool{}}
+	p := policy{names: map[string]*modelLane{}, all: map[capacity.Deployment]bool{}}
 	var key *int64
 	if err := s.w.core.store(ctx, "agent_key_id", record{}, false, &key); err != nil || key == nil {
 		return p, err
@@ -33,7 +40,7 @@ func (s *sessionManager) policy(ctx context.Context) (policy, error) {
 	if err := s.w.core.store(ctx, "reachable_deployments", record{}, false, &rows); err != nil {
 		return p, err
 	}
-	primary := map[string]bool{}
+	primary := map[string]string{}
 	for _, r := range rows {
 		name := strings.TrimSpace(stringAt(r, "model_name"))
 		if name == "" {
@@ -44,7 +51,10 @@ func (s *sessionManager) policy(ctx context.Context) (policy, error) {
 		default:
 			return p, nil
 		}
-		primary[name] = true
+		canonical := strings.ToLower(name)
+		if primary[canonical] == "" {
+			primary[canonical] = name
+		}
 		pair := capacity.Deployment{Provider: fmt.Sprint(r["provider_id"]), Model: fmt.Sprint(r["model_id"])}
 		if r["provider_id"] == nil || r["model_id"] == nil {
 			continue
@@ -56,9 +66,9 @@ func (s *sessionManager) policy(ctx context.Context) (policy, error) {
 				continue
 			}
 			if p.names[v] == nil {
-				p.names[v] = map[capacity.Deployment]bool{}
+				p.names[v] = &modelLane{canonical: canonical, deployments: map[capacity.Deployment]bool{}}
 			}
-			p.names[v][pair] = true
+			p.names[v].deployments[pair] = true
 		}
 	}
 	p.allowed = len(primary) > 0
@@ -69,32 +79,54 @@ func (s *sessionManager) policy(ctx context.Context) (policy, error) {
 	} else if p.names["local-most-powerful"] != nil {
 		p.defaultName = "local-most-powerful"
 	} else if len(primary) == 1 {
-		for name := range primary {
+		for _, name := range primary {
 			p.defaultName = name
 		}
 	}
 	return p, nil
+}
+func (p policy) resolve(row record) string {
+	if name := strings.TrimSpace(stringAt(row, "model")); name != "" {
+		return name
+	}
+	return p.defaultName
 }
 func (p policy) lane(model string) map[capacity.Deployment]bool {
 	if model == "" {
 		return p.all
 	}
 	if rows := p.names[strings.ToLower(strings.TrimSpace(model))]; rows != nil {
-		return rows
+		return rows.deployments
 	}
 	return map[capacity.Deployment]bool{}
 }
 func remote(row record) bool {
 	return row["inference_provider_id"] != nil || row["inference_model_id"] != nil
 }
+func hasLocal(rows []record) bool {
+	for _, row := range rows {
+		if !remote(row) {
+			return true
+		}
+	}
+	return false
+}
 func (s *sessionManager) reading(ctx context.Context, p policy, lanes map[capacity.Deployment]bool, running []record, discount bool) capacity.Reading {
 	ours := map[string]int{}
 	for _, r := range running {
-		if !remote(r) {
-			ours[strings.ToLower(stringAt(r, "model"))]++
+		if remote(r) {
+			continue
+		}
+		// Legacy snapshots without per-key figures report the served name.
+		name := strings.ToLower(p.resolve(r))
+		if lane := p.names[name]; lane != nil {
+			name = lane.canonical
+		}
+		if name != "" {
+			ours[name]++
 		}
 	}
-	opts := capacity.Options{Lane: lanes, OwnKey: p.key, OwnSessions: ours, DiscountOwn: discount, MaxAge: time.Duration(envFloat("LOGOS_AGENT_CAPACITY_METRIC_MAX_AGE_S", 30) * float64(time.Second))}
+	opts := capacity.Options{Lane: lanes, OwnKey: p.key, OwnSessions: ours, DiscountOwn: discount, MaxAge: time.Duration(envFloat("LOGOS_AGENT_CAPACITY_STALE_AFTER_S", 30) * float64(time.Second))}
 	timeout := time.Duration(envFloat("LOGOS_AGENT_CAPACITY_TIMEOUT_S", 1) * float64(time.Second))
 	reading, timedOut := s.snapshot(ctx, opts, timeout)
 	if timedOut && ctx.Err() == nil && discount && len(ours) > 0 {
@@ -186,20 +218,23 @@ func (s *sessionManager) parallel(control, row record) (int, int) {
 	return ceiling, mb
 }
 func (s *sessionManager) capacityFor(ctx context.Context, p policy, running, paused []record) capacity.Reading {
-	watched := running
-	if len(watched) == 0 {
-		watched = paused
-	}
-	lanes := p.all
-	if len(watched) > 0 {
-		lanes = map[capacity.Deployment]bool{}
-		for _, row := range watched {
-			if !remote(row) {
-				for deployment := range p.lane(stringAt(row, "model")) {
-					lanes[deployment] = true
-				}
+	// The scheduler needs a baseline for each paused model, even while
+	// work on another model continues. The watcher supplies only active
+	// sessions when there is local work to yield.
+	var lanes map[capacity.Deployment]bool
+	for _, group := range [][]record{running, paused} {
+		for _, row := range group {
+			if remote(row) {
+				continue
 			}
+			if lanes == nil {
+				lanes = map[capacity.Deployment]bool{}
+			}
+			maps.Copy(lanes, p.lane(p.resolve(row)))
 		}
+	}
+	if lanes == nil {
+		lanes = p.all
 	}
 	return s.reading(ctx, p, lanes, running, true)
 }
@@ -235,7 +270,7 @@ func (s *sessionManager) watchCapacity(ctx context.Context) error {
 		return s.freezeRunning(ctx, running, true, "the runner is paused")
 	}
 	var paused []record
-	if len(running) == 0 {
+	if !hasLocal(running) {
 		paused, err = s.rows(ctx, "paused")
 		if err != nil {
 			return err
@@ -290,6 +325,10 @@ func (s *sessionManager) schedule(ctx context.Context) error {
 	reading := s.capacityFor(ctx, p, running, paused)
 	s.observe(reading)
 	pressure, reason := reading.Pause(s.w.cfg.pauseLoad)
+	// With no local work to yield or resume, only the candidate's lane
+	// decides admission. Other models need not have engine telemetry.
+	pendingLocal := hasLocal(paused)
+	pressure = pressure && (hasLocal(running) || pendingLocal)
 	if mode == "paused" {
 		return nil
 	}
@@ -308,7 +347,7 @@ func (s *sessionManager) schedule(ctx context.Context) error {
 			if !p.allowed || pressure {
 				continue
 			}
-			target := s.reading(ctx, p, p.lane(stringAt(row, "model")), running, true)
+			target := s.reading(ctx, p, p.lane(p.resolve(row)), running, true)
 			ok, reason := target.Resume(s.w.cfg.startLoad)
 			if !ok || !s.stable(target) || !s.available(target, false) {
 				continue
@@ -338,7 +377,8 @@ func (s *sessionManager) schedule(ctx context.Context) error {
 			return err
 		}
 	}
-	if pressure || !p.allowed {
+	// A new local claim must not bypass the quiet period of a paused session.
+	if pressure || !p.allowed || (reading.Dynamic && pendingLocal) {
 		return nil
 	}
 	_, err = s.claim(ctx, control, p, running, paused, false)
@@ -371,10 +411,7 @@ func (s *sessionManager) claim(ctx context.Context, control record, p policy, ru
 	reason := "pinned remote Agent inference"
 	var observation capacity.Reading
 	if !cloud {
-		model := stringAt(candidate, "model")
-		if model == "" {
-			model = p.defaultName
-		}
+		model := p.resolve(candidate)
 		if model == "" || p.names[strings.ToLower(model)] == nil {
 			return false, nil
 		}
@@ -440,16 +477,26 @@ func (s *sessionManager) freeze(ctx context.Context, row record, why string) err
 	} else if ip := info.NetworkSettings.Networks[net].IPAddress; ip != "" {
 		_ = s.w.core.call(ctx, "model/cancel", record{"address": ip}, nil)
 	}
-	dir := filepath.Join(s.w.cfg.state, fmt.Sprint(id))
-	if os.MkdirAll(dir, 0755) == nil {
-		if f, err := os.OpenFile(filepath.Join(dir, "interruptions"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644); err == nil {
-			_, _ = fmt.Fprintln(f, clockString())
-			_ = f.Close()
-		}
-	}
+	markPause(filepath.Join(s.w.cfg.state, fmt.Sprint(id)))
 	_, err = s.transition(ctx, id, "paused", record{"expected_status": "running", "capacity_reason": why})
 	return err
 }
+
+// Pause accounting is best effort. A marker write failure must not undo the pause.
+func markPause(dir string) {
+	if os.MkdirAll(dir, 0755) != nil || allowStateTraversal(dir) != nil {
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "interruptions"), os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if f.Chmod(0644) == nil {
+		_, _ = fmt.Fprintln(f, "paused")
+	}
+}
+
 func (s *sessionManager) resume(ctx context.Context, row record, why string) (bool, error) {
 	id, cid := idAt(row, "id"), stringAt(row, "container_id")
 	r, ok, err := s.owned(ctx, id, cid)
@@ -467,8 +514,11 @@ func (s *sessionManager) resume(ctx context.Context, row record, why string) (bo
 	if cloud {
 		net = s.w.cfg.cloudNet
 		var allowed bool
-		if err = s.w.core.store(ctx, "assigned_pin_permitted", record{"session_id": id}, false, &allowed); err != nil || !allowed {
+		if err = s.w.core.store(ctx, "assigned_pin_permitted", record{"session_id": id}, false, &allowed); err != nil {
 			return false, err
+		}
+		if !allowed {
+			return false, s.recordOutcome(ctx, id, -1, "The pinned remote Agent model is no longer eligible")
 		}
 		if err = s.w.core.store(ctx, "clear_agent_inference_client_tag", record{"session_id": id}, true, nil); err != nil {
 			return false, err
@@ -485,17 +535,20 @@ func (s *sessionManager) resume(ctx context.Context, row record, why string) (bo
 			return false, err
 		}
 	}
+	disconnect := func() error {
+		return s.w.engine.request(ctx, "POST", "/networks/"+url.PathEscape(net)+"/disconnect", record{"Container": cid, "Force": true}, nil)
+	}
 	if cloud {
 		ok, err = s.transition(ctx, id, "running", record{"capacity_reason": why})
 		if err != nil || !ok {
-			return false, err
+			return false, errors.Join(err, disconnect())
 		}
 	}
 	s.publishActiveOrigin(id, time.Now(), row)
 	if err = s.w.engine.request(ctx, "POST", "/containers/"+url.PathEscape(cid)+"/unpause", nil, nil); err != nil {
 		if cloud {
-			_, _ = s.transition(ctx, id, "paused", record{"capacity_reason": "Container could not resume"})
-			_ = s.w.engine.request(ctx, "POST", "/networks/"+url.PathEscape(net)+"/disconnect", record{"Container": cid, "Force": true}, nil)
+			_, rollbackErr := s.transition(ctx, id, "paused", record{"capacity_reason": "Container could not resume"})
+			err = errors.Join(err, rollbackErr, disconnect())
 		}
 		return false, err
 	}

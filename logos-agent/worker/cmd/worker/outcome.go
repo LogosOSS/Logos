@@ -93,11 +93,15 @@ func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, 
 	switch state {
 	case "cancelled", "succeeded", "failed":
 		return s.cleanupID(ctx, id, mb)
-	case "paused":
-		return nil
-	case "starting", "running", "finalizing":
+	case "starting", "running", "paused", "finalizing":
 	default:
 		return fmt.Errorf("cannot settle session in %q", state)
+	}
+	// A successful exit cannot take finalization away from a concurrent
+	// pause. A lost container or a revoked pin must release the workspace.
+	success := code == 0 && failure == ""
+	if success && (state == "starting" || state == "paused") {
+		return nil
 	}
 	if state == "running" && linked(row) {
 		if err := s.serveRequests(ctx, row); err != nil && ctx.Err() != nil {
@@ -105,10 +109,6 @@ func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, 
 		}
 	}
 	s.collectActivity(ctx, id, row)
-	success := code == 0 && failure == ""
-	if success && state == "starting" {
-		return nil
-	}
 	if success && state == "running" {
 		ok, err := s.transition(ctx, id, "finalizing", record{"expected_status": state})
 		if err != nil || !ok {

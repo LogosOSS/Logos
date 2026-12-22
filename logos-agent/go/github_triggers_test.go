@@ -367,3 +367,24 @@ func TestInlineThreadsGroupRepliesAndFilterUntrustedContext(t *testing.T) {
 		}
 	}
 }
+
+func TestTriggerPrioritiesAcceptStringAndObjectLabels(t *testing.T) {
+	g := triggerFixture(t, func(r *http.Request) (any, int, bool) {
+		if r.URL.Path != "/repos/example/project/issues" {
+			return nil, 0, false
+		}
+		return []map[string]any{
+			{"number": 1, "labels": []any{"  BUG ", map[string]string{"name": "documentation"}}},
+			{"number": 2, "labels": []any{map[string]string{"name": "critical"}, " BLOCKED "}},
+			{"number": 3, "labels": []any{"enhancement", map[string]string{"name": "security"}}},
+		}, 200, true
+	})
+	p := newGitPoll(g, codingRepository{Slug: "example/project"})
+	items, err := p.candidates(t.Context(), time.Time{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].ref != "issue-1" || items[0].urgency.value != 70 || items[1].ref != "issue-3" || items[1].urgency.value != 90 {
+		t.Fatalf("unexpected issue priorities or refusal: %+v", items)
+	}
+}

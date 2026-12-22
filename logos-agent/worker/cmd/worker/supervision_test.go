@@ -110,3 +110,29 @@ func TestRecoveryResumesAnExistingContainerWithoutLaunchingAnother(t *testing.T)
 		})
 	}
 }
+
+func TestVanishedPausedContainerReleasesItsReservation(t *testing.T) {
+	a := newAdmission(t)
+	s := a.manager
+	s.ctx = t.Context()
+	row := record{"id": 42, "status": "paused", "container_id": "box", "no_push": true, "memory_mb": 512}
+	a.sessions = []record{row}
+	s.w.engine.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/v1.45/containers/json" {
+			t.Errorf("unexpected Docker request %s", req.URL)
+			return response(400, nil), nil
+		}
+		return response(200, []record{}), nil
+	})
+	// A clean result racing a pause cannot claim the finalizer.
+	if err := s.recordOutcome(t.Context(), 42, 0, ""); err != nil || row["status"] != "paused" || len(a.actions) != 0 {
+		t.Fatal(err, row, a.actions)
+	}
+	if ok, err := s.resume(t.Context(), row, "test"); err != nil || ok {
+		t.Fatal(err, ok)
+	}
+	s.tasks.Wait()
+	if row["status"] != "failed" || s.held() != 0 || !slices.Equal(a.actions, []string{"failed"}) {
+		t.Fatal(row, a.actions, s.held())
+	}
+}

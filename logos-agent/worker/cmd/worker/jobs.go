@@ -67,6 +67,17 @@ type jobFiles struct {
 	verification                                                *helperReport
 }
 
+// The workspace runs under a different UID and reads named files on a
+// read-only mount. A restrictive worker umask must not prevent traversal.
+func allowStateTraversal(path string) error {
+	dir, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Chmod(0711)
+}
+
 func (s *sessionManager) files(ctx context.Context, row record) (jobFiles, error) {
 	j := jobFiles{id: idAt(row, "id"), mb: int(idAt(row, "memory_mb"))}
 	if j.mb <= 0 {
@@ -116,6 +127,9 @@ func (s *sessionManager) files(ctx context.Context, row record) (jobFiles, error
 		if err != nil || !fi.IsDir() {
 			return j, errors.New("session directory is not a real directory")
 		}
+	}
+	if err = allowStateTraversal(j.stateDir); err != nil {
+		return j, err
 	}
 	if err = os.Chown(j.artDir, envInt("LOGOS_AGENT_SESSION_UID", 10001), envInt("LOGOS_AGENT_SESSION_UID", 10001)); err != nil {
 		return j, err
@@ -481,9 +495,7 @@ func (s *sessionManager) launchJob(ctx context.Context, row record) error {
 		if err != nil {
 			return err
 		}
-		if model == "" {
-			model = p.defaultName
-		}
+		model = p.resolve(row)
 		if !p.allowed || model == "" || p.names[strings.ToLower(model)] == nil {
 			return errors.New("local model permission was withdrawn")
 		}

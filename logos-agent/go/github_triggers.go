@@ -18,11 +18,23 @@ import (
 // All mutable GitHub authority comes from the fixed API origin. Repository,
 // login, branch and comment fields received in a response are data.
 type gitUser struct{ Login, Slug string }
+
+// Issues and pull requests can carry a label name or a label object.
+type gitLabel struct{ Name string }
+
+func (l *gitLabel) UnmarshalJSON(raw []byte) error {
+	if len(raw) != 0 && raw[0] == '"' {
+		return json.Unmarshal(raw, &l.Name)
+	}
+	type object gitLabel
+	return json.Unmarshal(raw, (*object)(l))
+}
+
 type gitItem struct {
 	ID, Number, Line                int64
 	Title, Body, State, Path, Event string
 	User, Actor                     gitUser
-	Labels                          []struct{ Name string }
+	Labels                          []gitLabel
 	RequestedTeams                  []gitUser       `json:"requested_teams"`
 	RequestedReviewers              []gitUser       `json:"requested_reviewers"`
 	RequestedReviewer               gitUser         `json:"requested_reviewer"`
