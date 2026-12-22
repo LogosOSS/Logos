@@ -109,13 +109,11 @@ func (v controlView) admissionReason(worker *runnerStatus, override *int64) stri
 		limit = min(limit, int64(*v.Host))
 	}
 	memory := v.Memory
-	if override != nil {
-		if *override > limit {
-			return fmt.Sprintf("The requested %d MiB exceeds the worker limit of %d MiB", *override, limit)
-		}
-		if *override != 0 {
-			memory = *override
-		}
+	if override != nil && *override != 0 {
+		memory = *override
+	}
+	if memory > limit {
+		return fmt.Sprintf("The requested %d MiB exceeds the worker limit of %d MiB", memory, limit)
 	}
 	if memory > int64(*v.Budget)-v.Reserved {
 		return fmt.Sprintf("the memory budget is used: %d of %d MiB are reserved, a new session needs %d MiB", v.Reserved, *v.Budget, memory)

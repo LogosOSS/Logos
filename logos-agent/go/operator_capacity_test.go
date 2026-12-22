@@ -108,3 +108,24 @@ func TestCapacityExplainsRunnerLimits(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+
+func TestCapacityChecksHostLimitForDefaultAndCustomSessionMemory(t *testing.T) {
+	worker := &runnerStatus{Healthy: true}
+	budget, host := 12288, 11600
+	view := controlView{Budget: &budget, Host: &host, Mode: "running", Memory: 12288, Parallel: 1}
+	const blocked = "The requested 12288 MiB exceeds the worker limit of 11600 MiB"
+	if reason := view.admissionReason(worker, nil); reason != blocked {
+		t.Errorf("default above host limit: %q", reason)
+	}
+	fits, exceeds := int64(host), int64(budget)
+	if reason := view.admissionReason(worker, &fits); reason != "" {
+		t.Errorf("override at host limit: %q", reason)
+	}
+	view.Memory = fits
+	if reason := view.admissionReason(worker, nil); reason != "" {
+		t.Errorf("default at host limit: %q", reason)
+	}
+	if reason := view.admissionReason(worker, &exceeds); reason != blocked {
+		t.Errorf("override above host limit: %q", reason)
+	}
+}
