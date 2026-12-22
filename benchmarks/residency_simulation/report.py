@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 SCHEMA_VERSION = 1
+AISIM_VERSION = "0.15.0"
 REQUIRED_POLICIES: Tuple[str, ...] = ("demand", "lru", "simple")
 REQUIRED_PATTERNS: Tuple[str, ...] = ("burst", "poisson", "sequential", "mixed")
 MIN_SUBMITTED_PER_PATTERN = 5
@@ -209,7 +210,7 @@ def validate_performance(data: Any, policy: str, sha: str) -> List[str]:
     if data.get("synthetic") is not True or data.get("source_sha") != sha:
         reasons.append("performance identity mismatch")
     engine = data.get("engine") or {}
-    if (engine.get("name"), engine.get("version")) != ("aisim-core", "0.14.0") or not re.fullmatch(
+    if (engine.get("name"), engine.get("version")) != ("aisim-core", AISIM_VERSION) or not re.fullmatch(
         r"[0-9a-f]{64}", str(engine.get("binary_sha256", ""))
     ):
         reasons.append("AISim engine identity or binary digest missing")
@@ -253,7 +254,7 @@ def validate_performance(data: Any, policy: str, sha: str) -> List[str]:
         started = {
             e.get("model")
             for e in case.get("events", [])
-            if e.get("event") == "aisim_ready" and e.get("engine") == "aisim-core" and e.get("version") == "0.14.0"
+            if e.get("event") == "aisim_ready" and e.get("engine") == "aisim-core" and e.get("version") == AISIM_VERSION
         }
         if len(requests) != summary.get("submitted") or len(models) != 5 or not models <= started:
             reasons.append("AISim start evidence missing for workload models")
@@ -418,7 +419,7 @@ def build_markdown(
             "",
             "### Synthetic performance (short CI run)",
             "",
-            "The simulated worker lanes run the AISim vLLM scheduler (aisim-core 0.14.0). "
+            f"The simulated worker lanes run the AISim vLLM scheduler (aisim-core {AISIM_VERSION}). "
             f"Calibration profiles {calibration} supply observed decode rates and cold-load and wake timings. "
             "Prefill rates are estimated from time to first token, and concurrent decode slowdown is assumed. "
             "Latencies are observed wall time multiplied by the reported factor. No GPU performance or energy claim.",

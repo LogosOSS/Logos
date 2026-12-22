@@ -13,6 +13,8 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+const AISIM_VERSION: &str = "0.15.0";
+
 #[derive(Deserialize)]
 struct Config {
     prefill_tokens_s: f64,
@@ -177,6 +179,7 @@ impl Lane {
                     max_output_tokens: output_tokens,
                     output_token_ids: None,
                     session_id: None,
+                    cache_salt: None,
                     images: Vec::new(),
                     kv_hint: None,
                 })
@@ -298,7 +301,7 @@ fn main() -> Result<()> {
     let mut writer = io::stdout().lock();
     write_line(
         &mut writer,
-        &serde_json::json!({"ready": true, "engine": "aisim-core", "version": "0.14.0"}),
+        &serde_json::json!({"ready": true, "engine": "aisim-core", "version": AISIM_VERSION}),
     )?;
     let origin = Instant::now();
     let elapsed_ms = || origin.elapsed().as_secs_f64() * 1000.0 * speed;
@@ -335,6 +338,13 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advertised_version_matches_the_aisim_pin() {
+        let pin = format!(r#"aisim-core = "={AISIM_VERSION}""#);
+        assert!(include_str!("../Cargo.toml").lines().any(|line| line == pin));
+    }
+
     fn test_lane() -> Lane {
         Lane::new(&Config {
             prefill_tokens_s: 200.0,

@@ -1,8 +1,7 @@
 import asyncio
 
-import httpx
+import httpx2 as httpx
 import pytest
-from huggingface_hub.errors import GatedRepoError, HFValidationError, RepositoryNotFoundError
 
 from logos import hf_license
 
@@ -25,6 +24,7 @@ def hub(monkeypatch):
         )
 
     monkeypatch.setattr(hf_license, "_new_client", _client)
+    monkeypatch.setattr("huggingface_hub.constants.ENDPOINT", "https://huggingface.co")
     monkeypatch.delenv("HF_TOKEN", raising=False)
     return _Hub
 
@@ -360,24 +360,16 @@ async def test_master_is_tried_when_main_is_missing(hub):
     assert "/api/models/org/model/tree/main" in [str(r.url.path) for r in hub.requests]
 
 
-def _raise_for(error):
-    def _raise(response, endpoint_name=None):
-        if response.status_code >= 400:
-            raise error
-
-    return _raise
-
-
 @pytest.mark.parametrize(
-    ("status_code", "error", "expected"),
+    ("status_code", "error_code", "expected"),
     [
-        (403, GatedRepoError("gated"), "requires an authorized HF_TOKEN"),
-        (401, RepositoryNotFoundError("missing"), "does not exist or is not visible"),
+        (403, "GatedRepo", "requires an authorized HF_TOKEN"),
+        (401, "RepoNotFound", "does not exist or is not visible"),
+        (404, "RepoNotFound", "does not exist or is not visible"),
     ],
 )
-async def test_unreadable_repository_is_an_error_not_a_verdict(hub, monkeypatch, status_code, error, expected):
-    hub.handler = staticmethod(lambda request: httpx.Response(status_code))
-    monkeypatch.setattr("huggingface_hub.utils.hf_raise_for_status", _raise_for(error))
+async def test_unreadable_repository_is_an_error_not_a_verdict(hub, status_code, error_code, expected):
+    hub.handler = staticmethod(lambda request: httpx.Response(status_code, headers={"X-Error-Code": error_code}))
 
     result = await hf_license.fetch_hf_license("org/model")
 
@@ -387,12 +379,7 @@ async def test_unreadable_repository_is_an_error_not_a_verdict(hub, monkeypatch,
     assert result.license_text is None
 
 
-async def test_malformed_repo_id_is_rejected_before_asking_the_hub(hub, monkeypatch):
-    def _invalid(repo_id):
-        raise HFValidationError(f"bad id {repo_id}")
-
-    monkeypatch.setattr("huggingface_hub.utils.validate_repo_id", _invalid)
-
+async def test_malformed_repo_id_is_rejected_before_asking_the_hub(hub):
     result = await hf_license.fetch_hf_license("bad//repo id")
 
     assert result.error is not None
