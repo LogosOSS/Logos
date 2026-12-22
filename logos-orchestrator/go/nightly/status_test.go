@@ -65,6 +65,40 @@ func TestLiveReplicasSeparateCapacityFromComparableSettings(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestReplicaReportsOccupancyOutsideServingSettings(t *testing.T) {
+	now := time.Now()
+	replica := func(id string, occupied any) data {
+		return data{
+			"lane_id": id, "model": "demo", "runtime_state": "loaded", "occupied_gpu_devices": occupied,
+			"effective_gpu_devices": "all",
+			"lane_config":           data{"vllm": true, "vllm_config": data{"max_num_seqs": 8}},
+		}
+	}
+	runtime := data{
+		"timestamp": now.Format(time.RFC3339Nano),
+		"lanes":     []any{replica("a", " 1,2 "), replica("b", "  "), replica("c", 3)},
+	}
+	got := deployment(runtime, true, true, false, false, nil, "demo", "series", now)
+	rows := got["replicas"].([]data)
+	if len(rows) != 3 || rows[0]["occupied_gpu_devices"] != "1,2" {
+		t.Fatalf("unexpected replica occupancy: %v", rows)
+	}
+	for _, row := range rows[1:] {
+		if _, ok := row["occupied_gpu_devices"]; ok {
+			t.Errorf("unknown occupancy published: %v", row)
+		}
+	}
+	if got["mixed_configuration"] != false || got["series_key"] != "series" {
+		t.Fatal("occupancy changed how replicas are compared")
+	}
+	for _, row := range rows {
+		if !reflect.DeepEqual(row["configuration"], data{"max_num_seqs": 8}) {
+			t.Errorf("unexpected serving settings: %v", row)
+		}
+	}
+}
+
 func TestWorkerModelSelectionCannotDisplaceOverlappingReplica(t *testing.T) {
 	l := func(id, model, gpu string, static bool) data {
 		return data{"lane_id": id, "model": model, "runtime_state": "loaded", "is_static": static, "lane_config": data{"gpu_devices": gpu, "vllm": true}}

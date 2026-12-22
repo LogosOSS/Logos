@@ -69,6 +69,9 @@ func deployment(r data, readyStatus, online, failed, maintenance bool, configure
 		}
 		dtype := str(sub(l, "backend_metrics", "resolved_kv_cache_dtype"))
 		replica := data{"lane_id": l["lane_id"], "configuration": current}
+		if occupied := strings.TrimSpace(str(l["occupied_gpu_devices"])); occupied != "" {
+			replica["occupied_gpu_devices"] = occupied
+		}
 		if slices.Contains(cacheTypes, dtype) {
 			replica["resolved_kv_cache_dtype"] = dtype
 		} else {

@@ -40,3 +40,14 @@ func TestCacheUsagePublishedInPercent(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyPrefixGaugeOverridesCountersAndRejectsBrokenEscapes(t *testing.T) {
+	raw := `vllm:prefix_cache_hit_rate 0.6
+vllm:prefix_cache_queries_total 20
+vllm:prefix_cache_hits_total 18
+vllm:prefix_cache_hit_rate{model="bad\q"} 0.1`
+	m, _ := vllmMetrics(raw)
+	if got := m["prefix_cache_hit_rate"]; got != 0.6 {
+		t.Fatalf("prefix hit rate=%v", got)
+	}
+}

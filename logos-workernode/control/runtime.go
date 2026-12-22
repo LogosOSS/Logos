@@ -84,33 +84,8 @@ func (e *laneEngine) laneStatusLocked(l *managedLane) map[string]any {
 		}
 	}
 	config := l.config
-	selector := cmp.Or(config.GPUs, e.cfg.Worker.GPUs)
-	effective := selector
-	occupied := ""
-	if value, ok := config.Engine.Env["CUDA_VISIBLE_DEVICES"]; ok {
-		effective = value
-	}
-	if cmp.Or(config.Engine.Env["CUDA_DEVICE_ORDER"], "PCI_BUS_ID") == "PCI_BUS_ID" {
-		n, err := config.GPUCount(e.cfg.Engines.VLLM.Args)
-		snapshot := e.gpu.Snapshot()
-		var all []int
-		if snapshot.Mode == "nvidia" && snapshot.Degraded == "" {
-			for _, d := range snapshot.Devices {
-				all = append(all, d.Extra.Index)
-			}
-			slices.Sort(all)
-			for i, id := range all {
-				if id != i {
-					all = nil
-					break
-				}
-			}
-		}
-		ids := lane.Indices(effective, all)
-		if err == nil && n > 0 && len(ids) >= n {
-			occupied = lane.Join(ids[:n])
-		}
-	}
+	effective := cmp.Or(config.GPUs, e.cfg.Worker.GPUs)
+	occupied := config.OccupiedGPUs(effective, e.cfg.Engines.VLLM.Args, e.gpu.Snapshot())
 	models := sample.models
 	if models == nil {
 		models = []map[string]any{}
