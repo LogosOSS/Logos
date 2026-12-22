@@ -387,13 +387,7 @@ func serveDaemon(ctx context.Context) int {
 			waitContext(ctx, interval("LOOP_INTERVAL_S", 2*time.Second, false))
 			continue
 		}
-		var pending Record
-		for _, r := range records {
-			if r.stringValue("phase") != "done" {
-				pending = r
-				break
-			}
-		}
+		pending := nextUnfinished(records)
 		busy, err := processSelfUpdates(ctx, pending != nil)
 		if err != nil {
 			log.Print(err)

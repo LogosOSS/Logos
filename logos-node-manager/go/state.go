@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -139,6 +140,10 @@ func loadRecord(directory, id string) (Record, error) {
 	return r, nil
 }
 
+// The daemon and status reporters can scan the same store concurrently.
+// Scope warnings by path so another store still reports the same filename.
+var warnedRecordPaths sync.Map
+
 func listRecords(directory string) ([]Record, error) {
 	entries, err := os.ReadDir(directory)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -150,7 +155,14 @@ func listRecords(directory string) ([]Record, error) {
 	var records []Record
 	for _, entry := range entries {
 		id, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || !safeID.MatchString(id) || entry.IsDir() {
+		if !ok || entry.IsDir() {
+			continue
+		}
+		if !safeID.MatchString(id) {
+			path := filepath.Join(directory, entry.Name())
+			if _, warned := warnedRecordPaths.LoadOrStore(path, struct{}{}); !warned {
+				log.Printf("Ignoring %q: its name is not a deployment id", path)
+			}
 			continue
 		}
 		record, err := loadRecord(directory, id)
@@ -169,6 +181,15 @@ func listRecords(directory string) ([]Record, error) {
 		return left.stringValue("requested_at") < right.stringValue("requested_at")
 	})
 	return records, nil
+}
+
+func nextUnfinished(records []Record) Record {
+	for _, r := range records {
+		if r.stringValue("phase") != "done" {
+			return r
+		}
+	}
+	return nil
 }
 
 func writeRecord(directory string, r Record, exclusive bool) error {
