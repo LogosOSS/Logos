@@ -16,7 +16,7 @@ import (
 )
 
 func TestLaunchCrossesTrustedCheckoutAndInternalAgentPhases(t *testing.T) {
-	for _, profile := range []string{"platform", "linked", "offline evidence", "registered evidence", "registered patch", "draft without verifier", "mismatched publication"} {
+	for _, profile := range []string{"platform", "default model", "linked", "offline evidence", "registered evidence", "registered patch", "draft without verifier", "mismatched publication"} {
 		t.Run(profile, func(t *testing.T) { checkLaunch(t, profile) })
 	}
 }
@@ -41,6 +41,10 @@ func checkLaunch(t *testing.T, profile string) {
 	}
 	c := &coreClient{base: u, keyFile: key, identity: identity{Installation: "owner"}, http: &http.Client{}, contact: make(chan struct{})}
 	row := record{"id": 1, "workspace_id": 4, "status": "starting", "no_push": true, "memory_mb": 128, "model": "test", "task": "Describe the fixture"}
+	if profile == "default model" {
+		row["model"] = nil
+	}
+	var recordedModel string
 	if linkedRepo {
 		row["team_repository_id"], row["repo_slug"], row["repo_url"] = 42, "example/project", "https://github.com/example/project.git"
 	}
@@ -83,6 +87,12 @@ func checkLaunch(t *testing.T, profile string) {
 		case "reachable_deployments":
 			return response(200, []record{{"model_name": "test", "provider_type": "node", "provider_id": 1, "model_id": 4}}), nil
 		case "update_session":
+			if saved, ok := args["model"].(string); ok {
+				if args["session_id"] != float64(1) {
+					return nil, fmt.Errorf("wrong session for model update")
+				}
+				recordedModel = saved
+			}
 			if h := stringAt(args, "egress_token_hash"); h != "" {
 				grantHash = h
 			}
@@ -206,6 +216,9 @@ func checkLaunch(t *testing.T, profile string) {
 			}
 			return response(204, nil), nil
 		case path == "containers/agent/start":
+			if profile == "default model" && recordedModel != "test" {
+				return nil, fmt.Errorf("started with a default model without recording the resolved name: %q", recordedModel)
+			}
 			if _, err := os.Stat(filepath.Join(cfg.state, "1", "agent-create-intent")); err != nil {
 				return nil, err
 			}

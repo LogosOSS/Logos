@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/url"
 	"os"
@@ -85,6 +86,17 @@ func (s *sessionManager) policy(ctx context.Context) (policy, error) {
 	}
 	return p, nil
 }
+
+// Continue to check running sessions when permission lookup fails. An empty
+// local lane makes the capacity pass yield work and prevents a new admission.
+func (s *sessionManager) schedulingPolicy(ctx context.Context) policy {
+	p, err := s.policy(ctx)
+	if err != nil {
+		log.Printf("cannot refresh local agent model permissions: %v", err)
+	}
+	return p
+}
+
 func (p policy) resolve(row record) string {
 	if name := strings.TrimSpace(stringAt(row, "model")); name != "" {
 		return name
@@ -92,6 +104,10 @@ func (p policy) resolve(row record) string {
 	return p.defaultName
 }
 func (p policy) lane(model string) map[capacity.Deployment]bool {
+	// No partial catalog is usable when the local-only check fails.
+	if !p.allowed {
+		return map[capacity.Deployment]bool{}
+	}
 	if model == "" {
 		return p.all
 	}
@@ -234,7 +250,7 @@ func (s *sessionManager) capacityFor(ctx context.Context, p policy, running, pau
 		}
 	}
 	if lanes == nil {
-		lanes = p.all
+		lanes = p.lane("")
 	}
 	return s.reading(ctx, p, lanes, running, true)
 }
@@ -254,10 +270,7 @@ func (s *sessionManager) freezeRunning(ctx context.Context, running []record, op
 // Pressure monitoring stays responsive while the admission pass waits for a slot
 // or a store write. Freeze rechecks ownership/state under the shared yield lock.
 func (s *sessionManager) watchCapacity(ctx context.Context) error {
-	p, err := s.policy(ctx)
-	if err != nil {
-		return err
-	}
+	p := s.schedulingPolicy(ctx)
 	var control record
 	if err := s.w.core.store(ctx, "get_controls", record{}, false, &control); err != nil {
 		return err
@@ -318,10 +331,7 @@ func (s *sessionManager) schedule(ctx context.Context) error {
 	if mode == "paused" && len(running) > 0 {
 		return s.freezeRunning(ctx, running, true, "the runner is paused")
 	}
-	p, err := s.policy(ctx)
-	if err != nil {
-		return err
-	}
+	p := s.schedulingPolicy(ctx)
 	reading := s.capacityFor(ctx, p, running, paused)
 	s.observe(reading)
 	pressure, reason := reading.Pause(s.w.cfg.pauseLoad)

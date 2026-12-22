@@ -499,6 +499,14 @@ func (s *sessionManager) launchJob(ctx context.Context, row record) error {
 		if !p.allowed || model == "" || p.names[strings.ToLower(model)] == nil {
 			return errors.New("local model permission was withdrawn")
 		}
+		// Keep the session on the model it actually started with if the
+		// default later changes during a pause or before a retry.
+		if model != stringAt(row, "model") {
+			row["model"] = model
+			if err := s.w.core.store(ctx, "update_session", record{"session_id": j.id, "model": model}, true, nil); err != nil {
+				log.Printf("could not record the model for agent session %d: %v", j.id, err)
+			}
+		}
 	}
 	vars := map[string]string{"LOGOS_SESSION_PHASE": "agent", "LOGOS_SESSION_ID": fmt.Sprint(j.id), "LOGOS_SESSION_TASK": stringAt(row, "task"), "LOGOS_SESSION_BRANCH": j.branch, "LOGOS_ARTIFACT_DIR": "/artifacts", "LOGOS_STATE_DIR": "/logos/state", "LOGOS_SESSION_REPLY_FILE": "/artifacts/reply.md", "ANTHROPIC_AUTH_TOKEN": token, "ANTHROPIC_API_KEY": "", "ANTHROPIC_BASE_URL": endpoint, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
 	if continuing {

@@ -512,3 +512,44 @@ func TestOneLogicalModelAcrossProvidersNeedsNoDefault(t *testing.T) {
 		t.Fatal(err, p)
 	}
 }
+
+func TestPolicyLossPausesRunningLocalSessions(t *testing.T) {
+	for _, pass := range []string{"watch", "schedule"} {
+		for _, fault := range []string{"revoked", "catalog read refused", "cloud after local"} {
+			t.Run(pass+"/"+fault, func(t *testing.T) {
+				a := newAdmission(t)
+				a.containerState = "running"
+				row := record{"id": 42, "status": "running", "model": "small", "container_id": "box"}
+				a.sessions = []record{row}
+				a.manager.w.core.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+					switch filepath.Base(req.URL.Path) {
+					case "agent_key_id":
+						if fault == "revoked" {
+							return response(200, nil), nil
+						}
+					case "reachable_deployments":
+						if fault == "catalog read refused" {
+							return response(403, nil), nil
+						}
+						if fault == "cloud after local" {
+							return response(200, append(a.deployments, record{"provider_type": "cloud", "model_name": "small", "provider_id": 2, "model_id": 7})), nil
+						}
+					}
+					return a.store(req)
+				})
+				run := a.manager.watchCapacity
+				if pass == "schedule" {
+					run = a.manager.schedule
+				}
+				if err := run(t.Context()); err != nil || row["status"] != "paused" || !slices.Equal(a.actions, []string{"containers/box/pause", "networks/local/disconnect", "cancel", "paused"}) {
+					t.Fatalf("loss of local permission: status %v, actions %v, error %v", row["status"], a.actions, err)
+				}
+				a.containerState = "paused"
+				a.actions = nil
+				if err := a.manager.schedule(t.Context()); err != nil || len(a.actions) != 0 || len(a.claims) != 0 {
+					t.Fatalf("resumed without permission: actions %v claims %v error %v", a.actions, a.claims, err)
+				}
+			})
+		}
+	}
+}
