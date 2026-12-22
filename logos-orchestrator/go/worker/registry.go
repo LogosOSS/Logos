@@ -447,6 +447,10 @@ func (r *Registry) receive(s *session, f Frame) error {
 // shutdown or a stalled write may interrupt it. Canceling a websocket.Write
 // closes the connection for every other command sharing this session.
 func (s *session) writeCommand(ctx context.Context, data []byte) error {
+	return s.writeObserved(ctx, data, nil)
+}
+
+func (s *session) writeObserved(ctx context.Context, data []byte, beforeWrite func() error) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -460,6 +464,11 @@ func (s *session) writeCommand(ctx context.Context, data []byte) error {
 	}
 	if err := context.Cause(s.life); err != nil {
 		return err
+	}
+	if beforeWrite != nil {
+		if err := beforeWrite(); err != nil {
+			return err
+		}
 	}
 	writeCtx, cancel := context.WithTimeout(s.life, 30*time.Second)
 	defer cancel()
@@ -484,6 +493,18 @@ func (r *Registry) commandGuarded(ctx context.Context, provider int64, action st
 }
 
 func (r *Registry) commandObserved(ctx context.Context, provider int64, action string, params map[string]any, expected *session, allow func() bool, sent func()) (Frame, error) {
+	return r.issueCommand(ctx, ctx, provider, action, params, expected, commandHooks{allow: allow, sent: sent})
+}
+
+type commandHooks struct {
+	allow       func() bool
+	beforeWrite func() error
+	sent        func()
+}
+
+// A queued command belongs to its caller. An unload that has started
+// writing still needs the worker's answer after the caller times out.
+func (r *Registry) issueCommand(sendCtx, ctx context.Context, provider int64, action string, params map[string]any, expected *session, hooks commandHooks) (Frame, error) {
 	id := randomID()
 	if params == nil {
 		params = map[string]any{}
@@ -502,7 +523,7 @@ func (r *Registry) commandObserved(ctx context.Context, provider int64, action s
 		r.mu.Unlock()
 		return Frame{}, ErrOffline
 	}
-	if s.wouldLoadDeletedModel(action, params) || allow != nil && !allow() {
+	if s.wouldLoadDeletedModel(action, params) || hooks.allow != nil && !hooks.allow() {
 		r.mu.Unlock()
 		return Frame{}, errColdSuperseded
 	}
@@ -535,12 +556,12 @@ func (r *Registry) commandObserved(ctx context.Context, provider int64, action s
 	s.pending[id] = result
 	r.mu.Unlock()
 	defer func() { r.mu.Lock(); delete(s.pending, id); r.mu.Unlock() }()
-	if err := s.writeCommand(ctx, data); err != nil {
+	if err := s.writeObserved(sendCtx, data, hooks.beforeWrite); err != nil {
 		undoStart()
 		return Frame{}, err
 	}
-	if sent != nil {
-		sent()
+	if hooks.sent != nil {
+		hooks.sent()
 	}
 	frame, err := s.awaitCommandResult(ctx, result)
 	if err != nil {

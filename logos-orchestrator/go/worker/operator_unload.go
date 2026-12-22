@@ -130,11 +130,8 @@ func (o Operations) sendUnload(ctx context.Context, s *session, lane, action str
 	go func() {
 		bg, stop := context.WithTimeout(s.life, 30*time.Minute)
 		defer stop()
-		sent := false
-		frame, err := r.commandObserved(bg, s.Provider, action, params, s, func() bool {
-			return ctx.Err() == nil && allow()
-		}, func() { sent = true })
-		if !sent || err == nil && !frame.Success {
+		frame, writing, err := r.issueUnload(ctx, bg, s, action, params, allow)
+		if !writing || err == nil && !frame.Success {
 			for {
 				writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				e := o.Store.MarkUnload(writeCtx, s.Provider, lane, attempt, false)
@@ -159,4 +156,35 @@ func (o Operations) sendUnload(ctx context.Context, s *session, lane, action str
 	case <-ctx.Done():
 		return Frame{}, ctx.Err()
 	}
+}
+
+// Recheck the target after acquiring the socket writer. Once a write
+// starts only the worker's response can establish a definite refusal.
+func (r *Registry) issueUnload(ctx, replyCtx context.Context, s *session, action string, params map[string]any, allow func() bool) (Frame, bool, error) {
+	writing := false
+	hooks := commandHooks{
+		allow: func() bool { return ctx.Err() == nil && allow() },
+		beforeWrite: func() error {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			current, err := r.active(s.Provider)
+			if err != nil {
+				return err
+			}
+			if current != s {
+				return ErrOffline
+			}
+			if s.wouldLoadDeletedModel(action, params) || !allow() {
+				return errColdSuperseded
+			}
+			// A failed write may have reached the worker.
+			writing = true
+			return nil
+		},
+	}
+	frame, err := r.issueCommand(ctx, replyCtx, s.Provider, action, params, s, hooks)
+	return frame, writing, err
 }
