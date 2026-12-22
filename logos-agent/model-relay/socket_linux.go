@@ -8,10 +8,10 @@ import (
 	"syscall"
 )
 
-// Serialize the first nonblocking read attempt on one OS thread. During
-// sustained transfers this lets TCP coalesce more incoming segments and
-// reduces short reads and writes. Never put a readiness wait on this thread.
-// A full queue falls back to the caller, so a busy proxy remains responsive.
+// A short read can leave many small segments to forward separately. Hand
+// the next nonblocking attempt to one shared thread so TCP can coalesce
+// incoming data. A busy queue falls back to the caller. Only the caller
+// waits for socket readiness.
 var tunnelReads = sync.OnceValue(func() chan *socketReader {
 	pending := make(chan *socketReader, 2)
 	go func() {
@@ -52,7 +52,9 @@ func (r *socketReader) Read(buf []byte) (int, error) {
 	if len(buf) == 0 {
 		return 0, nil
 	}
-	r.buf, r.first = buf, true
+	// If the last read filled a buffer of this size, try the next one
+	// directly. There may already be more data than fits in a single read.
+	r.buf, r.first = buf, r.n < len(buf)
 	err := r.raw.Read(r.attempt)
 	r.buf = nil
 	if err != nil {

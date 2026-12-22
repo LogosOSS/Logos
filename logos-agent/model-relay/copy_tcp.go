@@ -136,10 +136,11 @@ func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 		if readErr != nil && !renewTunnelDeadline(src, lastActivity, idleTimeout, readErr) {
 			return
 		}
-		// Do not bypass any bytes following the CONNECT headers.
+		// Drain CONNECT read-ahead before using the socket directly.
+		// Keep small control packets off the bulk read queue.
 		if b, ok := reader.(*bufio.Reader); ok && n > 0 && b.Buffered() == 0 {
 			if tcp, ok := src.(*net.TCPConn); ok {
-				reader = tunnelReader(tcp)
+				reader = tcp
 			}
 		}
 		if n == len(first) {

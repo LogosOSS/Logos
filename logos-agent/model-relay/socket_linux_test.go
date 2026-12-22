@@ -35,3 +35,39 @@ func TestBusyReadQueueFallsBackWithoutLosingDeadlineOrEOF(t *testing.T) {
 		t.Fatalf("fallback read %q, %v", got, err)
 	}
 }
+
+func TestFullReadSkipsTheNextThreadHandoff(t *testing.T) {
+	writer, src := tcpPair(t)
+	r := tunnelReader(src.(*net.TCPConn)).(*socketReader)
+	pending := make(chan *socketReader, 1)
+	r.pending = pending
+	dispatched := make(chan int, 1)
+	go func() {
+		count := 0
+		for request := range pending {
+			count++
+			request.receive()
+			request.done <- struct{}{}
+		}
+		dispatched <- count
+	}()
+	defer func() {
+		close(pending)
+		if got := <-dispatched; got != 2 {
+			t.Errorf("expected a handoff for the first and larger buffers, got %d", got)
+		}
+	}()
+	if err := src.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(writer, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	writer.Close()
+	for i, size := range []int{1, 1, 2} {
+		buf := make([]byte, size)
+		if n, err := r.Read(buf); err != nil || n != 1 || buf[0] != "abc"[i] {
+			t.Fatalf("read %d returned %d bytes %q, %v", i, n, buf, err)
+		}
+	}
+}
