@@ -377,6 +377,8 @@ func (r *Registry) receive(s *session, f Frame) error {
 			names := s.filterDeleted(modelNames(f.Capabilities))
 			if !slices.Equal(s.Capabilities, names) {
 				s.catalogSynced = false
+				// A hello may change eligibility without advancing statuses.
+				s.coldCache = coldCache{}
 				s.Capabilities = names
 			}
 		}

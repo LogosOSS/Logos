@@ -77,6 +77,11 @@ func (s *session) coldPlan(model string) *coldProposal {
 	if p, exists := s.coldCache.plans[model]; exists {
 		return p
 	}
+	// Cache negative placements only for models the worker advertises.
+	// Unknown names would otherwise grow the map until the next status.
+	if !slices.Contains(s.Capabilities, model) {
+		return nil
+	}
 	p := planCold(s, model)
 	s.coldCache.plans[model] = p
 	return p
