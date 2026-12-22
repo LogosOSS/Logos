@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,6 +18,15 @@ import (
 func TestCoreRollbackWithDockerCompose(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
+	// The production path is fixed in the release image. This test runs
+	// on the host where the CLI can also be installed under /usr/bin.
+	cli, err := exec.LookPath("docker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := dockerCommand
+	dockerCommand = func(args ...string) *exec.Cmd { return exec.Command(cli, args...) }
+	t.Cleanup(func() { dockerCommand = original })
 	root := t.TempDir()
 	if os.Getenv("CORE_TEST_IMAGE") == "" {
 		t.Fatal("set CORE_TEST_IMAGE to a local builder image")
