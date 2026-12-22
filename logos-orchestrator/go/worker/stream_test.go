@@ -138,3 +138,58 @@ func TestConsumerBufferLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStreamCompletionSurvivesWorkerDisconnect(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		terminal *Frame
+	}{
+		{"completed", &Frame{Type: "stream_end", Success: true}},
+		{"rejected", &Frame{Type: "stream_end", StatusCode: 429, Error: "busy"}},
+		{"interrupted", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewRegistry(time.Minute)
+			life, stop := context.WithCancelCause(t.Context())
+			s := &session{life: life}
+			q := &commandStream{events: make(chan streamEvent, r.StreamLimits.Chunks+1)}
+			const content = "ordered final bytes delivered before disconnect"
+			for _, b := range []byte(content) {
+				chunk := base64.StdEncoding.EncodeToString([]byte{b})
+				if err := r.enqueue(s, q, Frame{Type: "stream_chunk", Chunk: chunk}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.terminal != nil {
+				if err := r.enqueue(s, q, *tc.terminal); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stop(ErrOffline)
+			var got strings.Builder
+			err := r.consumeStream(t.Context(), s, q, time.Second, func(b []byte, _ int, _ string) error {
+				got.Write(b)
+				return nil
+			})
+			if tc.terminal == nil {
+				if !errors.Is(err, ErrOffline) || got.Len() != 0 {
+					t.Fatalf("unfinished stream delivered %q: %v", got.String(), err)
+				}
+				return
+			}
+			if got.String() != content || q.buffered != 0 || s.buffered != 0 {
+				t.Fatalf("received %q, stream bytes %d, session bytes %d, error %v", got.String(), q.buffered, s.buffered, err)
+			}
+			if tc.terminal.Success {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				var rejected *StreamError
+				if !errors.As(err, &rejected) || rejected.Status != 429 || rejected.Message != "busy" {
+					t.Fatalf("lost worker error: %v", err)
+				}
+			}
+		})
+	}
+}

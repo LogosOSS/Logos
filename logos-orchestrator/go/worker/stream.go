@@ -126,28 +126,43 @@ func (r *Registry) stream(ctx context.Context, provider int64, action string, pa
 		return err
 	}
 	sent = true
+	return r.consumeStream(ctx, s, q, idle, consume)
+}
+
+func (r *Registry) consumeStream(ctx context.Context, s *session, q *commandStream, idle time.Duration, consume func([]byte, int, string) error) error {
 	timer := time.NewTimer(idle)
 	defer timer.Stop()
+	sessionDone := s.life.Done()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-s.life.Done():
-			return context.Cause(s.life)
+		case <-sessionDone:
+			// A queued stream_end already settled this command. Drain that
+			// stream in order, even if the worker has since reconnected.
+			r.mu.Lock()
+			ended := q.ended
+			r.mu.Unlock()
+			if !ended {
+				return context.Cause(s.life)
+			}
+			sessionDone = nil
 		case <-timer.C:
 			return fmt.Errorf("stream timeout waiting for worker response after %s: %w", idle, context.DeadlineExceeded)
 		case e := <-q.events:
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if e.final != nil {
-				if e.final.Success && e.final.StatusCode < 400 {
-					return nil
-				}
-				message := e.final.Error
-				if message == "" {
-					message = "unknown worker stream error"
-				}
-				return &StreamError{Message: message, Status: e.final.StatusCode, Body: e.final.Body}
+				return streamResult(e.final)
 			}
 			r.mu.Lock()
+			// A buffered chunk and disconnection may both win the select.
+			// Drop partial replies from an interrupted stream.
+			if !q.ended && s.life.Err() != nil {
+				r.mu.Unlock()
+				return context.Cause(s.life)
+			}
 			q.buffered -= len(e.chunk)
 			s.buffered -= len(e.chunk)
 			r.mu.Unlock()
@@ -157,4 +172,15 @@ func (r *Registry) stream(ctx context.Context, provider int64, action string, pa
 			timer.Reset(idle)
 		}
 	}
+}
+
+func streamResult(f *Frame) error {
+	if f.Success && f.StatusCode < 400 {
+		return nil
+	}
+	message := f.Error
+	if message == "" {
+		message = "unknown worker stream error"
+	}
+	return &StreamError{Message: message, Status: f.StatusCode, Body: f.Body}
 }

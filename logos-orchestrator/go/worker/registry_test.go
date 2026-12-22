@@ -217,3 +217,50 @@ func TestIdentityTransportAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestHelloUpdatesOnlyAdvertisedActions(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	s, err := r.attach(t.Context(), nil, Admission{Provider: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.stop(ErrOffline)
+	for _, tc := range []struct {
+		actions []string
+		want    bool
+	}{
+		{nil, false},
+		{[]string{"cancel_command", "add_lane"}, true},
+		{nil, true},
+		{[]string{}, false},
+	} {
+		if err := r.receive(s, Frame{Type: "hello", Actions: tc.actions}); err != nil {
+			t.Fatal(err)
+		}
+		if s.canCancel != tc.want || s.actions["add_lane"] != tc.want {
+			t.Fatalf("hello actions %#v: cancellation %t, negotiated %v", tc.actions, s.canCancel, s.actions)
+		}
+	}
+}
+
+func TestAcknowledgedCommandSurvivesDisconnect(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	s, err := r.attach(t.Context(), nil, Admission{Provider: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.stop(ErrOffline)
+	result := make(chan Frame, 1)
+	s.pending["call"] = result
+	if err := r.receive(s, Frame{Type: "command_result", ID: "call", StatusCode: 409, Error: "rejected"}); err != nil {
+		t.Fatal(err)
+	}
+	s.stop(ErrOffline)
+	got, err := s.awaitCommandResult(t.Context(), result)
+	if err != nil || got.StatusCode != 409 || got.Error != "rejected" {
+		t.Fatalf("worker result lost on disconnect: %+v, %v", got, err)
+	}
+	if _, err := s.awaitCommandResult(t.Context(), result); !errors.Is(err, ErrOffline) {
+		t.Fatal("missing response did not report disconnection", err)
+	}
+}

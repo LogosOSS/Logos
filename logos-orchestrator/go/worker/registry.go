@@ -351,8 +351,10 @@ func (r *Registry) receive(s *session, f Frame) error {
 		}
 		if f.Type == "hello" {
 			r.wakeScheduler()
-			s.actions = helloActions(f.Actions)
-			s.canCancel = s.actions["cancel_command"]
+			if f.Actions != nil {
+				s.actions = helloActions(f.Actions)
+				s.canCancel = s.actions["cancel_command"]
+			}
 			s.calibration.model = f.CalibratingModel
 			for _, name := range f.PendingSnapshots {
 				if name != "" {
@@ -533,24 +535,40 @@ func (r *Registry) commandObserved(ctx context.Context, provider int64, action s
 	if sent != nil {
 		sent()
 	}
+	frame, err := s.awaitCommandResult(ctx, result)
+	if err != nil {
+		if ctx.Err() != nil && s.life.Err() == nil && action != "cancel_command" {
+			// Cancellation belongs to the original connection, never a replacement.
+			r.mu.Lock()
+			canCancel := s.canCancel
+			r.mu.Unlock()
+			if canCancel {
+				go r.cancelCommand(s, id)
+			}
+		}
+		return Frame{}, err
+	}
+	frame.checkCommandResult(action)
+	if !frame.Success {
+		undoStart()
+	}
+	return frame, nil
+}
+
+func (s *session) awaitCommandResult(ctx context.Context, result <-chan Frame) (Frame, error) {
 	select {
 	case frame := <-result:
-		frame.checkCommandResult(action)
-		if !frame.Success {
-			undoStart()
-		}
 		return frame, nil
 	case <-s.life.Done():
-		return Frame{}, context.Cause(s.life)
-	case <-ctx.Done():
-		// Cancellation is best-effort on the same connection. Never send it to a
-		// replacement session that happens to own the same provider ID.
-		r.mu.Lock()
-		canCancel := s.canCancel
-		r.mu.Unlock()
-		if action != "cancel_command" && canCancel {
-			go r.cancelCommand(s, id)
+		// The reader may already have delivered this command's result
+		// before noticing the disconnect. Never replay a completed command.
+		select {
+		case frame := <-result:
+			return frame, nil
+		default:
+			return Frame{}, context.Cause(s.life)
 		}
+	case <-ctx.Done():
 		return Frame{}, ctx.Err()
 	}
 }
