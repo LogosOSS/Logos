@@ -131,7 +131,7 @@ func (c change) beforeFinish(outcome string) {
 	}
 	if maintenanceEnabled() && c.stringValue("cordoned_at") != "" && c.stringValue("cordon_released_at") == "" {
 		if _, err := maintenance(context.Background(), "release", c, nil); err != nil {
-			log.Print(err)
+			log.Printf("Failed to release the cordon for deployment %s (%v). It will expire automatically.", c.stringValue("id"), err)
 		}
 		c.Record["cordon_released_at"] = utcNow()
 	}
@@ -368,6 +368,9 @@ func serveDaemon(ctx context.Context) int {
 	defer wg.Wait()
 	e := configuredEngine(false)
 	infoLog("node manager started on %s host for project %s", e.kind, e.project)
+	if e.kind == "worker" && setting("NODE_KEY", "") != "" && setting("ORCHESTRATOR_URL", "") != "" && serviceURL("ORCHESTRATOR_URL", "") == "" {
+		log.Print("Draining requires an HTTP or HTTPS address in NODE_MANAGER_ORCHESTRATOR_URL.")
+	}
 	dockerConfig := os.Getenv("DOCKER_CONFIG")
 	if dockerConfig == "" {
 		dockerConfig = "/root/.docker"
