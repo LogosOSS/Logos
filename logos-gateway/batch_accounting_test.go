@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -158,6 +159,8 @@ func TestBatchUploadLimitsAndPurpose(t *testing.T) {
 		{"file", "LOGOS_MAX_BATCH_FILE_BYTES", "128", media, raw, 413},
 		{"envelope", "LOGOS_MAX_BATCH_REQUEST_BYTES", "128", media, raw, 413},
 		{"missing file", "", "", media, []byte{}, 400},
+		{"truncated file", "", "", media, raw[:bytes.Index(raw, upload.content)+12], 400},
+		{"truncated form field", "", "", media, raw[:bytes.Index(raw, []byte(upload.metadata))+4], 400},
 		{"wrong format", "", "", "application/json", raw, 415},
 		{"invalid purpose", "", "", media, []byte(strings.Replace(string(raw), "\r\n\r\nbatch\r\n", "\r\n\r\nother\r\n", 1)), 400},
 	} {
@@ -179,11 +182,11 @@ func checkQueueFileLifecycle(t *testing.T, g *Gateway, k gatewayKey, policy admi
 	ctx := t.Context()
 	uploadKey := k
 	uploadKey.level = "FULL"
-	req := httptest.NewRequest("POST", "/v1/files", nil)
+	req := httptest.NewRequest("POST", "/v1/files", bytes.NewReader(buf))
 	req.Header.Set("Content-Type", media)
 	req.Header.Set("X-Logos-Batch-Execution", "logos")
 	res := httptest.NewRecorder()
-	if !g.serveBatch(res, req, uploadKey, policy, buf, time.Now()) || res.Code != 200 {
+	if !g.serveBatch(res, req, uploadKey, policy, time.Now()) || res.Code != 200 {
 		t.Fatalf("queue upload returned %d: %s", res.Code, res.Body.String())
 	}
 	file := batchText(parseObject(res.Body.Bytes())["id"])
@@ -212,10 +215,10 @@ func checkQueueFileLifecycle(t *testing.T, g *Gateway, k gatewayKey, policy admi
 		ask(k, "POST", "/v1/batches", input, "application/json", 400)
 	}
 	input := []byte(fmt.Sprintf(`{"input_file_id":%q,"endpoint":"/v1/chat/completions","completion_window":"24h","metadata":{"source":"sdk"}}`, file))
-	create := httptest.NewRequest("POST", "/v1/batches", nil)
+	create := httptest.NewRequest("POST", "/v1/batches", bytes.NewReader(input))
 	create.Header.Set("Logos-Logging", "YES")
 	response := httptest.NewRecorder()
-	if !g.serveBatch(response, create, uploadKey, policy, input, time.Now()) || response.Code != 200 {
+	if !g.serveBatch(response, create, uploadKey, policy, time.Now()) || response.Code != 200 {
 		t.Fatalf("create local batch: %d %s", response.Code, response.Body.String())
 	}
 	batch := parseObject(response.Body.Bytes())

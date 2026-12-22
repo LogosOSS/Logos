@@ -414,10 +414,24 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(w, "Gateway database unavailable", 503)
 		return
 	}
-	bodyLimit := int64(limit)
-	if r.Method == http.MethodPost && batchPath(path) == "files" {
-		bodyLimit = int64(batchSetting("LOGOS_MAX_BATCH_REQUEST_BYTES", limit))
+	k.level = effectiveLogLevel(r.Header, k.level)
+	if g.serveBatch(w, r, k, policy, arrived) {
+		return
 	}
+	body, ok := readGatewayBody(w, r, limit)
+	if !ok {
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.ContentLength = int64(len(body))
+	r.TransferEncoding = nil
+	if g.handleJob(w, r, k, body) || g.serveWebSearch(w, r, body) || g.serveCatalog(w, r, k) {
+		return
+	}
+	g.serveModel(w, r, k, policy, body, arrived)
+}
+
+func readGatewayBody(w http.ResponseWriter, r *http.Request, bodyLimit int64) ([]byte, bool) {
 	reader := http.MaxBytesReader(w, r.Body, bodyLimit)
 	body, err := io.ReadAll(reader)
 	reader.Close()
@@ -428,16 +442,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			reject(w, "Could not read request body", 400)
 		}
-		return
+		return nil, false
 	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	r.ContentLength = int64(len(body))
-	r.TransferEncoding = nil
-	k.level = effectiveLogLevel(r.Header, k.level)
-	if g.serveBatch(w, r, k, policy, body, arrived) || g.handleJob(w, r, k, body) || g.serveWebSearch(w, r, body) || g.serveCatalog(w, r, k) {
-		return
-	}
-	g.serveModel(w, r, k, policy, body, arrived)
+	return body, true
 }
 
 func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, k gatewayKey, policy admissionPolicy, body []byte, arrived time.Time) {

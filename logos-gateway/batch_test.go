@@ -203,7 +203,7 @@ func TestProviderBatchPostgres(t *testing.T) {
 		r.Header.Set("Content-Type", media)
 		r.Header.Set("logos-logging", "NO")
 		w := httptest.NewRecorder()
-		if !g.serveBatch(w, r, key, policy, body, time.Now()) || w.Code != want {
+		if !g.serveBatch(w, r, key, policy, time.Now()) || w.Code != want {
 			t.Fatalf("%s %s returned %d %s (want %d)", method, path, w.Code, w.Body.String(), want)
 		}
 		return w.Body.String()
@@ -422,7 +422,11 @@ func TestProviderBatchPostgres(t *testing.T) {
 	checkQueueFileLifecycle(t, &g, k, policy, upload.filename, buf, media, ask)
 	exec("DELETE FROM team_provider_permissions WHERE team_id=$1", id)
 	ask(k, "GET", "/v1/files/"+mapped+"/content", nil, "", 403)
-	ask(k, "DELETE", "/v1/files/"+mapped, nil, "", 200)
+	deleted := parseObject([]byte(ask(k, "DELETE", "/v1/files/"+mapped, nil, "", 200)))
+	if batchText(deleted["id"]) != mapped {
+		t.Fatal("deletion exposed the upstream file ID")
+	}
+	ask(k, "GET", "/v1/files/"+mapped, nil, "", 404)
 	t.Setenv("LOGOS_INTERNAL_SECRET", "fixture-signing-secret")
 	req := httptest.NewRequest("POST", "/internal/batch_credentials", strings.NewReader(fmt.Sprintf(`{"api_key_id":%d}`, id)))
 	req.Header.Set("Authorization", "Bearer fixture-signing-secret")
@@ -436,6 +440,29 @@ func TestProviderBatchPostgres(t *testing.T) {
 	if err != nil || res.id != id {
 		t.Fatalf("scoped token: %v", err)
 	}
+	t.Run("signed upload", func(t *testing.T) {
+		exec("INSERT INTO team_provider_permissions(team_id,provider_id) VALUES($1,$1)", id)
+		defer exec("DELETE FROM team_provider_permissions WHERE team_id=$1", id)
+		r := httptest.NewRequest("POST", "/jobs/openai/v1/files", strings.NewReader(string(buf)))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Content-Type", media)
+		r.Header.Set("X-Logos-Batch-Execution", "logos")
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, r)
+		if rec.Code != 200 {
+			t.Fatalf("signed upload returned HTTP %d", rec.Code)
+		}
+		fileID := batchText(parseObject(rec.Body.Bytes())["id"])
+		owner, err := g.ownedBatch(ctx, k, "file", fileID)
+		if err != nil || owner.execution != "logos" || owner.key != k.id || owner.team != k.team {
+			t.Fatalf("incorrect upload ownership: %v", err)
+		}
+		content := ask(k, "GET", "/v1/files/"+fileID+"/content", nil, "", 200)
+		if batchText(parseObject(parseObject([]byte(content))["body"])["model"]) != "ci-model" {
+			t.Error("upload lost the requested model")
+		}
+		ask(k, "DELETE", "/v1/files/"+fileID, nil, "", 200)
+	})
 	exec("UPDATE api_keys SET is_active=false WHERE id=$1", id)
 	if _, _, err := g.batchCredentialAuth(ctx, token); err != sql.ErrNoRows {
 		t.Fatalf("revoked scoped key: %v", err)

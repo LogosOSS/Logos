@@ -24,6 +24,19 @@ func batchSetting(name string, fallback int) int {
 	return n
 }
 
+func (g *Gateway) checkBatchSubmission(ctx context.Context, key int) error {
+	var can bool
+	err := g.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM api_keys ak JOIN users u ON u.id=ak.user_id WHERE ak.id=$1 AND ak.is_active
+ AND ak.internal_service IS NULL AND ak.key_type='developer' AND u.is_active AND u.role IN ('app_admin','logos_admin'))`, key).Scan(&can)
+	if err != nil {
+		return err
+	}
+	if !can {
+		return batchFail(403, "batch_admin_required", "App Admin access required to create a batch")
+	}
+	return nil
+}
+
 func (g *Gateway) issueBatchCredential(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")

@@ -16,12 +16,29 @@ import (
 	"time"
 )
 
-func (g *Gateway) serveBatch(w http.ResponseWriter, r *http.Request, k gatewayKey, policy admissionPolicy, body []byte, arrived time.Time) bool {
+func (g *Gateway) serveBatch(w http.ResponseWriter, r *http.Request, k gatewayKey, policy admissionPolicy, arrived time.Time) bool {
 	if !isBatchRoute(r.URL.Path) {
 		return false
 	}
 	audit := &batchAudit{ResponseWriter: w}
 	op, err := parseBatchRoute(r.URL.Path, r.Method)
+	// Only creation requires the current admin role. Check it before
+	// consuming an upload, even for an authenticated batch credential.
+	if err == nil && r.Method == http.MethodPost && op.id == "" && op.resource == "batches" {
+		err = g.checkBatchSubmission(r.Context(), k.id)
+	}
+	var body []byte
+	if err == nil && r.Method == http.MethodPost && op.id == "" {
+		maxBytes := int64(limit)
+		if op.resource == "files" {
+			maxBytes = int64(batchSetting("LOGOS_MAX_BATCH_REQUEST_BYTES", limit))
+		}
+		var ok bool
+		body, ok = readGatewayBody(w, r, maxBytes)
+		if !ok {
+			return true
+		}
+	}
 	if err == nil {
 		err = g.processBatch(audit, r, k, policy, arrived, op, body)
 	}
@@ -92,15 +109,6 @@ func (g *Gateway) processBatch(w *batchAudit, r *http.Request, k gatewayKey, pol
 			return err
 		}
 	case op.id == "" && op.resource == "batches":
-		var can bool
-		err = g.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM api_keys ak JOIN users u ON u.id=ak.user_id WHERE ak.id=$1 AND ak.is_active
- AND ak.internal_service IS NULL AND ak.key_type='developer' AND u.is_active AND u.role IN ('app_admin','logos_admin'))`, k.id).Scan(&can)
-		if err != nil {
-			return err
-		}
-		if !can {
-			return batchFail(403, "batch_admin_required", "App Admin access required to create a batch")
-		}
 		fields := parseObject(body)
 		input := batchText(fields["input_file_id"])
 		if input == "" {
