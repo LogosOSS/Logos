@@ -329,8 +329,11 @@ func canSleep(s *session, l coldLane, level int) bool {
 	if !known {
 		return true
 	}
-	p := s.residency.profiles[l.Model]
-	var cost = 4096.
+	return available >= s.residency.profiles[l.Model].sleepHostMB(level, l.Host)
+}
+
+func (p coldProfile) sleepHostMB(level int, live float64) float64 {
+	cost := 4096.
 	transient := p.SleepL1
 	if level == 2 {
 		transient = p.SleepL2
@@ -341,7 +344,7 @@ func canSleep(s *session, l coldLane, level int) bool {
 	if transient != nil {
 		cost = *transient
 	}
-	return available >= hostMarginMB+max(0, cost, p.HostResidual-max(0, l.Host))
+	return hostMarginMB + max(0, cost, p.HostResidual-max(0, live))
 }
 func (s *session) desiredLaneSet(remove string, add map[string]any) ([]any, bool) {
 	runtime := s.Runtime

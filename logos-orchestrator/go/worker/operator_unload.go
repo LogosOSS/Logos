@@ -102,6 +102,17 @@ func (o Operations) unloadExpected(ctx context.Context, s *session, lane, expect
 	if expected != "" {
 		params["expected_model"] = expected
 	}
+	return o.sendUnload(ctx, s, lane, "delete_lane", params, func() bool {
+		// A committed catalog deletion supersedes even a stale reservation.
+		// The worker verifies the model again before stopping the lane.
+		if expected != "" {
+			return s.deletedModels[expected]
+		}
+		return !o.Registry.benchmarkLaneHeld(s, lane) && (allow == nil || allow())
+	})
+}
+
+func (o Operations) sendUnload(ctx context.Context, s *session, lane, action string, params map[string]any, allow func() bool) (Frame, error) {
 	r := o.Registry
 	r.mu.Lock()
 	stamp := max(time.Now().UnixMicro(), r.unloadStamp+1)
@@ -120,16 +131,8 @@ func (o Operations) unloadExpected(ctx context.Context, s *session, lane, expect
 		bg, stop := context.WithTimeout(s.life, 30*time.Minute)
 		defer stop()
 		sent := false
-		frame, err := r.commandObserved(bg, s.Provider, "delete_lane", params, s, func() bool {
-			if ctx.Err() != nil {
-				return false
-			}
-			// A committed catalog deletion supersedes even a stale reservation.
-			// The worker verifies the model again before stopping the lane.
-			if expected != "" {
-				return s.deletedModels[expected]
-			}
-			return !r.benchmarkLaneHeld(s, lane) && (allow == nil || allow())
+		frame, err := r.commandObserved(bg, s.Provider, action, params, s, func() bool {
+			return ctx.Err() == nil && allow()
 		}, func() { sent = true })
 		if !sent || err == nil && !frame.Success {
 			for {
