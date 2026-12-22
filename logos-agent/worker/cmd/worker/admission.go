@@ -347,39 +347,63 @@ func (s *sessionManager) schedule(ctx context.Context) error {
 			return err
 		}
 	}
+	var resumeErr error
 	for _, row := range paused {
 		ceiling, _ := s.parallel(control, row)
 		if len(running) >= ceiling {
 			continue
 		}
 		why := "remote inference does not occupy local GPUs"
+		var target capacity.Reading
 		if !remote(row) {
 			if !p.allowed || pressure {
 				continue
 			}
-			target := s.reading(ctx, p, p.lane(p.resolve(row)), running, true)
+			target = s.reading(ctx, p, p.lane(p.resolve(row)), running, true)
 			ok, reason := target.Resume(s.w.cfg.startLoad)
 			if !ok || !s.stable(target) || !s.available(target, false) {
 				continue
 			}
 			why = reason
-			if ok, err = s.resume(ctx, row, why); err != nil {
-				return err
-			} else if ok {
-				s.available(target, true)
-				return nil
+		}
+		ok, err := s.resume(ctx, row, why)
+		if err != nil {
+			resumeErr = errors.Join(resumeErr, err)
+			if !s.stillPaused(ctx, row) {
+				return resumeErr
 			}
-		} else {
-			if ok, err := s.resume(ctx, row, why); err != nil || ok {
-				return err
-			}
+			continue
+		}
+		if ok {
+			s.available(target, true)
+			return resumeErr
 		}
 	}
-	if mode == "draining" {
+	blockLocal := pressure || !p.allowed || (reading.Dynamic && pendingLocal)
+	return errors.Join(resumeErr, s.admitQueued(ctx, control, p, running, paused, blockLocal))
+}
+
+// Continue after a failed resume only if both Core and Docker still agree
+// on the same paused container. A lost reply can hide a successful thaw.
+func (s *sessionManager) stillPaused(ctx context.Context, row record) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	id, cid := idAt(row, "id"), stringAt(row, "container_id")
+	current, err := s.get(ctx, id)
+	if err != nil || stringAt(current, "status") != "paused" || stringAt(current, "container_id") != cid {
+		return false
+	}
+	container, ok, err := s.owned(ctx, id, cid)
+	return err == nil && ok && container.State == "paused"
+}
+
+func (s *sessionManager) admitQueued(ctx context.Context, control record, p policy, running, paused []record, blockLocal bool) error {
+	if stringAt(control, "mode") == "draining" {
 		return nil
 	}
 	var waitingRemote bool
-	if err = s.w.core.store(ctx, "has_waiting_remote_sessions", record{}, false, &waitingRemote); err != nil {
+	if err := s.w.core.store(ctx, "has_waiting_remote_sessions", record{}, false, &waitingRemote); err != nil {
 		return err
 	}
 	if waitingRemote && s.w.cfg.cloudRelay() {
@@ -388,10 +412,10 @@ func (s *sessionManager) schedule(ctx context.Context) error {
 		}
 	}
 	// A new local claim must not bypass the quiet period of a paused session.
-	if pressure || !p.allowed || (reading.Dynamic && pendingLocal) {
+	if blockLocal {
 		return nil
 	}
-	_, err = s.claim(ctx, control, p, running, paused, false)
+	_, err := s.claim(ctx, control, p, running, paused, false)
 	return err
 }
 func (s *sessionManager) claim(ctx context.Context, control record, p policy, running, paused []record, cloud bool) (bool, error) {
