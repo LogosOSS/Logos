@@ -164,14 +164,24 @@ func (l ledger) routed(ctx context.Context, rec requestRecord, model, provider i
 }
 
 type observation struct {
-	called, returned *time.Time
-	counts           billingcounts.Counts
-	first            *time.Time
-	tier             string
-	response         json.RawMessage
+	interruptedBeforeDispatch bool
+	called, returned          *time.Time
+	counts                    billingcounts.Counts
+	first                     *time.Time
+	tier                      string
+	response                  json.RawMessage
 }
 
 func (l ledger) settle(ctx context.Context, rec requestRecord, out observation, status, message string) error {
+	if out.interruptedBeforeDispatch {
+		// Routing marks the proposed provider call before the command waits
+		// for its socket writer. No provider work took place in this case.
+		_, err := l.db.ExecContext(ctx, `UPDATE log_entry SET result_status='error',timestamp_response=$2,
+ timestamp_provider_call=NULL,error_message=coalesce(error_message,'Request interrupted before it was forwarded.')
+ WHERE id=$1 AND result_status IS NULL AND timestamp_response IS NULL AND timestamp_provider_response IS NULL
+ AND (timestamp_provider_call IS NULL OR timestamp_provider_call=timestamp_forwarding)`, rec.id, time.Now())
+		return err
+	}
 	// Commit delivery and usage before pricing. A failed snapshot can be
 	// retried from the persisted quantities without replaying the response.
 	if err := l.recordOutcome(ctx, rec, out, status, message); err != nil {

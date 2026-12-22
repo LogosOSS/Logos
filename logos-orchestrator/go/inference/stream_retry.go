@@ -26,9 +26,10 @@ func streamRetrySettings() (int, time.Duration) {
 	return retries, backoff
 }
 
-func streamWithRetry(ctx context.Context, first *worker.WarmLease, model string, tokens int, params map[string]any, idle time.Duration, effort *effortAttempt, consume streamConsumer) error {
+func (s *streamResponse) streamWithRetry(ctx context.Context, first *worker.WarmLease, model string, tokens int, params map[string]any, idle time.Duration, effort *effortAttempt) error {
 	retries, backoff := streamRetrySettings()
-	return retryBeforeBytes(ctx, idle, backoff, retries, func(ctx context.Context, index int, sink streamConsumer) error {
+	started := time.Now()
+	err := retryBeforeBytes(ctx, idle, backoff, retries, func(ctx context.Context, index int, sink streamConsumer) error {
 		lane := first
 		if index > 0 {
 			var err error
@@ -39,8 +40,19 @@ func streamWithRetry(ctx context.Context, first *worker.WarmLease, model string,
 		}
 		defer lane.Release()
 		params["lane_id"] = lane.Lane
-		return effort.stream(func(receive streamConsumer) error { return lane.StreamHTTP(ctx, params, idle, receive) }, sink)
-	}, consume)
+		return effort.stream(func(receive streamConsumer) error {
+			sent, err := lane.StreamHTTP(ctx, params, idle, receive)
+			if sent {
+				s.usage.called = &started
+			}
+			return err
+		}, sink)
+	}, s.consume)
+	if s.usage.called != nil {
+		returned := time.Now()
+		s.usage.returned = &returned
+	}
+	return err
 }
 
 // All attempts and their backoff share the first-response budget. Once any

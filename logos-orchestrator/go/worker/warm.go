@@ -260,11 +260,13 @@ func (l *WarmLease) Release() {
 	})
 }
 func (l *WarmLease) Stream(ctx context.Context, params map[string]any, idle time.Duration, consume func([]byte) error) error {
-	return l.StreamHTTP(ctx, params, idle, func(chunk []byte, _ int, _ string) error { return consume(chunk) })
+	_, err := l.StreamHTTP(ctx, params, idle, func(chunk []byte, _ int, _ string) error { return consume(chunk) })
+	return err
 }
 
-// StreamHTTP includes the status and content type published by the lane with its first bytes.
-func (l *WarmLease) StreamHTTP(ctx context.Context, params map[string]any, idle time.Duration, consume func([]byte, int, string) error) error {
+// StreamHTTP reports whether the command reached the socket writer successfully.
+// Cancellation before that point must not count as generated work.
+func (l *WarmLease) StreamHTTP(ctx context.Context, params map[string]any, idle time.Duration, consume func([]byte, int, string) error) (bool, error) {
 	return l.registry.stream(ctx, l.Provider, "infer_stream", params, idle, consume, l.session)
 }
 func (l *WarmLease) Infer(ctx context.Context, params map[string]any) (Frame, error) {

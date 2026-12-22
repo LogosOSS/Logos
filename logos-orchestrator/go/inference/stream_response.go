@@ -69,10 +69,14 @@ func (s *streamResponse) send(data []byte, media string) error {
 		s.dst.WriteHeader(http.StatusOK)
 		s.sent = true
 	}
-	if _, err := s.dst.Write(data); err != nil {
-		return err
+	if n, err := s.dst.Write(data); err != nil || n != len(data) {
+		return errClientWrite
 	}
-	return http.NewResponseController(s.dst).Flush()
+	err := http.NewResponseController(s.dst).Flush()
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return errClientWrite
+	}
+	return nil
 }
 
 func (s *streamResponse) finish(ctx context.Context, transferErr error, payload map[string]any, textStream bool) error {
@@ -82,8 +86,16 @@ func (s *streamResponse) finish(ctx context.Context, transferErr error, payload 
 		}
 		return transferErr
 	}
-	if textStream && s.usage.clientDisconnect(ctx, transferErr, payload) {
-		return errors.New("Client disconnected mid-stream; upstream generation cancelled")
+	if textStream && s.usage.called != nil && clientClosed(ctx, transferErr) {
+		// The socket may close after valid usage JSON but before the SSE
+		// delimiter. A torn JSON fragment cannot replace earlier measurements.
+		var incomplete *json.SyntaxError
+		if err := s.usage.finishEvent(); err != nil && !errors.As(err, &incomplete) {
+			return err
+		}
+		if s.usage.clientDisconnect(ctx, transferErr, payload) {
+			return errors.New("Client disconnected mid-stream; upstream generation cancelled")
+		}
 	}
 	return s.usage.end(ctx, transferErr)
 }

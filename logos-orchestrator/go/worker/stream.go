@@ -80,10 +80,11 @@ func (r *Registry) enqueue(s *session, q *commandStream, f Frame) error {
 // Stream delivers worker response bytes as they arrive. A terminal worker error
 // carries its status and structured body for conversion to the provider dialect.
 func (r *Registry) Stream(ctx context.Context, provider int64, action string, params map[string]any, idle time.Duration, consume func([]byte) error) error {
-	return r.stream(ctx, provider, action, params, idle, func(chunk []byte, _ int, _ string) error { return consume(chunk) }, nil)
+	_, err := r.stream(ctx, provider, action, params, idle, func(chunk []byte, _ int, _ string) error { return consume(chunk) }, nil)
+	return err
 }
 
-func (r *Registry) stream(ctx context.Context, provider int64, action string, params map[string]any, idle time.Duration, consume func([]byte, int, string) error, expected *session) error {
+func (r *Registry) stream(ctx context.Context, provider int64, action string, params map[string]any, idle time.Duration, consume func([]byte, int, string) error, expected *session) (bool, error) {
 	if idle < time.Second {
 		idle = time.Second
 	}
@@ -93,17 +94,17 @@ func (r *Registry) stream(ctx context.Context, provider int64, action string, pa
 	id := randomID()
 	wire, err := json.Marshal(map[string]any{"type": "command", "cmd_id": id, "action": action, "params": params})
 	if err != nil {
-		return err
+		return false, err
 	}
 	r.mu.Lock()
 	s, err := r.active(provider)
 	if err != nil {
 		r.mu.Unlock()
-		return err
+		return false, err
 	}
 	if expected != nil && expected != s {
 		r.mu.Unlock()
-		return ErrOffline
+		return false, ErrOffline
 	}
 	q := &commandStream{events: make(chan streamEvent, r.StreamLimits.Chunks+1)}
 	s.streams[id] = q
@@ -123,10 +124,10 @@ func (r *Registry) stream(ctx context.Context, provider int64, action string, pa
 		}
 	}()
 	if err := s.writeCommand(ctx, wire); err != nil {
-		return err
+		return false, err
 	}
 	sent = true
-	return r.consumeStream(ctx, s, q, idle, consume)
+	return true, r.consumeStream(ctx, s, q, idle, consume)
 }
 
 func (r *Registry) consumeStream(ctx context.Context, s *session, q *commandStream, idle time.Duration, consume func([]byte, int, string) error) error {

@@ -286,13 +286,7 @@ func (t *tracking) feed(raw []byte) error {
 
 var errTerminalProviderEvent = errors.New("GPU worker reported a provider stream error")
 
-func (t *tracking) end(ctx context.Context, transferErr error) error {
-	// A client may close after receiving the protocol terminator but before
-	// the worker sends its separate stream_end acknowledgement.
-	clientClosedAfterTerminal := t.terminal && ctx.Err() == context.Canceled && errors.Is(transferErr, context.Canceled)
-	if transferErr != nil && !clientClosedAfterTerminal {
-		return transferErr
-	}
+func (t *tracking) finishEvent() error {
 	if len(t.pending) > 0 {
 		if err := t.feed([]byte{'\n'}); err != nil {
 			return err
@@ -302,6 +296,19 @@ func (t *tracking) end(ctx context.Context, transferErr error) error {
 		if err := t.nativeLine(nil); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (t *tracking) end(ctx context.Context, transferErr error) error {
+	// A client may close after receiving the protocol terminator but before
+	// the worker sends its separate stream_end acknowledgement.
+	clientClosedAfterTerminal := t.terminal && clientClosed(ctx, transferErr)
+	if transferErr != nil && !clientClosedAfterTerminal {
+		return transferErr
+	}
+	if err := t.finishEvent(); err != nil {
+		return err
 	}
 	if t.full && t.response == nil {
 		data := map[string]any{"content": t.text.String()}

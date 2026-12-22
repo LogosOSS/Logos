@@ -113,6 +113,9 @@ func (a *API) finishMetrics(model, provider, status string, elapsed time.Duratio
 
 func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key identity.Caller, at time.Time, job bool) {
 	p, raw, upload, parseError := protocols.ReadBody(w, r, path)
+	if replyIfCanceled(w, r) {
+		return
+	}
 	if parseError != nil {
 		identity.PublicError(w, parseError.Code, parseError.Message)
 		return
@@ -161,6 +164,9 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	choiceStart := time.Now()
 	choices, bad := a.selectDeployments(r.Context(), key, r.Header, strings.TrimSpace(requested), p, requiredKind, true)
 	choiceTime := time.Since(choiceStart)
+	if replyIfCanceled(w, r) {
+		return
+	}
 	if bad == nil && choices[0].kind == "cloud" {
 		if a.Gateway == nil || strings.HasPrefix(strings.ToLower(choices[0].name), "logos-v") {
 			identity.PublicError(w, 503, "Cloud routing unavailable")
@@ -192,6 +198,9 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	logStart := time.Now()
 	rec, err := store.begin(r.Context(), key, r, raw, ip, at, clientTimeout)
 	if err != nil {
+		if replyIfCanceled(w, r) {
+			return
+		}
 		log.Printf("start inference ledger: %v", err)
 		identity.PublicError(w, 503, "Usage database unavailable")
 		return
@@ -237,7 +246,15 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 			}
 		}
 	}()
-	fail := func(code int, msg string) { reason = msg; identity.PublicError(w, code, msg) }
+	fail := func(code int, msg string) {
+		if replyIfCanceled(w, r) {
+			status, reason = "error", "Client disconnected before the response was ready"
+			outcome.interruptedBeforeDispatch = outcome.called == nil
+			return
+		}
+		reason = msg
+		identity.PublicError(w, code, msg)
+	}
 	if bad != nil {
 		fail(bad.code, bad.text)
 		return
@@ -430,11 +447,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		idle = timeout
 	}
 	reply := streamResponse{dst: w, live: a.Live, request: rec.request, usage: &outcome}
-	streamStart := time.Now()
-	outcome.called = &streamStart
-	err = streamWithRetry(r.Context(), lease, model, window, params, idle, effort, reply.consume)
-	returned := time.Now()
-	outcome.returned = &returned
+	err = reply.streamWithRetry(r.Context(), lease, model, window, params, idle, effort)
 	err = reply.finish(r.Context(), err, p, upload == nil && path != "v1/audio/speech")
 	if err != nil {
 		reason = err.Error()
@@ -451,7 +464,8 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 			}
 			return
 		}
-		if outcome.disconnected {
+		if replyIfCanceled(w, r) {
+			outcome.interruptedBeforeDispatch = outcome.called == nil
 			return
 		}
 		if upstream && provider.Status >= 400 && provider.Status <= 599 {
