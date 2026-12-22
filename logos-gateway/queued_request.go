@@ -3,28 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 )
 
 type batchPriorityKey struct{}
-
-const batchPriorityHeader = "X-Logos-Internal-Batch-Priority"
-
-func batchPrioritySignature(secret string, keyID int) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte("batch-low:" + strconv.Itoa(keyID)))
-	return hex.EncodeToString(mac.Sum(nil))
-}
 
 type queuedResponse struct {
 	header   http.Header

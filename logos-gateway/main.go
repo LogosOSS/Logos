@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"logos.local/gateway/answerreuse"
+	"logos.local/gateway/credentials"
 	"logos.local/gateway/effort"
 )
 
@@ -228,10 +229,10 @@ func orchestratorProxy(target string) (*httputil.ReverseProxy, error) {
 		if pin, ok := r.In.Context().Value(localDeploymentKey{}).(string); ok {
 			r.Out.Header.Set(localDeploymentHeader, pin)
 		}
-		r.Out.Header.Del(batchPriorityHeader)
+		r.Out.Header.Del(credentials.BatchPriorityHeader)
 		if id, ok := r.In.Context().Value(batchPriorityKey{}).(int); ok {
-			if secret := os.Getenv("LOGOS_INTERNAL_SECRET"); secret != "" {
-				r.Out.Header.Set(batchPriorityHeader, batchPrioritySignature(secret, id))
+			if tag := credentials.BatchPriorityTag(id, os.Getenv("LOGOS_INTERNAL_SECRET")); tag != "" {
+				r.Out.Header.Set(credentials.BatchPriorityHeader, tag)
 			}
 		}
 	}, ModifyResponse: func(res *http.Response) error {

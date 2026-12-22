@@ -94,7 +94,14 @@ func PublicErrorType(status int) string {
 }
 
 func (p *Public) Authenticate(w http.ResponseWriter, r *http.Request) (Caller, bool) {
-	return p.authenticate(w, r, nil)
+	c, ok := p.authenticate(w, r, nil)
+	if tags := r.Header.Values(credentials.BatchPriorityHeader); len(tags) > 0 {
+		r.Header.Del(credentials.BatchPriorityHeader)
+		if ok && len(tags) == 1 && credentials.IsBatchPriority(tags[0], c.ID, p.Secret) {
+			c.Priority = 1
+		}
+	}
+	return c, ok
 }
 
 type BatchKeyStore interface {
