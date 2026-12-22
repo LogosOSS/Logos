@@ -193,3 +193,36 @@ func TestReclaimPrefersAnIdleSiblingAndProtectsTarget(t *testing.T) {
 		t.Fatal("selected a copy of the target as a victim")
 	}
 }
+
+func TestReclaimCostFloorDoesNotGrantMissingCapacity(t *testing.T) {
+	if got := estimateReclaimCost(nil); got != 3 {
+		t.Fatalf("cost with no visible siblings = %g, want one idle unload", got)
+	}
+	steps := []reclaimStep{
+		{action: residencyAction{reclaimSeconds: 3}},
+		{action: residencyAction{reclaimSeconds: 8}},
+	}
+	if got := estimateReclaimCost(steps); got != 11 {
+		t.Fatalf("sequential reclaim cost = %g, want 11", got)
+	}
+
+	f := residentFixture()
+	f["lanes"] = []any{}
+	r, s, now := residentRegistry(t, f)
+	if _, ok := r.ReadinessFor(s.Provider, "org/model"); ok {
+		t.Fatal("reported capacity without enough free memory or a lane to evict")
+	}
+	if s.coldPlan("org/model") != nil || r.reclaim(s, "org/model", now, false) != nil {
+		t.Fatal("scheduled work with no way to reclaim memory")
+	}
+
+	devices := f["devices"].(map[string]any)
+	devices["free_memory_mb"] = 24000
+	devices["devices"].([]any)[0].(map[string]any)["memory_free_mb"] = 24000
+	if err := r.receive(s, Frame{Type: "status", Runtime: coldRuntime(t, f)}); err != nil {
+		t.Fatal(err)
+	}
+	if state, ok := r.ReadinessFor(s.Provider, "org/model"); !ok || state.Tier != "cold" || state.Reclaim != 0 {
+		t.Fatalf("a cold load with sufficient memory needs no reclaim, got %+v, available=%v", state, ok)
+	}
+}

@@ -1,7 +1,10 @@
 package worker
 
 import (
+	"bytes"
 	"context"
+	"log"
+	"strings"
 	"testing"
 	"time"
 )
@@ -109,5 +112,34 @@ func TestFailedFirstLaneLeavesWorker(t *testing.T) {
 	status(row)
 	if now.Before(r.coldCooldown[key]) {
 		t.Fatal("a new start inherited a departed lane's failure")
+	}
+}
+
+func TestStalledLoadReportsTheAffectedLaneOncePerCooldown(t *testing.T) {
+	f := simpleFixture()
+	f["lanes"] = append(f["lanes"].([]any), map[string]any{
+		"lane_id": "replica-2", "model": "resident", "runtime_state": "starting", "gpu_devices": "1",
+	})
+	r, s, now := residentRegistry(t, f)
+	r.coldLoadDelay = time.Minute
+	key := coldKey{s.Provider, "resident"}
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(previous)
+
+	r.reconcileLoadFailures(s, now) // An ordinary start is not a failure.
+	r.markFailedLoad(s, key.model, "replica-2", now)
+	r.reconcileLoadFailures(s, now.Add(time.Second))
+	r.reconcileLoadFailures(s, now.Add(time.Minute))
+	r.reconcileLoadFailures(s, now.Add(61*time.Second))
+	// Once confirmed, an unrelated later start must not inherit the warning.
+	s.residency.rows[1].State = "running"
+	r.reconcileLoadFailures(s, now.Add(62*time.Second))
+	s.residency.rows[1].State = "starting"
+	r.reconcileLoadFailures(s, now.Add(3*time.Minute))
+	log.SetOutput(previous)
+	if line := output.String(); strings.Count(line, "replica-2") != 1 || !strings.Contains(line, "not serving") {
+		t.Fatalf("expected one warning identifying the stalled lane, got %q", line)
 	}
 }

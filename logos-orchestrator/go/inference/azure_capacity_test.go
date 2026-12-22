@@ -93,3 +93,42 @@ func TestAzureLowHeadroomAffectsWaitOnlyWhenEnabled(t *testing.T) {
 		})
 	}
 }
+
+func TestAzureMissingDeploymentIsUnavailableForAutomaticSelection(t *testing.T) {
+	for _, mode := range []string{"simple", "demand", "lru"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("LOGOS_RESIDENCY_POLICY", mode)
+			t.Setenv("LOGOS_SCHEDULER_ETTFT_ENABLED", "true")
+			a := API{Workers: worker.NewRegistry(time.Minute)}
+			// InferenceCandidates falls back to a model identifier if
+			// there is no /deployments/<name> in the Azure endpoint.
+			cloud := deployment{model: 1, provider: 1, kind: "cloud", privacy: "LOCAL", azureRoute: "model:1"}
+			local := deployment{model: 1, provider: 2, kind: "logosnode", privacy: "LOCAL"}
+			ranked := []classification.Candidate{{ModelID: 1, Weight: 1}}
+			pick := func(options ...deployment) int64 {
+				return a.bestReadyModel(options, ranked, policy{privacy: "LOCAL"}, func(int64, string) (worker.Readiness, bool) {
+					return worker.Readiness{Seconds: 1, Tier: "warm"}, true
+				}).provider
+			}
+			if pick(cloud) != 0 {
+				t.Error("an unregistered deployment was eligible for automatic selection")
+			}
+			if pick(cloud, local) != local.provider {
+				t.Error("an unregistered deployment displaced an available local worker")
+			}
+			id := azureTarget{provider: cloud.provider, route: cloud.azureRoute}
+			a.azure.observe(id, azureHeaders("500", "500"), time.Now())
+			if _, stored := a.azure.byTarget[id]; stored || pick(cloud) != 0 {
+				t.Error("quota headers cannot create an Azure registration")
+			}
+			cloud.azureRoute = "route:sample"
+			if pick(cloud) != cloud.provider {
+				t.Error("missing quota headers excluded a registered deployment")
+			}
+			cloud.azureRoute = ""
+			if pick(cloud) != cloud.provider {
+				t.Error("generic cloud route lost eligibility")
+			}
+		})
+	}
+}

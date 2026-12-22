@@ -161,8 +161,16 @@ func (s *session) estimatedReclaim(steps []reclaimStep, plan *coldProposal, p *p
 		return nil
 	}
 	next := steps[0].action
-	for _, step := range steps[1:] {
-		next.reclaimSeconds += step.action.reclaimSeconds
-	}
+	next.reclaimSeconds = estimateReclaimCost(steps)
 	return &next
+}
+
+// A reclaim estimate costs at least one unload, even without visible
+// siblings. Only a feasible plan can authorize an eviction.
+func estimateReclaimCost(steps []reclaimStep) float64 {
+	var total float64
+	for _, step := range steps {
+		total += step.action.reclaimSeconds
+	}
+	return max(idleReclaimSeconds, total)
 }

@@ -140,13 +140,14 @@ func (l laneLoad) wait(depth int, learned float64) float64 {
 	return ahead * l.seconds(learned) / parallel
 }
 
+const idleReclaimSeconds = 3.0
+
 // Eviction must also wait for the running batch and its final partial round.
 func estimateDrain(lane coldLane, booked int) float64 {
 	var load laneLoad
 	load.addTelemetry(lane, booked)
 	rounds := math.Ceil((load.inUse() + load.waiting) / load.parallel)
-	const unloadSeconds = 3
-	return unloadSeconds + rounds*load.seconds(0)
+	return idleReclaimSeconds + rounds*load.seconds(0)
 }
 
 func (r *Registry) ExpectedWait(provider int64, model string) (float64, bool) {

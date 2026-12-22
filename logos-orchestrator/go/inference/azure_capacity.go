@@ -16,6 +16,13 @@ type azureTarget struct {
 	route    string
 }
 
+// The catalog uses model:<id> when an Azure endpoint lacks a deployment
+// name. Only a named route can be eligible without quota observations.
+func (id azureTarget) registered() bool {
+	name, ok := strings.CutPrefix(id.route, "route:")
+	return ok && name != ""
+}
+
 type remainingQuota struct {
 	value   int64
 	expires time.Time
@@ -36,6 +43,9 @@ type azureCapacity struct {
 }
 
 func (c *azureCapacity) observe(id azureTarget, h http.Header, now time.Time) {
+	if !id.registered() {
+		return
+	}
 	requests, tokens := h.Get("X-Ratelimit-Remaining-Requests"), h.Get("X-Ratelimit-Remaining-Tokens")
 	if requests == "" && tokens == "" {
 		return
@@ -59,6 +69,9 @@ func (c *azureCapacity) observe(id azureTarget, h http.Header, now time.Time) {
 }
 
 func (c *azureCapacity) wait(id azureTarget, now time.Time) (seconds float64, available bool) {
+	if !id.registered() {
+		return 0, false
+	}
 	c.mu.RLock()
 	q := c.byTarget[id]
 	c.mu.RUnlock()
