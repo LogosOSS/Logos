@@ -210,5 +210,5 @@ func anthropicCatalog(items []catalogEntry, all []deployment, query url.Values) 
 			}
 		}
 	}
-	return modelnames.Page(data, query)
+	return modelnames.Page(data, query.Get("after_id"), query.Get("limit"))
 }

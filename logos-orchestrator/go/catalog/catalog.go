@@ -113,7 +113,8 @@ func (c *Catalog) list(w http.ResponseWriter, r *http.Request) {
 			}
 			data = append(data, entry)
 		}
-		send(w, 200, modelnames.Page(data, r.URL.Query()))
+		query := r.URL.Query()
+		send(w, 200, modelnames.Page(data, query.Get("after_id"), strings.TrimSpace(query.Get("limit"))))
 		return
 	}
 	owners := map[string]string{}

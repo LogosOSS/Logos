@@ -1,10 +1,8 @@
 package modelnames
 
 import (
-	"net/url"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -36,14 +34,15 @@ func Anthropic(id, name, description string, minimum, overall int, start time.Ti
 	return map[string]any{"type": "model", "id": id, "display_name": display, "created_at": start.Format(time.RFC3339), "max_input_tokens": window, "max_tokens": nil, "capabilities": nil, "allowed_fallback_models": nil}
 }
 
-func Page(data []map[string]any, query url.Values) map[string]any {
-	if after := query.Get("after_id"); after != "" {
+// Page uses the visible model ID as its cursor. Each endpoint normalizes its own query values.
+func Page(data []map[string]any, after, limit string) map[string]any {
+	if after != "" {
 		if i := slices.IndexFunc(data, func(m map[string]any) bool { return m["id"] == after }); i >= 0 {
 			data = data[i+1:]
 		}
 	}
 	total := len(data)
-	if n, err := strconv.Atoi(strings.TrimSpace(query.Get("limit"))); err == nil {
+	if n, err := strconv.Atoi(limit); err == nil {
 		data = data[:min(len(data), max(1, min(n, 1000)))]
 	}
 	var first, last any

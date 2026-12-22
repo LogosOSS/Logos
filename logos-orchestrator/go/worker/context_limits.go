@@ -57,14 +57,6 @@ func (p Postgres) readWindows(ctx context.Context, query string) (map[string]Con
 		if w == (ContextWindow{}) {
 			continue
 		}
-		if query == cloudWindows {
-			if w.Max == 0 {
-				w.Max = w.Min
-			}
-			if w.Overall == 0 {
-				w.Overall = w.Max
-			}
-		}
 		result[name] = w
 	}
 	return result, rows.Err()
@@ -191,13 +183,25 @@ func (c *ContextWindows) get(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"windows": windows, "stats": stats})
 }
 
+// A cloud upstream may publish only its guaranteed window. Fill missing
+// bounds before merging so a narrower local lane cannot cap its maximum.
+func (w ContextWindow) withCloudDefaults() ContextWindow {
+	if w.Max == 0 {
+		w.Max = w.Min
+	}
+	if w.Overall == 0 {
+		w.Overall = w.Max
+	}
+	return w
+}
+
 func (c *ContextWindows) Stats(ctx context.Context) map[string]ContextWindow {
 	stats := map[string]ContextWindow{}
 	for _, rt := range c.Registry.runtimes() {
 		runtimeWindows(rt, stats)
 	}
 	for name, cloud := range c.cloud.load(ctx, c.Store, cloudWindows) {
-		stats[name] = stats[name].merge(cloud)
+		stats[name] = stats[name].merge(cloud.withCloudDefaults())
 	}
 	for name, historic := range c.historic.load(ctx, c.Store, historicWindows) {
 		stats[name] = stats[name].merge(historic)
