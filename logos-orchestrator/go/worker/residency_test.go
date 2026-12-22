@@ -117,7 +117,7 @@ func TestIdleTiersProtectLastLaneAndTrackActualActivity(t *testing.T) {
 	if a := r.idleSleep(s, now); a == nil || a.lane != "main" || a.level != 1 {
 		t.Fatal(a)
 	}
-	r.recordUseLocked(s, "main", "resident", now)
+	s.residency.recordUse("main", now)
 	if r.idleSleep(s, now) != nil {
 		t.Fatal("ignored recent traffic")
 	}
@@ -159,5 +159,23 @@ func TestReplicasRequireMeasuredFreeCapacityAndLeaveEveryLaneIntact(t *testing.T
 	_ = json.Unmarshal(s.Runtime["lanes"], &original)
 	if len(original) != 1 || !slices.Contains(s.Capabilities, original[0].Model) {
 		t.Fatal(original)
+	}
+}
+
+func TestWarmRebookingDoesNotCountAsNewDemand(t *testing.T) {
+	r := peerFixture(t, "demand")
+	r.RecordDemand("m", false)
+	lease, err := r.AcquireWarm(t.Context(), []int64{1}, "m", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release()
+	retry, err := lease.Recheck(t.Context(), "m", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry.Release()
+	if rows := r.DemandSnapshot(); len(rows) != 1 || rows[0].Count != 1 {
+		t.Fatalf("capacity acquisition inflated demand: %+v", rows)
 	}
 }

@@ -192,6 +192,9 @@ func TestJobTargetRejectsNonStringModel(t *testing.T) {
 	}
 }
 func TestModelSelectionBalancesReadinessWithinPolicy(t *testing.T) {
+	t.Setenv("LOGOS_RESIDENCY_POLICY", "demand")
+	t.Setenv("LOGOS_SCHEDULER_ETTFT_ENABLED", "true")
+	a := API{Workers: worker.NewRegistry(time.Minute)}
 	all := []deployment{
 		{model: 1, provider: 10, name: "first", kind: "logosnode", privacy: "LOCAL"},
 		{model: 2, provider: 11, name: "second", kind: "cloud", privacy: "CLOUD_NOT_IN_EU_BY_US_PROVIDER"},
@@ -209,11 +212,11 @@ func TestModelSelectionBalancesReadinessWithinPolicy(t *testing.T) {
 		{"LOCAL", 45, true, 1},
 		{"LOCAL", 0, false, 0},
 	} {
-		got := bestReadyModel(all, ranked, policy{privacy: tc.privacy}, func(id int64, model string) (float64, bool) {
+		got := a.bestReadyModel(all, ranked, policy{privacy: tc.privacy}, func(id int64, model string) (worker.Readiness, bool) {
 			if id != 10 || model != "first" {
 				t.Fatalf("unranked deployment considered: %d %s", id, model)
 			}
-			return tc.delay, tc.online
+			return worker.Readiness{Seconds: tc.delay}, tc.online
 		})
 		if got.model != tc.want {
 			t.Errorf("%+v => %d", tc, got.model)
@@ -260,5 +263,52 @@ func TestSettlementWhenTheClientClosesAnEventStream(t *testing.T) {
 				t.Fatalf("missing final response or provider counts: %+v", tr.observation)
 			}
 		})
+	}
+}
+
+func TestAutomaticModelRoutingModes(t *testing.T) {
+	local := deployment{model: 1, provider: 10, name: "preferred", kind: "logosnode", privacy: "LOCAL"}
+	cloud := deployment{model: 2, provider: 11, name: "alternate", kind: "cloud", privacy: "CLOUD_IN_EU_BY_EU_PROVIDER"}
+	p := policy{privacy: cloud.privacy}
+	for _, tc := range []struct {
+		mode, enabled, tier string
+		weight              float64
+		want                int64
+	}{
+		{"", "true", "cold", 8, 1},
+		{"simple", "true", "cold", 7.8, 2},
+		{"simple", "false", "warm", 7.8, 1},
+		{"demand", "true", "cold", 8, 2},
+		{"demand", "false", "cold", 8, 1},
+		{"lru", "true", "cold", 8, 2},
+		{"lru", "false", "cold", 8, 1},
+	} {
+		t.Setenv("LOGOS_RESIDENCY_POLICY", tc.mode)
+		t.Setenv("LOGOS_SCHEDULER_ETTFT_ENABLED", tc.enabled)
+		ranked := []classification.Candidate{{ModelID: 1, Weight: tc.weight}, {ModelID: 2, Weight: 7.8}}
+		a := API{Workers: worker.NewRegistry(time.Minute)}
+		got := a.bestReadyModel([]deployment{cloud, local}, ranked, p, func(int64, string) (worker.Readiness, bool) {
+			return worker.Readiness{Seconds: 45, Tier: tc.tier}, true
+		})
+		if got.model != tc.want {
+			t.Errorf("%+v selected model %d", tc, got.model)
+		}
+	}
+}
+
+func TestAutomaticSingleModelUsesTrueWait(t *testing.T) {
+	t.Setenv("LOGOS_RESIDENCY_POLICY", "demand")
+	t.Setenv("LOGOS_SCHEDULER_ETTFT_ENABLED", "true")
+	a := API{Workers: worker.NewRegistry(time.Minute)}
+	all := []deployment{
+		{model: 1, provider: 10, name: "model", kind: "logosnode", privacy: "LOCAL"},
+		{model: 1, provider: 11, name: "model", kind: "logosnode", privacy: "LOCAL"},
+	}
+	ranked := []classification.Candidate{{ModelID: 1, Weight: 1}}
+	got := a.bestReadyModel(all, ranked, policy{privacy: "LOCAL"}, func(id int64, _ string) (worker.Readiness, bool) {
+		return worker.Readiness{Seconds: map[int64]float64{10: 600, 11: 61}[id]}, true
+	})
+	if got.provider != 11 {
+		t.Fatalf("selected provider %d above the correction horizon", got.provider)
 	}
 }

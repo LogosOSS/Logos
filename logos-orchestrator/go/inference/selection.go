@@ -30,6 +30,7 @@ type deployment struct {
 	pinCloud, multipleModels          bool
 	model, provider                   int64
 	name, kind, privacy, providerName string
+	latentDemand                      string
 	aliases                           []string
 	cost                              int
 	priority                          worker.QueuePriority
@@ -142,9 +143,25 @@ func (p policy) allows(d deployment) bool {
 	return rank >= 0 && rank <= threshold && (p.cost == 1024 || p.cost == -1024 || d.cost >= p.cost)
 }
 
-// A one-minute predicted wait consumes the full latency correction. Identical
-// readiness retains the semantic ordering, even when weights are very close.
-func bestReadyModel(all []deployment, ranked []classification.Candidate, policy policy, wait func(int64, string) (float64, bool)) deployment {
+// Only multi-model correction caps at a minute. A single model compares true wait.
+func correctedWeight(weight, span, seconds float64, multiple bool) float64 {
+	if !multiple {
+		return -seconds
+	}
+	return weight - 1.5*span*min(1.0, max(0.0, seconds)/60.0)
+}
+
+func preferSimple(d, current deployment, ready, currentReady bool) bool {
+	if ready != currentReady {
+		return ready
+	}
+	if d.provider != current.provider {
+		return d.provider < current.provider
+	}
+	return d.model < current.model
+}
+
+func (a *API) bestReadyModel(all []deployment, ranked []classification.Candidate, policy policy, estimate func(int64, string) (worker.Readiness, bool)) deployment {
 	if len(ranked) == 0 {
 		return deployment{}
 	}
@@ -155,26 +172,31 @@ func bestReadyModel(all []deployment, ranked []classification.Candidate, policy 
 		low, high = min(low, m.Weight), max(high, m.Weight)
 	}
 	span := max(high-low, 0.2*max(math.Abs(high), math.Abs(low)), 1)
-	best := math.Inf(-1)
+	simple, ettft := a.Workers.AutomaticRouting()
+	best, bestReady := math.Inf(-1), false
 	var chosen deployment
 	for _, d := range all {
 		weight, ok := weights[d.model]
 		if !ok || !policy.allows(d) {
 			continue
 		}
-		seconds := 0.3
+		state := worker.Readiness{Seconds: 0.3, Tier: "warm"}
 		if d.kind == "logosnode" {
 			var eligible bool
-			seconds, eligible = wait(d.provider, d.name)
+			state, eligible = estimate(d.provider, d.name)
 			if !eligible {
 				continue
 			}
 		} else if d.kind != "cloud" {
 			continue
 		}
-		score := weight - 1.5*span*min(1.0, max(0.0, seconds)/60.0)
-		if score > best {
-			best, chosen = score, d
+		score := weight
+		if ettft {
+			score = correctedWeight(weight, span, state.Seconds, len(weights) > 1)
+		}
+		ready := state.Tier == "warm"
+		if score > best || (score == best && simple && preferSimple(d, chosen, ready, bestReady)) {
+			best, bestReady, chosen = score, ready, d
 		}
 	}
 	return chosen
@@ -246,6 +268,7 @@ func (a *API) selectDeployments(ctx context.Context, c identity.Caller, h http.H
 		all = slices.DeleteFunc(all, func(d deployment) bool { return d.kind != requiredKind })
 	}
 	var eligible []deployment
+	var latentDemand string
 	named := model != ""
 	multipleModels := false
 	if !named {
@@ -277,15 +300,7 @@ func (a *API) selectDeployments(ctx context.Context, c identity.Caller, h http.H
 		if problem != nil {
 			return nil, problem
 		}
-		if preferred := ranked[0].ModelID; preferred != selected.model {
-			for _, d := range all {
-				if d.model == preferred {
-					a.Metrics.LatentDemand(d.name)
-					break
-				}
-			}
-		}
-		model = selected.name
+		model, latentDemand = selected.name, selected.latentDemand
 		if selected.kind == "cloud" {
 			selected.pinCloud = true
 			return []deployment{selected}, nil
@@ -310,6 +325,7 @@ func (a *API) selectDeployments(ctx context.Context, c identity.Caller, h http.H
 		if d.kind == "logosnode" {
 			d.priority = p.queuePriority(c)
 			d.multipleModels = multipleModels
+			d.latentDemand = latentDemand
 			eligible = append(eligible, d)
 		}
 	}
@@ -320,6 +336,7 @@ func (a *API) selectDeployments(ctx context.Context, c identity.Caller, h http.H
 		return nil, &fault{404, "No permitted deployment for this model"}
 	}
 	if execute && named {
+		a.Workers.RecordDemand(eligible[0].name, false)
 		if problem := a.awaitConnection(ctx, eligible, payload, false); problem != nil {
 			return nil, problem
 		}
@@ -349,4 +366,21 @@ func allowedDeployments(ctx context.Context, candidates *sql.Stmt, keyID int) ([
 		return nil, &fault{503, "Deployment catalog unavailable"}
 	}
 	return all, nil
+}
+
+func (a *API) recordPreferredDemand(all []deployment, preferred int64, p policy) string {
+	for _, d := range all {
+		if d.model == preferred && d.kind == "logosnode" && p.allows(d) {
+			a.Workers.RecordDemand(d.name, false)
+			return d.name
+		}
+	}
+	return ""
+}
+
+func (a *API) recordLatentDemand(model string) {
+	if model != "" {
+		a.Workers.RecordDemand(model, true)
+		a.Metrics.LatentDemand(model)
+	}
 }

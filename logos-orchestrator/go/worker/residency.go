@@ -36,6 +36,13 @@ func newResidencyPolicy() residencyPolicy {
 	}
 }
 
+// AutomaticRouting uses the same policy snapshot as peer selection. Simple
+// routing only uses readiness to resolve equal classifier weights.
+func (r *Registry) AutomaticRouting() (simple, ettft bool) {
+	simple = r.planner.mode == "simple"
+	return simple, !simple && r.planner.ettft
+}
+
 type modelDemand struct {
 	count   uint64
 	score   float64
@@ -118,10 +125,17 @@ func (s *residencyState) observe(owner *session, now time.Time) {
 func busyLane(s *session, l coldLane) bool {
 	return s.warm.active[l.ID] > 0 || signalNumber(l.Active) > 0 || signalNumber(l.Backend.Running) > 0 || signalNumber(l.Backend.Waiting) > 0
 }
-func (r *Registry) recordUseLocked(s *session, id, model string, now time.Time) {
-	if a := s.residency.ages[id]; a != nil {
+func (s *residencyState) recordUse(id string, now time.Time) {
+	if a := s.ages[id]; a != nil {
 		a.lastUse = now
 	}
+}
+
+// RecordDemand counts the requested model before waiting for capacity.
+// A fallback adds a half-weight signal without contributing to bursts.
+func (r *Registry) RecordDemand(model string, latent bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if (r.planner.mode == "simple" || r.planner.mode == "") && r.metrics == nil {
 		return
 	}
@@ -134,7 +148,13 @@ func (r *Registry) recordUseLocked(s *session, id, model string, now time.Time) 
 		r.demand[model] = d
 	}
 	d.count++
+	now := time.Now()
 	score := d.value(now, r.planner.cycle)
+	d.updated = now
+	if latent {
+		d.score = score + 0.5
+		return
+	}
 	d.recent = slices.DeleteFunc(d.recent, func(t time.Time) bool { return now.Sub(t) > 10*time.Second })
 	d.recent = append(d.recent, now)
 	if len(d.recent) > 5 {
@@ -145,7 +165,6 @@ func (r *Registry) recordUseLocked(s *session, id, model string, now time.Time) 
 		increment = 1.5
 	}
 	d.score = score + increment
-	d.updated = now
 }
 func (s *residencyState) lane(id string) (coldLane, bool) {
 	for _, l := range s.rows {

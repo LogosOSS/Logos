@@ -209,7 +209,7 @@ func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int
 	chosen.bookedModels[model]++
 	chosen.warm.active[best.lane]++
 	chosen.warm.fresh[best.lane]++
-	r.recordUseLocked(chosen, best.lane, model, time.Now())
+	chosen.residency.recordUse(best.lane, time.Now())
 	lease := &WarmLease{model: model, Provider: chosen.Provider, Lane: best.lane, session: chosen, registry: r, epoch: chosen.statuses}
 	if r.planner.mode == "simple" && r.planner.replicate && permit == nil {
 		if chosen.warm.bookings == nil {

@@ -293,6 +293,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		return
 	}
 	track.Start(lease.Provider)
+	a.recordLatentDemand(choices[0].latentDemand)
 	store.route.scheduled, _ = a.Workers.QueueDepth(model)
 	defer lease.Release()
 	// Authorization, maintenance and the requested policy may have changed while

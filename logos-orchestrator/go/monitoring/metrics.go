@@ -131,7 +131,7 @@ func (m *Metrics) scrape(w http.ResponseWriter, r *http.Request) {
 	lanes := map[string]int{}
 	for _, d := range m.workers.DemandSnapshot() {
 		gauge("logos_demand_score", "Current decaying demand score", d.Score, "model", d.Model)
-		gauge("logos_demand_raw_count", "Cumulative observed bookings", float64(d.Count), "model", d.Model)
+		gauge("logos_demand_raw_count", "Observed request and latent demand signals", float64(d.Count), "model", d.Model)
 	}
 	latencies := m.workers.LatencySnapshot()
 	ids := map[int64]bool{}

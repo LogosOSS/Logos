@@ -28,11 +28,14 @@ func (a *API) awaitConnection(ctx context.Context, deployments []deployment, pay
 // Only wait on permitted local candidates when classification found no
 // immediately usable deployment. Cloud requests never depend on a reconnect.
 func (a *API) automaticDeployment(ctx context.Context, all []deployment, ranked []classification.Candidate, p policy, payload map[string]any, execute bool) (deployment, *fault) {
+	preferred := ""
+	if execute && len(ranked) > 0 {
+		preferred = a.recordPreferredDemand(all, ranked[0].ModelID, p)
+	}
 	promptTokens := promptEstimate(payload)
 	pick := func() deployment {
-		return bestReadyModel(all, ranked, p, func(provider int64, model string) (float64, bool) {
-			state, ok := a.Workers.Estimate(provider, model, promptTokens)
-			return state.Seconds, ok
+		return a.bestReadyModel(all, ranked, p, func(provider int64, model string) (worker.Readiness, bool) {
+			return a.Workers.Estimate(provider, model, promptTokens)
 		})
 	}
 	selected := pick()
@@ -54,6 +57,14 @@ func (a *API) automaticDeployment(ctx context.Context, all []deployment, ranked 
 	}
 	if selected.model == 0 {
 		return deployment{}, &fault{http.StatusServiceUnavailable, "No eligible deployment is ready for this request"}
+	}
+	if preferred != "" && selected.model != ranked[0].ModelID {
+		// Cloud admission is immediate. A local fallback may still time out.
+		if selected.kind == "cloud" {
+			a.recordLatentDemand(preferred)
+		} else {
+			selected.latentDemand = preferred
+		}
 	}
 	return selected, nil
 }

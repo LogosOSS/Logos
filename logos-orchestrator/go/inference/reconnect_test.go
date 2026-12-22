@@ -54,3 +54,50 @@ func TestAutomaticReconnectAppliesOnlyToEligibleLocalExecution(t *testing.T) {
 		}
 	})
 }
+
+func TestAutomaticDemandTracksPreferredModelOnlyOnExecution(t *testing.T) {
+	t.Setenv("LOGOS_RESIDENCY_POLICY", "demand")
+	synctest.Test(t, func(t *testing.T) {
+		a := API{Workers: worker.NewRegistry(time.Minute)}
+		local := deployment{model: 1, name: "preferred", kind: "logosnode", provider: 11, privacy: "LOCAL"}
+		cloud := deployment{model: 2, name: "alternate", kind: "cloud", provider: 12, privacy: "CLOUD_IN_EU_BY_EU_PROVIDER"}
+		ranked := []classification.Candidate{{ModelID: 1, Weight: 8}, {ModelID: 2, Weight: 7.8}}
+		p := policy{privacy: cloud.privacy}
+		for _, execute := range []bool{false, true} {
+			selected, problem := a.automaticDeployment(t.Context(), []deployment{local, cloud}, ranked, p, nil, execute)
+			if problem != nil || selected.model != cloud.model {
+				t.Fatal(selected, problem)
+			}
+			rows := a.Workers.DemandSnapshot()
+			if !execute && len(rows) != 0 {
+				t.Fatalf("preflight counted demand: %+v", rows)
+			}
+			if execute && (len(rows) != 1 || rows[0].Model != local.name || rows[0].Score != 1.5 || rows[0].Count != 2) {
+				t.Fatalf("expected one request plus latent demand for preferred model: %+v", rows)
+			}
+		}
+	})
+}
+
+func TestDemandIsVisibleWhileWaitingForReconnect(t *testing.T) {
+	t.Setenv("LOGOS_RESIDENCY_POLICY", "demand")
+	synctest.Test(t, func(t *testing.T) {
+		a := API{Workers: worker.NewRegistry(time.Minute)}
+		local := deployment{model: 1, name: "preferred", kind: "logosnode", provider: 11, privacy: "LOCAL"}
+		denied := deployment{model: 1, name: "denied", kind: "logosnode", provider: 12, privacy: "THIRD_PARTY_HARDWARE"}
+		ranked := []classification.Candidate{{ModelID: 1, Weight: 1}}
+		done := make(chan *fault, 1)
+		go func() {
+			_, problem := a.automaticDeployment(t.Context(), []deployment{denied, local}, ranked, policy{privacy: "LOCAL"}, nil, true)
+			done <- problem
+		}()
+		synctest.Wait()
+		rows := a.Workers.DemandSnapshot()
+		if len(rows) != 1 || rows[0].Model != local.name || rows[0].Score != 1 || rows[0].Count != 1 {
+			t.Errorf("missing or unauthorized demand during wait: %+v", rows)
+		}
+		if problem := <-done; problem == nil || problem.code != 404 {
+			t.Fatal(problem)
+		}
+	})
+}
