@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -33,6 +34,23 @@ func durationEnv(name string, fallback time.Duration) time.Duration {
 	}
 	return time.Duration(n * float64(time.Second))
 }
+func readyTimeout() time.Duration {
+	seconds, err := strconv.ParseInt(strings.TrimSpace(os.Getenv("LOGOS_VLLM_READY_TIMEOUT_S")), 10, 32)
+	if err != nil {
+		return 15 * time.Minute
+	}
+	return time.Duration(max(60, seconds)) * time.Second
+}
+
+var errWakeOOM = errors.New("wake failed with CUDA OOM")
+
+func wakeOutOfMemory(body io.Reader) bool {
+	raw, _ := io.ReadAll(io.LimitReader(body, 64<<10))
+	message := strings.ToLower(string(raw))
+	return strings.Contains(message, "out of memory") &&
+		(strings.Contains(message, "cuda") || strings.Contains(message, "cumem_allocator"))
+}
+
 func object(v any) map[string]any { m, _ := v.(map[string]any); return m }
 func number(v any) float64 {
 	switch x := v.(type) {
@@ -57,7 +75,10 @@ func localGet(ctx context.Context, port int, method, endpoint string, timeout ti
 		return nil, err
 	}
 	defer res.Body.Close()
-	if res.StatusCode != 200 && res.StatusCode != 202 {
+	if res.StatusCode != http.StatusOK && !(method == http.MethodPost && res.StatusCode == http.StatusAccepted) {
+		if endpoint == "/wake_up" && wakeOutOfMemory(res.Body) {
+			return nil, errWakeOOM
+		}
 		return nil, fmt.Errorf("vLLM %s returned HTTP %d", req.URL.Path, res.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(res.Body, 4<<20))
@@ -100,9 +121,7 @@ func (e *laneEngine) reservePortLocked() (int, error) {
 	}
 	return 0, errors.New("no available lane port")
 }
-func (e *laneEngine) claim(request laneStart, static bool, budget *budgetObservation, replacing *managedLane) (*managedLane, lane.Launch, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+func (e *laneEngine) claimLocked(request laneStart, static bool, budget *budgetObservation, replacing *managedLane) (*managedLane, lane.Launch, error) {
 	id := request.LaneID()
 	if e.lanes[id] != replacing {
 		return nil, lane.Launch{}, fmt.Errorf("lane %q already exists", id)
@@ -145,15 +164,6 @@ func (e *laneEngine) claim(request laneStart, static bool, budget *budgetObserva
 	if err := compilerSetup(c, e.cfg.Worker.GPUs); err != nil {
 		return nil, lane.Launch{}, err
 	}
-	var residents []lane.Resident
-	for _, other := range e.lanes {
-		if other == replacing {
-			continue
-		}
-		devices := lane.Indices(other.config.GPUs, nil)
-		share := lane.Estimate(other.config, e.profiles[other.config.Model]) / float64(max(1, len(devices)))
-		residents = append(residents, lane.Resident{Devices: devices, Share: share, Awake: other.state == "loaded" && other.sleeping != "sleeping", Starting: other.state == "starting"})
-	}
 	blocked := e.blockedLocked(id, budget != nil)
 	if budget != nil {
 		snap = budget.devices
@@ -163,7 +173,7 @@ func (e *laneEngine) claim(request laneStart, static bool, budget *budgetObserva
 			}
 		}
 	}
-	c, err = lane.PlaceWithBudget(c, e.cfg, snap, e.profiles[c.Model], residents, blocked, budget != nil)
+	c, err = e.placeLocked(c, snap, replacing, blocked, budget != nil)
 	if err != nil {
 		return nil, lane.Launch{}, err
 	}
@@ -216,7 +226,7 @@ func (e *laneEngine) start(ctx context.Context, c laneStart, static bool, budget
 	return e.spawn(ctx, c, static, budget, true, true, nil)
 }
 func (e *laneEngine) spawn(ctx context.Context, c laneStart, static bool, budget *budgetObservation, tryShards, tryCache bool, replacing *managedLane) (map[string]any, error) {
-	l, launch, err := e.claim(c, static, budget, replacing)
+	l, launch, err := e.claim(ctx, c, static, budget, replacing)
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +312,7 @@ func (e *laneEngine) spawn(ctx context.Context, c laneStart, static bool, budget
 		}
 		close(l.done)
 	}()
-	readiness, cancel := context.WithTimeout(ctx, durationEnv("LOGOS_VLLM_READY_TIMEOUT_S", 20*time.Minute))
+	readiness, cancel := context.WithTimeout(ctx, readyTimeout())
 	defer cancel()
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
@@ -405,15 +415,35 @@ func (e *laneEngine) waitIdle(ctx context.Context, l *managedLane, limit time.Du
 		}
 	}
 }
-func (e *laneEngine) beginTransition(id, target string) (*managedLane, error) {
+func (e *laneEngine) beginTransition(ctx context.Context, id, target, expected string) (*managedLane, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	l := e.lanes[id]
 	if l == nil {
+		if target == "stopping" && expected == "" {
+			return nil, nil
+		}
 		return nil, fmt.Errorf("lane %q not found", id)
 	}
-	if l.transition != "" || l.state == "starting" {
-		return nil, fmt.Errorf("lane %q is busy", id)
+	if expected != "" && expected != l.config.Model {
+		return nil, laneMismatch("lane no longer serves the expected model")
+	}
+	if target == "stopping" && l.static {
+		return nil, fmt.Errorf("cannot remove static or mismatched lane %q", id)
+	}
+	for {
+		if e.lanes[id] != l || l.transition != "" || l.state == "starting" {
+			return nil, fmt.Errorf("lane %q is busy", id)
+		}
+		if err := e.allowedLocked(l.config, expected != ""); err != nil {
+			return nil, err
+		}
+		if target == "draining" || !e.peerChangingGPUsLocked(l) {
+			break
+		}
+		if err := e.waitForChangeLocked(ctx); err != nil {
+			return nil, err
+		}
 	}
 	l.transition = target
 	e.changedLocked()
@@ -426,30 +456,8 @@ func (e *laneEngine) endTransition(l *managedLane) {
 	e.mu.Unlock()
 }
 func (e *laneEngine) remove(ctx context.Context, id, expected string) error {
-	e.mu.Lock()
-	l := e.lanes[id]
-	if l == nil {
-		e.mu.Unlock()
-		if expected == "" {
-			return nil
-		}
-		return fmt.Errorf("lane %q not found", id)
-	}
-	if expected != "" && expected != l.config.Model {
-		e.mu.Unlock()
-		return laneMismatch("lane no longer serves the expected model")
-	}
-	if err := e.allowedLocked(l.config, expected != ""); err != nil {
-		e.mu.Unlock()
-		return err
-	}
-	if l.static {
-		e.mu.Unlock()
-		return fmt.Errorf("cannot remove static or mismatched lane %q", id)
-	}
-	e.mu.Unlock()
-	l, err := e.beginTransition(id, "stopping")
-	if err != nil {
+	l, err := e.beginTransition(ctx, id, "stopping", expected)
+	if err != nil || l == nil {
 		return err
 	}
 	defer e.endTransition(l)
@@ -471,17 +479,11 @@ func (e *laneEngine) sleepWake(ctx context.Context, id string, wake bool, p map[
 	if wake {
 		transition = "waking"
 	}
-	l, err := e.beginTransition(id, transition)
+	l, err := e.beginTransition(ctx, id, transition, "")
 	if err != nil {
 		return nil, err
 	}
 	defer e.endTransition(l)
-	e.mu.Lock()
-	err = e.allowedLocked(l.config, false)
-	e.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
 	if !l.config.Engine.Sleep {
 		return nil, fmt.Errorf("sleep mode is disabled on lane %q", id)
 	}
@@ -506,6 +508,9 @@ func (e *laneEngine) sleepWake(ctx context.Context, id string, wake bool, p map[
 		e.mu.Unlock()
 	}
 	if _, err := localGet(ctx, l.port, http.MethodPost, endpoint, 2*time.Minute); err != nil {
+		if errors.Is(err, errWakeOOM) {
+			return nil, e.discardFailedWake(ctx, l)
+		}
 		return nil, err
 	}
 	if wake && l.config.Engine.MMCache > 0 {
@@ -525,6 +530,23 @@ func (e *laneEngine) sleepWake(ctx context.Context, id string, wake bool, p map[
 	e.gpu.Poll(ctx)
 	return st, nil
 }
+
+// Keep the GPU and port reserved until the child and its ranks have exited.
+func (e *laneEngine) discardFailedWake(ctx context.Context, l *managedLane) error {
+	e.mu.Lock()
+	l.transition = "stopping"
+	e.addEventLocked(l, "wake_oom", errWakeOOM.Error())
+	e.mu.Unlock()
+	if err := e.stop(l); err != nil {
+		return fmt.Errorf("%w: %v", errWakeOOM, err)
+	}
+	e.gpu.Poll(ctx)
+	e.mu.Lock()
+	e.removeLocked(l)
+	e.mu.Unlock()
+	return errWakeOOM
+}
+
 func (e *laneEngine) Acquire(ctx context.Context, id string) (inferenceLane, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

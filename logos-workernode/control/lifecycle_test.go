@@ -36,7 +36,13 @@ func TestVLLMChild(t *testing.T) {
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
 	mux.HandleFunc("/is_sleeping", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, `{"is_sleeping":%t}`, sleeping.Load()) })
 	mux.HandleFunc("/sleep", func(w http.ResponseWriter, r *http.Request) { sleeping.Store(true) })
-	mux.HandleFunc("/wake_up", func(w http.ResponseWriter, r *http.Request) { sleeping.Store(false) })
+	mux.HandleFunc("/wake_up", func(w http.ResponseWriter, r *http.Request) {
+		if message := os.Getenv("LOGOS_TEST_WAKE_FAILURE"); message != "" {
+			http.Error(w, message, http.StatusInternalServerError)
+			return
+		}
+		sleeping.Store(false)
+	})
 	mux.HandleFunc("/reset_mm_cache", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "vllm:num_requests_waiting 3") })
 	mux.HandleFunc("/v1/models", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":[{"id":"loaded-model"}]}`) })

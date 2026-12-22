@@ -28,6 +28,44 @@ func shareGPU(selector string, required []int) bool {
 	return false
 }
 
+// Prefer unused GPUs, then idle residents that can be drained. A launch
+// on unrelated devices can finish while calibration runs.
+func (e *laneEngine) calibrationGPUsLocked(selected, required []int) []int {
+	var busy, changing []int
+	for _, l := range e.lanes {
+		devices := lane.Indices(launchGPUs(l.config), selected)
+		busy = append(busy, devices...)
+		if l.transition != "" || l.state == "starting" || l.stuckVRAM {
+			changing = append(changing, devices...)
+		}
+	}
+	for _, i := range required {
+		if slices.Contains(changing, i) {
+			return nil
+		}
+	}
+	var free, occupied []int
+	for _, i := range selected {
+		if slices.Contains(changing, i) || slices.Contains(required, i) {
+			continue
+		}
+		if slices.Contains(busy, i) {
+			occupied = append(occupied, i)
+		} else {
+			free = append(free, i)
+		}
+	}
+	size := 1 << (bits.Len(uint(len(selected))) - 1)
+	subset := append(slices.Clone(required), free...)
+	subset = append(subset, occupied...)
+	if len(subset) < size {
+		return nil
+	}
+	subset = subset[:max(size, len(required))]
+	slices.Sort(subset)
+	return subset
+}
+
 func (e *laneEngine) acquireCalibrationSlice(ctx context.Context, required []int) ([]int, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -56,42 +94,15 @@ func (e *laneEngine) acquireCalibrationSlice(ctx context.Context, required []int
 			return nil, fmt.Errorf("calibration GPU %d not available", i)
 		}
 	}
-	var busy []int
-	for _, l := range e.lanes {
-		if l.transition != "" || l.state == "starting" {
-			e.mu.Unlock()
-			return nil, errors.New("a lane operation still holds GPUs")
-		}
-		for _, i := range selected {
-			if shareGPU(l.config.GPUs, []int{i}) {
-				busy = append(busy, i)
-			}
-		}
+	subset := e.calibrationGPUsLocked(selected, required)
+	if subset == nil {
+		e.mu.Unlock()
+		return nil, errors.New("a lane operation still holds a required calibration GPU")
 	}
-	var preferred []int
-	for _, i := range selected {
-		if !slices.Contains(busy, i) {
-			preferred = append(preferred, i)
-		}
-	}
-	size := 1 << (bits.Len(uint(len(selected))) - 1)
-	if len(preferred) < size {
-		preferred = selected
-	}
-	subset := slices.Clone(required)
-	for _, i := range preferred {
-		if len(subset) >= size {
-			break
-		}
-		if !slices.Contains(subset, i) {
-			subset = append(subset, i)
-		}
-	}
-	slices.Sort(subset)
 	e.reserved = slices.Clone(subset)
 	var affected []*managedLane
 	for _, l := range e.lanes {
-		if shareGPU(l.config.GPUs, subset) {
+		if shareGPU(launchGPUs(l.config), subset) {
 			l.transition = "stopping"
 			affected = append(affected, l)
 		}
