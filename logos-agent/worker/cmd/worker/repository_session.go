@@ -89,6 +89,20 @@ func readStrings(items any) []string {
 	}
 	return nil
 }
+
+func setProxyEnvironment(vars map[string]string, proxy url.URL, sid int64, token string) {
+	proxy.User = url.UserPassword("session-"+strconv.FormatInt(sid, 10), token)
+	proxy.Path, proxy.RawQuery, proxy.Fragment = "", "", ""
+	// Only replace password characters. The configured host may itself contain '+'.
+	endpoint := strings.Replace(proxy.String(), "+", "%2B", strings.Count(token, "+"))
+	vars["HTTPS_PROXY"], vars["https_proxy"] = endpoint, endpoint
+	bypass := "localhost,127.0.0.1"
+	if model, err := url.Parse(vars["ANTHROPIC_BASE_URL"]); err == nil && model.Hostname() != "" {
+		bypass = model.Hostname() + "," + bypass
+	}
+	vars["NO_PROXY"], vars["no_proxy"] = bypass, bypass
+}
+
 func (s *sessionManager) sessionNotes(ctx context.Context, row record, vars map[string]string) error {
 	sid := idAt(row, "id")
 	var notes string
@@ -119,14 +133,7 @@ func (s *sessionManager) sessionNotes(ctx context.Context, row record, vars map[
 			if err = s.w.core.store(ctx, "update_session", record{"session_id": sid, "egress_token_hash": fmt.Sprintf("%x", sum)}, true, nil); err != nil {
 				return err
 			}
-			u.User = url.UserPassword("session-"+strconv.FormatInt(sid, 10), token)
-			u.Path, u.RawQuery, u.Fragment = "", "", ""
-			vars["HTTPS_PROXY"], vars["https_proxy"] = u.String(), u.String()
-			bypass := "localhost,127.0.0.1"
-			if model, err := url.Parse(vars["ANTHROPIC_BASE_URL"]); err == nil && model.Hostname() != "" {
-				bypass = model.Hostname() + "," + bypass
-			}
-			vars["NO_PROXY"], vars["no_proxy"] = bypass, bypass
+			setProxyEnvironment(vars, *u, sid, token)
 		} else {
 			grant.Hosts = nil
 			grant.Unrestricted = false

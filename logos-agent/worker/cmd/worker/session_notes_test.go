@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -28,7 +29,7 @@ func TestSessionEnvironmentKeepsTheModelGatewayOffTheProxy(t *testing.T) {
 				row["team_repository_id"], row["repo_slug"] = 42, "example/project"
 			}
 			var stored string
-			var credential bool
+			var tokenHash string
 			s.w.core.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
 				switch filepath.Base(req.URL.Path) {
 				case "get_instructions":
@@ -43,7 +44,9 @@ func TestSessionEnvironmentKeepsTheModelGatewayOffTheProxy(t *testing.T) {
 					if text, ok := args["environment_notes"].(string); ok {
 						stored = text
 					}
-					credential = credential || stringAt(args, "egress_token_hash") != ""
+					if hash, ok := args["egress_token_hash"].(string); ok {
+						tokenHash = hash
+					}
 					return response(200, nil), nil
 				default:
 					return nil, fmt.Errorf("unexpected request %s", req.URL.Path)
@@ -75,19 +78,32 @@ func TestSessionEnvironmentKeepsTheModelGatewayOffTheProxy(t *testing.T) {
 						t.Errorf("unexpected %s", key)
 					}
 				}
-				if credential || strings.Contains(stored, "packages.example") {
+				if tokenHash != "" || strings.Contains(stored, "packages.example") {
 					t.Error("unexpected egress grant")
 				}
 				return
 			}
 			proxy := vars["HTTPS_PROXY"]
 			u, err := url.Parse(proxy)
-			if err != nil || u.Host != "proxy.example:3128" || u.User == nil || u.User.Username() != "session-3" || vars["https_proxy"] != proxy || !credential {
-				t.Error("invalid authenticated HTTPS proxy")
+			if err != nil || u.Scheme != "http" || u.Host != "proxy.example:3128" || u.User == nil || u.User.Username() != "session-3" || vars["https_proxy"] != proxy {
+				t.Fatal("invalid authenticated HTTPS proxy")
+			}
+			token, ok := u.User.Password()
+			if !ok || token == "" || tokenHash != fmt.Sprintf("%x", sha256.Sum256([]byte(token))) {
+				t.Error("proxy password does not match the recorded session grant")
 			}
 			if vars["NO_PROXY"] != "gateway.example,localhost,127.0.0.1" || vars["no_proxy"] != vars["NO_PROXY"] {
 				t.Error("missing gateway bypass")
 			}
 		})
+	}
+}
+
+func TestProxyEnvironmentEscapesSessionToken(t *testing.T) {
+	vars := map[string]string{"ANTHROPIC_BASE_URL": "http://gateway.example"}
+	setProxyEnvironment(vars, url.URL{Scheme: "http", Host: "proxy.example:3128"}, 3, "a/b+c")
+	const want = "http://session-3:a%2Fb%2Bc@proxy.example:3128"
+	if vars["HTTPS_PROXY"] != want || vars["https_proxy"] != want {
+		t.Error("expected the escaped token in both HTTPS proxy variables")
 	}
 }

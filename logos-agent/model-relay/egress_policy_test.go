@@ -252,3 +252,22 @@ func TestPendingLookupsConsumeTunnelSlots(t *testing.T) {
 		t.Errorf("lookups=%d, reserved sessions=%d", n, len(p.open))
 	}
 }
+
+func TestExpiredGrantIsDeniedUntilTheBrokerRecovers(t *testing.T) {
+	var policy atomic.Pointer[egressGrant]
+	policy.Store(sampleGrant())
+	p := setupEgress(t, &policy)
+	p.ttl = 0 // Force renewal on the next request without waiting for a timer.
+	if !p.grant(t.Context(), 13, "secret").allows("packages.example") {
+		t.Fatal("missing initial grant")
+	}
+	p.ttl = grantTTL
+	policy.Store(nil) // The runner returns null when Core is unavailable.
+	expectProxyRejection(t, p, "CONNECT", "packages.example:443", 407, "inactive session")
+
+	policy.Store(&egressGrant{Hosts: []string{"new.example"}})
+	grant := p.grant(t.Context(), 13, "secret")
+	if !grant.allows("new.example") || grant.allows("packages.example") {
+		t.Fatal("expected only the current policy on recovery")
+	}
+}

@@ -242,6 +242,9 @@ func TestEgressBrokerOnlyReturnsTheAuthenticatedSessionPolicy(t *testing.T) {
 		if !strings.HasSuffix(req.URL.Path, "/store/egress_grant") || json.NewDecoder(req.Body).Decode(&input) != nil || input.Session != 7 {
 			t.Error("unexpected core lookup")
 		}
+		if status == "unavailable" {
+			return nil, errors.New("synthetic core unavailable")
+		}
 		return response(200, record{"status": status, "token_hash": digest, "hosts": []string{"packages.example"}, "unrestricted": false}), nil
 	})
 	w := worker{core: core}
@@ -251,6 +254,7 @@ func TestEgressBrokerOnlyReturnsTheAuthenticatedSessionPolicy(t *testing.T) {
 		allowed         bool
 	}{
 		{"7 " + original + "\n", "running", original, true},
+		{"7 " + original + "\n", "unavailable", original, false},
 		{"7 " + rotated + "\n", "running", original, false},
 		{"7 " + original + "\n", "running", rotated, false},
 		{"7 " + rotated + "\n", "running", rotated, true},
