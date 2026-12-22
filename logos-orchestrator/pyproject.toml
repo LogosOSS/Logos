@@ -10,6 +10,7 @@ requires-python = ">=3.13,<4.0.0"
 dependencies = [
     "fastapi[standard]==0.141.1",
     "httpx==0.27.2",
+    "httpx2==2.18.1",
     "requests==2.34.2",
     "openai==1.109.1",
     "pytest==9.1.1",
@@ -25,37 +26,18 @@ dependencies = [
     "protobuf==5.29.6",
     "python-dateutil==2.9.0.post0",
     "sentence-transformers==5.7.0",
+    "transformers==5.27.1",
     "torch==2.14.0",
     "prometheus-client==0.21.1",
     "python-multipart==0.0.32",
-    "guidellm[recommended]==0.8.1",
+    # Text datasets and frozen request replay use the base package.
+    "guidellm==0.8.1",
     "numpy==2.5.4",
-
-    # Security floors for packages that would otherwise only be transitive.
-    # The Docker build installs from uv.lock (`uv sync --locked`), but CI test
-    # runs, the benchmark workflow and local environments resolve from this
-    # manifest alone, so these pins are what keep a fresh resolve off a
-    # vulnerable version.
-    "pillow==13.0.0",
-    "certifi==2026.10.23",
-    "dnspython==2.9.2",
-    "filelock==4.3.3",
-    "msgpack==1.2.4",
-    "setuptools==84.2.1",
-    "urllib3==2.8.0",
-    "httpcore2==2.13.0",
-    "httpx2==2.13.0",
     "starlette==1.6.0",
-    "transformers==5.17.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "black==26.10.1",
-    "flake8==7.1.2",
-    "isort==5.13.2",
-    "autoflake==2.3.1",
-    "pre-commit==4.6.2",
     "coverage[toml]==7.17.2",
     "pytest-timeout==2.4.0",
 ]

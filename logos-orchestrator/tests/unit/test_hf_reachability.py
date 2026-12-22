@@ -1,9 +1,8 @@
 import importlib
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import HTTPException
-from huggingface_hub.errors import GatedRepoError, HFValidationError, RepositoryNotFoundError
 
 from logos import hf_reachability
 from logos.dbutils.dbrequest import HfReachabilityRequest
@@ -15,31 +14,21 @@ def hub(monkeypatch):
 
     class _Hub:
         requests: list[httpx.Request] = []
-        timeouts: list[httpx.Timeout] = []
 
         @staticmethod
         def handler(request):
             return httpx.Response(200, json={})
 
     def _client():
-        client = httpx.AsyncClient(
+        return httpx.AsyncClient(
             timeout=hf_reachability._TIMEOUT_S,
             transport=httpx.MockTransport(lambda request: _Hub.requests.append(request) or _Hub.handler(request)),
         )
-        _Hub.timeouts.append(client.timeout)
-        return client
 
     monkeypatch.setattr(hf_reachability, "_new_client", _client)
+    monkeypatch.setattr("huggingface_hub.constants.ENDPOINT", "https://huggingface.co")
     monkeypatch.delenv("HF_TOKEN", raising=False)
     return _Hub
-
-
-def _raise_for(error):
-    def _raise(response, endpoint_name=None):
-        if response.status_code >= 400:
-            raise error
-
-    return _raise
 
 
 async def test_reachable_repository(hub):
@@ -52,24 +41,24 @@ async def test_reachable_repository(hub):
     assert "authorization" not in hub.requests[0].headers
 
 
-async def test_request_is_bounded_by_the_configured_timeout(hub, monkeypatch):
+async def test_request_is_bounded_by_the_configured_timeout(monkeypatch):
     monkeypatch.setattr(hf_reachability, "_TIMEOUT_S", 3.0)
 
-    await hf_reachability.check_hf_reachability("org/model")
-
-    assert hub.timeouts[0].read == 3.0
+    async with hf_reachability._new_client() as client:
+        assert isinstance(client, httpx.AsyncClient)
+        assert client.timeout.read == 3.0
 
 
 @pytest.mark.parametrize(
-    ("status_code", "error", "reason_code"),
+    ("status_code", "error_code", "reason_code"),
     [
-        (403, GatedRepoError("gated"), hf_reachability.REASON_MODEL_GATED),
-        (401, RepositoryNotFoundError("missing"), hf_reachability.REASON_MODEL_NOT_FOUND_OR_UNAUTHORIZED),
+        (403, "GatedRepo", hf_reachability.REASON_MODEL_GATED),
+        (401, "RepoNotFound", hf_reachability.REASON_MODEL_NOT_FOUND_OR_UNAUTHORIZED),
+        (404, "RepoNotFound", hf_reachability.REASON_MODEL_NOT_FOUND_OR_UNAUTHORIZED),
     ],
 )
-async def test_rejections_use_the_worker_reason_codes(hub, monkeypatch, status_code, error, reason_code):
-    hub.handler = staticmethod(lambda request: httpx.Response(status_code))
-    monkeypatch.setattr("huggingface_hub.utils.hf_raise_for_status", _raise_for(error))
+async def test_rejections_use_the_worker_reason_codes(hub, status_code, error_code, reason_code):
+    hub.handler = staticmethod(lambda request: httpx.Response(status_code, headers={"X-Error-Code": error_code}))
 
     result = await hf_reachability.check_hf_reachability("org/model")
 
@@ -77,12 +66,7 @@ async def test_rejections_use_the_worker_reason_codes(hub, monkeypatch, status_c
     assert result.reason_code == reason_code
 
 
-async def test_malformed_repo_id_is_rejected_before_asking_the_hub(hub, monkeypatch):
-    def _invalid(repo_id):
-        raise HFValidationError(f"bad id {repo_id}")
-
-    monkeypatch.setattr("huggingface_hub.utils.validate_repo_id", _invalid)
-
+async def test_malformed_repo_id_is_rejected_before_asking_the_hub(hub):
     result = await hf_reachability.check_hf_reachability("bad//repo id")
 
     assert result.status == hf_reachability.STATUS_REJECTED
@@ -150,8 +134,7 @@ async def test_endpoint_returns_the_check_result(hub, monkeypatch):
     monkeypatch.setattr(internal, "_require_internal_secret", lambda _: None)
     # Bind the fixture's module instance even when other tests reload the router.
     monkeypatch.setattr(internal, "check_hf_reachability", hf_reachability.check_hf_reachability)
-    hub.handler = staticmethod(lambda request: httpx.Response(403))
-    monkeypatch.setattr("huggingface_hub.utils.hf_raise_for_status", _raise_for(GatedRepoError("gated")))
+    hub.handler = staticmethod(lambda request: httpx.Response(403, headers={"X-Error-Code": "GatedRepo"}))
 
     response = await internal.internal_hf_reachability(HfReachabilityRequest(hf_repo_id="org/model"), object())
 

@@ -17,7 +17,7 @@ import os
 import re
 from dataclasses import dataclass
 
-import httpx
+import httpx2
 
 from logos.hf_reachability import _TIMEOUT_S, _new_client
 
@@ -86,7 +86,7 @@ async def _fetch(
         headers = build_hf_headers(token=token or False)
         async with _new_client() as client:
 
-            async def get(url: str, follow_redirects: bool = False) -> httpx.Response:
+            async def get(url: str, follow_redirects: bool = False) -> httpx2.Response:
                 return await client.get(url, headers=headers, timeout=_TIMEOUT_S, follow_redirects=follow_redirects)
 
             # A file comes from the canonical resolve URL (not the
@@ -171,7 +171,7 @@ async def _fetch(
         # asyncio.timeout expired while a request or a response body was
         # still in flight: the Hub as a whole was too slow, not one request.
         return (None, None, None, None, None, f"Hugging Face Hub did not answer within {OVERALL_DEADLINE_S:g}s.")
-    except httpx.TimeoutException:
+    except httpx2.TimeoutException:
         return (None, None, None, None, None, f"Hugging Face Hub did not answer within {_TIMEOUT_S:g}s.")
     except Exception:  # noqa: BLE001
         # Library/network errors can name internal hosts or proxies; log only.
