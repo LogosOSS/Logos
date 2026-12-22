@@ -201,14 +201,16 @@ func TestAgentSessionRelayPostgres(t *testing.T) {
 			firstID, recordedProvider, recordedModel, firstCost, firstStatus, firstFinal, sourceKind, sourceSession, sourceWorkspace, e)
 	}
 	exec(`INSERT INTO provider_spend_policies(provider_id,effective_month,limit_micro_cents)
-		VALUES($1,date_trunc('month',CURRENT_DATE)::date,$2)`, pid, firstCost)
+		VALUES($1,(date_trunc('month',now() AT TIME ZONE 'UTC')-interval '1 month')::date,$2)`, pid, firstCost)
 	a.caps.blocked.Store(&providerLease{expires: time.Now().Add(time.Minute), providers: map[int]bool{}})
 	blocked := request("agent:127.0.0.1", false)
 	blocked.Body.Close()
 	if blocked.StatusCode != 402 {
 		t.Fatalf("stale cap snapshot admitted a second relay: %d", blocked.StatusCode)
 	}
-	exec("DELETE FROM provider_spend_policies WHERE provider_id=$1", pid)
+	// Clearing the current limit must supersede the older cap and still record a reservation.
+	exec(`INSERT INTO provider_spend_policies(provider_id,effective_month,limit_micro_cents)
+		VALUES($1,date_trunc('month',now() AT TIME ZONE 'UTC')::date,NULL)`, pid)
 	if e := a.refreshProviderCaps(t.Context()); e != nil {
 		t.Fatal(e)
 	}
@@ -216,7 +218,7 @@ func TestAgentSessionRelayPostgres(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		msg, _ := io.ReadAll(resp.Body)
-		t.Fatalf("SSE status %d %s", resp.StatusCode, msg)
+		t.Fatalf("SSE after clearing spend limit: status %d %s", resp.StatusCode, msg)
 	}
 	if e := <-upstreamErr; e != nil {
 		t.Fatal(e)

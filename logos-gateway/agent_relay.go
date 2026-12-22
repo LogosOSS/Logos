@@ -219,6 +219,7 @@ func (g *Gateway) reserveAgentRelay(ctx context.Context, grant agentIdentity, st
 	}
 	var limit sql.NullInt64
 	var spent int64
+	// A missing policy or a cleared limit needs a hold but no monthly ledger scan.
 	err = tx.QueryRowContext(ctx, `WITH month AS (
  SELECT date_trunc('month',statement_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS start
 ), policy AS (
@@ -227,6 +228,7 @@ func (g *Gateway) reserveAgentRelay(ctx context.Context, grant agentIdentity, st
  ORDER BY p.effective_month DESC LIMIT 1
 )
 SELECT (SELECT limit_micro_cents FROM policy),
+ CASE WHEN (SELECT limit_micro_cents FROM policy) IS NULL THEN 0 ELSE
  (SELECT coalesce(sum(settled_cost_micro_cents),0) FROM log_entry CROSS JOIN month
    WHERE provider_id=$1 AND timestamp_request>=month.start AND timestamp_request<month.start+interval '1 month'
     AND cost_finalized AND settled_cost_micro_cents>0 AND result_status IN ('success','error','timeout'))+
@@ -235,7 +237,8 @@ SELECT (SELECT limit_micro_cents FROM policy),
     AND le.cost_finalized IS NOT TRUE AND le.result_status IN ('success','error','timeout'))+
  (SELECT coalesce(sum(settled_cost_micro_cents),0) FROM log_entry CROSS JOIN month
    WHERE provider_id=$1 AND timestamp_request>=month.start AND timestamp_request<month.start+interval '1 month'
-    AND result_status IS NULL AND request_id LIKE 'gw-%' AND settled_cost_micro_cents>0)`, grant.provider).Scan(&limit, &spent)
+    AND result_status IS NULL AND request_id LIKE 'gw-%' AND settled_cost_micro_cents>0)
+ END`, grant.provider).Scan(&limit, &spent)
 	if err != nil {
 		return 0, &admissionFailure{503, "Agent relay is unavailable", err}
 	}
