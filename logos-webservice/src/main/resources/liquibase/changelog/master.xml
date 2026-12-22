@@ -141,6 +141,6 @@
     <include file="liquibase/changelog/146_native_mlx_deployers.xml"/>
     <include file="liquibase/changelog/147_default_team_limits_budget.xml"/>
     <include file="liquibase/changelog/148_remote_code_rejection.xml"/>
-    <include file="liquibase/changelog/148_local_inference_jobs.xml"/>
     <include file="liquibase/changelog/149_orchestrator_request_owner.xml"/>
+    <include file="liquibase/changelog/150_local_inference_jobs.xml"/>
 </databaseChangeLog>
