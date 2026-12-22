@@ -9,6 +9,9 @@ import (
 // ordinary warm waiters. Waking a sleeping model is not a cold load.
 func (r *Registry) coldAtQueue(model string, w *warmWaiter) bool {
 	permit := benchmarkPermit(w.ctx)
+	if len(w.providers) > 1 && permit == nil {
+		return r.coldQueuePrediction(model, w)
+	}
 	cold := false
 	for _, id := range w.providers {
 		s, err := r.active(id)
@@ -71,11 +74,11 @@ func (r *Registry) canReclaim(s *session, l coldLane, target string, now time.Ti
 	if !busy {
 		return queued == 0 && elapsed >= r.planner.tenure
 	}
-	if r.planner.mode == "simple" || elapsed < r.laneTenure(s.Provider, l.Model) {
+	if r.planner.mode == "simple" || r.demand[target].value(now, r.planner.cycle) < 3 || elapsed < r.laneTenure(s.Provider, l.Model) {
 		return false
 	}
-	// This placement is for queued requests. The historical demand score
-	// may have decayed while waiting and cannot replace the live backlog.
+	// The demand floor filters isolated bursts. Compare live queues to
+	// decide which model should receive the busy lane next.
 	waiting, _ := r.waitingOn(s.Provider, target)
 	return s.canDrainFor(l, queued, waiting)
 }

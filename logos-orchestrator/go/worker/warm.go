@@ -143,13 +143,16 @@ func (a laneRank) compare(b laneRank) int {
 }
 
 type WarmLease struct {
-	Provider int64
-	Lane     string
-	model    string
-	session  *session
-	registry *Registry
-	epoch    int
-	once     sync.Once
+	// A queued request may be dispatched on a different worker. Zero means
+	// that no separate queue prediction was made.
+	PredictedProvider int64
+	Provider          int64
+	Lane              string
+	model             string
+	session           *session
+	registry          *Registry
+	epoch             int
+	once              sync.Once
 }
 
 func (r *Registry) wakeScheduler() {

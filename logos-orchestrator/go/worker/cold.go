@@ -71,10 +71,7 @@ func (r *Registry) coldCandidateLocked(model string, providers []int64, permit *
 		if err != nil || !s.HasStatus || s.calibrating || !slices.Contains(s.Capabilities, model) || !s.warm.healthy || r.cordonedLocked(id) || !r.benchmarkAllows(s, model, "", permit) {
 			continue
 		}
-		if s.cold != nil && s.cold.model == model && r.benchmarkAllows(s, model, s.cold.lane, permit) {
-			return nil, nil
-		}
-		if slices.ContainsFunc(s.warm.lanes, func(l warmLane) bool { return r.canUseWarmLane(s, l, model, permit) }) {
+		if r.coversFirstLane(s, model, permit, r.planner.mode == "simple" || len(r.warmQueue[model]) == 0) {
 			return nil, nil
 		}
 	}
@@ -82,11 +79,11 @@ func (r *Registry) coldCandidateLocked(model string, providers []int64, permit *
 	var chosen *session
 	for _, id := range providers {
 		s, err := r.active(id)
-		if err != nil || !s.HasStatus || s.cold != nil || s.residency.mutating() || s.calibrating || !slices.Contains(s.Capabilities, model) || !s.warm.healthy || r.cordonedLocked(id) || time.Now().Before(r.coldCooldown[coldKey{id, model}]) {
+		if err != nil || !s.HasStatus || s.cold != nil || s.calibrating || !slices.Contains(s.Capabilities, model) || !s.warm.healthy || r.cordonedLocked(id) || time.Now().Before(r.coldCooldown[coldKey{id, model}]) {
 			continue
 		}
 		p := s.coldPlan(model)
-		if p == nil || !r.benchmarkAllows(s, model, p.lane, permit) {
+		if p == nil || !s.allowsPlacement(p) || !r.benchmarkAllows(s, model, p.lane, permit) {
 			continue
 		}
 		if !s.actions[r.replicaCommand(p)] {
@@ -114,7 +111,7 @@ func (r *Registry) stillNeedsCold(s *session, p *coldProposal) bool {
 	}) {
 		return false
 	}
-	return s.recheckLoad(p, s.coldPlan(p.model))
+	return s.allowsPlacement(p) && s.recheckLoad(p, s.coldPlan(p.model))
 }
 
 type coldOutcome uint8

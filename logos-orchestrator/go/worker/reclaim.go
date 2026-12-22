@@ -31,15 +31,10 @@ func (r *Registry) reclaim(s *session, target string, now time.Time, assumeWaiti
 	if p.Engine != "vllm" || p.Source != "calibrated" {
 		return nil
 	}
-	if !assumeWaiting {
-		for _, w := range r.warmQueue[target] {
-			for _, id := range w.providers {
-				peer, e := r.active(id)
-				if e == nil && r.canPlan(peer) && (peer != s && (peer.coldPlan(target) != nil || peer.residency.action != nil && peer.residency.action.target == target) || peer.cold != nil && peer.cold.model == target || slices.ContainsFunc(peer.warm.lanes, func(l warmLane) bool { return l.model == target && !peer.residency.blocked(l.id) })) {
-					return nil
-				}
-			}
-		}
+	if !assumeWaiting && !slices.ContainsFunc(r.warmQueue[target], func(w *warmWaiter) bool {
+		return r.needsReclaim(s, target, w, now)
+	}) {
+		return nil
 	}
 	var dev coldDevices
 	if json.Unmarshal(s.Runtime["devices"], &dev) != nil || dev.Mode != "nvidia" {
@@ -187,7 +182,7 @@ func (r *Registry) beginResidency(s *session, a *residencyAction) {
 }
 
 func (r *Registry) needResidency(s *session, a *residencyAction) bool {
-	if !r.canPlan(s) || s.residency.action != a || s.cold != nil || r.benchmarkHeldLocked(s.Provider, a.model, a.lane) {
+	if !r.canPlan(s) || s.residency.action != a || (s.cold != nil && !s.residency.waitingForIdle) || r.benchmarkHeldLocked(s.Provider, a.model, a.lane) {
 		return false
 	}
 	l, ok := s.residency.lane(a.lane)
@@ -232,6 +227,7 @@ func (r *Registry) runResidency(s *session, a *residencyAction) {
 		}
 		s.residency.action = nil
 		s.residency.draining = false
+		s.residency.waitingForIdle = false
 		if !success {
 			if s.residency.retry == nil {
 				s.residency.retry = map[string]time.Time{}
@@ -249,6 +245,7 @@ func (r *Registry) runResidency(s *session, a *residencyAction) {
 		return
 	}
 	s.residency.draining = true
+	s.residency.waitingForIdle = !a.drainLoadedAt.IsZero()
 	r.wakeScheduler()
 	r.mu.Unlock()
 	drain, stop := context.WithTimeout(ctx, drainBudget)
@@ -257,7 +254,12 @@ func (r *Registry) runResidency(s *session, a *residencyAction) {
 		r.mu.Lock()
 		l, exists := s.residency.lane(a.lane)
 		needed := r.needResidency(s, a)
-		idle := exists && !busyLane(s, l)
+		// Stop admitting independent wakes before releasing the lock for
+		// the final guard. Wait for any wake already reserved to settle.
+		idle := exists && !busyLane(s, l) && s.cold == nil
+		if idle {
+			s.residency.waitingForIdle = false
+		}
 		if r.warmChanged == nil {
 			r.warmChanged = make(chan struct{})
 		}

@@ -9,6 +9,9 @@ import (
 // PeerRouting distinguishes a single requested or classified model from a
 // classifier ranking. Streaming and multipart requests rank by first token.
 type PeerRouting struct {
+	// QueueEstimates is the immutable snapshot captured before admission.
+	// Queued requests use it for the original tier and cold-start protection.
+	QueueEstimates             map[int64]Readiness
 	ahead                      map[int64]int
 	PromptTokens               int
 	Completion, MultipleModels bool

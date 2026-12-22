@@ -25,3 +25,24 @@ func decisionHeaders(h http.Header, state worker.Readiness) {
 	h.Set("X-Logos-ETTFT-Tier", state.Tier)
 	h.Set("X-Logos-Warmth-State", strconv.Itoa(state.Warmth))
 }
+
+type queuePrediction struct {
+	state    worker.Readiness
+	provider string
+	rerouted bool
+}
+
+// Use decision-time estimates for headers and accuracy. Authorization,
+// dispatch, quotas and settlement remain bound to the granted lease.
+func predictionFor(lease *worker.WarmLease, actual string, choices []deployment, estimates map[int64]worker.Readiness) queuePrediction {
+	id := lease.PredictedProvider
+	if id != 0 && id != lease.Provider {
+		for _, d := range choices {
+			if d.provider == id {
+				return queuePrediction{estimates[id], d.providerName, true}
+			}
+		}
+	}
+	state, ok := estimates[lease.Provider]
+	return queuePrediction{state, actual, !ok && len(estimates) > 0}
+}

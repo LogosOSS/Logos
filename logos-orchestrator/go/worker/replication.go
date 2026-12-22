@@ -90,6 +90,10 @@ func (s *session) independentWake(first string, p *coldProposal) bool {
 	if !ok || b.Model != p.model {
 		return false
 	}
+	return disjointGPUs(a, b)
+}
+
+func disjointGPUs(a, b coldLane) bool {
 	used, ok := gpuSelector(cmp.Or(a.Occupied, a.Effective, a.GPUs))
 	if !ok || len(used) == 0 {
 		return false

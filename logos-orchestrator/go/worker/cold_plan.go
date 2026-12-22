@@ -167,12 +167,9 @@ func availablePlacement(runtime map[string]json.RawMessage, summary coldDevices,
 		return nil
 	}
 	p := summary.loadPlan(runtime, rows, model, profile, mem, !replica)
-	if p != nil && replica && same {
+	// A different model can occupy the same sanitized lane name.
+	if p != nil && (same || slices.ContainsFunc(rows, func(l coldLane) bool { return l.ID == p.lane })) {
 		assignReplicaID(p, rows)
-		return p
-	}
-	if p != nil && slices.ContainsFunc(rows, func(l coldLane) bool { return l.ID == p.lane }) {
-		return nil
 	}
 	return p
 }

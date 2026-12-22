@@ -77,13 +77,14 @@ type residencyAction struct {
 	drainLoadedAt                time.Time
 }
 type residencyState struct {
-	restarting map[string]bool
-	draining   bool
-	rows       []coldLane
-	profiles   map[string]coldProfile
-	ages       map[string]*laneAge
-	retry      map[string]time.Time
-	action     *residencyAction
+	restarting     map[string]bool
+	draining       bool
+	waitingForIdle bool
+	rows           []coldLane
+	profiles       map[string]coldProfile
+	ages           map[string]*laneAge
+	retry          map[string]time.Time
+	action         *residencyAction
 }
 
 // A restart excludes the affected lane from serving. Other lanes can still

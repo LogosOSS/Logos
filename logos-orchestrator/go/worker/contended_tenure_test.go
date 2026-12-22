@@ -81,8 +81,8 @@ func TestDrainRespectsSiblingWorkAndDemandDecay(t *testing.T) {
 	if r.reclaim(s, "org/model", now, false) == nil {
 		t.Fatal("counted the victim's active work as waiting or ignored threshold equality")
 	}
-	if r.reclaim(s, "org/model", now.Add(r.planner.cycle), false) == nil {
-		t.Fatal("decaying demand hid live queued requests")
+	if r.reclaim(s, "org/model", now.Add(r.planner.cycle), false) != nil {
+		t.Fatal("started a new drain after demand dropped below the floor")
 	}
 }
 
@@ -186,10 +186,18 @@ func TestCancelLastWaiterReleasesDrainWithoutNewStatus(t *testing.T) {
 		}
 		synctest.Wait()
 		r.mu.Lock()
-		a := r.reclaim(s, "org/model", now, false)
+		premature := r.reclaim(s, "org/model", now, false)
+		r.mu.Unlock()
+		if premature != nil {
+			t.Fatal("two queued requests without previous demand started a drain")
+		}
+		// A previous request can contribute demand after it left the queue.
+		r.RecordDemand("org/model", false)
+		r.mu.Lock()
+		a := r.reclaim(s, "org/model", time.Now(), false)
 		if a == nil {
 			r.mu.Unlock()
-			t.Fatal("missing drain")
+			t.Fatal("missing drain at the demand floor")
 		}
 		r.beginResidency(s, a)
 		r.mu.Unlock()

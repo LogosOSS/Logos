@@ -283,7 +283,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	acquire = a.Workers.WithPrefix(acquire, key.ID, choices[0].model, p)
 	window := requestWindow(p)
 	queueStart := time.Now()
-	peers := worker.PeerRouting{PromptTokens: promptTokens, Completion: !stream && upload == nil, MultipleModels: choices[0].multipleModels}
+	peers := worker.PeerRouting{QueueEstimates: beforeQueue, PromptTokens: promptTokens, Completion: !stream && upload == nil, MultipleModels: choices[0].multipleModels}
 	lease, err := a.Workers.AcquireQueued(acquire, providers, model, window, choices[0].priority, peers)
 	a.Traces.Add(trace, "scheduler.acquire", time.Since(queueStart), 1)
 	stop()
@@ -324,7 +324,8 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	}
 	limits = limitsFor(key)
 	admitted, message := a.quota.admit(limits, time.Now())
-	if err := store.routed(r.Context(), rec, modelID, lease.Provider, admitted, beforeQueue[lease.Provider].Tier == "cold"); err != nil {
+	prediction := predictionFor(lease, metricProvider, choices, beforeQueue)
+	if err := store.routed(r.Context(), rec, modelID, lease.Provider, admitted, prediction.state.ColdStart()); err != nil {
 		fail(503, "Usage database unavailable")
 		return
 	}
@@ -333,12 +334,11 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		fail(429, message)
 		return
 	}
-	state, estimated := beforeQueue[lease.Provider]
-	a.Metrics.Scheduled(metricModel, metricProvider, state.Tier == "cold")
+	a.Metrics.Scheduled(metricModel, metricProvider, prediction.state.ColdStart())
 	a.Metrics.SchedulingDecision("scheduled")
-	a.Metrics.Prediction(metricModel, metricProvider, state)
+	a.Metrics.Prediction(metricModel, prediction.provider, prediction.state)
 	w.Header().Set("X-Request-ID", rec.request)
-	decisionHeaders(w.Header(), beforeQueue[lease.Provider])
+	decisionHeaders(w.Header(), prediction.state)
 	p["model"] = laneModel(r.Context(), model)
 	protocols.PrepareLocal(path, p)
 	format := ""
@@ -358,7 +358,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	if stream {
 		defer func() {
 			if outcome.first != nil {
-				a.Metrics.FirstContent(metricProvider, state, outcome.first.Sub(queueStart), !estimated && len(beforeQueue) > 0)
+				a.Metrics.FirstContent(metricProvider, prediction.state, outcome.first.Sub(queueStart), prediction.rerouted)
 			}
 		}()
 	}

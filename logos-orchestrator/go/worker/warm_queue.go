@@ -24,22 +24,23 @@ func (p QueuePriority) before(other QueuePriority) bool {
 }
 
 type warmWaiter struct {
-	coldAtQueue bool
-	peers       PeerRouting
-	arrived     time.Time
-	preferred   int64
-	ctx         context.Context
-	providers   []int64
-	tokens      int
-	priority    QueuePriority
-	lease       *WarmLease
+	predictedProvider int64
+	coldAtQueue       bool
+	peers             PeerRouting
+	arrived           time.Time
+	preferred         int64
+	ctx               context.Context
+	providers         []int64
+	tokens            int
+	priority          QueuePriority
+	lease             *WarmLease
 }
 
 func (r *Registry) enqueueWarm(model string, w *warmWaiter) {
 	if r.warmQueue == nil {
 		r.warmQueue = make(map[string][]*warmWaiter)
 	}
-	if r.planner.mode == "demand" || r.planner.mode == "lru" {
+	if r.planner.mode == "demand" || r.planner.mode == "lru" || len(w.providers) > 1 && w.peers.QueueEstimates != nil {
 		w.coldAtQueue = r.coldAtQueue(model, w)
 	}
 	queue := r.warmQueue[model]
@@ -72,6 +73,7 @@ func (r *Registry) dispatchWarm(model string) {
 			}
 			return false
 		}
+		w.lease.PredictedProvider = w.predictedProvider
 		return true
 	})
 	if len(rest) == 0 {
