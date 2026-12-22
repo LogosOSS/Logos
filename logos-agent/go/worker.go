@@ -59,19 +59,33 @@ func canonicalUUID(value string) (string, bool) {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:]), true
 }
 
-func sessionID(raw json.RawMessage) (int64, error) {
-	var number json.Number
-	if err := json.Unmarshal(raw, &number); err != nil {
-		return 0, err
+// Text IDs may have leading zeroes and separators between digits. Never
+// round them through float64: a neighbouring row can belong to another job.
+var decimalID = regexp.MustCompile(`^[+-]?[0-9]+(_[0-9]+)*$`)
+
+func parseDecimalID(text string) (int64, bool) {
+	if !decimalID.MatchString(text) {
+		return 0, false
 	}
-	if id, err := number.Int64(); err == nil {
-		return id, nil
+	id, err := strconv.ParseInt(strings.ReplaceAll(text, "_", ""), 10, 64)
+	return id, err == nil
+}
+
+func grantSessionID(value any) (int64, bool) {
+	switch id := value.(type) {
+	case string:
+		return parseDecimalID(strings.TrimSpace(id))
+	case json.Number:
+		// JSON numeric values may use a decimal point or exponent. Keep
+		// integer literals in range even when a floating conversion would round.
+		if strings.ContainsAny(string(id), ".eE") {
+			return intArg(id)
+		}
+		n, err := id.Int64()
+		return n, err == nil
+	default:
+		return 0, false
 	}
-	value, err := strconv.ParseFloat(string(number), 64)
-	if err != nil || float64(int64(value)) != value {
-		return 0, errors.New("invalid session ID")
-	}
-	return int64(value), nil
 }
 
 // HTTPX applies the 30-minute timeout to individual reads/writes. The Unix

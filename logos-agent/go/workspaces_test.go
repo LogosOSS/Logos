@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -47,9 +48,9 @@ func testWorkspacesSQL(t *testing.T, d database) {
 		ADD COLUMN archived_at timestamptz,ADD PRIMARY KEY (id),ADD UNIQUE (name);
 		CREATE TEMP SEQUENCE workspace_seq START WITH 100;
 		ALTER TABLE agent_workspaces ALTER COLUMN id SET DEFAULT nextval('workspace_seq');
-		ALTER TABLE team_repositories ADD COLUMN branch text,ADD COLUMN verification_command text,ADD COLUMN agent_may_comment boolean;
+		ALTER TABLE team_repositories ADD COLUMN branch text,ADD COLUMN verification_command text;
 		ALTER TABLE agent_worker_cleanup ADD UNIQUE(volume_name);
-		UPDATE team_repositories SET agent_enabled=true;`); err != nil {
+		UPDATE team_repositories SET agent_enabled=true,agent_may_comment=NULL;`); err != nil {
 		t.Fatal(err)
 	}
 	first, err := d.createWorkspace(ctx, "project", "main", "operator")
@@ -83,12 +84,27 @@ func testWorkspacesSQL(t *testing.T, d database) {
 	if err := d.deleteWorkspace(ctx, revived.ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
 	}
-	raw, err := d.repositories(ctx)
-	var repos []map[string]any
-	if err != nil || json.Unmarshal(raw, &repos) != nil || len(repos) != 1 || repos[0]["branch"] != "main" || repos[0]["repo_slug"] != "Owner/Project" && repos[0]["repo_slug"] != "owner/project" {
-		t.Fatal(string(raw), err)
-	}
-	if _, ok := repos[0]["agent_instructions"]; ok {
-		t.Fatal("private fields returned")
+	testRepositoryListPermissions(t, d)
+}
+
+func testRepositoryListPermissions(t *testing.T, d database) {
+	t.Helper()
+	ctx := t.Context()
+	for _, unrestricted := range []bool{false, true} {
+		if _, err := d.Exec("UPDATE team_repositories SET agent_egress_unrestricted=$1 WHERE id=1", unrestricted); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := d.repositories(ctx)
+		var repos []map[string]any
+		if err != nil || json.Unmarshal(raw, &repos) != nil || len(repos) != 1 || repos[0]["branch"] != "main" || repos[0]["repo_slug"] != "Owner/Project" && repos[0]["repo_slug"] != "owner/project" {
+			t.Fatal(string(raw), err)
+		}
+		if !reflect.DeepEqual(repos[0]["agent_egress_hosts"], []any{"packages.example"}) ||
+			repos[0]["agent_egress_unrestricted"] != unrestricted || repos[0]["agent_may_comment"] != false {
+			t.Fatalf("repository permissions for unrestricted=%t: %s", unrestricted, raw)
+		}
+		if _, ok := repos[0]["agent_instructions"]; ok {
+			t.Fatal("private fields returned")
+		}
 	}
 }

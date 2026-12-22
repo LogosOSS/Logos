@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -286,8 +285,8 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case route == "volumes/pending":
 		a.pendingVolumes(w, r)
 	case volumeRemoved:
-		id, err := sessionID(json.RawMessage(strconv.Quote(volumeKey)))
-		if err != nil {
+		id, valid := cleanupID(volumeKey)
+		if !valid {
 			reject(w, 422, "Invalid volume ID")
 			return
 		}
@@ -330,14 +329,15 @@ func (d database) grant(ctx context.Context, worker string, id int64) (egressGra
 }
 
 func (a *agentAPI) egress(w http.ResponseWriter, r *http.Request, worker string) {
-	var args map[string]json.RawMessage
+	var args map[string]any
 	decoder := json.NewDecoder(r.Body)
+	decoder.UseNumber()
 	if err := decoder.Decode(&args); err != nil || len(args) != 1 || decoder.Decode(new(json.RawMessage)) != io.EOF {
 		reject(w, 422, "Invalid worker operation arguments")
 		return
 	}
-	id, err := sessionID(args["session_id"])
-	if err != nil {
+	id, valid := grantSessionID(args["session_id"])
+	if !valid {
 		reject(w, 422, "Invalid worker operation arguments")
 		return
 	}

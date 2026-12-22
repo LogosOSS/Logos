@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -334,9 +335,9 @@ func TestExistingDatabaseGrantsAndWorkerBinding(t *testing.T) {
 		CREATE TEMP TABLE agent_sessions(id bigint, worker_id text, status text, egress_token_hash text,
 		    team_repository_id bigint, repo_slug text,pr_url text);
 		CREATE TEMP TABLE team_repositories(id bigint, agent_enabled bool, repo_slug text,
-		    agent_egress_hosts jsonb, agent_egress_unrestricted bool);
+		    agent_egress_hosts jsonb, agent_egress_unrestricted bool, agent_may_comment bool);
 		INSERT INTO agent_worker_registry(worker_id,environment,installation_id) VALUES ('worker','dev','11111111-2222-4333-8444-555555555555');
-		INSERT INTO team_repositories VALUES (1,true,'owner/project','["packages.example"]',true);
+		INSERT INTO team_repositories VALUES (1,true,'owner/project','["packages.example"]',false,true);
 		INSERT INTO agent_sessions(id,worker_id,status,egress_token_hash,team_repository_id,repo_slug) VALUES (1,'worker','running','digest',1,'Owner/Project');`)
 	if err != nil {
 		t.Fatal(err)
@@ -390,24 +391,52 @@ func TestExistingDatabaseGrantsAndWorkerBinding(t *testing.T) {
 			t.Fatalf("registry %s/%s: %t,%v", step.environment, step.worker, got, err)
 		}
 	}
-	if _, err := storage.grant(ctx, "other", 1); !errors.Is(err, sql.ErrNoRows) {
+	testLiveRepositoryGrants(t, storage)
+	testSessionQueries(t, storage)
+}
+
+func testLiveRepositoryGrants(t *testing.T, d database) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := d.grant(ctx, "other", 1); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("cross-worker grant: %v", err)
 	}
+	listed := []string{"packages.example"}
 	for _, step := range []struct {
-		query   string
-		allowed bool
+		query                    string
+		hosts                    []string
+		unrestricted, mayComment bool
 	}{
-		{"SELECT 1", true}, {"UPDATE team_repositories SET repo_slug='owner/other'", false},
-		{"UPDATE team_repositories SET repo_slug='owner/project',agent_enabled=false", false},
+		{"SELECT 1", listed, false, true},
+		{"UPDATE team_repositories SET agent_egress_unrestricted=true WHERE id=1", listed, true, true},
+		{"UPDATE team_repositories SET agent_may_comment=false WHERE id=1", listed, true, false},
+		{"UPDATE team_repositories SET agent_may_comment=true,repo_slug='owner/other' WHERE id=1", []string{}, false, false},
+		{"UPDATE team_repositories SET repo_slug='owner/project',agent_enabled=false WHERE id=1", []string{}, false, false},
 	} {
-		if _, err := db.Exec(step.query); err != nil {
+		if _, err := d.Exec(step.query); err != nil {
 			t.Fatal(err)
 		}
-		grant, err := storage.grant(ctx, "worker", 1)
+		grant, err := d.grant(ctx, "worker", 1)
 		if err != nil || grant.Status != "running" || grant.TokenHash == nil || *grant.TokenHash != "digest" ||
-			grant.Unrestricted != step.allowed || (len(grant.Hosts) > 0) != step.allowed {
-			t.Errorf("grant %#v: %v", grant, err)
+			grant.Unrestricted != step.unrestricted || !reflect.DeepEqual(grant.Hosts, step.hosts) {
+			t.Errorf("%s: grant %#v: %v", step.query, grant, err)
+		}
+		raw, err := d.workerRead(ctx, "worker", "sandbox_permissions", map[string]any{
+			"link_id": json.Number("1"), "repo_slug": "Owner/Project",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var permissions map[string]any
+		if err := json.Unmarshal(raw, &permissions); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := json.Marshal(permissions)
+		want, _ := json.Marshal(map[string]any{
+			"agent_egress_hosts": step.hosts, "agent_egress_unrestricted": step.unrestricted, "agent_may_comment": step.mayComment,
+		})
+		if string(got) != string(want) {
+			t.Errorf("%s: sandbox permissions %s, want %s", step.query, got, want)
 		}
 	}
-	testSessionQueries(t, storage)
 }

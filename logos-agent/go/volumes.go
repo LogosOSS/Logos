@@ -14,6 +14,15 @@ type volumeCleanup struct {
 	CacheName  string `json:"cache_name"`
 }
 
+// The integer path parameter also accepts an all-zero fractional part.
+func cleanupID(key string) (int64, bool) {
+	whole, fraction, point := strings.Cut(strings.TrimSpace(key), ".")
+	if point && (fraction == "" || strings.Trim(fraction, "0") != "") {
+		return 0, false
+	}
+	return parseDecimalID(whole)
+}
+
 func removedVolumeRoute(path string) (string, bool) {
 	path, haveVolumes := strings.CutPrefix(path, "volumes/")
 	key, removed := strings.CutSuffix(path, "/removed")
