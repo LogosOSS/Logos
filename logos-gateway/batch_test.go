@@ -419,6 +419,8 @@ func TestProviderBatchPostgres(t *testing.T) {
 			}
 		})
 	}
+	t.Run("ownership failures", func(t *testing.T) { checkBatchOwnershipFailures(t, k, policy, upload) })
+	t.Run("reconciliation window", func(t *testing.T) { checkBatchReconciliationWindow(t, k) })
 	checkQueueFileLifecycle(t, &g, k, policy, upload.filename, buf, media, ask)
 	exec("DELETE FROM team_provider_permissions WHERE team_id=$1", id)
 	ask(k, "GET", "/v1/files/"+mapped+"/content", nil, "", 403)
