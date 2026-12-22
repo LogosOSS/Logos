@@ -162,6 +162,7 @@ func (s *sessionManager) start(ctx context.Context) error {
 	s.tasks.Go(func() { runEvery(s.ctx, 3*time.Second, s.brokerPass) })
 	return nil
 }
+
 func (s *sessionManager) stop() {
 	s.stopCalls()
 	s.tasks.Wait()
@@ -172,29 +173,45 @@ func (s *sessionManager) stop() {
 		log.Print(err)
 		return
 	}
+	// Scheduling and supervision have stopped. Use the single ownership
+	// inventory above and share the deadline across independent pauses.
+	var pauses sync.WaitGroup
 	for _, r := range rows {
-		if r.State != "running" || r.Labels["logos.agent.helper"] != "" || r.Labels["logos.agent.screenshot"] != "" {
+		if r.ID == "" || r.State != "running" || r.Labels["logos.agent.helper"] != "" || r.Labels["logos.agent.screenshot"] != "" {
 			continue
 		}
 		id, err := strconv.ParseInt(r.Labels["logos.agent.session"], 10, 64)
-		if err != nil {
+		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != r.Labels["logos.agent.session"] {
 			continue
 		}
-		row, err := s.get(ctx, id)
-		if err == nil && supportedJob(row) {
-			switch stringAt(row, "status") {
-			case "running":
-				err = s.freeze(ctx, row, "the runner is restarting")
-			case "starting":
-				// Docker started before the container ID was committed. Recovery
-				// adopts the paused container and advances the row through running.
-				err = s.w.engine.request(ctx, "POST", "/containers/"+url.PathEscape(r.ID)+"/pause", nil, nil)
+		pauses.Go(func() {
+			if err := s.pauseForShutdown(ctx, id, r.ID); err != nil {
+				log.Print(err)
 			}
+		})
+	}
+	pauses.Wait()
+}
+
+func (s *sessionManager) pauseForShutdown(ctx context.Context, id int64, cid string) error {
+	row, err := s.get(ctx, id)
+	if err != nil || idAt(row, "id") != id || !supportedJob(row) {
+		return err
+	}
+	current := stringAt(row, "container_id")
+	switch stringAt(row, "status") {
+	case "running":
+		if current == cid {
+			return s.pauseOwned(ctx, row, "the runner is restarting")
 		}
-		if err != nil {
-			log.Print(err)
+	case "starting":
+		// Docker can start before the container ID is committed. Recovery
+		// adopts the paused container and advances the row through running.
+		if current == "" || current == cid {
+			return s.w.engine.request(ctx, "POST", "/containers/"+url.PathEscape(cid)+"/pause", nil, nil)
 		}
 	}
+	return nil
 }
 
 func (s *sessionManager) startJob(id int64, fn func(context.Context)) {

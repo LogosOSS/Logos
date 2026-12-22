@@ -468,7 +468,18 @@ func (s *sessionManager) freeze(ctx context.Context, row record, why string) err
 	if err != nil || !ok || r.State != "running" {
 		return err
 	}
-	if err = s.w.engine.request(ctx, "POST", "/containers/"+url.PathEscape(cid)+"/pause", nil, nil); err != nil {
+	return s.pauseOwned(ctx, row, why)
+}
+
+// A container may exit or change state after the ownership check. Only a
+// confirmed pause authorizes detaching it and recording an interruption.
+func (s *sessionManager) pauseOwned(ctx context.Context, row record, why string) error {
+	id, cid := idAt(row, "id"), stringAt(row, "container_id")
+	if err := s.w.engine.request(ctx, "POST", "/containers/"+url.PathEscape(cid)+"/pause", nil, nil); err != nil {
+		if statusIs(err, 404) || statusIs(err, 409) {
+			log.Printf("pause not confirmed for agent session %d: %v", id, err)
+			return nil
+		}
 		return err
 	}
 	net := s.w.cfg.localNet
@@ -487,24 +498,29 @@ func (s *sessionManager) freeze(ctx context.Context, row record, why string) err
 	} else if ip := info.NetworkSettings.Networks[net].IPAddress; ip != "" {
 		_ = s.w.core.call(ctx, "model/cancel", record{"address": ip}, nil)
 	}
-	markPause(filepath.Join(s.w.cfg.state, fmt.Sprint(id)))
-	_, err = s.transition(ctx, id, "paused", record{"expected_status": "running", "capacity_reason": why})
+	if err := markPause(filepath.Join(s.w.cfg.state, fmt.Sprint(id))); err != nil {
+		log.Printf("could not write pause marker for agent session %d: %q", id, err)
+	}
+	_, err := s.transition(ctx, id, "paused", record{"expected_status": "running", "capacity_reason": why})
 	return err
 }
 
 // Pause accounting is best effort. A marker write failure must not undo the pause.
-func markPause(dir string) {
-	if os.MkdirAll(dir, 0755) != nil || allowStateTraversal(dir) != nil {
-		return
+func markPause(dir string) error {
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	if err := allowStateTraversal(dir); err != nil {
+		return err
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "interruptions"), os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0644)
 	if err != nil {
-		return
+		return err
 	}
-	defer f.Close()
-	if f.Chmod(0644) == nil {
-		_, _ = fmt.Fprintln(f, "paused")
+	if err = f.Chmod(0644); err == nil {
+		_, err = fmt.Fprintln(f, "paused")
 	}
+	return errors.Join(err, f.Close())
 }
 
 func (s *sessionManager) resume(ctx context.Context, row record, why string) (bool, error) {
