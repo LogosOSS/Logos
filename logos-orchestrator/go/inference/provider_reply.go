@@ -24,10 +24,8 @@ type laneReply struct {
 // Keep the worker's original status for settlement. The public protocol
 // can remap an upstream 500 to a client error for context overflow.
 func (r *laneReply) normalizeFailure() {
-	body := errorBody(r.Body)
 	r.upstreamStatus = r.Status
-	r.upstreamMessage = upstreamMessage(body)
-	r.Status, r.Body = normalizedFailure(r.Status, body)
+	r.Status, r.Body, r.upstreamMessage = providerFailure(r.Status, r.Body)
 }
 
 func (r laneReply) failure() (string, string) {
@@ -70,12 +68,22 @@ func errorBody(raw []byte) any {
 	return body
 }
 
-func providerFailure(status int, raw []byte) (int, []byte) {
-	return normalizedFailure(status, errorBody(raw))
-}
-
-func normalizedFailure(status int, body any) (int, []byte) {
+func providerFailure(status int, raw []byte) (int, []byte, string) {
+	body := errorBody(raw)
 	status, out := protocols.NormalizeError(status, body)
 	data, _ := json.Marshal(out)
-	return status, data
+	return status, data, upstreamMessage(body)
+}
+
+func (r *laneReply) writeResponse(w http.ResponseWriter) {
+	// An explicit provider message is a terminal event even when it arrives
+	// before the first keepalive. Worker failures without one keep their HTTP
+	// status until the client has received a stream.
+	if stream, ok := w.(*keepaliveWriter); ok && r.upstreamMessage != "" {
+		stream.writeProviderError(r.Body)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(r.Status)
+	_, _ = w.Write(r.Body)
 }

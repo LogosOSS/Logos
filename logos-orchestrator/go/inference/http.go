@@ -437,9 +437,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		if outcome.full {
 			outcome.response = result.Body
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(result.Status)
-		_, _ = w.Write(result.Body)
+		result.writeResponse(w)
 		return
 	}
 	idle := a.StreamIdle
@@ -469,13 +467,12 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 			return
 		}
 		if upstream && provider.Status >= 400 && provider.Status <= 599 {
-			code, body := providerFailure(provider.Status, provider.Body)
+			result := laneReply{Status: provider.Status, Body: provider.Body}
+			result.normalizeFailure()
 			if outcome.full {
-				outcome.response = body
+				outcome.response = result.Body
 			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(code)
-			_, _ = w.Write(body)
+			result.writeResponse(w)
 		} else if status == "timeout" {
 			identity.PublicError(w, http.StatusGatewayTimeout, "GPU stream timed out before the first event")
 		} else {

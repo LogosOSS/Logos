@@ -27,8 +27,8 @@ func supportsKeepalive(path, requested, resolved string) bool {
 	return false
 }
 
-// Only the first idle interval commits the response early. Fast failures keep
-// their HTTP status and ordinary streams retain their scheduling headers.
+// Delay commitment until a keepalive or provider event. Fast admission
+// failures keep their HTTP status and ordinary streams retain scheduling headers.
 type keepaliveWriter struct {
 	dst      http.ResponseWriter
 	header   http.Header // handler-owned until WriteHeader
@@ -137,6 +137,17 @@ func (s *keepaliveWriter) FlushError() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return http.NewResponseController(s.dst).Flush()
+}
+
+func (s *keepaliveWriter) writeProviderError(p []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.header.Set("Content-Type", "text/event-stream")
+	s.header.Set("Cache-Control", "no-cache")
+	s.commit(http.StatusOK)
+	if err := s.writeError(p); err != nil {
+		s.cancel()
+	}
 }
 
 // Both error paths write a single normalized JSON object. Once a keepalive

@@ -23,7 +23,15 @@ type StreamError struct {
 	Body    json.RawMessage
 }
 
-func (e *StreamError) Error() string { return e.Message }
+func (e *StreamError) Error() string {
+	if e.Status < 400 || e.Status > 599 {
+		return e.Message
+	}
+	if e.Message == "" {
+		return fmt.Sprintf("Provider HTTP %d", e.Status)
+	}
+	return fmt.Sprintf("Provider HTTP %d: %s", e.Status, e.Message)
+}
 
 type streamEvent struct {
 	status int

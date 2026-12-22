@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -153,7 +152,7 @@ func (a *effortAttempt) stream(call func(streamConsumer) error, consume streamCo
 		started := false
 		err := call(func(chunk []byte, status int, media string) error {
 			if status >= 400 && status <= 599 && failure == nil {
-				failure = &worker.StreamError{Status: status, Message: fmt.Sprintf("Provider HTTP %d", status)}
+				failure = &worker.StreamError{Status: status}
 			}
 			if failure != nil {
 				if len(failure.Body)+len(chunk) > 1<<20 {

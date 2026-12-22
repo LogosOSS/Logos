@@ -90,7 +90,7 @@ func TestLocalEffortRetryBoundAndErrorNormalization(t *testing.T) {
 			t.Fatal("accepted invalid worker response")
 		}
 	}
-	status, body := providerFailure(500, []byte("maximum context length exceeded"))
+	status, body, _ := providerFailure(500, []byte("maximum context length exceeded"))
 	if status != 400 || !strings.Contains(string(body), `"code":"context_length_exceeded"`) {
 		t.Fatal(status, string(body))
 	}
@@ -182,7 +182,7 @@ func TestStreamEffortAdaptationBeforeFirstEventOnly(t *testing.T) {
 				if !errors.As(err, &upstream) {
 					t.Fatal(err)
 				}
-				status, body := providerFailure(upstream.Status, upstream.Body)
+				status, body, _ := providerFailure(upstream.Status, upstream.Body)
 				if status != 400 || !strings.Contains(string(body), "context_length_exceeded") {
 					t.Fatal(status, string(body))
 				}

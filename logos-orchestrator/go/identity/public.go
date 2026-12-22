@@ -68,26 +68,29 @@ func headerKey(h http.Header) string {
 
 // PublicError writes the OpenAI-compatible envelope used by inference clients.
 func PublicError(w http.ResponseWriter, status int, message string) {
-	kind := "api_error"
+	respond(w, status, map[string]any{"error": map[string]string{"type": PublicErrorType(status), "message": message}})
+}
+
+// PublicErrorType supplies the same default for local and upstream errors.
+func PublicErrorType(status int) string {
 	switch status {
 	case 401:
-		kind = "authentication_error"
+		return "authentication_error"
 	case 403:
-		kind = "permission_error"
+		return "permission_error"
 	case 404:
-		kind = "not_found_error"
+		return "not_found_error"
 	case 409:
-		kind = "conflict_error"
+		return "conflict_error"
 	case 429:
-		kind = "rate_limit_error"
+		return "rate_limit_error"
 	case 504:
-		kind = "timeout_error"
-	default:
-		if status >= 400 && status < 500 {
-			kind = "invalid_request_error"
-		}
+		return "timeout_error"
 	}
-	respond(w, status, map[string]any{"error": map[string]string{"type": kind, "message": message}})
+	if status >= 400 && status < 500 {
+		return "invalid_request_error"
+	}
+	return "api_error"
 }
 
 func (p *Public) Authenticate(w http.ResponseWriter, r *http.Request) (Caller, bool) {
