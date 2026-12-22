@@ -13,7 +13,8 @@ func (e engine) prefetch(ctx context.Context, tag string) error {
 	if e.kind != "worker" {
 		return nil
 	}
-	if file := filepath.Join(stateDirectory(), "compose", ".current", e.bundleName()); fileExists(file) {
+	file := filepath.Join(stateDirectory(), "compose", ".current", e.bundleName())
+	if flagEnabled(envFileValue(e.envFile, "NODE_MANAGER_COMPOSE_FROM_TAG")) && fileExists(file) {
 		e.activeFile = file
 	}
 	ref, err := e.imageReference(ctx, tag)

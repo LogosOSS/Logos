@@ -216,6 +216,38 @@ func TestSelfUpdateHelperKeepsItsIsolationAndImage(t *testing.T) {
 	}
 }
 
+func TestPrefetchHonorsComposeSourceChanges(t *testing.T) {
+	root := fakeDocker(t, `
+case "$*" in
+  *'config --images'*) echo repo:release ;;
+  'image inspect '*) echo current ;;
+esac`)
+	t.Setenv("NODE_MANAGER_ENV_FILE", filepath.Join(root, ".env"))
+	e := configuredEngine(false)
+	saved := filepath.Join(stateDirectory(), "compose", ".current", e.bundleName())
+	if err := os.MkdirAll(filepath.Dir(saved), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(saved, []byte("services: {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ enabled, want string }{{"true", saved}, {"false", e.file}} {
+		if err := os.WriteFile(e.envFile, []byte("NODE_MANAGER_COMPOSE_FROM_TAG="+tc.enabled+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.prefetch(t.Context(), "release"); err != nil {
+			t.Fatal(err)
+		}
+		trace, err := os.ReadFile(filepath.Join(root, "trace"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(string(trace), "-f "+tc.want+" ") != 2 {
+			t.Fatalf("expected image lookup and pull with %s, got %s", tc.want, trace)
+		}
+	}
+}
+
 func TestPrefetchRestoresMovingTag(t *testing.T) {
 	root := fakeDocker(t, `
 case "$1" in
