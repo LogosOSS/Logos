@@ -270,7 +270,8 @@ func (r *Registry) idleSleep(s *session, now time.Time) *residencyAction {
 		if l.idleCandidate() {
 			usable++
 		}
-		if busyLane(s, l) {
+		// A lease can outlive a temporarily missing lane in the status.
+		if busyLane(s, l) || s.bookedModels[l.Model] > 0 {
 			busy[l.Model] = true
 		}
 	}
@@ -292,18 +293,40 @@ func (r *Registry) idleSleep(s *session, now time.Time) *residencyAction {
 		} else if (l.State == "loaded" || l.State == "running") && (l.Sleep == "awake" || l.Sleep == "unknown") && now.Sub(a.lastUse) >= r.planner.idle {
 			level = 1
 		}
-		if level > 0 && canSleep(s, l, level) {
-			return &residencyAction{model: l.Model, lane: l.ID, command: "sleep_lane", level: level}
+		if level == 0 {
+			continue
+		}
+		if action := r.idleTransition(s, l, level); action != nil {
+			return action
 		}
 	}
 	return nil
 }
-func canSleep(s *session, l coldLane, level int) bool {
-	var host struct {
-		Source    string  `json:"source"`
-		Available float64 `json:"available_mb"`
+
+// Sleeping can relocate weights to host RAM. When measured headroom
+// cannot cover that peak, only a removable lane may be unloaded.
+func (r *Registry) idleTransition(s *session, l coldLane, level int) *residencyAction {
+	a := &residencyAction{model: l.Model, lane: l.ID, command: "sleep_lane", level: level}
+	if canSleep(s, l, level) {
+		return a
 	}
-	if json.Unmarshal(s.Runtime["host_memory"], &host) != nil || host.Source == "" || host.Source == "unavailable" {
+	if l.Static || l.ID == "" || l.Model == "" {
+		return nil
+	}
+	if r.coldApply {
+		if !s.actions["apply_lanes"] || r.benchmarkHeldLocked(s.Provider, "", "") {
+			return nil
+		}
+	} else if !s.actions["delete_lane"] {
+		return nil
+	}
+	a.command = "delete_lane"
+	return a
+}
+
+func canSleep(s *session, l coldLane, level int) bool {
+	available, known := hostAvailableMB(s.Runtime)
+	if !known {
 		return true
 	}
 	p := s.residency.profiles[l.Model]
@@ -318,7 +341,7 @@ func canSleep(s *session, l coldLane, level int) bool {
 	if transient != nil {
 		cost = *transient
 	}
-	return host.Available >= 4096+max(cost, p.HostResidual-l.Host)
+	return available >= hostMarginMB+max(0, cost, p.HostResidual-max(0, l.Host))
 }
 func (s *session) desiredLaneSet(remove string, add map[string]any) ([]any, bool) {
 	runtime := s.Runtime

@@ -64,7 +64,7 @@ func (job *restoreWork) restoreTP() int {
 	return len(ids)
 }
 
-func hostHeadroom(runtime map[string]json.RawMessage, pending float64) (float64, bool) {
+func hostAvailableMB(runtime map[string]json.RawMessage) (float64, bool) {
 	var host struct {
 		Source    string      `json:"source"`
 		Available json.Number `json:"available_mb"`
@@ -73,7 +73,12 @@ func hostHeadroom(runtime map[string]json.RawMessage, pending float64) (float64,
 		return 0, false
 	}
 	available, err := host.Available.Float64()
-	if err != nil {
+	return available, err == nil && available >= 0 && !math.IsInf(available, 0)
+}
+
+func hostHeadroom(runtime map[string]json.RawMessage, pending float64) (float64, bool) {
+	available, known := hostAvailableMB(runtime)
+	if !known {
 		return 0, false
 	}
 	return max(0, available-hostMarginMB-pending), true

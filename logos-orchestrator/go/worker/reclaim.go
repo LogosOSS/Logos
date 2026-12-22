@@ -212,17 +212,15 @@ func (r *Registry) needResidency(s *session, a *residencyAction) bool {
 		return false
 	}
 	// A full request or a lock update can arrive while a guard is
-	// pending. Recheck the idle timer and sleep level under the mutex.
-	if a.target == "" && a.command == "sleep_lane" {
+	// pending. Recheck the timer, sleep level and host RAM before
+	// sending either an idle sleep or its low-memory fallback.
+	if a.target == "" {
 		current := r.idleSleep(s, time.Now())
 		return current != nil && *current == *a
 	}
-	var waiting int
-	if a.target != "" {
-		waiting, _ = r.waitingOn(s.Provider, a.target)
-		if waiting == 0 {
-			return false
-		}
+	waiting, _ := r.waitingOn(s.Provider, a.target)
+	if waiting == 0 {
+		return false
 	}
 	queued, _ := r.waitingOn(s.Provider, a.model)
 	if a.drainLoadedAt.IsZero() {
