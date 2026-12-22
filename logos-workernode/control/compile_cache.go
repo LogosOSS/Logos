@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"logos.local/worker/lane"
 )
@@ -99,9 +101,13 @@ func cacheArtifacts(dir string) []string {
 	}
 	return paths
 }
-func purgeArtifacts(paths []string) bool {
+
+func purgeArtifacts(ctx context.Context, paths []string) bool {
 	removed := false
 	for _, p := range paths {
+		if ctx.Err() != nil {
+			break
+		}
 		if st, err := os.Lstat(p); err == nil && st.IsDir() {
 			if os.RemoveAll(p) == nil {
 				removed = true
@@ -164,4 +170,33 @@ func (e *laneEngine) laneCache(c lane.Config) (string, map[string]string) {
 	v := e.cacheVersions
 	e.mu.Unlock()
 	return cacheMetadata(c, root, v)
+}
+
+// A failed launch can implicate a valid cache. Limit reactive purges across
+// replicas and restarts of the same model, independently of version changes.
+func (e *laneEngine) recoverCompileCache(ctx context.Context, model, dir string) bool {
+	if ctx.Err() != nil || dir == "" {
+		return false
+	}
+	e.mu.Lock()
+	if last, ok := e.cacheRecoveries[model]; ok && (last.IsZero() || time.Since(last) < time.Hour) {
+		e.mu.Unlock()
+		return false
+	}
+	if e.cacheRecoveries == nil {
+		e.cacheRecoveries = make(map[string]time.Time)
+	}
+	// Reserve this model while doing filesystem work outside the lane lock.
+	e.cacheRecoveries[model] = time.Time{}
+	e.mu.Unlock()
+
+	removed := purgeArtifacts(ctx, cacheArtifacts(dir))
+	e.mu.Lock()
+	if removed {
+		e.cacheRecoveries[model] = time.Now()
+	} else {
+		delete(e.cacheRecoveries, model)
+	}
+	e.mu.Unlock()
+	return removed && ctx.Err() == nil
 }

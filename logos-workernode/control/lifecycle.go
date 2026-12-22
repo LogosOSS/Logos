@@ -242,7 +242,7 @@ func (e *laneEngine) spawn(ctx context.Context, c laneStart, static bool, budget
 		_ = e.waitHeadroom(ctx, l.config)
 	}
 	cacheDir, meta := e.laneCache(l.config)
-	_ = purgeArtifacts(staleLaneArtifacts(cacheDir, meta))
+	_ = purgeArtifacts(ctx, staleLaneArtifacts(cacheDir, meta))
 	var sharded string
 	if tryShards {
 		sharded, err = e.prepareShards(ctx, l.config, false)
@@ -343,7 +343,7 @@ func (e *laneEngine) spawn(ctx context.Context, c laneStart, static bool, budget
 				e.rejectShards(sharded)
 				return e.spawn(ctx, c, static, budget, false, tryCache, replacing)
 			}
-			if tryCache && recent.compileFailure() && purgeArtifacts(cacheArtifacts(cacheDir)) && ctx.Err() == nil {
+			if tryCache && recent.compileFailure() && e.recoverCompileCache(ctx, c.Model, cacheDir) {
 				return e.spawn(ctx, c, static, budget, tryShards, false, replacing)
 			}
 			return nil, fmt.Errorf("vLLM for %s exited before becoming ready", c.Model)

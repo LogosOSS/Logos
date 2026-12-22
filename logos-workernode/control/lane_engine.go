@@ -62,6 +62,7 @@ type managedLane struct {
 }
 
 type laneEngine struct {
+	cacheRecoveries                        map[string]time.Time
 	observing                              *laneRefresh
 	served                                 map[string]int
 	rejected                               map[sharedCalibration]bool
