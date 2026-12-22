@@ -174,13 +174,15 @@ func (a *API) dispatch(ctx context.Context, job work) (result any, failure strin
 		}
 		return nil, "Invalid stored job body"
 	}
-	for _, field := range []string{"policy", "logos-logging", "logos_logging", "x-logos-provider", "x-logos-gateway-local-deployment", "anthropic-version", "anthropic-beta"} {
+	for _, field := range []string{"policy", "logos-context", "logos-logging", "logos_logging", "x-logos-provider", "x-logos-gateway-local-deployment", "anthropic-version", "anthropic-beta"} {
 		if value := doc.Headers[field]; value != "" {
 			req.Header.Set(field, value)
 		}
 	}
 	if doc.ProviderID > 0 && req.Header.Get("X-Logos-Gateway-Local-Deployment") == "" {
-		req.Header.Set("X-Logos-Gateway-Local-Deployment", fmt.Sprintf("%d/%d", doc.ModelID, doc.ProviderID))
+		// An automatic choice with one eligible provider is still a candidate
+		// list. A caller-supplied provider or explicit gateway pin forbids reuse.
+		req.Header.Set("X-Logos-Gateway-Local-Deployment", fmt.Sprintf("%d/~%d", doc.ModelID, doc.ProviderID))
 	}
 	if ip, e := netip.ParseAddr(doc.ClientIP); e == nil {
 		req.RemoteAddr = net.JoinHostPort(ip.String(), "0")

@@ -14,6 +14,7 @@ import (
 
 	"logos.local/orchestrator/classification"
 	"logos.local/orchestrator/identity"
+	"logos.local/orchestrator/inferencejobs"
 	"logos.local/orchestrator/worker"
 )
 
@@ -190,5 +191,64 @@ VALUES($1,$2,$2,array_prepend(1::real,array_fill(0::real,ARRAY[383])),'help','st
 	}
 	if ds, f := a.choices(t.Context(), key, h, name, map[string]any{"model": virtual}, ""); f == nil || f.code != 404 || len(ds) != 0 {
 		t.Fatal("lost virtual policy on revalidation", ds, f)
+	}
+}
+
+func TestQueuedAnswerReuseAndContextValidation(t *testing.T) {
+	f := newRoutingFixture(t)
+	// Keep the worker's claims confined to this test's jobs on one connection.
+	f.db.SetMaxOpenConns(1)
+	f.exec("CREATE TEMP TABLE jobs (LIKE public.jobs INCLUDING DEFAULTS)")
+	scope := fmt.Sprintf("team:%d:help", *f.key.Team)
+	t.Cleanup(func() { f.db.Exec("DELETE FROM answer_cache WHERE context_id=$1", scope) })
+	for _, q := range []string{"question", "another question", "third question"} {
+		f.exec(`INSERT INTO answer_cache(context_id,question_raw,question_normalized,embedding,intent,answer_template,source)
+VALUES($1,$2,$2,array_prepend(1::real,array_fill(0::real,ARRAY[383])),'help','stored answer','seed')`, scope, q)
+	}
+	a := API{DB: f.db, Candidates: f.candidates, Workers: worker.NewRegistry(time.Minute), QueueTimeout: time.Second}
+	keys := identity.Postgres{DB: f.db}
+	jobs := inferencejobs.New(f.db, &identity.Public{Store: keys}, keys, a.JobTarget, a.ServeJob, nil, nil)
+	mux := http.NewServeMux()
+	jobs.Routes(mux)
+	call := func(req *http.Request) *httptest.ResponseRecorder {
+		req.Header.Set("Authorization", "Bearer "+f.name)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+	submit := func(name, value string) string {
+		t.Helper()
+		body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"question"}]}`, f.name)
+		req := httptest.NewRequest("POST", "/jobs/v1/chat/completions", strings.NewReader(body))
+		req.Header.Set(name, value)
+		w := call(req)
+		if w.Code != 202 || w.Header().Get("Location") == "" {
+			t.Fatal(w.Code, w.Body)
+		}
+		return w.Header().Get("Location")
+	}
+	hit := submit("Logos_context", "help")
+	invalid := submit("Logos-Context", strings.Repeat("x", 500))
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan struct{})
+	go func() { defer close(done); jobs.Run(ctx) }()
+	defer func() { stop(); <-done }()
+	for {
+		var count int
+		if err := f.db.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE status IN ('success','failed')").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	w := call(httptest.NewRequest("GET", hit, nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "stored answer") || !strings.Contains(w.Body.String(), `"answer_reuse"`) || !strings.Contains(w.Body.String(), `"entry_id"`) {
+		t.Fatal("missing cached job result", w.Code, w.Body)
+	}
+	w = call(httptest.NewRequest("GET", invalid, nil))
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "logos-context must be at most 200 characters") {
+		t.Fatal("invalid context did not become a job error", w.Code, w.Body)
 	}
 }

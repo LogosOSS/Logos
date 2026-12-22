@@ -135,6 +135,15 @@ func stripNUL(value any) any {
 
 func storedHeaders(h http.Header) map[string]string {
 	out := map[string]string{}
+	// Preserve only the effective context name. Scope it against the
+	// revalidated owner at execution, including after replica recovery.
+	contexts := h.Values("Logos-Context")
+	if len(contexts) == 0 {
+		contexts = h.Values("Logos_context")
+	}
+	if len(contexts) > 0 && strings.TrimSpace(contexts[0]) != "" {
+		out["logos-context"] = strings.TrimSpace(contexts[0])
+	}
 	for name := range h {
 		n := strings.ToLower(name)
 		if strings.Contains(n, "authorization") || strings.Contains(n, "cookie") || strings.Contains(n, "secret") || strings.Contains(n, "token") || strings.Contains(n, "key") {

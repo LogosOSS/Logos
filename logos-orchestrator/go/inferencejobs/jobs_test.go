@@ -418,3 +418,49 @@ func TestLateSuccessCannotReplaceInterruptedJob(t *testing.T) {
 		t.Fatal("retried interrupted job", err)
 	}
 }
+
+func TestDispatchRestoresAnswerContextWithoutCredentials(t *testing.T) {
+	keys := newKeys()
+	for _, tc := range []struct {
+		name, selector, wantSelector string
+		headers                      http.Header
+		wantScope                    string
+	}{
+		{"automatic", "", "4/~3", http.Header{"Logos-Context": {"support"}}, "support"},
+		{"candidate list", "4/~3,5", "4/~3,5", http.Header{"Logos_context": {"course"}}, "course"},
+		{"explicit pin", "4/3", "4/3", http.Header{"Logos-Context": {"shop"}}, "shop"},
+		{"blank disables alias", "4/~3", "4/~3", http.Header{"Logos-Context": {""}, "Logos_context": {"shop"}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := tc.headers
+			if tc.selector != "" {
+				h.Set("X-Logos-Gateway-Local-Deployment", tc.selector)
+			}
+			for _, name := range []string{"Authorization", "Cookie", "X-API-Key", "X-Logos-Context-Secret", "X-Extra"} {
+				h.Set(name, "fixture-private")
+			}
+			doc := snapshot{Executor: native, Path: "v1/chat/completions", KeyID: 1, Team: keys.owner().Team,
+				Body: map[string]any{"model": "local"}, Model: "local", ModelID: 4, ProviderID: 3, Headers: storedHeaders(h)}
+			raw, err := json.Marshal(doc)
+			if err != nil || bytes.Contains(raw, []byte("fixture-private")) {
+				t.Fatal("private header persisted", err)
+			}
+			execute := func(w http.ResponseWriter, r *http.Request, _ identity.Caller) {
+				if r.Header.Get("Logos-Context") != tc.wantScope || r.Header.Get("X-Logos-Gateway-Local-Deployment") != tc.wantSelector {
+					t.Fatalf("context=%q, selector=%q", r.Header.Get("Logos-Context"), r.Header.Get("X-Logos-Gateway-Local-Deployment"))
+				}
+				for name := range r.Header {
+					if name != "Content-Type" && name != "Logos-Context" && name != "X-Logos-Gateway-Local-Deployment" {
+						t.Fatalf("unexpected replayed header %q", name)
+					}
+				}
+				publicJSON(w, 200, map[string]string{"answer": "ok"})
+			}
+			api := New(nil, nil, keys, nil, execute, nil, nil)
+			job := work{key: sql.NullInt64{Int64: 1, Valid: true}, team: sql.NullInt64{Int64: 20, Valid: true}, payload: raw}
+			if _, failure := api.dispatch(t.Context(), job); failure != "" {
+				t.Fatal(failure)
+			}
+		})
+	}
+}
