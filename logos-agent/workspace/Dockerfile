@@ -33,7 +33,7 @@ RUN npm ci --cache /opt/logos-verification/npm-cache --no-audit --no-fund
 COPY logos-ui/src ./src
 COPY logos-ui/public ./public
 COPY logos-ui/angular.json logos-ui/tsconfig.json logos-ui/tsconfig.app.json logos-ui/tsconfig.spec.json ./
-COPY logos-ui/postcss.config.mjs logos-ui/vitest-base.config.mts ./
+COPY logos-ui/vitest-base.config.mts ./
 ENV CI=true NG_CLI_ANALYTICS=false LANG=C.UTF-8
 RUN --network=none npm ci --offline --cache /opt/logos-verification/npm-cache --no-audit --no-fund \
   && node node_modules/@angular/cli/bin/ng.js build --configuration production \

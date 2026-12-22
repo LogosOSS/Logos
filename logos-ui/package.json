@@ -36,18 +36,14 @@
     "@angular/cli": "22.3.2",
     "@angular/compiler-cli": "22.3.4",
     "@playwright/test": "1.66.1",
-    "@tailwindcss/postcss": "4.3.5",
     "@types/node": "26.6.12",
     "@vitest/coverage-v8": "5.1.2",
     "jsdom": "31.3.0",
-    "postcss": "8.5.35",
-    "tailwindcss": "4.3.5",
     "typescript": "6.0.3",
     "vitest": "5.1.2"
   },
   "overrides": {
-    "@angular/aria": "$@angular/cdk",
-    "katex": "0.19.1"
+    "@angular/aria": "$@angular/cdk"
   },
   "allowScripts": {
     "@parcel/watcher@2.6.0": true,
