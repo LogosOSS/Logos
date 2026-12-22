@@ -154,3 +154,27 @@ func TestBatchForwardsAcceptedRawAuthorizationToTheGateway(t *testing.T) {
 		t.Fatalf("raw authorization failed on second hop: %d", w.Code)
 	}
 }
+
+func TestBatchUnavailableGatewayDoesNotBypassAuthOrPathChecks(t *testing.T) {
+	keys := &keyStore{true}
+	api := API{Auth: &identity.Public{Store: keys}, Keys: keys}
+	mux := http.NewServeMux()
+	api.Routes(mux)
+	for _, tc := range []struct {
+		path, key string
+		want      int
+	}{
+		{"/v1/files/file%2Fother/content", "developer", 400},
+		{"/v1/files/file-1/unknown", "developer", 404},
+		{"/jobs/v1/batches", "inactive", 401},
+		{"/openai/batches", "developer", 503},
+	} {
+		r := httptest.NewRequest("GET", tc.path, nil)
+		r.Header.Set("Logos-Key", tc.key)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Errorf("%s returned %d, want %d", tc.path, w.Code, tc.want)
+		}
+	}
+}

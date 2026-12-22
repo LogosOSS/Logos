@@ -177,16 +177,26 @@ func checkQueueFileLifecycle(t *testing.T, g *Gateway, k gatewayKey, policy admi
 	buf []byte, media string, ask func(gatewayKey, string, string, []byte, string, int) string) {
 	t.Helper()
 	ctx := t.Context()
+	uploadKey := k
+	uploadKey.level = "FULL"
 	req := httptest.NewRequest("POST", "/v1/files", nil)
 	req.Header.Set("Content-Type", media)
 	req.Header.Set("X-Logos-Batch-Execution", "logos")
 	res := httptest.NewRecorder()
-	if !g.serveBatch(res, req, k, policy, buf, time.Now()) || res.Code != 200 {
+	if !g.serveBatch(res, req, uploadKey, policy, buf, time.Now()) || res.Code != 200 {
 		t.Fatalf("queue upload returned %d: %s", res.Code, res.Body.String())
 	}
 	file := batchText(parseObject(res.Body.Bytes())["id"])
 	if file == "" {
 		t.Fatal("queue file ID missing")
+	}
+	var uploadSummary bool
+	err := g.db.QueryRowContext(ctx, `SELECT privacy_level='FULL' AND input_payload->>'execution'='logos'
+ AND input_payload->>'requests'='1' AND input_payload->'model_ids'=jsonb_build_array((SELECT id FROM models WHERE name='ci-model'))
+ AND NOT (input_payload::text LIKE '%messages%')
+ FROM log_entry WHERE api_key_id=$1 AND request_id LIKE 'batch-api-%' ORDER BY id DESC LIMIT 1`, k.id).Scan(&uploadSummary)
+	if err != nil || !uploadSummary {
+		t.Errorf("missing or unsafe upload summary: %v %v", uploadSummary, err)
 	}
 	path := "/v1/files/" + file
 	details := parseObject([]byte(ask(k, "GET", path, nil, "", 200)))
@@ -202,7 +212,20 @@ func checkQueueFileLifecycle(t *testing.T, g *Gateway, k gatewayKey, policy admi
 		ask(k, "POST", "/v1/batches", input, "application/json", 400)
 	}
 	input := []byte(fmt.Sprintf(`{"input_file_id":%q,"endpoint":"/v1/chat/completions","completion_window":"24h","metadata":{"source":"sdk"}}`, file))
-	batch := parseObject([]byte(ask(k, "POST", "/v1/batches", input, "application/json", 200)))
+	create := httptest.NewRequest("POST", "/v1/batches", nil)
+	create.Header.Set("Logos-Logging", "YES")
+	response := httptest.NewRecorder()
+	if !g.serveBatch(response, create, uploadKey, policy, input, time.Now()) || response.Code != 200 {
+		t.Fatalf("create local batch: %d %s", response.Code, response.Body.String())
+	}
+	batch := parseObject(response.Body.Bytes())
+	var created bool
+	err = g.db.QueryRowContext(ctx, `SELECT b.log_level='FULL' AND le.privacy_level='FULL' AND le.input_payload->>'input_file_id'=b.input_file_id
+ FROM batch_objects b JOIN log_entry le ON le.api_key_id=b.api_key_id
+ WHERE b.kind='batch' AND b.upstream_id=$1 AND le.request_id LIKE 'batch-api-%' ORDER BY le.id DESC LIMIT 1`, batchText(batch["id"])).Scan(&created)
+	if err != nil || !created {
+		t.Errorf("creation log and batch consent differ: %t %v", created, err)
+	}
 	batchPath := "/v1/batches/" + batchText(batch["id"])
 	if batchText(parseObject(batch["metadata"])["source"]) != "sdk" {
 		t.Fatalf("batch lost caller metadata: %s", batch)
@@ -225,4 +248,30 @@ func checkQueueFileLifecycle(t *testing.T, g *Gateway, k gatewayKey, policy admi
 	}
 	ask(k, "DELETE", path, nil, "", 200)
 	ask(k, "GET", path+"/content", nil, "", 404)
+}
+
+func TestBatchUploadSummaryCountsRequestsWithoutKeepingPrompts(t *testing.T) {
+	content := []byte(`{"custom_id":"a","url":"/v1/responses","body":{"model":"Text","input":"private prompt","tools":[{"type":"image_generation","model":"Image"}]}}
+
+{"custom_id":"b","url":"/v1/responses","body":{"model":"text","input":"private prompt"}}`)
+	catalog := map[string]batchModel{"text": {id: 7, name: "Text"}, "image": {id: 8, name: "Image"}}
+	for _, level := range []string{"FULL", "BILLING"} {
+		audit := &batchAudit{}
+		names, err := audit.inspectUpload(content, level)
+		if err != nil || len(names) != 2 {
+			t.Fatal(names, err)
+		}
+		upload := &batchUpload{filename: "fixture.jsonl", content: content, models: names}
+		audit.upload(upload, 1, catalog)
+		if level == "BILLING" {
+			if audit.summary != nil || audit.directModels != nil {
+				t.Fatal("billing-only request retained upload metadata")
+			}
+			continue
+		}
+		got := parseObject(audit.summary)
+		if string(got["requests"]) != "2" || string(got["model_ids"]) != "[7]" || string(got["models"]) != `["Image","Text"]` || batchText(got["execution"]) != "provider" || strings.Contains(string(audit.summary), "private prompt") {
+			t.Fatalf("unexpected upload summary: %s", audit.summary)
+		}
+	}
 }

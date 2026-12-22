@@ -216,6 +216,18 @@ func TestProviderBatchPostgres(t *testing.T) {
 	ask(foreign, "GET", "/openai/v1/files/file-ci-provider/content", nil, "", 404)
 	ask(k, "GET", "/v1/files", nil, "", 200)
 	create := []byte(`{"input_file_id":"file-ci-provider","endpoint":"/v1/chat/completions","completion_window":"24h"}`)
+	// Ownership of the input file does not grant the submitting role or
+	// restore a provider permission withdrawn since upload.
+	exec("UPDATE users SET role='app_developer' WHERE id=$1", id)
+	denied := ask(k, "POST", "/jobs/openai/batches", []byte("not JSON"), "application/json", 403)
+	if !strings.Contains(denied, "batch_admin_required") {
+		t.Fatal(denied)
+	}
+	exec("UPDATE users SET role='app_admin' WHERE id=$1", id)
+	ask(foreign, "POST", "/v1/batches", create, "application/json", 404)
+	exec("DELETE FROM team_provider_permissions WHERE team_id=$1", id)
+	ask(k, "POST", "/v1/batches", create, "application/json", 403)
+	exec("INSERT INTO team_provider_permissions(team_id,provider_id) VALUES($1,$1)", id)
 	exec("DELETE FROM team_model_permissions WHERE team_id=$1", id)
 	ask(k, "POST", "/v1/batches", create, "application/json", 403)
 	exec("INSERT INTO team_model_permissions(team_id,model_id) VALUES($1,$1)", id)
@@ -223,7 +235,16 @@ func TestProviderBatchPostgres(t *testing.T) {
 	g.admission.caps.blocked.Store(&providerLease{expires: time.Now().Add(time.Minute), providers: map[int]bool{id: true}})
 	ask(k, "POST", "/jobs/v1/files", buf, media, 402)
 	ask(k, "POST", "/v1/batches", create, "application/json", 402)
+	// Existing work stays cancellable after role and provider revocation.
+	// Settlement keeps the creating request's opt-out if the key changes.
+	exec("UPDATE users SET role='app_developer' WHERE id=$1", id)
+	exec("UPDATE api_keys SET log='FULL' WHERE id=$1", id)
+	exec("DELETE FROM team_provider_permissions WHERE team_id=$1", id)
+	ask(foreign, "POST", "/v1/batches/batch-ci-provider/cancel", nil, "", 404)
+	ask(k, "GET", "/v1/batches/batch-ci-provider", nil, "", 403)
 	ask(k, "POST", "/v1/batches/batch-ci-provider/cancel", nil, "", 200)
+	exec("INSERT INTO team_provider_permissions(team_id,provider_id) VALUES($1,$1)", id)
+	exec("UPDATE users SET role='app_admin' WHERE id=$1", id)
 	// A client may never poll the batch. The background pass must still book it.
 	if err := g.reconcileBatches(ctx); err != nil {
 		t.Fatal(err)
@@ -264,6 +285,13 @@ func TestProviderBatchPostgres(t *testing.T) {
 	if err != nil || count != 1 || cost != 28000 || chars != 5 {
 		t.Fatalf("batch ledger count=%d cost=%d chars=%d err=%v", count, cost, chars, err)
 	}
+	var private bool
+	err = db.QueryRowContext(ctx, `SELECT privacy_level='BILLING' AND input_payload IS NULL AND team_id=$1 AND user_id=$1
+ FROM log_entry WHERE api_key_id=$1 AND service_tier='batch'`, id).Scan(&private)
+	if err != nil || !private {
+		t.Fatalf("settlement lost owner or logging opt-out: %t %v", private, err)
+	}
+	exec("UPDATE api_keys SET log='BILLING' WHERE id=$1", id)
 	// A provider can reject a file even after its capability probe succeeded.
 	// In auto mode the same request creates a real queue entry. Its execution
 	// traverses the ordinary model selector and signed TLS provider call.

@@ -48,6 +48,7 @@ func (g *Gateway) processBatch(w *batchAudit, r *http.Request, k gatewayKey, pol
 	var p batchProvider
 	var owner batchOwner
 	var u *batchUpload
+	var uploadCatalog map[string]batchModel
 	var err error
 	out := []byte(nil)
 	media := ""
@@ -57,7 +58,7 @@ func (g *Gateway) processBatch(w *batchAudit, r *http.Request, k gatewayKey, pol
 		if err != nil {
 			return err
 		}
-		u.models, err = inspectBatchLines(u.content, nil)
+		u.models, err = w.inspectUpload(u.content, k.level)
 		if err != nil {
 			return err
 		}
@@ -73,11 +74,12 @@ func (g *Gateway) processBatch(w *batchAudit, r *http.Request, k gatewayKey, pol
 		if target != nil {
 			pid = target.id
 		}
-		u.content, err = rewriteBatch(u.content, batchCatalog(ds, pid), target != nil && strings.EqualFold(target.kind, "azure"))
+		uploadCatalog = batchCatalog(ds, pid)
+		u.content, err = rewriteBatch(u.content, uploadCatalog, target != nil && strings.EqualFold(target.kind, "azure"))
 		if err != nil {
 			return err
 		}
-		w.upload(u, pid)
+		w.upload(u, pid, uploadCatalog)
 		if target == nil {
 			return g.handleCloudQueue(w, r, k, policy, arrived, op, nil, u, body)
 		}
@@ -113,6 +115,7 @@ func (g *Gateway) processBatch(w *batchAudit, r *http.Request, k gatewayKey, pol
 				return batchFail(400, "model_not_available_for_batch", "Provider execution requires a provider-hosted input file")
 			}
 			w.ready = true
+			w.summary = body
 			return g.handleCloudQueue(w, r, k, policy, arrived, op, &owner, nil, body)
 		}
 		p, err = g.batchGrant(ctx, k.id, owner.provider)
@@ -202,7 +205,7 @@ func (g *Gateway) processBatch(w *batchAudit, r *http.Request, k gatewayKey, pol
 						return err
 					}
 					original.models = u.models
-					w.upload(original, 0)
+					w.upload(original, 0, uploadCatalog)
 					return g.handleCloudQueue(w, r, k, policy, arrived, op, nil, original, body)
 				}
 			}
