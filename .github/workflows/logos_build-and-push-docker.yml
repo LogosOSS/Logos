@@ -103,7 +103,7 @@ jobs:
           EVENT_ACTION: ${{ github.event.action }}
           CURRENT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           PREVIOUS_SUCCESSFUL_SHA: ${{ steps.previous-build.outputs.head-sha }}
-          PUBLISH: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+          PUBLISH: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
           PULL_REQUEST_IMAGE: ghcr.io/logososs/logos-workernode-vllm:pr-${{ github.event.pull_request.number }}-${{ steps.previous-build.outputs.head-sha }}
         run: |
           set -euo pipefail
@@ -167,7 +167,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       context: .
       file: logos-orchestrator/Dockerfile
       # GHA build cache. Without this the reusable workflow defaults to
@@ -196,7 +196,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       context: .
       file: logos-orchestrator/Dockerfile
       # GHA build cache. Without this the reusable workflow defaults to
@@ -224,7 +224,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       context: logos-gateway
       file: Dockerfile
       cache: true
@@ -239,7 +239,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       context: logos-webservice
       file: Dockerfile
       # Same cold-runner problem: the expensive mvn build runs in the
@@ -258,7 +258,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       context: logos-webservice
       file: Dockerfile
       # Same cold-runner problem: the expensive mvn build runs in the
@@ -277,7 +277,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       context: logos-ui
       file: Dockerfile
       # Same cold-runner problem: `npm ci` and `ng build` run in the
@@ -296,7 +296,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       context: logos-ui
       file: Dockerfile
       # Same cold-runner problem: `npm ci` and `ng build` run in the
@@ -315,7 +315,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       context: db
       file: Dockerfile
       # min mode (the default) is sufficient: everything runs in the final
@@ -332,7 +332,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       context: db
       file: Dockerfile
       # min mode (the default) is sufficient: everything runs in the final
@@ -350,7 +350,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       context: logos-workernode
       file: Dockerfile
       # min mode (the default) stays here: everything runs in the final
@@ -375,7 +375,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       context: logos-workernode
       file: Dockerfile
       # min mode (the default) stays here: everything runs in the final
@@ -396,7 +396,7 @@ jobs:
   tag-workernode-vllm:
     name: Tag Logos Worker Node (vLLM)
     needs: check-workernode-build
-    if: ${{ needs.check-workernode-build.outputs.build == 'false' && github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.id == github.event.repository.id && github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+    if: ${{ needs.check-workernode-build.outputs.build == 'false' && github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.id == github.event.repository.id && github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
     runs-on: ubuntu-latest
     permissions:
       packages: write
@@ -432,7 +432,7 @@ jobs:
       packages: write
     steps:
       - name: Log in to GitHub Container Registry
-        if: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+        if: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -477,7 +477,7 @@ jobs:
           context: ${{ github.server_url }}/${{ github.repository }}.git#${{ github.event.pull_request.head.sha || github.sha }}:logos-workernode
           file: Dockerfile.mlx
           platforms: linux/arm64
-          push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+          push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # The commit shown as this worker's version; see the vLLM worker job.
@@ -494,7 +494,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       # The repository root, because the image also carries the compose files of the commit.
       context: .
       file: logos-node-manager/Dockerfile
@@ -508,7 +508,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       # The repository root, because the image also carries the compose files of the commit.
       context: .
       file: logos-node-manager/Dockerfile
@@ -522,7 +522,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       # Built from the repository root: the Dockerfile copies paths under
       # logos-agent, matching how the orchestrator image is built.
       context: .
@@ -537,7 +537,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       # Built from the repository root: the Dockerfile copies paths under
       # logos-agent, matching how the orchestrator image is built.
       context: .
@@ -552,7 +552,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       # Built from the repository root like the other agent images: the
       # `file` path is resolved relative to the context, so a context of the
       # gateway's own directory would look for the Dockerfile inside itself.
@@ -568,7 +568,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       # Built from the repository root like the other agent images: the
       # `file` path is resolved relative to the context, so a context of the
       # gateway's own directory would look for the Dockerfile inside itself.
@@ -584,7 +584,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       # Same root context as the agent gateway: the nginx configuration and
       # entrypoint are COPYed from rate-limit-gateway/ (and must be
       # whitelisted in .dockerignore for that to work).
@@ -600,7 +600,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       # Same root context as the agent gateway: the nginx configuration and
       # entrypoint are COPYed from rate-limit-gateway/ (and must be
       # whitelisted in .dockerignore for that to work).
@@ -616,7 +616,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       context: .
       file: logos-agent/workspace/Dockerfile
       image: logos-agent-workspace
@@ -629,7 +629,7 @@ jobs:
       contents: read
       packages: write
     with:
-      push: ${{ github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333 }}
+      push: ${{ github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333 }}
       context: .
       file: logos-agent/workspace/Dockerfile
       image: logos-agent-workspace

@@ -46,7 +46,7 @@ class RegistryWorkflowsTest(unittest.TestCase):
 
     def test_dependabot_cannot_publish_or_retag_images(self):
         jobs = workflow("logos_build-and-push-docker.yml")["jobs"]
-        guard = "github.actor_id != '49699333' && github.event.pull_request.user.id != 49699333"
+        guard = "github.event.sender.id != 49699333 && github.event.pull_request.user.id != 49699333"
         for job in jobs.values():
             if "uses" in job:
                 self.assertIn(guard, job["with"]["push"])
@@ -175,7 +175,7 @@ class RegistryWorkflowsTest(unittest.TestCase):
             "github.event.pull_request.head.repo.id == github.event.repository.id", cleanup["jobs"]["cleanup"]["if"]
         )
         checkout = cleanup["jobs"]["cleanup"]["steps"][0]
-        self.assertEqual(checkout["with"]["ref"], "${{ github.event.repository.default_branch }}")
+        self.assertNotIn("ref", checkout["with"])
         self.assertIs(checkout["with"]["persist-credentials"], False)
         self.assertNotIn("pull_request.head.sha", json.dumps(cleanup))
 
