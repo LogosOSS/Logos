@@ -30,7 +30,7 @@ type deployment struct {
 	pinCloud, multipleModels          bool
 	model, provider                   int64
 	name, kind, privacy, providerName string
-	latentDemand                      string
+	latentDemand, azureRoute          string
 	aliases                           []string
 	cost                              int
 	priority                          worker.QueuePriority
@@ -161,6 +161,21 @@ func preferSimple(d, current deployment, ready, currentReady bool) bool {
 	return d.model < current.model
 }
 
+func (a *API) routingReadiness(d deployment, now time.Time, estimate func(int64, string) (worker.Readiness, bool)) (worker.Readiness, bool) {
+	switch d.kind {
+	case "logosnode":
+		return estimate(d.provider, d.name)
+	case "cloud":
+		seconds, available := 0.3, true
+		if d.azureRoute != "" {
+			seconds, available = a.azure.wait(azureTarget{d.provider, d.azureRoute}, now)
+		}
+		return worker.Readiness{Seconds: seconds, Tier: "warm"}, available
+	default:
+		return worker.Readiness{}, false
+	}
+}
+
 func (a *API) bestReadyModel(all []deployment, ranked []classification.Candidate, policy policy, estimate func(int64, string) (worker.Readiness, bool)) deployment {
 	if len(ranked) == 0 {
 		return deployment{}
@@ -175,19 +190,14 @@ func (a *API) bestReadyModel(all []deployment, ranked []classification.Candidate
 	simple, ettft := a.Workers.AutomaticRouting()
 	best, bestReady := math.Inf(-1), false
 	var chosen deployment
+	now := time.Now()
 	for _, d := range all {
 		weight, ok := weights[d.model]
 		if !ok || !policy.allows(d) {
 			continue
 		}
-		state := worker.Readiness{Seconds: 0.3, Tier: "warm"}
-		if d.kind == "logosnode" {
-			var eligible bool
-			state, eligible = estimate(d.provider, d.name)
-			if !eligible {
-				continue
-			}
-		} else if d.kind != "cloud" {
+		state, available := a.routingReadiness(d, now, estimate)
+		if !available {
 			continue
 		}
 		score := weight
@@ -354,7 +364,7 @@ func allowedDeployments(ctx context.Context, candidates *sql.Stmt, keyID int) ([
 	for rows.Next() {
 		var d deployment
 		var raw []byte
-		if err := rows.Scan(&d.model, &d.name, &d.provider, &d.providerName, &d.kind, &d.privacy, &d.cost, &raw); err != nil {
+		if err := rows.Scan(&d.model, &d.name, &d.provider, &d.providerName, &d.kind, &d.privacy, &d.cost, &d.azureRoute, &raw); err != nil {
 			return nil, &fault{503, "Deployment catalog unavailable"}
 		}
 		if err := json.Unmarshal(raw, &d.aliases); err != nil {

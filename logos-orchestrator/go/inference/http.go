@@ -40,6 +40,7 @@ type API struct {
 	ClientIP                          func(*http.Request) string
 	Timeout, StreamIdle, QueueTimeout time.Duration
 	quota                             localQuota
+	azure                             azureCapacity
 }
 
 func (a *API) Routes(m *http.ServeMux) {
@@ -173,7 +174,11 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 			return
 		}
 		if choices[0].pinCloud {
-			forwarded.Header.Set("X-Logos-Provider", strconv.FormatInt(choices[0].provider, 10))
+			d := choices[0]
+			forwarded.Header.Set("X-Logos-Provider", strconv.FormatInt(d.provider, 10))
+			if d.azureRoute != "" {
+				w = &quotaResponse{ResponseWriter: w, capacity: &a.azure, target: azureTarget{d.provider, d.azureRoute}}
+			}
 		}
 		a.Gateway.ServeHTTP(w, forwarded)
 		return
