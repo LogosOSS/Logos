@@ -147,6 +147,9 @@ func TestTenureStartsOnFirstServingReport(t *testing.T) {
 }
 
 func TestEligibleQueuedWaiterProtectsResidentUntilCancellation(t *testing.T) {
+	// Under the original gate an eligible waiter vetoes even a reversible sleep.
+	// With v2 an actual booking or engine activity must still veto it.
+	t.Setenv("LOGOS_EVICTION_GATE_V2", "false")
 	r, s, now := residentRegistry(t, residentFixture())
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

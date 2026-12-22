@@ -12,6 +12,7 @@ import (
 )
 
 type residencyPolicy struct {
+	eviction                        evictionPolicy
 	mode                            string
 	cycle, idle, tenure, coldTenure time.Duration
 	replicate, ettft                bool
@@ -34,7 +35,8 @@ func newResidencyPolicy() residencyPolicy {
 	}
 	enabled, set := os.LookupEnv("LOGOS_SCHEDULER_ETTFT_ENABLED")
 	return residencyPolicy{
-		mode: mode, replicate: replicate, ettft: !set || strings.EqualFold(enabled, "true"),
+		eviction: newEvictionPolicy(),
+		mode:     mode, replicate: replicate, ettft: !set || strings.EqualFold(enabled, "true"),
 		cycle:      coldSeconds("LOGOS_CAPACITY_CYCLE_S", 10*time.Second),
 		idle:       plannerSeconds("LOGOS_IDLE_SLEEP_L1_S", 30*time.Minute, true),
 		tenure:     tenureSeconds("LOGOS_LANE_MIN_TENURE_S", 5*time.Second),

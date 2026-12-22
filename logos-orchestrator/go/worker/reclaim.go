@@ -3,32 +3,29 @@ package worker
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"log"
-	"maps"
 	"reflect"
 	"slices"
 	"time"
 )
 
 type victim struct {
-	lane          coldLane
-	gpus          []int
-	age           time.Time
-	score         float64
-	replica, busy bool
+	lane  coldLane
+	gpus  []int
+	age   time.Time
+	score float64
+	busy  bool
 }
 
 // Model the whole change before sending its first command. Reported per-device
 // memory bounds each step. After an acknowledgement, actual telemetry must
 // confirm reclaimed capacity before any follow-on action is considered.
 func (r *Registry) reclaim(s *session, target string, now time.Time, assumeWaiting bool) *residencyAction {
-	if !slices.Contains(s.Capabilities, target) || !slices.ContainsFunc(s.residency.rows, func(l coldLane) bool { return l.Model != target }) {
+	if s.lockUpdates["*"].held || !slices.Contains(s.Capabilities, target) {
 		return nil
 	}
-	p := s.residency.profiles[target]
-	if p.Engine != "vllm" || p.Source != "calibrated" {
+	if !slices.ContainsFunc(s.residency.rows, func(l coldLane) bool { return l.Model != target }) {
 		return nil
 	}
 	if !assumeWaiting && !slices.ContainsFunc(r.warmQueue[target], func(w *warmWaiter) bool {
@@ -36,13 +33,60 @@ func (r *Registry) reclaim(s *session, target string, now time.Time, assumeWaiti
 	}) {
 		return nil
 	}
-	var dev coldDevices
-	if json.Unmarshal(s.Runtime["devices"], &dev) != nil || dev.Mode != "nvidia" {
+	p := placementFor(s, target)
+	if p == nil {
 		return nil
 	}
+	victims := r.evictionCandidates(s, target, now, assumeWaiting)
+	if len(victims) == 0 {
+		return nil
+	}
+	if r.planner.eviction.replicasFirst {
+		if spare := r.spareCopies(victims); len(spare) > 0 {
+			if a, fit := r.tryReclaim(s, target, p, spare, now, assumeWaiting); fit {
+				return a
+			}
+		}
+	}
+	a, _ := r.tryReclaim(s, target, p, victims, now, assumeWaiting)
+	return a
+}
+
+// Prefer additional serving copies only if losing them is sufficient.
+// The fallback starts again in global policy order with every lane intact.
+func (r *Registry) spareCopies(victims []victim) []victim {
+	counts := make(map[string]int)
+	for _, peer := range r.sessions {
+		if !r.canPlan(peer) {
+			continue
+		}
+		for _, l := range peer.warm.lanes {
+			if !peer.residency.blocked(l.id) {
+				counts[l.model]++
+			}
+		}
+	}
+	var spare []victim
+	for _, v := range victims {
+		if counts[v.lane.Model] < 2 || !v.lane.serving() {
+			continue
+		}
+		counts[v.lane.Model]--
+		spare = append(spare, v)
+	}
+	return spare
+}
+
+func (r *Registry) evictionCandidates(s *session, target string, now time.Time, assumeWaiting bool) []victim {
 	victims := make([]victim, 0, len(s.residency.rows))
 	for _, l := range s.residency.rows {
-		if r.benchmarkHeldLocked(s.Provider, l.Model, l.ID) || l.Model == target || l.Model == "" || l.ID == "" || l.Cold || l.Transition != "" || l.VRAM <= 0 || (l.State != "running" && l.State != "loaded" && l.State != "sleeping") {
+		if l.Model == target || l.Model == "" || l.ID == "" || l.Cold || l.Transition != "" || l.VRAM <= 0 {
+			continue
+		}
+		if l.State != "running" && l.State != "loaded" && l.State != "sleeping" {
+			continue
+		}
+		if s.lockUpdates[l.ID].held || r.benchmarkHeldLocked(s.Provider, l.Model, l.ID) {
 			continue
 		}
 		age := s.residency.ages[l.ID]
@@ -55,23 +99,11 @@ func (r *Registry) reclaim(s *session, target string, now time.Time, assumeWaiti
 		}
 		busy := busyLane(s, l)
 		q, _ := r.waitingOn(s.Provider, l.Model)
-		score := r.demand[l.Model].value(now, r.planner.cycle) + float64(q)*0.5
+		score := r.evictionScore(s, l.Model, q, now)
 		if !assumeWaiting && !r.canReclaim(s, l, target, now, q, busy) {
 			continue
 		}
-		replica := false
-		for _, peer := range r.sessions {
-			if !r.canPlan(peer) {
-				continue
-			}
-			if slices.ContainsFunc(peer.warm.lanes, func(other warmLane) bool {
-				return other.model == l.Model && (other.id != l.ID || peer != s) && !peer.residency.blocked(other.id)
-			}) {
-				replica = true
-				break
-			}
-		}
-		victims = append(victims, victim{l, ids, age.lastUse, score, replica, busy})
+		victims = append(victims, victim{lane: l, gpus: ids, age: age.lastUse, score: score, busy: busy})
 	}
 	slices.SortFunc(victims, func(a, b victim) int {
 		if a.busy != b.busy {
@@ -80,12 +112,6 @@ func (r *Registry) reclaim(s *session, target string, now time.Time, assumeWaiti
 			}
 			return -1
 		}
-		if a.replica != b.replica {
-			if a.replica {
-				return -1
-			}
-			return 1
-		}
 		if r.planner.mode == "demand" {
 			if c := cmp.Compare(a.score, b.score); c != 0 {
 				return c
@@ -93,9 +119,15 @@ func (r *Registry) reclaim(s *session, target string, now time.Time, assumeWaiti
 		}
 		return cmp.Or(a.age.Compare(b.age), cmp.Compare(a.lane.ID, b.lane.ID))
 	})
+	return victims
+}
+
+// A feasible plan can still fail the competition for demand. In that case
+// do not retry by removing the last copy of another resident model.
+func (r *Registry) tryReclaim(s *session, target string, p *placement, victims []victim, now time.Time, assumeWaiting bool) (*residencyAction, bool) {
 	for _, allowDelete := range []bool{false, true} {
-		summary := dev
-		summary.Devices = slices.Clone(dev.Devices)
+		summary := p.summary
+		summary.Devices = slices.Clone(p.summary.Devices)
 		rows := slices.Clone(s.residency.rows)
 		var selected []reclaimStep
 		for _, v := range victims {
@@ -103,7 +135,7 @@ func (r *Registry) reclaim(s *session, target string, now time.Time, assumeWaiti
 			cmd := "sleep_lane"
 			freed := l.VRAM - s.residency.profiles[l.Model].Residual
 			if !l.SleepEnabled || l.Sleep == "sleeping" || !canSleep(s, l, 1) || allowDelete {
-				if !allowDelete || l.Static {
+				if !allowDelete || l.Static || !assumeWaiting && !r.mayStopIdle(s, v, target) {
 					continue
 				}
 				cmd = "delete_lane"
@@ -112,14 +144,8 @@ func (r *Registry) reclaim(s *session, target string, now time.Time, assumeWaiti
 			if freed <= 0 || !s.actions[cmd] && !(cmd == "delete_lane" && r.coldApply && s.actions["apply_lanes"]) {
 				continue
 			}
-			for i := range summary.Devices {
-				d := &summary.Devices[i]
-				if slices.Contains(v.gpus, d.Extra.Index) {
-					add := min(freed/float64(len(v.gpus)), max(0, d.Total-d.Free))
-					d.Free += add
-					summary.Free += add
-				}
-			}
+			step := reclaimStep{gpus: v.gpus, score: v.score, releasePerGPU: freed / float64(len(v.gpus))}
+			summary.creditStep(step)
 			if cmd == "delete_lane" {
 				rows = slices.DeleteFunc(rows, func(row coldLane) bool { return row.ID == l.ID })
 			} else {
@@ -134,51 +160,38 @@ func (r *Registry) reclaim(s *session, target string, now time.Time, assumeWaiti
 			if v.busy || s.residency.committedDrain(l, target) {
 				a.drainLoadedAt = s.residency.ages[l.ID].loaded
 			}
-			selected = append(selected, reclaimStep{a, v.gpus})
-			rt := maps.Clone(s.Runtime)
-			rt["lanes"], _ = json.Marshal(rows)
-			rt["devices"], _ = json.Marshal(summary)
-			snap := s.Snapshot
-			snap.Runtime = rt
-			if plan := planCold(&session{Snapshot: snap}, target); plan != nil && hostFits(s.Runtime, plan.hostMB, s.pendingHost(target)) {
+			step.action = a
+			selected = append(selected, step)
+			plan := availablePlacement(s.Runtime, summary, rows, target, p.profile, p.mem, false)
+			if plan != nil && hostFits(s.Runtime, plan.hostMB, s.pendingHost(target)) {
 				// Bind the guard and final recheck to the exact post-reclaim
 				// placement, including collision suffixes and wake targets.
-				next := s.residency.firstReclaim(selected, plan)
+				next := r.selectReclaim(s, selected, plan, p, now, assumeWaiting)
 				if next != nil {
 					next.targetLane, next.targetCommand = plan.lane, plan.action
 				}
-				return next
+				return next, true
 			}
 		}
 	}
-	return nil
+	return nil, false
 }
 
 type reclaimStep struct {
-	action residencyAction
-	gpus   []int
+	releasePerGPU float64
+	action        residencyAction
+	gpus          []int
+	score         float64
 }
 
 // A wake must use its existing placement. An earlier candidate may
 // free memory on a GPU that the selected sleeping lane cannot use.
 func (s *residencyState) firstReclaim(selected []reclaimStep, plan *coldProposal) *residencyAction {
-	if plan.action != "wake_lane" {
-		return &selected[0].action
-	}
-	lane, ok := s.lane(plan.lane)
-	if !ok {
+	matched := s.placementSteps(selected, plan)
+	if len(matched) == 0 {
 		return nil
 	}
-	ids, ok := lane.gpuIDs()
-	if !ok {
-		return nil
-	}
-	for i, step := range selected {
-		if ids == nil || slices.ContainsFunc(step.gpus, func(id int) bool { return slices.Contains(ids, id) }) {
-			return &selected[i].action
-		}
-	}
-	return nil
+	return &matched[0].action
 }
 
 func (r *Registry) beginResidency(s *session, a *residencyAction) {
@@ -215,6 +228,10 @@ func (r *Registry) needResidency(s *session, a *residencyAction) bool {
 	if a.drainLoadedAt.IsZero() {
 		// A booking may arrive while the admission guard is outside the lock.
 		// An idle proposal has no authority to drain a newly busy lane.
+		if queued > 0 && a.command == "sleep_lane" && r.planner.eviction.v2 && !busyLane(s, l) {
+			current := r.reclaim(s, a.target, time.Now(), false)
+			return current != nil && *current == *a
+		}
 		return queued == 0 && !busyLane(s, l)
 	}
 	// A restart under the same lane ID invalidates a drain decision.

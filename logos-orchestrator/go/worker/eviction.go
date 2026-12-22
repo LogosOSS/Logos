@@ -1,0 +1,151 @@
+package worker
+
+import (
+	"os"
+	"slices"
+	"strings"
+	"time"
+)
+
+type evictionPolicy struct {
+	v2, replicasFirst    bool
+	loadRatio, wakeRatio float64
+}
+
+func newEvictionPolicy() evictionPolicy {
+	raw, set := os.LookupEnv("LOGOS_EVICTION_GATE_V2")
+	replicas := strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_REPLICA_FIRST_EVICTION")))
+	return evictionPolicy{
+		replicasFirst: !slices.Contains([]string{"0", "false", "no"}, replicas),
+		v2:            !set || slices.Contains([]string{"1", "true", "yes"}, strings.ToLower(strings.TrimSpace(raw))),
+		loadRatio:     numberSetting("LOGOS_LOAD_COMPETITIVE_RATIO", 2),
+		wakeRatio:     numberSetting("LOGOS_WAKE_COMPETITIVE_RATIO", 1.5),
+	}
+}
+
+func (p residencyPolicy) competitiveEviction() bool { return p.mode == "demand" && p.eviction.v2 }
+
+// Count engine work on every local copy. Scheduler waiters are already
+// scoped to this provider and exclude canceled requests.
+func (s *session) evictionDepth(model string, queued int) int {
+	for _, row := range s.residency.rows {
+		if row.Model == model {
+			queued += int(signalNumber(row.Active)) + int(signalNumber(row.Backend.Waiting))
+		}
+	}
+	return queued
+}
+
+func (r *Registry) evictionScore(s *session, model string, queued int, now time.Time) float64 {
+	return r.demand[model].value(now, r.planner.cycle) + .5*float64(s.evictionDepth(model, queued))
+}
+
+// A stop destroys the copy. A high score protects even a sleeping
+// resident, independently of the competitive ratio for reversible sleep.
+func (r *Registry) mayStopIdle(s *session, v victim, target string) bool {
+	if v.busy || s.residency.committedDrain(v.lane, target) {
+		return true
+	}
+	queued, _ := r.waitingOn(s.Provider, v.lane.Model)
+	if s.evictionDepth(v.lane.Model, queued) != 0 {
+		return false
+	}
+	return r.planner.mode == "simple" || v.score < 1
+}
+
+// A wake is tied to specific GPUs. A new lane may instead require a
+// free slot even when all of its chosen devices already have space.
+func (s *residencyState) placementSteps(steps []reclaimStep, plan *coldProposal) []reclaimStep {
+	if plan.action != "wake_lane" {
+		return steps
+	}
+	lane, ok := s.lane(plan.lane)
+	if !ok {
+		return nil
+	}
+	ids, ok := lane.gpuIDs()
+	if !ok {
+		return nil
+	}
+	if ids == nil {
+		return steps
+	}
+	var relevant []reclaimStep
+	for _, step := range steps {
+		if slices.ContainsFunc(step.gpus, func(id int) bool { return slices.Contains(ids, id) }) {
+			relevant = append(relevant, step)
+		}
+	}
+	return relevant
+}
+
+func (summary *coldDevices) creditStep(step reclaimStep) {
+	for i := range summary.Devices {
+		d := &summary.Devices[i]
+		if slices.Contains(step.gpus, d.Extra.Index) {
+			add := min(step.releasePerGPU, max(0, d.Total-d.Free))
+			d.Free += add
+			summary.Free += add
+		}
+	}
+}
+
+// A multi-GPU model can fit on some of its devices before any eviction.
+// Drop redundant steps, least preferred first, using the real placement
+// checks so only lanes needed to cover the deficit contribute demand.
+func (s *session) neededSteps(steps []reclaimStep, plan *coldProposal, p *placement) []reclaimStep {
+	if len(steps) < 2 || !steps[0].action.drainLoadedAt.IsZero() {
+		return steps
+	}
+	for i := len(steps) - 1; i >= 0 && len(steps) > 1; i-- {
+		summary := p.summary
+		summary.Devices = slices.Clone(summary.Devices)
+		rows := slices.Clone(p.rows)
+		for j, step := range steps {
+			if j == i {
+				continue
+			}
+			summary.creditStep(step)
+			if step.action.command == "delete_lane" {
+				rows = slices.DeleteFunc(rows, func(row coldLane) bool { return row.ID == step.action.lane })
+			}
+		}
+		candidate := availablePlacement(s.Runtime, summary, rows, plan.model, p.profile, p.mem, false)
+		if candidate != nil && candidate.lane == plan.lane && candidate.action == plan.action {
+			steps = slices.Delete(steps, i, i+1)
+		}
+	}
+	return steps
+}
+
+// A queued target bypasses the ratio only if every displaced lane
+// falls below the floor. Otherwise it must beat the sum of their scores.
+func (r *Registry) selectReclaim(s *session, steps []reclaimStep, plan *coldProposal, p *placement, now time.Time, estimate bool) *residencyAction {
+	if estimate || !r.planner.competitiveEviction() {
+		return s.residency.firstReclaim(steps, plan)
+	}
+	steps = s.neededSteps(s.residency.placementSteps(steps, plan), plan, p)
+	if len(steps) == 0 {
+		return nil
+	}
+	next := &steps[0].action
+	if !next.drainLoadedAt.IsZero() {
+		return next
+	}
+	var peak, sum float64
+	for _, step := range steps {
+		if step.action.drainLoadedAt.IsZero() {
+			peak = max(peak, step.score)
+			sum += step.score
+		}
+	}
+	floor, ratio := 1., r.planner.eviction.loadRatio
+	if plan.action == "wake_lane" {
+		floor, ratio = .5, r.planner.eviction.wakeRatio
+	}
+	queued, _ := r.waitingOn(s.Provider, plan.model)
+	if queued > 0 && peak < floor || r.evictionScore(s, plan.model, queued, now) > sum*ratio {
+		return next
+	}
+	return nil
+}

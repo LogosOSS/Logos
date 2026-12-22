@@ -72,7 +72,10 @@ func (r *Registry) canReclaim(s *session, l coldLane, target string, now time.Ti
 	}
 	elapsed := now.Sub(s.residency.ages[l.ID].loaded)
 	if !busy {
-		return queued == 0 && elapsed >= r.planner.tenure
+		if !r.planner.eviction.v2 && s.evictionDepth(l.Model, queued) > 0 {
+			return false
+		}
+		return elapsed >= r.laneTenure(s.Provider, l.Model)
 	}
 	if r.planner.mode == "simple" || r.demand[target].value(now, r.planner.cycle) < 3 || elapsed < r.laneTenure(s.Provider, l.Model) {
 		return false
