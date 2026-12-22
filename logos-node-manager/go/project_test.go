@@ -24,7 +24,7 @@ func projectService(service, id, health string) containerInfo {
 }
 
 func TestCoreDeploymentChecksAllReplicasAndPublicAPI(t *testing.T) {
-	for _, scenario := range []string{"succeeded", "unchanged", "replicas", "restarted", "missing-api"} {
+	for _, scenario := range []string{"succeeded", "unchanged", "replicas", "restarted", "missing-api", "invalid-base-url"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := fakeDocker(t, `
 case "$*" in
@@ -45,7 +45,13 @@ esac`)
 				fmt.Fprint(w, "{}")
 			}))
 			defer srv.Close()
-			t.Setenv("NODE_MANAGER_CORE_HEALTH_URL", srv.URL+"/api/info")
+			if scenario == "invalid-base-url" {
+				t.Setenv("NODE_MANAGER_LOGOS_URL", "invalid://fixture.invalid")
+				t.Setenv("NODE_MANAGER_DEPLOYER_KEY", "fixture")
+				t.Setenv("NODE_MANAGER_CORE_HEALTH_URL", "")
+			} else {
+				t.Setenv("NODE_MANAGER_CORE_HEALTH_URL", srv.URL+"/api/info")
+			}
 			os.WriteFile(filepath.Join(root, ".env"), []byte("LOGOS_WEBSERVICE_REPLICAS=2\nLOGOS_GATEWAY_REPLICAS=2\n"), 0600)
 			items := []containerInfo{projectService("logos-webservice", "web1", "healthy"), projectService("logos-webservice", "web2", "healthy"), projectService("logos-gateway", "gw1", ""), projectService("logos-gateway", "gw2", ""), projectService("logos-agent", "agent", "healthy")}
 			items[4].Config.Env = []string{"LOGOS_AGENT_WORKSPACE_IMAGE=reg/ws:release"}
@@ -77,6 +83,10 @@ esac`)
 				t.Fatalf("missing scale: %s", trace)
 			}
 			switch scenario {
+			case "invalid-base-url":
+				if status := saved.stringValue("outcome"); status != "succeeded" {
+					t.Fatalf("invalid optional base URL blocked healthy deployment: %s", status)
+				}
 			case "succeeded", "unchanged":
 				if saved.stringValue("outcome") != scenario {
 					t.Fatal(saved)

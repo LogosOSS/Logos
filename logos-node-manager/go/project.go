@@ -158,8 +158,8 @@ func (e engine) checkProject(ctx context.Context, c change) (bool, []string, err
 			}
 		}
 		defaultURL := ""
-		if raw := setting("LOGOS_URL", ""); raw != "" && setting("DEPLOYER_KEY", "") != "" {
-			defaultURL = strings.TrimRight(raw, "/") + "/api/info"
+		if setting("DEPLOYER_KEY", "") != "" {
+			defaultURL = serviceURL("LOGOS_URL", "/api/info")
 		}
 		if url := setting("CORE_HEALTH_URL", defaultURL); len(waiting) == 0 && url != "" {
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
