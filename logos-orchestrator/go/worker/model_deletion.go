@@ -79,7 +79,7 @@ func (p Postgres) ForgetDeletedModel(ctx context.Context, name string) ([]int64,
 	if _, err = tx.ExecContext(ctx, `DELETE FROM remote_code_rejection WHERE model_name=$1`, name); err != nil {
 		return nil, nil, err
 	}
-	reset, err := changedProviders(ctx, tx, resetProfilesSQL+`WHERE model_name=$1 RETURNING provider_id`, name)
+	reset, err := changedProviders(ctx, tx, resetDeletedModelProfilesSQL, name)
 	if err != nil {
 		return nil, nil, err
 	}
