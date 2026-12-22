@@ -91,7 +91,7 @@ func (o *RequestOwner) Close() {
 // Earlier releases had no owner token. Allow those rows one day or their
 // configured request timeout before settlement during a rolling upgrade.
 func (o *RequestOwner) Recover(ctx context.Context, db *sql.DB) error {
-	_, err := db.ExecContext(ctx, `WITH owners AS MATERIALIZED (
+	result, err := db.ExecContext(ctx, `WITH owners AS MATERIALIZED (
  SELECT DISTINCT orchestrator_owner AS id FROM log_entry
  WHERE result_status IS NULL AND timestamp_response IS NULL AND orchestrator_owner IS NOT NULL AND orchestrator_owner<>$1
  ), expired AS MATERIALIZED (SELECT id FROM owners WHERE pg_try_advisory_xact_lock(id))
@@ -100,7 +100,23 @@ func (o *RequestOwner) Recover(ctx context.Context, db *sql.DB) error {
  WHERE result_status IS NULL AND timestamp_response IS NULL AND (request_id IS NULL OR request_id NOT LIKE 'gw-%')
  AND (orchestrator_owner IN (SELECT id FROM expired) OR (orchestrator_owner IS NULL AND
  timestamp_request < now() - greatest(interval '1 day', coalesce(timeout_s,0) * interval '1 second')))`, o.ID)
-	return err
+	if err != nil {
+		return err
+	}
+	if closed, err := result.RowsAffected(); err == nil && closed > 0 {
+		log.Printf("Closed %d request log(s) left by stopped orchestrators", closed)
+	}
+	return nil
+}
+
+// TryRecover bounds reporting work independently of the connection that owns
+// live requests. Watch retries failed sweeps without delaying startup indefinitely.
+func (o *RequestOwner) TryRecover(ctx context.Context, db *sql.DB) {
+	recovery, done := context.WithTimeout(ctx, 10*time.Second)
+	defer done()
+	if err := o.Recover(recovery, db); err != nil && ctx.Err() == nil {
+		log.Print("cannot reconcile abandoned inference requests")
+	}
 }
 
 func (o *RequestOwner) Watch(ctx context.Context, db *sql.DB, cancel context.CancelCauseFunc) {
@@ -125,12 +141,7 @@ func (o *RequestOwner) Watch(ctx context.Context, db *sql.DB, cancel context.Can
 		if time.Now().Before(nextRecovery) {
 			continue
 		}
-		recovery, done := context.WithTimeout(ctx, 10*time.Second)
-		err = o.Recover(recovery, db)
-		done()
-		if err != nil && ctx.Err() == nil {
-			log.Print("cannot reconcile abandoned inference requests")
-		}
+		o.TryRecover(ctx, db)
 		nextRecovery = time.Now().Add(time.Minute)
 	}
 }

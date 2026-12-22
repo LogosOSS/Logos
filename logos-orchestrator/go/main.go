@@ -113,8 +113,9 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer owner.Close()
-	if err := owner.Recover(ctx, db); err != nil {
-		return err
+	owner.TryRecover(ctx, db)
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
 	}
 	ctx, stopServing := context.WithCancelCause(ctx)
 	defer stopServing(nil)

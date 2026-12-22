@@ -1,8 +1,11 @@
 package inference
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,12 +80,19 @@ func TestRecoveryKeepsLiveReplicaAndGatewayRows(t *testing.T) {
 	}
 	// The second owner is still live. Recovering another replica must keep
 	// its requests pending, even when the owner ID differs from our own.
+	var messages bytes.Buffer
+	prior := log.Writer()
+	log.SetOutput(&messages)
+	defer log.SetOutput(prior)
 	err = live.Recover(t.Context(), db)
 	var pending bool
 	if err == nil {
 		err = db.QueryRow("SELECT result_status IS NULL AND timestamp_response IS NULL FROM log_entry WHERE request_id='crashed'").Scan(&pending)
 	}
 	ended.Close()
+	if !strings.Contains(messages.String(), "Closed 1 request log(s)") {
+		t.Fatal("expected only the expired legacy request", messages.String(), err)
+	}
 	if err != nil || !pending {
 		t.Fatal("request of a live peer was lost", err)
 	}
@@ -94,14 +104,25 @@ func TestRecoveryKeepsLiveReplicaAndGatewayRows(t *testing.T) {
 	if _, err := db.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1::bigint)", ended.ID); err != nil {
 		t.Fatal("owner lock was not released", err)
 	}
-	for range 2 {
+	for i := range 2 {
+		messages.Reset()
 		if err := live.Recover(t.Context(), db); err != nil {
 			t.Fatal(err)
+		}
+		if i == 0 && !strings.Contains(messages.String(), "Closed 1 request log(s)") {
+			t.Fatal("expected only the crashed replica's request", messages.String())
+		}
+		if i == 1 && strings.Contains(messages.String(), "request log(s)") {
+			t.Fatal("empty sweep reported closed requests", messages.String())
 		}
 	}
 	var got string
 	if err := db.QueryRow("SELECT string_agg(request_id,',' ORDER BY request_id) FROM log_entry WHERE result_status='error' AND timestamp_response IS NOT NULL").Scan(&got); err != nil || got != "crashed,legacy-expired" {
 		t.Fatal(got, err)
+	}
+	var reason string
+	if err := db.QueryRow("SELECT error_message FROM log_entry WHERE request_id='crashed'").Scan(&reason); err != nil || reason != "Orchestrator restarted before the request finished" {
+		t.Fatal("missing failure explanation", reason, err)
 	}
 	if _, err := db.Exec("INSERT INTO providers VALUES ('ollama')"); err != nil {
 		t.Fatal(err)
@@ -109,5 +130,30 @@ func TestRecoveryKeepsLiveReplicaAndGatewayRows(t *testing.T) {
 	if o, err := ClaimRequestOwner(t.Context(), dsn); err == nil {
 		o.Close()
 		t.Fatal("admitted a dropped provider type")
+	}
+}
+
+func TestRecoveryCountsRowsAndPreservesEarlierErrors(t *testing.T) {
+	db, _ := testdb.Open(t)
+	_, err := db.Exec(`CREATE TABLE log_entry(
+  request_id text, result_status text,timestamp_response timestamptz, timestamp_request timestamptz,
+  timeout_s int, error_message text,orchestrator_owner bigint);
+ INSERT INTO log_entry(request_id,timestamp_request,error_message)
+ SELECT i::text,now()-interval '2 days','original error' FROM generate_series(1,42) AS i`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var messages bytes.Buffer
+	prior := log.Writer()
+	log.SetOutput(&messages)
+	defer log.SetOutput(prior)
+	owner := RequestOwner{ID: -1}
+	owner.TryRecover(t.Context(), db)
+	if !strings.Contains(messages.String(), "Closed 42 request log(s)") {
+		t.Fatal(messages.String())
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM log_entry WHERE result_status='error' AND error_message='original error' AND timestamp_response IS NOT NULL").Scan(&count); err != nil || count != 42 {
+		t.Fatal("lost original errors", count, err)
 	}
 }

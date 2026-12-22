@@ -1,8 +1,9 @@
 package main
 
 import (
-	"logos.local/orchestrator/internal/testdb"
 	"testing"
+
+	"logos.local/orchestrator/internal/testdb"
 )
 
 func TestSeedOwnerRequiresExistingTeam(t *testing.T) {
