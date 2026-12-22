@@ -94,6 +94,16 @@ func TestQueuedCancellationClosesUnforwardedRequest(t *testing.T) {
 		case <-time.After(time.Millisecond):
 		}
 	}
+	// The recent-requests feed needs the provisional destination while
+	// the only available slot is occupied. No provider work has started.
+	var queued bool
+	err = f.db.QueryRowContext(ctx, `SELECT model_id=$2 AND provider_id IS NOT DISTINCT FROM $3
+ AND timestamp_forwarding IS NULL AND timestamp_provider_call IS NULL
+ AND result_status IS NULL AND timestamp_response IS NULL AND cost_finalized IS NOT TRUE
+ FROM log_entry WHERE api_key_id=$1`, f.key.ID, f.model, f.provider).Scan(&queued)
+	if err != nil || !queued {
+		t.Errorf("missing queued target or early dispatch: %v", err)
+	}
 	cancel()
 	select {
 	case <-ctx.Done():
