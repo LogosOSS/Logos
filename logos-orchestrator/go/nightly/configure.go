@@ -106,6 +106,7 @@ func (a *API) loadSnapshot(ctx context.Context, id string, model int64) (snapsho
 	if len(requests) != s.Count {
 		return s, nil, bad("Request snapshot count does not match")
 	}
+	s.coding = codingChecks(s.Provenance, requests)
 	s.Created = isoTime(created)
 	return s, requests, nil
 }

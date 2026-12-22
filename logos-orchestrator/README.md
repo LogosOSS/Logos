@@ -4,6 +4,12 @@ The Go orchestrator handles local GPU scheduling, automatic model selection, wor
 
 See the root [README](../README.md) for the full project overview.
 
+## Building and testing
+
+Use the repository root as the build context for `logos-orchestrator/Dockerfile`. Native builds and `go test -race ./...` under `go/` require cgo, a C compiler and the SQLite development headers and library. Both Linux build images install `libsqlite3-dev`. The release base already supplies the SQLite shared library.
+
+Nightly optimization checks the two reviewed SQL prompts only in synthetic chat replays. Scoring runs in memory after timing ends. Reports store case outcomes and totals. A candidate and its confirmation must preserve every passing baseline case. Missing or incomparable results block adoption.
+
 ## API key authentication
 
 Each orchestrator process reuses a successful raw API key lookup and the owner's

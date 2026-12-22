@@ -126,7 +126,7 @@ func TestNativeFrozenReplayAccountsEachInputInOriginalOrder(t *testing.T) {
 	h := make(http.Header)
 	h.Set(tokenHeader, "private")
 	rows := []data{anyData(t, `{"source_log_id":-2,"operation":"messages","body":{"messages":[]}}`), anyData(t, `{"source_log_id":-1,"body":{"max_tokens":4,"ignore_eos":true,"messages":[]}}`)}
-	report, e := frozenReport(t.Context(), peer.URL, "model", h, s, rows)
+	report, e := frozenReport(t.Context(), peer.URL, "model", h, s, rows, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -135,7 +135,7 @@ func TestNativeFrozenReplayAccountsEachInputInOriginalOrder(t *testing.T) {
 	if chatCalls != 1 || nativeCalls != 1 || details[0]["source_log_id"] != int64(-2) || details[0]["native_finish_reason"] != "end_turn" || details[1]["fixed_output_budget"] != int64(4) || details[1]["finish_reason"] != "length" || numeric(metrics["aggregate_output_tokens_per_second"]) <= 0 {
 		t.Fatal(metrics)
 	}
-	if _, e := frozenReport(t.Context(), peer.URL, "model", h, s, []data{rows[0], rows[0]}); e == nil {
+	if _, e := frozenReport(t.Context(), peer.URL, "model", h, s, []data{rows[0], rows[0]}, nil); e == nil {
 		t.Fatal("duplicate input accepted")
 	}
 	for _, test := range []struct {
@@ -178,7 +178,7 @@ func TestFrozenReplayCompletesAtTheTerminalEvent(t *testing.T) {
 			defer cancel()
 			sample, err := replayOne(ctx, peer.URL, "model", make(http.Header), data{
 				"source_log_id": int64(1), "operation": tc.operation, "body": data{},
-			})
+			}, false)
 			if err != nil || sample.Tokens != 2 || sample.Reason != "stop" {
 				t.Fatalf("completed stream: tokens=%d reason=%q err=%v", sample.Tokens, sample.Reason, err)
 			}

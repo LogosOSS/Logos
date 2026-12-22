@@ -144,6 +144,7 @@ func input(raw []byte, recent bool) (data, string, error) {
 }
 
 type snapshot struct {
+	coding     data
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Model      int64  `json:"model_id"`

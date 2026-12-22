@@ -71,9 +71,15 @@ func isEligible(m, b measurement, frozen bool) bool {
 }
 func reusable(m measurement, search data, s runSettings, current data) bool {
 	n := obj(m.Configuration["nightly"])
+	if !sameJSON(sub(m.Configuration, "workload", "coding_checks"), search["coding_checks"]) {
+		return false
+	}
 	return m.ID > 0 && str(search["baseline_key"]) != "" && n["baseline_key"] == search["baseline_key"] && int64(numeric(n["baseline_id"])) == m.ID && n["selection_source"] == "baseline" && n["parameters"] != nil && len(obj(n["parameters"])) == 0 && positive(n["measurement_seconds"]) > 0 && n["series_key"] == search["series_key"] && s.Workload != nil && sub(m.Configuration, "workload", "id") == *s.Workload && m.SampleSize == s.Samples && equal(obj(m.Configuration["serving"]), current) && isEligible(m, m, true)
 }
 func qualifiedAdoption(b, trial, confirm measurement, search data) data {
+	if !sameJSON(sub(b.Configuration, "workload", "coding_checks"), search["coding_checks"]) {
+		return nil
+	}
 	if !isEligible(b, b, true) || sub(b.Configuration, "nightly", "selection_policy") != selectionPolicy || sub(b.Configuration, "nightly", "series_key") != search["series_key"] || sub(b.Configuration, "workload", "id") != search["workload_id"] || trial.ID == b.ID || confirm.ID == b.ID || confirm.ID == trial.ID {
 		return nil
 	}

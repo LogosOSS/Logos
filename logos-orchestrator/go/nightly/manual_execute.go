@@ -334,7 +334,7 @@ func (a *API) runMeasurement(ctx context.Context, id int64, j *manualJob, s runS
 			if work.Name == "" || work.ModelName != j.target.Name || work.Count != s.Samples {
 				return bad("Snapshot model and request count must match the benchmark")
 			}
-			report, err = frozenReport(ctx, base, j.target.Name, h, s, rows)
+			report, err = frozenReport(ctx, base, j.target.Name, h, s, rows, work.coding)
 		}
 		dataset = "requests/" + *s.Workload
 	}
@@ -378,6 +378,9 @@ func (a *API) runMeasurement(ctx context.Context, id int64, j *manualJob, s runS
 			m := data{"id": work.ID, "name": work.Name, "provenance": work.Provenance, "request_count": work.Count}
 			if work.Created != "" {
 				m["created_at"] = work.Created
+			}
+			if len(work.coding) > 0 {
+				m["coding_checks"] = work.coding
 			}
 			config["workload"] = m
 			config["tool"] = "logos-frozen-replay-v1"

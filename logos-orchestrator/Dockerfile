@@ -9,6 +9,10 @@ FROM download AS graph
 RUN python /fetch.py graph
 
 FROM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS build
+# Build the isolated SQL correctness checks used by synthetic benchmark replays.
+RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update \
+ && apt-get install -y --no-install-recommends libsqlite3-dev \
+ && rm -rf /var/lib/apt/lists/*
 WORKDIR /src/logos-orchestrator/go
 COPY logos-gateway/go.mod logos-gateway/go.sum /src/logos-gateway/
 COPY logos-orchestrator/go/go.mod logos-orchestrator/go/go.sum ./

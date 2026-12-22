@@ -10,7 +10,7 @@ Run `go test -race ./...` from `go/`. Set `LOGOS_ORCHESTRATOR_TEST_DSN` to a dis
 - Keep the gRPC contract and its generated bindings together in `go/grpcapi/wire`.
 - `go/identity` authenticates public keys and signed service callers. Apply effective deployment grants to all routing and reuse paths.
 - Keep the model files and ONNX Runtime under `LOGOS_ENCODER_DIR`. `go/embeddings/fetch_runtime.py` is a build tool.
-- For release comparisons, build the previous Python images from the revision pinned in the benchmark workflow. Keep instrumented smoke runs separate from timed runs.
+- For release comparisons, use the pull request head and its current main base. Keep instrumented smoke runs separate from timed runs.
 
 ## Request flow
 

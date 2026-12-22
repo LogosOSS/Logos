@@ -137,6 +137,8 @@ func latencyIssues(m, b measurement) []string {
 }
 
 type measuredSample struct {
+	check          data
+	hasCheck       bool
 	id             any
 	tokens         float64
 	reason, native any
@@ -160,7 +162,8 @@ func samples(m measurement) ([]measuredSample, map[any]measuredSample, bool) {
 			return nil, nil, false
 		}
 		budget, _ := whole(row["fixed_output_budget"])
-		s := measuredSample{key, tok, row["finish_reason"], row["native_finish_reason"], budget}
+		check, hasCheck := row["coding_check"]
+		s := measuredSample{id: key, tokens: tok, reason: row["finish_reason"], native: row["native_finish_reason"], budget: budget, check: obj(check), hasCheck: hasCheck}
 		byID[key] = s
 		ordered = append(ordered, s)
 	}
@@ -184,6 +187,11 @@ func (d *diagnostics) samples(m, b measurement, legacy, same, details bool) {
 		if _, ok := candidate[before.id]; !ok {
 			d.issues = append(d.issues, "Per-request comparison data is missing or the request sets differ")
 			return
+		}
+	}
+	if !legacy {
+		if issue := codingIssue(m, b, baseline, candidate); issue != "" {
+			d.issues = append(d.issues, issue)
 		}
 	}
 	var finishes, native, empty int

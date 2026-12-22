@@ -211,6 +211,9 @@ func searchContext(current, runtime data, meta snapshot, source, previous data) 
 	if e != nil {
 		return nil, e
 	}
+	if len(meta.coding) > 0 {
+		identity["coding_checks"] = meta.coding
+	}
 	identity["workload"] = meta.ID
 	series, e := digest(identity)
 	if e != nil {
@@ -235,7 +238,11 @@ func searchContext(current, runtime data, meta snapshot, source, previous data) 
 	if source != nil {
 		state["source"] = identity["source"]
 	}
-	return data{"state": state, "series_key": series, "reference_id": state["reference_id"], "workload_id": meta.ID, "source_selection": source, "workload": data{"id": meta.ID, "name": meta.Name, "request_count": meta.Count, "provenance": meta.Provenance}}, nil
+	search := data{"state": state, "series_key": series, "reference_id": state["reference_id"], "workload_id": meta.ID, "source_selection": source, "workload": data{"id": meta.ID, "name": meta.Name, "request_count": meta.Count, "provenance": meta.Provenance}}
+	if len(meta.coding) > 0 {
+		search["coding_checks"] = meta.coding
+	}
+	return search, nil
 }
 func (a *API) observed(ctx context.Context, s worker.Snapshot, refresh bool) (data, bool) {
 	baseline := runtimeData(s)

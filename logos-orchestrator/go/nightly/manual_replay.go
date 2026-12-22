@@ -17,6 +17,7 @@ import (
 )
 
 type replaySample struct {
+	answer              string
 	ID                  int64
 	Reason, Native      string
 	Tokens, Prompt      int64
@@ -42,6 +43,7 @@ func (s replaySample) details() data {
 }
 
 type replayParser struct {
+	answer             *codingAnswer
 	sample             replaySample
 	messages, terminal bool
 	limit              int64
@@ -109,6 +111,7 @@ func (p *replayParser) observe(raw string, elapsed float64) error {
 				p.sample.Reason = s
 			}
 			d := obj(r["delta"])
+			p.answer.add(str(d["content"]))
 			content = content || str(d["content"]) != "" || str(d["reasoning_content"]) != "" || len(arr(d["tool_calls"])) > 0 || d["function_call"] != nil
 		}
 	}
@@ -152,7 +155,7 @@ func (p *replayParser) finish() error {
 	}
 	return nil
 }
-func replayOne(ctx context.Context, base, model string, h http.Header, row data) (replaySample, error) {
+func replayOne(ctx context.Context, base, model string, h http.Header, row data, score bool) (replaySample, error) {
 	var sample replaySample
 	id, ok := whole(row["source_log_id"])
 	if !ok {
@@ -202,6 +205,9 @@ func replayOne(ctx context.Context, base, model string, h http.Header, row data)
 	scan := bufio.NewScanner(reader)
 	scan.Buffer(make([]byte, 8192), 8<<20)
 	// Providers may leave the HTTP response open after the terminal SSE event.
+	if score {
+		p.answer = &codingAnswer{}
+	}
 	for !p.terminal && scan.Scan() {
 		if line, ok := strings.CutPrefix(scan.Text(), "data:"); ok {
 			if e = p.observe(strings.TrimSpace(line), time.Since(start).Seconds()); e != nil {
@@ -213,10 +219,14 @@ func replayOne(ctx context.Context, base, model string, h http.Header, row data)
 		return sample, p.reject("incomplete or oversized event stream")
 	}
 	p.sample.Latency = time.Since(start).Seconds()
-	return p.sample, p.finish()
+	finishErr := p.finish()
+	if p.answer != nil {
+		p.sample.answer = p.answer.visible.String()
+	}
+	return p.sample, finishErr
 }
 
-func frozenReport(ctx context.Context, base, model string, h http.Header, s runSettings, rows []data) (data, error) {
+func frozenReport(ctx context.Context, base, model string, h http.Header, s runSettings, rows []data, checks data) (data, error) {
 	if len(rows) != s.Samples || len(rows) == 0 {
 		return nil, bad("Frozen inputs must match the declared number of requests")
 	}
@@ -245,7 +255,9 @@ func frozenReport(ctx context.Context, base, model string, h http.Header, s runS
 				if ctx.Err() != nil {
 					return
 				}
-				v, e := replayOne(ctx, base, model, h, rows[i])
+				id, _ := whole(rows[i]["source_log_id"])
+				_, score := checks[fmt.Sprint(id)]
+				v, e := replayOne(ctx, base, model, h, rows[i], score)
 				if e != nil {
 					select {
 					case first <- e:
@@ -297,6 +309,7 @@ func frozenReport(ctx context.Context, base, model string, h http.Header, s runS
 		metrics[k] = distribution(series[k])
 	}
 	metrics["output_tokens_per_second"] = replayTokenRates(samples, start, end)
+	scoreAnswers(metrics, checks, samples, details)
 	metrics["aggregate_output_tokens_per_second"] = sub(metrics, "output_tokens_per_second", "successful", "mean")
 	config := data{"profile": data{"kind": s.Profile}, "strategy": data{"max_concurrency": workers}}
 	return data{"metadata": data{"runner": "logos-frozen-replay-v1"}, "benchmarks": []any{data{"start_time": float64(start.UnixNano()) / 1e9, "end_time": float64(end.UnixNano()) / 1e9, "metrics": metrics, "config": config}}}, nil
