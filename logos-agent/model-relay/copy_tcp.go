@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"io"
 	"net"
@@ -111,9 +112,18 @@ func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 		if readErr != nil && !renewTunnelDeadline(src, lastActivity, idleTimeout, readErr) {
 			return
 		}
+		// Do not bypass any bytes following the CONNECT headers.
+		if b, ok := reader.(*bufio.Reader); ok && n > 0 && b.Buffered() == 0 {
+			if tcp, ok := src.(*net.TCPConn); ok {
+				reader = tunnelReader(tcp)
+			}
+		}
 		if n == len(first) {
 			break
 		}
+	}
+	if tcp, ok := reader.(*net.TCPConn); ok {
+		reader = tunnelReader(tcp)
 	}
 	q := newTunnelQueue()
 	stop := make(chan struct{})
