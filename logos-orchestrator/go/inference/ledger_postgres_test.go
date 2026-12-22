@@ -14,6 +14,7 @@ import (
 	_ "github.com/lib/pq"
 	"logos.local/gateway/billingcounts"
 	"logos.local/orchestrator/identity"
+	"logos.local/orchestrator/internal/testdb"
 	"logos.local/orchestrator/protocols"
 )
 
@@ -124,6 +125,83 @@ func TestLedgerConsentAndConcurrentSettlement(t *testing.T) {
 			}
 			if strings.Contains(headers, "private-") || strings.Contains(headers, "trace-id") != tc.full || strings.Count(headers, "[REDACTED]") != map[bool]int{true: 3, false: 0}[tc.full] {
 				t.Fatalf("unexpected retained headers: %q", headers)
+			}
+		})
+	}
+}
+
+func TestLedgerPricingFailurePreservesOutcomeAndUsage(t *testing.T) {
+	f := newRoutingFixture(t)
+	for _, status := range []string{"success", "error", "timeout"} {
+		t.Run(status, func(t *testing.T) {
+			ctx := t.Context()
+			// Shadow only pricing on this connection. The real migrated tables
+			// remain visible to the fixture through its separate connection.
+			db, _ := testdb.Open(t)
+			db.SetMaxOpenConns(1)
+			if _, err := db.Exec(`SELECT set_config('search_path', current_schema() || ',public', false);
+				CREATE SEQUENCE price_attempt;
+				CREATE FUNCTION logos_price_recorded_usage(integer,integer,integer,timestamptz,text,text)
+				RETURNS bigint LANGUAGE plpgsql AS $$
+				BEGIN
+					IF nextval('price_attempt') = 1 THEN
+						RAISE EXCEPTION 'fixture pricing failure';
+					END IF;
+					RETURN (SELECT sum(token_count) FROM usage_tokens WHERE log_entry_id = $1);
+				END $$`); err != nil {
+				t.Fatal(err)
+			}
+			store := ledger{db: db}
+			req := httptest.NewRequest("POST", "/v1/completions", nil)
+			req.Header.Set("Logos-Logging", "FULL")
+			rec, err := store.begin(ctx, f.key, req, nil, "", time.Now(), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.routed(ctx, rec, int64(f.model), int64(f.provider), true, false); err != nil {
+				t.Fatal(err)
+			}
+			out := observation{counts: billingcounts.Counts{"completion_tokens": 11}, response: json.RawMessage(`{"content":"delivered"}`)}
+			if err := store.settle(ctx, rec, out, status, ""); err == nil || !strings.Contains(err.Error(), "fixture pricing failure") {
+				t.Fatalf("expected a retryable snapshot error, got %v", err)
+			}
+			check := func(tokens int, wantCost sql.NullInt64) {
+				t.Helper()
+				var gotStatus, content string
+				var total int
+				var done bool
+				var cost sql.NullInt64
+				if err := f.db.QueryRow(`SELECT coalesce(result_status::text,'pending'), coalesce(response_payload->>'content',''),
+					coalesce((SELECT sum(token_count) FROM usage_tokens WHERE log_entry_id=l.id),0),
+					cost_finalized, settled_cost_micro_cents FROM log_entry l WHERE id=$1`, rec.id).
+					Scan(&gotStatus, &content, &total, &done, &cost); err != nil {
+					t.Fatal(err)
+				}
+				if gotStatus != status || content != "delivered" || total != tokens || done != wantCost.Valid || cost != wantCost {
+					t.Fatalf("status=%s response=%q tokens=%d finalized=%t cost=%v", gotStatus, content, total, done, cost)
+				}
+			}
+			check(11, sql.NullInt64{})
+			retry := func(result string) {
+				t.Helper()
+				replay := observation{counts: billingcounts.Counts{"completion_tokens": 99}}
+				if err := store.settle(ctx, rec, replay, result, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if status == "success" {
+				retry("error")
+				check(11, sql.NullInt64{})
+			}
+			retry(status)
+			check(11, sql.NullInt64{Int64: 11, Valid: true})
+			f.exec("UPDATE usage_tokens SET token_count=12 WHERE log_entry_id=$1", rec.id)
+			retry(status)
+			check(12, sql.NullInt64{Int64: 12, Valid: true})
+			if status == "success" {
+				f.exec("UPDATE log_entry SET cache_hit=true, settled_cost_micro_cents=0 WHERE id=$1", rec.id)
+				retry(status)
+				check(12, sql.NullInt64{Int64: 0, Valid: true})
 			}
 		})
 	}

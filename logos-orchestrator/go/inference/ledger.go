@@ -159,6 +159,23 @@ type observation struct {
 }
 
 func (l ledger) settle(ctx context.Context, rec requestRecord, out observation, status, message string) error {
+	// Commit delivery and usage before pricing. A failed snapshot can be
+	// retried from the persisted quantities without replaying the response.
+	if err := l.recordOutcome(ctx, rec, out, status, message); err != nil {
+		return err
+	}
+	_, err := l.db.ExecContext(ctx, `UPDATE log_entry l SET cost_finalized=true,(settled_cost_micro_cents,classification_statistics)=(
+  WITH priced AS MATERIALIZED(SELECT logos_price_recorded_usage(l.id,l.model_id,l.provider_id,coalesce(l.timestamp_response,l.timestamp_request),l.service_tier,l.result_status::text) as amount)
+  SELECT amount, logos_merge_billing_metadata(l.classification_statistics,jsonb_build_object('issue',CASE WHEN amount IS NULL AND l.result_status='success'
+  AND EXISTS(SELECT FROM providers WHERE id=l.provider_id AND provider_type='cloud') THEN 'unknown_price' END)) FROM priced)
+  WHERE id=$1 AND result_status=$2::result_status_enum AND cache_hit IS NOT TRUE`, rec.id, status)
+	if err != nil {
+		return fmt.Errorf("snapshot settled cost: %w", err)
+	}
+	return nil
+}
+
+func (l ledger) recordOutcome(ctx context.Context, rec requestRecord, out observation, status, message string) error {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -197,13 +214,6 @@ func (l ledger) settle(ctx context.Context, rec requestRecord, out observation, 
 		if err != nil {
 			return err
 		}
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE log_entry l SET cost_finalized=true,(settled_cost_micro_cents,classification_statistics)=(
-  WITH priced AS MATERIALIZED(SELECT logos_price_recorded_usage(l.id,l.model_id,l.provider_id,coalesce(l.timestamp_response,l.timestamp_request),l.service_tier,l.result_status::text) as amount)
-  SELECT amount, logos_merge_billing_metadata(l.classification_statistics,jsonb_build_object('issue',CASE WHEN amount IS NULL AND l.result_status='success'
-  AND EXISTS(SELECT FROM providers WHERE id=l.provider_id AND provider_type='cloud') THEN 'unknown_price' END)) FROM priced) WHERE id=$1`, rec.id)
-	if err != nil {
-		return fmt.Errorf("snapshot settled cost: %w", err)
 	}
 	return tx.Commit()
 }
