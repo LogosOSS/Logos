@@ -51,14 +51,26 @@ func (e *laneEngine) laneStatusLocked(l *managedLane) map[string]any {
 		ps = "running"
 		pid = l.process.Process.Pid
 	}
+	state, sleep := l.state, l.sleeping
+	sample := l.observation
+	launch := l.launchControls
 	if l.exitCode != nil {
 		ps = "stopped"
 		if *l.exitCode != 0 {
 			ps = "error"
 		}
+		// A stopped child can remain registered while its GPU ranks drain.
+		// Keep ownership and outstanding request counts, but discard live data.
+		if state != "error" {
+			state = ps
+		}
+		sample = laneObservation{}
+		launch = nil
+		if l.config.Engine.Sleep {
+			sleep = "unknown"
+		}
 	}
-	state := l.state
-	if l.sleeping == "sleeping" && state == "loaded" {
+	if sleep == "sleeping" && state == "loaded" {
 		state = "sleeping"
 	}
 	if l.active > 0 && state == "loaded" {
@@ -99,15 +111,15 @@ func (e *laneEngine) laneStatusLocked(l *managedLane) map[string]any {
 			occupied = lane.Join(ids[:n])
 		}
 	}
-	models := l.observation.models
+	models := sample.models
 	if models == nil {
 		models = []map[string]any{}
 	}
-	metrics := l.observation.metrics
+	metrics := sample.metrics
 	if metrics == nil {
 		metrics = map[string]any{}
 	}
-	usage := l.observation.usage
+	usage := sample.usage
 	var vram float64
 	for _, mb := range usage.VRAM {
 		vram += mb
@@ -117,7 +129,7 @@ func (e *laneEngine) laneStatusLocked(l *managedLane) map[string]any {
 	if vram > 0 {
 		vramSource = "pid"
 	}
-	if !l.observation.at.IsZero() && len(models) == 0 && state == "loaded" {
+	if !sample.at.IsZero() && len(models) == 0 && state == "loaded" {
 		state = "cold"
 	}
 	var fingerprint, version any
@@ -155,7 +167,7 @@ func (e *laneEngine) laneStatusLocked(l *managedLane) map[string]any {
 		"effective_gpu_devices":          effective,
 		"occupied_gpu_devices":           occupied,
 		"sleep_mode_enabled":             config.Engine.Sleep,
-		"sleep_state":                    l.sleeping,
+		"sleep_state":                    sleep,
 		"transition":                     trans,
 		"active_requests":                l.active,
 		"loaded_models":                  models,
@@ -164,7 +176,7 @@ func (e *laneEngine) laneStatusLocked(l *managedLane) map[string]any {
 		"nightly_vllm_version":           version,
 		"nightly_prefix_caching_checked": version != nil,
 		"nightly_blocked_vllm_fields":    l.blockedFields,
-		"launch_settings":                l.launchControls,
+		"launch_settings":                launch,
 		"backend_metrics":                allMetrics,
 		"reported_vram_mb":               0,
 		"pid_vram_mb":                    vram,
@@ -278,6 +290,21 @@ func (e *laneEngine) Runtime(ctx context.Context) (map[string]any, error) {
 		"configured_vllm_by_model":    configured,
 		"startup_gmu_by_model":        gmus,
 		"supports_benchmark_restart":  true,
-		"supports_nightly_gpu_budget": true,
+		"supports_nightly_gpu_budget": supportsNightlyBudget(e.cfg.Worker.GPUs, snap),
 	}, nil
+}
+
+// Nightly admission needs a selectable NVIDIA device with measured memory.
+// Missing optional sensors do not invalidate a usable memory reading.
+func supportsNightlyBudget(selector string, snap device.Summary) bool {
+	if !snap.NvidiaAvailable {
+		return false
+	}
+	usable := make([]int, 0, len(snap.Devices))
+	for _, d := range snap.Devices {
+		if d.Kind == "nvidia" && d.Health != "faulted" && d.Total > 0 && !slices.Contains(snap.Faulted, d.Extra.Index) {
+			usable = append(usable, d.Extra.Index)
+		}
+	}
+	return len(lane.Indices(selector, usable)) > 0
 }

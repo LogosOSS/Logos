@@ -98,7 +98,7 @@ func metricSample(line string) (string, map[string]string, string, bool) {
 
 func vllmMetrics(raw string) (map[string]any, map[string]float64) {
 	result := map[string]any{"engine": "vllm"}
-	for _, name := range []string{"queue_waiting", "requests_running", "gpu_cache_usage_percent", "prefix_cache_hit_rate", "mtp_acceptance_rate", "mtp_draft_tokens_total", "mtp_accepted_tokens_total", "prompt_tokens_total", "generation_tokens_total", "last_prefill_s", "last_prefill_tokens"} {
+	for _, name := range []string{"queue_waiting", "requests_running", "gpu_cache_usage_percent", "prefix_cache_hit_rate", "mtp_acceptance_rate", "mtp_acceptance_rate_per_position", "mtp_draft_tokens_total", "mtp_accepted_tokens_total", "prompt_tokens_total", "generation_tokens_total", "last_prefill_s", "last_prefill_tokens"} {
 		result[name] = nil
 	}
 	hist := map[string]string{"time_to_first_token_seconds": "ttft_histogram", "time_per_output_token_seconds": "tpot_histogram", "e2e_request_latency_seconds": "e2e_latency_histogram"}
@@ -106,6 +106,7 @@ func vllmMetrics(raw string) (map[string]any, map[string]float64) {
 		result[k] = map[string]float64{}
 	}
 	counts := map[string]float64{}
+	var positions []float64
 	for line := range strings.SplitSeq(raw, "\n") {
 		if line == "" || line[0] == '#' {
 			continue
@@ -148,6 +149,16 @@ func vllmMetrics(raw string) (map[string]any, map[string]float64) {
 			counts["queries"] += value
 		case "prefix_cache_hits", "gpu_prefix_cache_hits":
 			counts["hits"] += value
+		case "spec_decode_num_drafts":
+			counts["drafts"] += value
+		case "spec_decode_num_accepted_tokens_per_pos":
+			// Bound the allocation even if a scrape contains a corrupt position label.
+			if pos, err := strconv.ParseUint(labels["position"], 10, 16); err == nil {
+				if size := int(pos) + 1 - len(positions); size > 0 {
+					positions = append(positions, make([]float64, size)...)
+				}
+				positions[pos] += value
+			}
 		case "spec_decode_num_draft_tokens":
 			counts["draft"] += value
 		case "spec_decode_num_accepted_tokens":
@@ -166,6 +177,12 @@ func vllmMetrics(raw string) (map[string]any, map[string]float64) {
 		if counts["draft"] > 0 {
 			result["mtp_acceptance_rate"] = counts["accepted"] / counts["draft"]
 		}
+	}
+	if counts["drafts"] > 0 && len(positions) > 0 {
+		for i := range positions {
+			positions[i] /= counts["drafts"]
+		}
+		result["mtp_acceptance_rate_per_position"] = positions
 	}
 	return result, counts
 }
@@ -246,35 +263,44 @@ func (e *laneEngine) observeLanes(ctx context.Context) {
 			probes.Wait()
 			<-procDone
 			obs.usage = device.ProcessMemory(ep.pid, processes)
-			e.mu.Lock()
-			defer e.mu.Unlock()
-			l := ep.lane
-			if e.lanes[ep.id] != l || obs.at.Before(l.observation.at) {
-				return
-			}
-			prev := l.observation.counters
-			delta := func(k string) float64 { return obs.counters[k] - prev[k] }
-			dt, dp := delta("time_to_first_token_seconds_count"), delta("time_per_output_token_seconds_count")
-			if dt > 0 && dp > 0 {
-				if s := delta("time_to_first_token_seconds_sum")/dt - delta("time_per_output_token_seconds_sum")/dp; s > 0 {
-					obs.metrics["last_prefill_s"] = s
-				}
-				if tokens := delta("prompt_tokens") / dt; tokens > 0 {
-					obs.metrics["last_prefill_tokens"] = tokens
-				}
-			}
-			e.recordLivenessLocked(l, obs, sleepProbe, sleep.Sleeping != nil)
-			l.observation = obs
-			if sleep.Sleeping != nil && l.transition == "" && ep.generation == l.sleepGeneration {
-				l.sleeping = "awake"
-				if *sleep.Sleeping {
-					l.sleeping = "sleeping"
-				}
-			}
-			e.recordProfileLocked(l)
+			e.applyLaneObservation(ep, obs, sleepProbe, sleep.Sleeping)
 		})
 	}
 	wg.Wait()
+}
+
+func (e *laneEngine) applyLaneObservation(ep laneEndpoint, obs laneObservation, sleepProbe error, sleeping *bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	l := ep.lane
+	if e.lanes[ep.id] != l || l.exitCode != nil || obs.at.Before(l.observation.at) {
+		return
+	}
+	// A probe spanning a sleep or wake would charge the old VRAM usage to
+	// the new state and bias subsequent placement decisions.
+	if ep.generation != l.sleepGeneration || l.transition == "falling_asleep" || l.transition == "waking" {
+		return
+	}
+	prev := l.observation.counters
+	delta := func(k string) float64 { return obs.counters[k] - prev[k] }
+	dt, dp := delta("time_to_first_token_seconds_count"), delta("time_per_output_token_seconds_count")
+	if dt > 0 && dp > 0 {
+		if s := delta("time_to_first_token_seconds_sum")/dt - delta("time_per_output_token_seconds_sum")/dp; s > 0 {
+			obs.metrics["last_prefill_s"] = s
+		}
+		if tokens := delta("prompt_tokens") / dt; tokens > 0 {
+			obs.metrics["last_prefill_tokens"] = tokens
+		}
+	}
+	e.recordLivenessLocked(l, obs, sleepProbe, sleeping != nil)
+	l.observation = obs
+	if sleeping != nil && l.transition == "" {
+		l.sleeping = "awake"
+		if *sleeping {
+			l.sleeping = "sleeping"
+		}
+	}
+	e.recordProfileLocked(l)
 }
 
 func (e *laneEngine) BridgeMetrics(ctx context.Context) (string, error) {
