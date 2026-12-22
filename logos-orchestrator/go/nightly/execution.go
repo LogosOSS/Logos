@@ -8,6 +8,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,7 +26,7 @@ type execution struct {
 }
 
 func (x *execution) held(ctx context.Context) bool {
-	return leaseHeld(ctx, x.cluster, 0) && leaseHeld(ctx, x.lock, x.pair)
+	return x.cluster != nil && x.lock != nil && leaseHeld(ctx, x.cluster, 0) && leaseHeld(ctx, x.lock, x.pair)
 }
 func (x *execution) save(ctx context.Context, state string) error {
 	if !x.held(ctx) {
@@ -105,7 +106,28 @@ func laneNamed(runtime data, id string) data {
 }
 func idle(l data) bool {
 	n, ok := number(l["active_requests"])
-	return ok && n == 0 && numeric(sub(l, "backend_metrics", "requests_running")) == 0 && numeric(sub(l, "backend_metrics", "queue_waiting")) == 0
+	if !ok || n != 0 {
+		return false
+	}
+	metrics := obj(l["backend_metrics"])
+	if metrics == nil && l["backend_metrics"] != nil {
+		return false
+	}
+	for _, key := range []string{"requests_running", "queue_waiting"} {
+		v := metrics[key]
+		if v == nil {
+			continue
+		}
+		if text, ok := v.(string); ok {
+			count, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
+			if err != nil || count != 0 {
+				return false
+			}
+		} else if count, ok := number(v); !ok || count != 0 {
+			return false
+		}
+	}
+	return true
 }
 func healthyRuntime(rt data) bool {
 	_, ok := rt["lanes"].([]any)
@@ -113,19 +135,26 @@ func healthyRuntime(rt data) bool {
 }
 func (x *execution) freshlyIdle(ctx context.Context) (bool, error) {
 	r, e := x.call(ctx, "get_runtime", nil)
-	if e != nil || !healthyRuntime(r) {
+	if e != nil {
 		return false, e
 	}
+	return idleForRecovery(x.journal, r), nil
+}
+
+func idleForRecovery(journal, r data) bool {
+	if !healthyRuntime(r) {
+		return false
+	}
 	ids := map[string]bool{}
-	if id := str(x.journal["lane_id"]); id != "" {
+	if id := str(journal["lane_id"]); id != "" {
 		ids[id] = true
 	}
 	for _, k := range []string{"removed_lanes", "slept_lanes"} {
-		for _, c := range arr(x.journal[k]) {
+		for _, c := range arr(journal[k]) {
 			ids[configuredLane(obj(c))] = true
 		}
 	}
-	model := str(x.journal["model"])
+	model := str(journal["model"])
 	for _, v := range arr(r["lanes"]) {
 		l := obj(v)
 		if len(ids) > 0 || model != "" {
@@ -134,10 +163,10 @@ func (x *execution) freshlyIdle(ctx context.Context) (bool, error) {
 			}
 		}
 		if !idle(l) {
-			return false, nil
+			return false
 		}
 	}
-	return true, nil
+	return true
 }
 func poll(ctx context.Context, wait time.Duration, check func() (bool, error)) error {
 	deadline, cancel := context.WithTimeout(ctx, wait)
@@ -300,7 +329,8 @@ func (x *execution) restore(ctx context.Context, j data) error {
 			return e
 		}
 	} else if mutated && j["benchmark_lane_mutated"] != false {
-		if e := x.restoreLane(ctx, j, false); e != nil {
+		// A timed-out lifecycle command may still complete after a matching status snapshot.
+		if e := x.restoreLane(ctx, j, j["p95_recheck_in_flight"] == true); e != nil {
 			return e
 		}
 	}
@@ -318,10 +348,26 @@ func (x *execution) restore(ctx context.Context, j data) error {
 	return nil
 }
 func (x *execution) prepare(ctx context.Context) (data, data, bool, error) {
+	if !x.held(ctx) {
+		return nil, nil, false, stopped("lease_lost")
+	}
 	pid, model := x.target.Provider, x.target.Name
 	if e := x.reserve(ctx); e != nil {
 		return nil, nil, false, e
 	}
+	// Before the first journal write there is no recovery record to release this
+	// local reservation if a lease disappears during the inventory read.
+	journaled := false
+	defer func() {
+		if !journaled {
+			x.api.rotation.mu.Lock()
+			if x.api.rotation.holds[x.pair] == x.hold {
+				delete(x.api.rotation.holds, x.pair)
+			}
+			x.api.rotation.mu.Unlock()
+			x.hold.Release()
+		}
+	}()
 	r, e := x.call(ctx, "get_runtime", nil)
 	if e != nil {
 		return nil, nil, false, e
@@ -364,6 +410,7 @@ func (x *execution) prepare(ctx context.Context) (data, data, bool, error) {
 	if e = x.save(ctx, "preparing"); e != nil {
 		return nil, nil, false, e
 	}
+	journaled = true
 	if e = poll(ctx, 15*time.Minute, func() (bool, error) {
 		if _, e := x.api.checked(ctx, x.pair, time.Now()); e != nil {
 			return false, e

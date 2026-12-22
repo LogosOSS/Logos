@@ -128,6 +128,11 @@ func roundSummary(ctx context.Context, tx *sql.Tx, pair int64, search data, repo
 				}
 			}
 			state["attempted_parameters"] = attempted[max(0, len(attempted)-128):]
+			if pending := pendingRefinements(search, attempted); len(pending) > 0 {
+				state["refinements"] = pending
+			} else {
+				delete(state, "refinements")
+			}
 		}
 		state["iterations"] = int(numeric(state["iterations"])) + 1
 		state["guardrails"] = data{"output_token_warning_ratio": []float64{0.8, 1.2}, "max_p95_latency_ratio": 1.0}

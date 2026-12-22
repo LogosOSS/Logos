@@ -268,6 +268,12 @@ func (a *API) finishRound(ctx context.Context, pair int64, state string, report 
 		}
 	}
 	if day != "" && slices.Contains([]string{"running", "preparing", "recovery_required"}, previous) {
+		if candidate, ok := whole(orig["p95_recheck_for"]); ok && candidate > 0 {
+			session["p95_recheck_for"] = candidate
+			if e = interruptRecheck(ctx, tx, pair, candidate); e != nil {
+				return e
+			}
+		}
 		session["trials_used"] = int(numeric(session["trials_used"])) + len(trialIDs)
 		if state == capacityWaiting && numeric(session["rounds"]) == 0 && session["slot_from_previous_window"] != true && !dispatched {
 			session["slot_released"] = true

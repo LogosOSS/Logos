@@ -30,6 +30,13 @@ func (x *execution) jobResult(ctx context.Context, id int64) (int64, error) {
 	return measurement.Int64, nil
 }
 func (x *execution) awaitJob(ctx context.Context, id int64, done <-chan struct{}) (int64, error) {
+	if e := x.waitForJob(ctx, id, done); e != nil {
+		return 0, e
+	}
+	return x.jobResult(ctx, id)
+}
+
+func (x *execution) waitForJob(ctx context.Context, id int64, done <-chan struct{}) error {
 	started := time.Now()
 	cutoffChecked := false
 	t := time.NewTicker(time.Second)
@@ -46,13 +53,13 @@ func (x *execution) awaitJob(ctx context.Context, id int64, done <-chan struct{}
 		select {
 		case <-ctx.Done():
 			cancel()
-			return 0, ctx.Err()
+			return ctx.Err()
 		case <-done:
-			return x.jobResult(ctx, id)
+			return ctx.Err()
 		case <-t.C:
 			if err := x.checkRunningJob(ctx, id, started, time.Now(), &cutoffChecked); err != nil {
 				cancel()
-				return 0, err
+				return err
 			}
 		}
 	}
@@ -263,6 +270,24 @@ type roundResult struct {
 	search    data
 }
 
+// A midpoint can refine an unsuccessful change only until the first
+// eligible trial. From then on the search starts from the incumbent.
+func (x *execution) nextTrial(ctx context.Context, search, limits, incumbent data, attempted, history []data, remaining time.Duration) (data, string) {
+	if incumbent == nil {
+		if params := nextRefinement(search, attempted, limits); params != nil {
+			return params, "refinement"
+		}
+	}
+	opts := candidates(tuning(limits), incumbent, attempted, limits, obj(limits["nightly_vllm_choices"]))
+	if len(opts) == 0 {
+		return nil, ""
+	}
+	if n := x.api.choose(ctx, x.target.Provider, opts, history, limits, remaining); n >= 0 {
+		return opts[n], "agent"
+	}
+	return opts[0], "rule"
+}
+
 func (x *execution) measureRound(ctx context.Context, s, r, l data, canAdopt bool, limit int) (roundResult, error) {
 	res := roundResult{state: "completed"}
 	limits, e := workerLimits(r, x.target.Name, str(x.journal["lane_id"]), obj(x.journal["vllm_config"]))
@@ -327,8 +352,8 @@ func (x *execution) measureRound(ctx context.Context, s, r, l data, canAdopt boo
 				if search != nil && canAdopt && remaining.Seconds() <= 2*res.seconds {
 					break
 				}
-				opts := candidates(tuning(limits), incumbent, attempted, limits, obj(limits["nightly_vllm_choices"]))
-				if len(opts) == 0 {
+				params, source = x.nextTrial(ctx, search, limits, incumbent, attempted, history, remaining)
+				if params == nil {
 					res.exhausted = true
 					if search == nil || !canAdopt || leading.ID == 0 {
 						break
@@ -336,10 +361,7 @@ func (x *execution) measureRound(ctx context.Context, s, r, l data, canAdopt boo
 					confirming = true
 					kind, source, params, prevID = "confirmation", "confirmation", incumbent, leading.ID
 				} else {
-					kind, source, params = "trial", "rule", opts[0]
-					if n := x.api.choose(ctx, x.target.Provider, opts, history, limits, remaining); n >= 0 {
-						source, params = "agent", opts[n]
-					}
+					kind = "trial"
 				}
 			}
 		}
@@ -368,7 +390,23 @@ func (x *execution) measureRound(ctx context.Context, s, r, l data, canAdopt boo
 		if success {
 			expected = applyOverrides(obj(x.journal["vllm_config"]), params)
 		}
-		history = append(history, observationFor(m, params, str(x.report[len(x.report)-1]["status"]), index == 0, index == 0 || admitted))
+		observation := observationFor(m, params, str(x.report[len(x.report)-1]["status"]), index == 0, index == 0 || admitted)
+		history = append(history, observation)
+		if search != nil && kind == "trial" && success && !admitted && borderlineP95(m, base) {
+			observation["p95_near_miss"] = true
+			addMidpoint(search, tuning(limits), params)
+			if leading.ID == 0 {
+				check := p95Recheck{search: search, original: base, candidate: m, baseline: settings, params: params, seconds: res.seconds}
+				complete, err := x.recheckP95(ctx, check, limit)
+				if err != nil {
+					return res, err
+				}
+				if !complete {
+					res.exhausted = true
+					break
+				}
+			}
+		}
 		if confirming {
 			if adopted := qualifiedAdoption(base, leading, m, search); adopted != nil {
 				if e := validateWorkerOverrides(obj(adopted["parameters"]), limits, true); e != nil {
@@ -402,6 +440,9 @@ func (x *execution) run(ctx context.Context) (string, data, error) {
 			return "", nil, e
 		}
 		session := obj(sub(s, "optimizer", "nightly_session"))
+		if previous := session["p95_recheck_for"]; previous != nil {
+			x.journal["p95_recheck_for"] = previous
+		}
 		remaining := int(numeric(session["trial_budget"]) - numeric(session["trials_used"]))
 		if remaining <= 0 {
 			return "completed", nil, nil

@@ -29,8 +29,9 @@ type runBatch struct {
 }
 type runRequest struct {
 	runSettings
-	Pair  int64     `json:"model_provider_id"`
-	Batch *runBatch `json:"batch"`
+	Pair    int64       `json:"model_provider_id"`
+	Batch   *runBatch   `json:"batch"`
+	recheck *p95Capture // Internal only. Manual jobs always publish their own measurements.
 }
 
 var splitPattern = regexp.MustCompile(`^[\pL\pN_.-]+$`)
@@ -115,7 +116,7 @@ func parseRunRequest(raw data) (runRequest, error) {
 	if e != nil {
 		return runRequest{}, e
 	}
-	req := runRequest{s, pair, nil}
+	req := runRequest{runSettings: s, Pair: pair}
 	if value := raw["batch"]; value != nil {
 		b := obj(value)
 		configs := arr(b["configurations"])

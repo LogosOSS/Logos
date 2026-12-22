@@ -19,6 +19,15 @@ import (
 )
 
 func TestSchedulerFencesInterruptedJobsThenRestoresThroughTheSameWorker(t *testing.T) {
+	testRestoreWorker(t, false)
+}
+
+func TestInterruptedP95RecheckRestartsMatchingLaneBeforeReleasingBudget(t *testing.T) {
+	testRestoreWorker(t, true)
+}
+
+func testRestoreWorker(t *testing.T, interrupted bool) {
+	t.Helper()
 	db := isolatedDB(t)
 	t.Setenv("LOGOS_CALIB_ENABLED", "false")
 	t.Setenv("LOGOS_NIGHTLY_REQUEST_USERNAME", "")
@@ -33,6 +42,14 @@ func TestSchedulerFencesInterruptedJobsThenRestoresThroughTheSameWorker(t *testi
 	INSERT INTO jobs VALUES(101,'model-provider-benchmark','running','{"nightly":true,"model_provider_id":39}',NULL,now()),(102,'model-provider-benchmark','running','{"nightly":false}',NULL,now());`)
 	if e != nil {
 		t.Fatal(e)
+	}
+	if interrupted {
+		_, e = db.Exec(`CREATE TABLE model_provider_benchmarks(id int primary key,model_provider_id int,configuration jsonb);
+    INSERT INTO model_provider_benchmarks VALUES(56,39,'{"nightly":{"p95_recheck":{"status":"started","repeat_baseline":{"job_id":101}}}}');
+    UPDATE nightly_benchmarks SET recovery=recovery || '{"p95_recheck_in_flight":true,"p95_recheck_for":56,"trial_jobs":[101]}'::jsonb;`)
+		if e != nil {
+			t.Fatal(e)
+		}
 	}
 	r := worker.NewRegistry(time.Hour)
 	a := API{Registry: r, DB: db}
@@ -64,6 +81,10 @@ func TestSchedulerFencesInterruptedJobsThenRestoresThroughTheSameWorker(t *testi
 	var load, seq atomic.Int32
 	load.Store(1)
 	seq.Store(64)
+	if interrupted {
+		// A previous command may still be queued even when the lane already looks restored.
+		seq.Store(8)
+	}
 	runtime := func() data {
 		config := data{"model": "demo", "lane_id": "warm", "vllm_config": data{"max_num_seqs": seq.Load()}}
 		lane := data{"lane_id": "warm", "model": "demo", "runtime_state": "loaded", "sleep_state": "awake", "lane_config": config, "active_requests": load.Load()}
@@ -110,7 +131,7 @@ func TestSchedulerFencesInterruptedJobsThenRestoresThroughTheSameWorker(t *testi
 			case "get_runtime", "get_lanes":
 				out = runtime()
 			case "reconfigure_lane":
-				if sub(cmd.Params, "updates", "vllm_config", "max_num_seqs") != float64(8) || cmd.Params["nightly_gpu_budget"] != true {
+				if sub(cmd.Params, "updates", "vllm_config", "max_num_seqs") != float64(8) || cmd.Params["nightly_gpu_budget"] != true || cmd.Params["force_restart"] != true {
 					peerErr <- fmt.Errorf("unsafe mutation %v", cmd)
 					return
 				}
@@ -174,8 +195,13 @@ func TestSchedulerFencesInterruptedJobsThenRestoresThroughTheSameWorker(t *testi
 	after := slices.Clone(got)
 	mutex.Unlock()
 	if !slices.Equal(after, []string{"get_runtime", "get_runtime", "get_lanes", "reconfigure_lane", "get_lanes", "release_nightly_gpu_budget"}) {
-		t.Fatal(after)
+		t.Errorf("restoration and budget release order: %v", after)
 	}
+	if interrupted {
+		check(true, "SELECT configuration#>>'{nightly,p95_recheck,status}'='partial' AND configuration#>>'{nightly,p95_recheck,repeat_baseline,job_id}'='101' FROM model_provider_benchmarks")
+		check(true, "SELECT optimizer#>>'{nightly_session,p95_recheck_for}'='56' AND optimizer#>>'{nightly_session,trials_used}'='1' FROM nightly_benchmarks")
+	}
+
 }
 
 func TestOutboxRetriesAndDeduplicatesAndProposalDisclosesOnlyPerformance(t *testing.T) {

@@ -180,7 +180,7 @@ func (a *API) admitBenchmark(ctx context.Context, req runRequest, kind string, p
 			return admittedRun{}, busy("Maintenance capacity or the selected worker is reserved")
 		}
 	}
-	job := &manualJob{target: t, done: make(chan struct{}), baseline: baseline}
+	job := &manualJob{target: t, done: make(chan struct{}), baseline: baseline, recheck: req.recheck}
 	var sessionID any
 	rt := data{}
 	laneID := ""
@@ -261,6 +261,10 @@ func (a *API) admitBenchmark(ctx context.Context, req runRequest, kind string, p
 	}
 	if kind != "" {
 		e = journalJob(ctx, tx, req.Pair, id, kind)
+		if e == nil && req.recheck != nil {
+			// Refuse dispatch unless the child and its evidence are durable together.
+			e = req.recheck.recordJob(ctx, tx, req.Pair, id)
+		}
 	} else {
 		_, e = tx.ExecContext(ctx, "INSERT INTO maintenance_benchmark(job_id,provider_id) VALUES($1,$2)", id, t.Provider)
 	}

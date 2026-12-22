@@ -116,6 +116,10 @@ func (m measurement) latency(q string) float64 {
 	return 0
 }
 
+func p95Increase(before, after float64) string {
+	return fmt.Sprintf("p95 request latency increased from %.6g to %.6g ms", before, after)
+}
+
 func latencyIssues(m, b measurement) []string {
 	issues := []string{}
 	bm, cm := b.latency("p50"), m.latency("p50")
@@ -131,7 +135,7 @@ func latencyIssues(m, b measurement) []string {
 	case bm > bt || cm > ct:
 		issues = append(issues, "Request latency percentiles are inconsistent")
 	case ct > bt:
-		issues = append(issues, fmt.Sprintf("p95 request latency increased from %.6g to %.6g ms", bt, ct))
+		issues = append(issues, p95Increase(bt, ct))
 	}
 	return issues
 }

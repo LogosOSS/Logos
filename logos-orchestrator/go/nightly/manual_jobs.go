@@ -21,6 +21,7 @@ type benchmarkTarget struct {
 type manualJob struct {
 	progress *sampleProgress
 	baseline data
+	recheck  *p95Capture
 	ctx      context.Context
 	target   benchmarkTarget
 	cancel   context.CancelFunc

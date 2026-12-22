@@ -47,7 +47,7 @@ func leaseHeld(ctx context.Context, conn *sql.Conn, pair int64) bool {
 	return maintenancelease.Held(ctx, conn, pair)
 }
 func journalJob(ctx context.Context, tx *sql.Tx, pair, job int64, kind string) error {
-	res, e := tx.ExecContext(ctx, `UPDATE nightly_benchmarks SET recovery=jsonb_set(CASE WHEN $2='trial'
+	res, e := tx.ExecContext(ctx, `UPDATE nightly_benchmarks SET recovery=jsonb_set(CASE WHEN $2 IN ('trial','p95_recheck_baseline','p95_recheck_candidate')
  THEN jsonb_set(recovery,'{trial_jobs}',COALESCE(recovery->'trial_jobs','[]'::jsonb)||to_jsonb($3::integer))
  ELSE recovery END,'{last_job_id}',to_jsonb($3::integer))
  WHERE model_provider_id=$1 AND enabled AND recovery IS NOT NULL AND status='running' AND window_revision=last_run_window_revision`, pair, kind, job)

@@ -227,20 +227,10 @@ func (a *API) waves(ctx context.Context, cluster *sql.Conn, limit int) error {
 		if len(selected) == 0 {
 			return nil
 		}
-		// All selected workers must finish restoring before the cluster lease is released.
-		results := make(chan error, len(selected))
-		var group sync.WaitGroup
-		for id := range selected {
-			group.Go(func() { results <- a.runPair(ctx, cluster, id) })
-		}
-		group.Wait()
-		close(results)
-		var aborted error
-		for err := range results {
-			aborted = errors.Join(aborted, err)
-		}
-		if aborted != nil {
-			return aborted
+		if err := runWave(ctx, selected, func(run context.Context, id int64) error {
+			return a.runPair(run, cluster, id)
+		}); err != nil {
+			return err
 		}
 		rows, e = a.schedules(ctx, false)
 		if e != nil {
@@ -259,6 +249,30 @@ func (a *API) waves(ctx context.Context, cluster *sql.Conn, limit int) error {
 			}
 		}
 	}
+}
+
+// A failed execution stops its siblings. Every worker must finish its own
+// restoration before the scheduler releases the cluster lease.
+func runWave(ctx context.Context, selected map[int64]int64, run func(context.Context, int64) error) error {
+	wave, cancel := context.WithCancel(ctx)
+	defer cancel()
+	failures := make(chan error, len(selected))
+	var group sync.WaitGroup
+	for id := range selected {
+		group.Go(func() {
+			if err := run(wave, id); err != nil {
+				cancel()
+				failures <- err
+			}
+		})
+	}
+	group.Wait()
+	close(failures)
+	var combined error
+	for err := range failures {
+		combined = errors.Join(combined, err)
+	}
+	return combined
 }
 
 func (a *API) runPair(ctx context.Context, cluster *sql.Conn, id int64) error {

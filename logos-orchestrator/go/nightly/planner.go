@@ -188,3 +188,48 @@ func candidates(current, incumbent data, attempted []data, limits, extra data) [
 		}
 	}
 }
+
+// A small tail-latency increase can justify trying a midpoint on one batching axis.
+// A multi-axis change cannot tell us which parameter caused the increase.
+func addMidpoint(search, current, params data) {
+	if len(params) != 1 {
+		return
+	}
+	for _, key := range []string{"max_num_seqs", "max_num_batched_tokens"} {
+		a, b := intSetting(current[key]), intSetting(params[key])
+		lo, hi := min(a, b), max(a, b)
+		if lo <= 0 || hi-lo < 2 {
+			continue
+		}
+		values := obj(search["refinements"])
+		if values == nil {
+			values = data{}
+			search["refinements"] = values
+		}
+		values[key] = lo + (hi-lo)/2
+	}
+}
+
+func pendingRefinements(search data, attempted []data) data {
+	values := data{}
+	for k, v := range obj(search["refinements"]) {
+		if !slices.ContainsFunc(attempted, func(p data) bool { return equal(p, data{k: v}) }) {
+			values[k] = v
+		}
+	}
+	return values
+}
+
+func nextRefinement(search data, attempted []data, limits data) data {
+	pending := pendingRefinements(search, attempted)
+	for _, key := range []string{"max_num_seqs", "max_num_batched_tokens"} {
+		n := intSetting(pending[key])
+		if n > 0 && n != intSetting(sub(limits, "current", key)) {
+			params := data{key: n}
+			if validateWorkerOverrides(params, limits, true) == nil {
+				return params
+			}
+		}
+	}
+	return nil
+}

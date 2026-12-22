@@ -138,25 +138,44 @@ func measureResult(m, b measurement) data {
 	return out
 }
 func (x *execution) checkEnvironment(ctx context.Context, s, search data, settings runSettings, expected data) (bool, error) {
+	return x.matchesEnvironment(ctx, s, search, settings, expected, false)
+}
+func (x *execution) matchesEnvironment(ctx context.Context, s, search data, settings runSettings, expected data, recheck bool) (bool, error) {
 	if search == nil {
-		return true, nil
+		return !recheck, nil
 	}
 	snap, e := x.api.Registry.Snapshot(x.target.Provider)
 	if e != nil || str(search["worker_session"]) != "" && snap.ID != str(search["worker_session"]) {
 		return false, e
 	}
-	if str(search["baseline_key"]) == "" {
+	if str(search["baseline_key"]) == "" && !recheck {
+		if !samePlacement(search, x.journal, runtimeData(snap)) {
+			delete(search, "recheck_devices")
+		}
 		return true, nil
+	}
+	if recheck && (!snap.HasStatus || sub(runtimeData(snap), "node_health", "healthy") == false || x.api.Registry.IsCordoned(x.target.Provider)) {
+		return false, nil
 	}
 	r, e := x.call(ctx, "get_runtime", nil)
 	if e != nil {
 		return false, e
 	}
+	after, err := x.api.Registry.Snapshot(x.target.Provider)
+	if err != nil || snap.ID != after.ID {
+		return false, err
+	}
 	l := laneNamed(r, str(x.journal["lane_id"]))
+	if recheck && (!healthyRuntime(r) || !idleForRecovery(x.journal, r)) {
+		return false, nil
+	}
 	cfg := maps.Clone(obj(x.journal["lane_config"]))
 	cfg["vllm_config"] = expected
 	if l["model"] != x.target.Name || !sameJSON(l["lane_config"], cfg) {
 		return false, nil
+	}
+	if str(search["baseline_key"]) == "" {
+		return samePlacement(search, x.journal, r), nil
 	}
 	key, e := baselineFingerprint(s, search, settings, x.journal, r, l)
 	return key == str(search["baseline_key"]), e
@@ -212,6 +231,7 @@ func (x *execution) search(ctx context.Context, s, r, l, limits data) (*snapshot
 	search["adaptive_baseline"] = base
 	seen := []data{{}}
 	if equal(obj(sub(search, "state", "adaptive_baseline")), base) {
+		search["refinements"] = maps.Clone(obj(sub(search, "state", "refinements")))
 		for _, v := range arr(sub(search, "state", "attempted_parameters")) {
 			seen = append(seen, obj(v))
 		}
@@ -222,6 +242,7 @@ func (x *execution) search(ctx context.Context, s, r, l, limits data) (*snapshot
 		return nil, nil, nil, e
 	}
 	search["worker_session"] = worker.ID
+	search["recheck_devices"] = l["occupied_gpu_devices"]
 	key, e := baselineFingerprint(s, search, baselineSettings(nil, &meta), x.journal, r, l)
 	if e != nil {
 		return nil, nil, nil, e

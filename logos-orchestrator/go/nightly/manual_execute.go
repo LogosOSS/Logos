@@ -385,54 +385,84 @@ func (a *API) runMeasurement(ctx context.Context, id int64, j *manualJob, s runS
 			config["workload"] = m
 			config["tool"] = "logos-frozen-replay-v1"
 		}
-		c, e := json.Marshal(config)
-		if e != nil {
-			return e
-		}
-		m, e := json.Marshal(metrics)
-		if e != nil {
-			return e
-		}
-		tx, e := a.DB.BeginTx(ctx, nil)
-		if e != nil {
-			return e
-		}
-		defer tx.Rollback()
-		var valid int
-		e = tx.QueryRowContext(ctx, `SELECT 1 FROM jobs WHERE id=$1 AND environment='model-provider-benchmark' AND status='running' AND coalesce(request_payload->>'recovery_fenced','false')!='true' FOR UPDATE`, id).Scan(&valid)
-		if errors.Is(e, sql.ErrNoRows) {
-			return errors.New("Benchmark cancelled or lease expired")
-		}
-		if e != nil {
-			return e
-		}
-		var measurementID int64
-		e = tx.QueryRowContext(ctx, `INSERT INTO model_provider_benchmarks(model_provider_id,configuration,dataset,sample_size,metrics,recorded_at) VALUES($1,$2::jsonb,$3,$4,$5::jsonb,coalesce($6::timestamptz,now())) RETURNING id`, j.target.Pair, string(c), dataset, s.Samples, string(m), end).Scan(&measurementID)
-		if e != nil {
-			return e
-		}
-		out := maps.Clone(progress)
-		if out == nil {
-			out = data{}
-		} else {
-			out["completed_runs"] = out["run_index"]
-		}
-		status, stage := "running", "between_runs"
-		if final {
-			status, stage = "success", "completed"
-		}
-		out["stage"], out["benchmark_id"] = stage, measurementID
-		raw, e := json.Marshal(out)
-		if e != nil {
-			return e
-		}
-		_, e = tx.ExecContext(ctx, "UPDATE jobs SET status=$2,result_payload=$3::jsonb,error_message=NULL,updated_at=now() WHERE id=$1", id, status, string(raw))
-		if e != nil {
-			return e
-		}
-		return tx.Commit()
+		result := benchmarkResult{job: id, samples: s.Samples, dataset: dataset, end: end, configuration: config, metrics: metrics}
+		return a.persistMeasurement(ctx, j, result, progress, final)
 	}
 	return fmt.Errorf("GuideLLM did not complete all %d requests successfully", s.Samples)
+}
+
+type benchmarkResult struct {
+	job                    int64
+	samples                int
+	dataset                string
+	end                    any
+	configuration, metrics data
+}
+
+func (a *API) persistMeasurement(ctx context.Context, j *manualJob, result benchmarkResult, progress data, final bool) error {
+	id := result.job
+	c, e := json.Marshal(result.configuration)
+	if e != nil {
+		return e
+	}
+	m, e := json.Marshal(result.metrics)
+	if e != nil {
+		return e
+	}
+	tx, e := a.DB.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	var valid int
+	e = tx.QueryRowContext(ctx, `SELECT 1 FROM jobs WHERE id=$1 AND environment='model-provider-benchmark' AND status='running' AND coalesce(request_payload->>'recovery_fenced','false')!='true' FOR UPDATE`, id).Scan(&valid)
+	if errors.Is(e, sql.ErrNoRows) {
+		return errors.New("Benchmark cancelled or lease expired")
+	}
+	if e != nil {
+		return e
+	}
+	out := maps.Clone(progress)
+	if out == nil {
+		out = data{}
+	} else {
+		out["completed_runs"] = out["run_index"]
+	}
+	status, stage := "running", "between_runs"
+	if final {
+		status, stage = "success", "completed"
+	}
+	out["stage"] = stage
+	var capture measurement
+	if j.recheck != nil {
+		// Diagnostics belong to the original trial and never enter the ranking.
+		capture.ID, capture.SampleSize = id, result.samples
+		if e = decode(c, &capture.Configuration); e != nil {
+			return e
+		}
+		if e = decode(m, &capture.Metrics); e != nil {
+			return e
+		}
+	} else {
+		var measurementID int64
+		e = tx.QueryRowContext(ctx, `INSERT INTO model_provider_benchmarks(model_provider_id,configuration,dataset,sample_size,metrics,recorded_at) VALUES($1,$2::jsonb,$3,$4,$5::jsonb,coalesce($6::timestamptz,now())) RETURNING id`, j.target.Pair, string(c), result.dataset, result.samples, string(m), result.end).Scan(&measurementID)
+		if e != nil {
+			return e
+		}
+		out["benchmark_id"] = measurementID
+	}
+	raw, e := json.Marshal(out)
+	if e != nil {
+		return e
+	}
+	_, e = tx.ExecContext(ctx, "UPDATE jobs SET status=$2,result_payload=$3::jsonb,error_message=NULL,updated_at=now() WHERE id=$1", id, status, string(raw))
+	if e != nil {
+		return e
+	}
+	if e = tx.Commit(); e == nil && j.recheck != nil {
+		j.recheck.result = capture
+	}
+	return e
 }
 
 func applied(want, got data) bool {
