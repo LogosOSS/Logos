@@ -72,6 +72,7 @@ type laneAge struct {
 }
 type residencyAction struct {
 	model, lane, target, command string
+	targetLane, targetCommand    string
 	level                        int
 	hostMB                       float64
 	drainLoadedAt                time.Time

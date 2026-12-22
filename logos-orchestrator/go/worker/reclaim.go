@@ -141,7 +141,13 @@ func (r *Registry) reclaim(s *session, target string, now time.Time, assumeWaiti
 			snap := s.Snapshot
 			snap.Runtime = rt
 			if plan := planCold(&session{Snapshot: snap}, target); plan != nil && hostFits(s.Runtime, plan.hostMB, s.pendingHost(target)) {
-				return s.residency.firstReclaim(selected, plan)
+				// Bind the guard and final recheck to the exact post-reclaim
+				// placement, including collision suffixes and wake targets.
+				next := s.residency.firstReclaim(selected, plan)
+				if next != nil {
+					next.targetLane, next.targetCommand = plan.lane, plan.action
+				}
+				return next
 			}
 		}
 	}
@@ -362,16 +368,10 @@ func (r *Registry) allowedResidency(ctx context.Context, s *session, a *residenc
 		return false
 	}
 	if a.target != "" {
-		targetLane := "planner-" + laneIDSuffix(a.target)
-		r.mu.Lock()
-		for _, l := range s.residency.rows {
-			if l.Model == a.target {
-				targetLane = l.ID
-				break
-			}
+		if a.targetLane == "" {
+			return false
 		}
-		r.mu.Unlock()
-		allowed, err = r.ColdGuards.ColdAllowed(ctx, s.Provider, a.target, targetLane, false)
+		allowed, err = r.ColdGuards.ColdAllowed(ctx, s.Provider, a.target, a.targetLane, r.coldApply && a.targetCommand == "add_lane")
 		if err != nil || !allowed {
 			return false
 		}
