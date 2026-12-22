@@ -18,17 +18,17 @@ const rollbackTag = "node-manager-rollback"
 func keepCoreImages(ctx context.Context, items []containerInfo) (string, error) {
 	tagged := map[string]string{}
 	counts := map[string]int{}
-	var previous string
+	var tags []string
 	for _, item := range items {
 		name, tag := imageParts(item.Config.Image)
 		if name == "" || item.Image == "" {
 			continue
 		}
 		if tag != "" {
-			counts[tag]++
-			if counts[tag] > counts[previous] {
-				previous = tag
+			if counts[tag] == 0 {
+				tags = append(tags, tag)
 			}
+			counts[tag]++
 		}
 		if tagged[name] == item.Image {
 			continue
@@ -37,7 +37,7 @@ func keepCoreImages(ctx context.Context, items []containerInfo) (string, error) 
 			log.Printf("different images running for %s, retaining the last image", name)
 		}
 		if _, err := docker(ctx, queryTimeout, nil, "tag", item.Image, name+":"+rollbackTag); err != nil {
-			return "", err
+			return "", fmt.Errorf("the image %s could not be kept for a rollback: %w", item.Config.Image, err)
 		}
 		tagged[name] = item.Image
 	}
@@ -46,6 +46,13 @@ func keepCoreImages(ctx context.Context, items []containerInfo) (string, error) 
 	}
 	if counts[rollbackTag] > 0 {
 		return "", nil
+	}
+	// Ties go to the first tag seen in the container list.
+	var previous string
+	for _, tag := range tags {
+		if counts[tag] > counts[previous] {
+			previous = tag
+		}
 	}
 	return previous, nil
 }

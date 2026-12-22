@@ -318,27 +318,36 @@ func recordError(ctx context.Context, c change, e engine, cause error) {
 	n := c.attempts() + 1
 	c.Record["attempts"] = n
 	if n >= 3 {
-		reason := fmt.Sprintf("the node manager failed %d times: %v", n, cause)
-		if c.stringValue("phase") == "rolling_back" {
-			err = c.finish("failed", "rollback_failed", reason)
-		} else if c.stringValue("phase") == "swapping" || c.stringValue("phase") == "verifying" {
-			if e.kind == "worker" {
-				c.captureLogs(ctx, e)
-				err = c.failOver("internal_error", reason)
-			} else {
-				err = c.failProject("internal_error", reason)
-			}
-		} else {
-			err = c.finish("failed", "internal_error", reason)
-		}
+		err = c.giveUp(ctx, e, fmt.Sprintf("the node manager failed %d times: %v", n, cause))
 	} else {
 		err = c.save()
 	}
 	if err != nil {
+		// A failed save can leave the old phase eligible for another pass.
 		log.Print(err)
+	} else if c.stringValue("phase") == "done" || c.attempts() == 0 {
+		// A persisted switch to rollback starts a fresh attempt budget.
+		return
 	}
-	if c.stringValue("phase") != "done" {
-		waitContext(ctx, time.Duration(n)*10*time.Second)
+	waitContext(ctx, time.Duration(n)*10*time.Second)
+}
+
+func (c change) giveUp(ctx context.Context, e engine, reason string) error {
+	switch c.stringValue("phase") {
+	case "rolling_back":
+		reason = "The rollback failed too: " + reason
+		if original := c.stringValue("message"); original != "" {
+			reason = strings.TrimRight(original, ".") + ". " + reason
+		}
+		return c.finish("failed", "rollback_failed", reason)
+	case "swapping", "verifying":
+		if e.kind == "worker" {
+			c.captureLogs(ctx, e)
+			return c.failOver("internal_error", reason)
+		}
+		return c.failProject("internal_error", reason)
+	default:
+		return c.finish("failed", "internal_error", reason)
 	}
 }
 
@@ -371,7 +380,7 @@ func serveDaemon(ctx context.Context) int {
 	}()
 	defer wg.Wait()
 	e := configuredEngine(false)
-	infoLog("node manager started on %s host for project %s", e.kind, e.project)
+	logStartup(e)
 	if e.kind == "worker" && setting("NODE_KEY", "") != "" && setting("ORCHESTRATOR_URL", "") != "" && serviceURL("ORCHESTRATOR_URL", "") == "" {
 		log.Print("Draining requires an HTTP or HTTPS address in NODE_MANAGER_ORCHESTRATOR_URL.")
 	}
@@ -386,6 +395,9 @@ func serveDaemon(ctx context.Context) int {
 		}
 	}
 	link := startLogosLink(ctx, e)
+	if link != nil {
+		defer link.join()
+	}
 	for ctx.Err() == nil {
 		reportFinished(ctx)
 		records, err := listRecords(dir)

@@ -66,7 +66,7 @@ func (e engine) fetchBundle(ctx context.Context, id, tag string) (string, string
 		return "", "", nil
 	}
 	if version != "1" {
-		return "", "", fmt.Errorf("manager image %s lacks a compatible Compose bundle (version %q)", image, version)
+		return "", "", fmt.Errorf("the image %s carries Compose files of layout %s. Update the node manager of this host to read this layout", image, version)
 	}
 	if e.self {
 		id = "self-" + id
@@ -90,8 +90,7 @@ func (e engine) fetchBundle(ctx context.Context, id, tag string) (string, string
 	}
 	defer docker(context.WithoutCancel(ctx), queryTimeout, nil, "rm", "-f", container)
 	if _, err = docker(ctx, queryTimeout, nil, "cp", container+":/compose/"+name, tmp); err != nil {
-		message := strings.ToLower(err.Error())
-		if e.self && e.kind != "agent_worker" && (strings.Contains(message, "could not find the file") || strings.Contains(message, "no such file or directory")) {
+		if e.self && e.kind != "agent_worker" && missingBundleFile(err) {
 			return "", "", nil
 		}
 		return "", "", fmt.Errorf("/compose/%s could not be copied out of %s: %w", name, image, err)
@@ -100,8 +99,11 @@ func (e engine) fetchBundle(ctx context.Context, id, tag string) (string, string
 	if err != nil {
 		return "", "", err
 	}
-	if !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > 1<<20 {
-		return "", "", errors.New("Compose bundle must be a nonempty regular file of at most 1 MiB")
+	if !info.Mode().IsRegular() {
+		return "", "", errors.New("Compose bundle must be a regular file")
+	}
+	if info.Size() < 1 || info.Size() > 1<<20 {
+		return "", "", fmt.Errorf("/compose/%s in %s is empty or too large (%d bytes, maximum 1 MiB)", name, image, info.Size())
 	}
 	data, err := os.ReadFile(tmp)
 	if err != nil {
@@ -112,6 +114,17 @@ func (e engine) fetchBundle(ctx context.Context, id, tag string) (string, string
 		return "", "", err
 	}
 	return path, fmt.Sprintf("%x", sha256.Sum256(data)), nil
+}
+
+// A missing CLI can also return "no such file or directory". Only trust the
+// copy command's own output when deciding whether to use the host file.
+func missingBundleFile(err error) bool {
+	failed, ok := errors.AsType[*dockerFailure](err)
+	if !ok {
+		return false
+	}
+	message := strings.ToLower(failed.output)
+	return strings.Contains(message, "could not find the file") || strings.Contains(message, "no such file or directory")
 }
 
 var pullDigest = regexp.MustCompile(`(?m)^Digest: sha256:([a-f0-9]{64})$`)

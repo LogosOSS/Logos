@@ -17,10 +17,13 @@ const composeLabel = "com.docker.compose.project.config_files"
 func (e engine) containers(ctx context.Context) ([]containerInfo, error) {
 	out, err := docker(ctx, queryTimeout, nil, "ps", "-a", "-q", "--no-trunc", "--filter", "label="+projectLabel+"="+e.project)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("docker ps failed: %w", err)
 	}
 	containers, err := inspectContainers(ctx, strings.Fields(out)...)
-	return slices.DeleteFunc(containers, func(c containerInfo) bool { return c.Config.Labels["com.docker.compose.oneoff"] == "True" }), err
+	if err != nil {
+		return nil, fmt.Errorf("docker inspect failed: %w", err)
+	}
+	return slices.DeleteFunc(containers, func(c containerInfo) bool { return c.Config.Labels["com.docker.compose.oneoff"] == "True" }), nil
 }
 
 func (e engine) replicas(service string) int {
@@ -105,7 +108,7 @@ func failedCoreStartup(item containerInfo, before []string) bool {
 func (e engine) checkProject(ctx context.Context, c change) (bool, []string, error) {
 	servicesRaw, err := e.compose(ctx, time.Minute, "", "config", "--services")
 	if err != nil {
-		return false, nil, observationError{err}
+		return false, nil, observationError{fmt.Errorf("docker compose config failed: %w", err)}
 	}
 	services := strings.Fields(servicesRaw)
 	items, err := e.containers(ctx)
@@ -199,7 +202,7 @@ func (e engine) verifyProject(ctx context.Context, c change) error {
 			if len(services) > 0 && c.stringValue("failure_logs") == "" {
 				args := append([]string{"logs", "--no-color", "--tail", "30"}, services...)
 				output, _ := e.compose(ctx, queryTimeout, "", args...)
-				c.Record["failure_logs"] = output[max(0, len(output)-6000):]
+				c.Record["failure_logs"] = failureLogTail(output)
 			}
 			return err
 		}

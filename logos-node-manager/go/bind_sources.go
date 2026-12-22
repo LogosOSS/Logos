@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -35,24 +36,24 @@ func (e engine) checkBindSources(ctx context.Context, tag string) error {
 	if json.Unmarshal([]byte(raw), &config) != nil || config.Services == nil {
 		return errors.New("docker compose config did not return a valid services object")
 	}
-	checked := map[string]bool{}
+	sources := requiredBinds(config.Services)
 	var missing []string
-	for service, def := range config.Services {
-		for _, mount := range def.Volumes {
-			create := mount.Bind.CreateHostPath
-			if mount.Type != "bind" || create == nil || *create || mount.Source == "" || def.Image == "" {
+	for _, source := range slices.Sorted(maps.Keys(sources)) {
+		bind := sources[source]
+		for _, image := range slices.Sorted(maps.Keys(bind.images)) {
+			exists, err := bindSourceExists(ctx, source, image)
+			if errors.Is(err, errImageUnavailable) {
 				continue
 			}
-			if _, ok := checked[mount.Source]; !ok {
-				exists, err := bindSourceExists(ctx, mount.Source, def.Image)
-				if err != nil {
-					return fmt.Errorf("cannot check bind source %s: %w", mount.Source, err)
+			if err != nil {
+				return fmt.Errorf("the bind mount %s could not be checked: %w", source, err)
+			}
+			if !exists {
+				for _, svc := range bind.services {
+					missing = append(missing, svc+": "+source)
 				}
-				checked[mount.Source] = exists
 			}
-			if !checked[mount.Source] {
-				missing = append(missing, service+": "+mount.Source)
-			}
+			break
 		}
 	}
 	if len(missing) == 0 {
@@ -61,6 +62,35 @@ func (e engine) checkBindSources(ctx context.Context, tag string) error {
 	slices.Sort(missing)
 	return fmt.Errorf("required bind sources are missing on the host: %s", strings.Join(missing, ", "))
 }
+
+// A source may be shared by active and inactive services. An image that
+// was not pulled cannot establish whether Docker will accept the mount.
+type requiredBind struct {
+	images   map[string]bool
+	services []string
+}
+
+func requiredBinds(services map[string]projectServiceConfig) map[string]*requiredBind {
+	sources := map[string]*requiredBind{}
+	for svc, def := range services {
+		for _, mount := range def.Volumes {
+			create := mount.Bind.CreateHostPath
+			if mount.Type != "bind" || create == nil || *create || mount.Source == "" || def.Image == "" {
+				continue
+			}
+			bind := sources[mount.Source]
+			if bind == nil {
+				bind = &requiredBind{images: map[string]bool{}}
+				sources[mount.Source] = bind
+			}
+			bind.images[def.Image] = true
+			bind.services = append(bind.services, svc)
+		}
+	}
+	return sources
+}
+
+var errImageUnavailable = errors.New("bind probe image unavailable")
 
 func bindSourceExists(ctx context.Context, source, image string) (bool, error) {
 	name := "nm-bind-check-" + rand.Text()
@@ -79,7 +109,7 @@ func bindSourceExists(ctx context.Context, source, image string) (bool, error) {
 	case strings.Contains(message, "no such image"), strings.Contains(message, "unable to find image"):
 		// Inactive services can be listed without an image pulled on this host.
 		log.Printf("skipped check of %s: %s is not installed", source, image)
-		return true, nil
+		return false, errImageUnavailable
 	default:
 		return false, err
 	}

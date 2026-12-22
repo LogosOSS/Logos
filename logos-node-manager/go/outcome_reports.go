@@ -122,7 +122,7 @@ func (p pendingOutcome) deliver(ctx context.Context, directory string) {
 		switch {
 		case err == nil:
 			// A reply received during shutdown still counts. Save it before the next start.
-			if err = markReported(directory, p.id); err != nil {
+			if err = markReported(directory, r); err != nil {
 				log.Print(err)
 				return
 			}

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 const queryTimeout = 30 * time.Second
@@ -160,43 +161,79 @@ func docker(ctx context.Context, timeout time.Duration, env map[string]string, a
 		return "", err
 	}
 	cmd := dockerCommand(args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = os.Environ()
 	for key, value := range env {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
+	stdout, stderr, err := runDocker(ctx, cmd, 10*time.Second)
+	// A logs command can return useful output even on a nonzero exit.
+	if args[0] == "logs" || args[0] == "compose" && slices.Contains(args, "logs") {
+		out := strings.TrimRightFunc(stdout, unicode.IsSpace)
+		warnings := strings.TrimRightFunc(stderr, unicode.IsSpace)
+		if out != "" && warnings != "" {
+			out += "\n"
+		}
+		return out + warnings, err
+	}
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("docker: command not found: %w", err)
+		}
+		if _, exited := errors.AsType[*exec.ExitError](err); !exited {
+			return "", err
+		}
+		lines := strings.Split(strings.TrimSpace(stderr+"\n"+stdout), "\n")
+		return "", &dockerFailure{args[0], err, strings.Join(lines[max(0, len(lines)-12):], "\n")}
+	}
+	return strings.TrimSpace(stdout), nil
+}
+
+// Keep both streams separate until the caller chooses how to report a failure.
+func runDocker(ctx context.Context, cmd *exec.Cmd, grace time.Duration) (string, string, error) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Start(); err != nil {
-		return "", err
+		return "", "", err
 	}
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() {
+		defer close(done)
+		done <- cmd.Wait()
+	}()
 	var err error
 	select {
 	case err = <-done:
-	case <-ctx.Done():
-		// Give Compose time to release its locks and stop the complete process group.
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-		timer := time.NewTimer(10 * time.Second)
-		select {
-		case <-done:
-			timer.Stop()
-		case <-timer.C:
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			<-done
+		// A failed CLI can exit before the deadline. WaitDelay reports
+		// ErrWaitDelay for status zero and ExitError for other statuses.
+		if err != nil && syscall.Kill(-cmd.Process.Pid, 0) == nil {
+			stopDockerGroup(cmd.Process.Pid, done, grace)
 		}
-		return "", ctx.Err()
+	case <-ctx.Done():
+		stopDockerGroup(cmd.Process.Pid, done, grace)
+		err = ctx.Err()
 	}
-	if err != nil {
-		lines := strings.Split(strings.TrimSpace(stderr.String()+"\n"+stdout.String()), "\n")
-		return "", &dockerFailure{args[0], err, strings.Join(lines[max(0, len(lines)-12):], "\n")}
+	return stdout.String(), stderr.String(), err
+}
+
+// WaitDelay can close inherited pipes before the grace period expires. Even
+// after the CLI has been reaped a Compose plugin may still hold its locks.
+func stopDockerGroup(pid int, done <-chan error, grace time.Duration) {
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-done:
+		if syscall.Kill(-pid, 0) != nil {
+			return
+		}
+		<-timer.C
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	case <-timer.C:
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		<-done
 	}
-	if args[0] == "logs" || args[0] == "compose" && slices.Contains(args, "logs") {
-		return strings.TrimSpace(stdout.String() + "\n" + stderr.String()), nil
-	}
-	return strings.TrimSpace(stdout.String()), nil
 }
 
 func (e engine) compose(ctx context.Context, timeout time.Duration, tag string, args ...string) (string, error) {
@@ -249,9 +286,22 @@ func inspectContainers(ctx context.Context, ids ...string) ([]containerInfo, err
 	if err != nil {
 		return nil, err
 	}
-	var result []containerInfo
-	err = json.Unmarshal([]byte(output), &result)
-	return result, err
+	var raw []*containerInfo
+	if err := json.Unmarshal([]byte(output), &raw); err != nil {
+		return nil, fmt.Errorf("docker inspect returned unexpected output: %w", err)
+	}
+	// A null response is not evidence that the project has no containers.
+	if raw == nil {
+		return nil, errors.New("docker inspect returned unexpected output: null")
+	}
+	result := make([]containerInfo, 0, len(raw))
+	for _, item := range raw {
+		if item == nil {
+			return nil, errors.New("docker inspect returned unexpected output: null container")
+		}
+		result = append(result, *item)
+	}
+	return result, nil
 }
 
 func inspectOne(ctx context.Context, id string) (*containerInfo, error) {

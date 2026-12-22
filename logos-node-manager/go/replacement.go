@@ -154,12 +154,19 @@ func (c change) swapContainer(ctx context.Context, e engine) error {
 	return c.advance("verifying", "started container "+after.ID)
 }
 
+// Limit the persisted log and its status report by characters so the first
+// retained character is never a fragment of a UTF-8 sequence.
+func failureLogTail(logs string) string {
+	tail := []rune(logs)
+	return string(tail[max(0, len(tail)-6000):])
+}
+
 func (c change) captureLogs(ctx context.Context, e engine) {
 	if e.self {
 		return
 	}
 	logs, _ := docker(ctx, queryTimeout, nil, "logs", "--tail", "40", e.container)
-	c.Record["failure_logs"] = logs[max(0, len(logs)-6000):]
+	c.Record["failure_logs"] = failureLogTail(logs)
 }
 
 func (c change) rollback(ctx context.Context, e engine, fileKey string) error {

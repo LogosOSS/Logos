@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"path/filepath"
@@ -23,6 +24,7 @@ type sentReport struct {
 type logosLink struct {
 	endpoint, key, kind, directory string
 	wake                           chan struct{}
+	workers                        sync.WaitGroup
 	mu                             sync.Mutex
 	rejected                       []map[string]string
 	known                          string
@@ -34,17 +36,33 @@ type logosLink struct {
 
 func startLogosLink(ctx context.Context, e engine) *logosLink {
 	base := serviceURL("LOGOS_URL", "/api/deployments/deployer")
-	key := setting("DEPLOYER_KEY", "")
+	credential := "DEPLOYER_KEY"
 	if e.kind == "worker" {
-		key = setting("NODE_KEY", "")
+		credential = "NODE_KEY"
 	}
+	key := setting(credential, "")
 	if base == "" || key == "" {
 		return nil
 	}
 	l := &logosLink{endpoint: base, key: key, kind: e.kind, directory: filepath.Join(stateDirectory(), "deployments"), wake: make(chan struct{}, 1), sent: make(map[string]sentReport)}
-	go l.intake(ctx)
-	go l.reporter(ctx)
+	l.workers.Go(func() { l.intake(ctx) })
+	l.workers.Go(func() { l.reporter(ctx) })
 	return l
+}
+
+// Let both requests unwind and persist any reply already received at shutdown.
+// Bound the grace period in case the state directory is unavailable.
+func (l *logosLink) join() {
+	done := make(chan struct{})
+	go func() {
+		l.workers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		log.Print("Timed out waiting for the deployment link to stop")
+	}
 }
 
 func (l *logosLink) post(ctx context.Context, call string, body map[string]any, timeout time.Duration) (map[string]any, error) {
@@ -167,6 +185,11 @@ func (l *logosLink) prefetch(ctx context.Context, e engine) bool {
 	}
 	report("downloading", "")
 	if err := e.prefetch(ctx, a.tag); err != nil {
+		// Pull failures already include progress in the worker log. Failures
+		// inspecting images and preparing Compose also need a local warning.
+		if _, ok := errors.AsType[*dockerFailure](err); ok && ctx.Err() == nil {
+			log.Printf("An early download of tag %s failed: %s", a.tag, dockerTail(err, 4))
+		}
 		report("failed", err.Error())
 	} else {
 		report("downloaded", "")
@@ -198,8 +221,7 @@ func snapshot(r Record) map[string]any {
 	for _, k := range []string{"id", "phase", "requested_at", "started_at", "finished_at"} {
 		data[k] = r[k]
 	}
-	logs := []rune(r.stringValue("failure_logs"))
-	data["failure_logs"] = string(logs[max(0, len(logs)-6000):])
+	data["failure_logs"] = failureLogTail(r.stringValue("failure_logs"))
 	events, _ := r["events"].([]any)
 	all := make([]map[string]string, 0, len(events))
 	for _, item := range events {
@@ -219,10 +241,20 @@ func reportDigest(r Record) string {
 	return fmt.Sprintf("%s/%s/%d/%s", r.stringValue("phase"), r.stringValue("outcome"), len(events), last)
 }
 
-func markReported(directory, id string) error {
-	r, err := loadRecord(directory, id)
+func markReported(directory string, sent Record) error {
+	r, err := loadRecord(directory, sent.stringValue("id"))
 	if err != nil || r == nil || r["phase"] != "done" || r["reported_at"] != nil {
 		return err
+	}
+	// Pruning can free an identifier while the report is in flight.
+	// The response belongs to the original deployment only.
+	if (r["from_logos"] == true) != (sent["from_logos"] == true) {
+		return nil
+	}
+	for _, field := range []string{"tag", "requested_at", "finished_at"} {
+		if r.stringValue(field) != sent.stringValue(field) {
+			return nil
+		}
 	}
 	r["reported_at"] = utcNow()
 	return saveRecord(directory, r)
@@ -280,7 +312,7 @@ func (l *logosLink) report(ctx context.Context) error {
 			continue
 		}
 		if r["phase"] == "done" {
-			if err = markReported(l.directory, id); err != nil {
+			if err = markReported(l.directory, r); err != nil {
 				return err
 			}
 			delete(l.sent, id)
@@ -304,25 +336,31 @@ func (l *logosLink) report(ctx context.Context) error {
 }
 
 func (l *logosLink) reporter(ctx context.Context) {
+	const reportLoop = 2 * time.Second
 	failures := 0
+	lastProblem := ""
 	for ctx.Err() == nil {
-		err := l.report(ctx)
-		if err != nil {
+		start := time.Now()
+		if err := l.report(ctx); err != nil {
 			failures++
-			if ctx.Err() == nil {
+			if err.Error() != lastProblem && ctx.Err() == nil {
 				log.Print(err)
+				lastProblem = err.Error()
 			}
-			if waitContext(ctx, retryAfter(failures, 5*time.Second)) != nil {
+			// The retry window starts with the attempt, including the HTTP timeout.
+			delay := retryAfter(failures, 5*time.Second) - time.Since(start)
+			if waitContext(ctx, max(reportLoop, delay)) != nil {
 				return
 			}
 			continue
 		}
 		failures = 0
+		lastProblem = ""
 		select {
 		case <-ctx.Done():
 			return
 		case <-l.wake:
-		case <-time.After(2 * time.Second):
+		case <-time.After(reportLoop):
 		}
 	}
 }
