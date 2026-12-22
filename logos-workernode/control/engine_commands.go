@@ -145,6 +145,45 @@ func needsRestart(a, b lane.Config) bool {
 	return a.Model != b.Model || a.GPUs != b.GPUs || av.TP != bv.TP || av.MaxLen != bv.MaxLen || av.MaxSeqs != bv.MaxSeqs || av.Dtype != bv.Dtype || av.Quant != bv.Quant || av.KVType != bv.KVType || av.Eager != bv.Eager || av.Attention != bv.Attention || av.NoReduce != bv.NoReduce || av.Offload != bv.Offload || av.AutoTools != bv.AutoTools || av.ToolParser != bv.ToolParser || av.ReasoningParser != bv.ReasoningParser || !slices.Equal(av.Args, bv.Args)
 }
 
+// A planner may omit a static lane. Explicit updates still apply to it,
+// without making its devices available to automatic placement.
+func (e *laneEngine) snapshotApply(next map[string]lane.Config) (map[string]laneStart, map[string]bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.reserved != nil || len(e.nightly) > 0 {
+		return nil, nil, errors.New("a GPU reservation blocks replacing the lane set")
+	}
+	old := map[string]laneStart{}
+	static := map[string]bool{}
+	for id, l := range e.lanes {
+		old[id] = l.restartConfig()
+		if !l.static {
+			continue
+		}
+		static[id] = true
+		requested, present := next[id]
+		if !present {
+			next[id] = l.config
+			continue
+		}
+		if requested.GPUs == "" {
+			requested.GPUs = l.config.GPUs
+		}
+		if parallelLayoutChanged(l.config, requested) {
+			requested.AutoTP = false
+		}
+		checked, err := requested.WithOverrides(nil, e.cfg.Engines.VLLM.DisableSleep)
+		if err != nil {
+			return nil, nil, err
+		}
+		next[id] = checked
+	}
+	if limit := e.cfg.Worker.MaxLanes; limit > 0 && len(next) > limit {
+		return nil, nil, fmt.Errorf("MAX_LANES limit reached (%d)", limit)
+	}
+	return old, static, nil
+}
+
 func (e *laneEngine) apply(ctx context.Context, desired []lane.Config) (map[string]any, error) {
 	next := map[string]lane.Config{}
 	for _, c := range desired {
@@ -153,23 +192,11 @@ func (e *laneEngine) apply(ctx context.Context, desired []lane.Config) (map[stri
 		}
 		next[c.LaneID()] = c
 	}
-	e.mu.Lock()
-	if e.reserved != nil || len(e.nightly) > 0 {
-		e.mu.Unlock()
-		return nil, errors.New("a GPU reservation blocks replacing the lane set")
+	old, static, err := e.snapshotApply(next)
+	if err != nil {
+		return nil, err
 	}
-	old := map[string]laneStart{}
-	for id, l := range e.lanes {
-		old[id] = l.restartConfig()
-		if l.static {
-			next[id] = l.config
-		}
-	}
-	maxLanes := e.cfg.Worker.MaxLanes
-	e.mu.Unlock()
-	if maxLanes > 0 && len(next) > maxLanes {
-		return nil, fmt.Errorf("MAX_LANES limit reached (%d)", maxLanes)
-	}
+	var restarted []string
 	var removed []laneStart
 	var added []lane.Config
 	actions := []map[string]string{}
@@ -180,6 +207,9 @@ func (e *laneEngine) apply(ctx context.Context, desired []lane.Config) (map[stri
 			before := old[id]
 			if present && !needsRestart(before.Config, c) {
 				actions = append(actions, map[string]string{"action": "unchanged", "lane_id": id, "model": c.Model, "details": ""})
+				continue
+			}
+			if static[id] {
 				continue
 			}
 			if err := e.remove(ctx, id, before.Model); err != nil {
@@ -193,7 +223,7 @@ func (e *laneEngine) apply(ctx context.Context, desired []lane.Config) (map[stri
 		for _, id := range slices.Sorted(maps.Keys(next)) {
 			c := next[id]
 			before, present := old[id]
-			if present && !needsRestart(before.Config, c) {
+			if static[id] || present && !needsRestart(before.Config, c) {
 				continue
 			}
 			request := inheritedLane(c)
@@ -210,13 +240,32 @@ func (e *laneEngine) apply(ctx context.Context, desired []lane.Config) (map[stri
 			}
 			actions = append(actions, map[string]string{"action": op, "lane_id": id, "model": c.Model, "details": ""})
 		}
+		for _, id := range slices.Sorted(maps.Keys(static)) {
+			c, before := next[id], old[id]
+			if !needsRestart(before.Config, c) {
+				continue
+			}
+			if _, err := e.replaceLane(ctx, before, laneStart{Config: c}, false, nil); err != nil {
+				return err
+			}
+			restarted = append(restarted, id)
+			actions = append(actions, map[string]string{"action": "restarted", "lane_id": id, "model": c.Model, "details": ""})
+		}
 		return nil
 	}
-	err := applyOne()
+	err = applyOne()
 	rolled := false
 	if err != nil {
 		errs = append(errs, err.Error())
-		rolled = true
+		rolled = !errors.Is(err, errRestoreFailed)
+		for _, id := range restarted {
+			previous := old[id]
+			previous.restore = true
+			if _, err := e.replaceLane(ctx, laneStart{Config: next[id]}, previous, false, nil); err != nil {
+				errs = append(errs, err.Error())
+				rolled = false
+			}
+		}
 		for _, c := range added {
 			if err := e.remove(ctx, c.LaneID(), c.Model); err != nil {
 				errs = append(errs, err.Error())

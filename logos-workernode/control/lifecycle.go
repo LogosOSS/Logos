@@ -137,7 +137,8 @@ func (e *laneEngine) claimLocked(request laneStart, static bool, budget *budgetO
 	}
 	// Compare a changed default's parallel layout before validating it against
 	// the former GPU pin. A wider default must not prevent crash recovery.
-	if replacing != nil {
+	recovering := replacing != nil && replacing.transition == "recovering"
+	if recovering {
 		original.GPUs = ""
 	}
 	c, err := original.WithOverrides(overrides, e.cfg.Engines.VLLM.DisableSleep)
@@ -149,7 +150,7 @@ func (e *laneEngine) claimLocked(request laneStart, static bool, budget *budgetO
 		return nil, lane.Launch{}, errors.New("vLLM lanes require nvidia-smi for GPU accounting")
 	}
 	c = c.WithAutoTP(snap, e.profiles[c.Model])
-	if replacing != nil {
+	if recovering {
 		c.GPUs = replacing.config.GPUs
 		if parallelLayoutChanged(c, replacing.config) {
 			c = replacing.config
@@ -445,6 +446,9 @@ func (e *laneEngine) beginTransition(ctx context.Context, id, target, expected s
 			return nil, err
 		}
 	}
+	if target == "restarting" {
+		target = "stopping"
+	}
 	l.transition = target
 	e.changedLocked()
 	return l, nil
@@ -598,7 +602,7 @@ func parallelLayoutChanged(a, b lane.Config) bool {
 
 // A reload explicitly hands the lane back to node defaults. Resolve topology
 // before taking down the old process and only commit inheritance on success.
-func (e *laneEngine) reloadConfig(previous laneStart) (laneStart, error) {
+func (e *laneEngine) reloadConfig(previous laneStart, static bool) (laneStart, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	c := previous.Config
@@ -606,7 +610,9 @@ func (e *laneEngine) reloadConfig(previous laneStart) (laneStart, error) {
 		c.Engine = *previous.inherited
 	}
 	c.AutoTP = true
-	c.GPUs = ""
+	if !static {
+		c.GPUs = ""
+	}
 	next := inheritedLane(c)
 	desired, err := c.WithOverrides(e.cfg.Engines.VLLM.Overrides[c.Model], e.cfg.Engines.VLLM.DisableSleep)
 	if err != nil {
@@ -619,14 +625,14 @@ func (e *laneEngine) reloadConfig(previous laneStart) (laneStart, error) {
 	return next, nil
 }
 
-func (e *laneEngine) plannedRestart(previous laneStart, desired lane.Config, params map[string]any) (laneStart, error) {
+func (e *laneEngine) plannedRestart(previous laneStart, desired lane.Config, params map[string]any, static bool) (laneStart, error) {
 	if !reflect.DeepEqual(desired, previous.Config) {
 		return laneStart{Config: desired}, nil
 	}
 	if params["force_restart"] != true || params["from_node_config"] != true || params["nightly_gpu_budget"] == true {
 		return previous, nil
 	}
-	next, err := e.reloadConfig(previous)
+	next, err := e.reloadConfig(previous, static)
 	if err == nil && parallelLayoutChanged(previous.Config, next.Config) {
 		err = e.checkLayout(next.Config)
 	}
@@ -640,12 +646,13 @@ func (e *laneEngine) reconfigure(ctx context.Context, id string, p map[string]an
 		e.mu.Unlock()
 		return nil, fmt.Errorf("lane %q not found", id)
 	}
-	if l.static || l.transition != "" || ((p["require_idle"] == true || p["force_restart"] == true) && l.active != 0) {
+	if l.transition != "" || l.state == "starting" {
 		e.mu.Unlock()
-		return nil, errors.New("a static or busy lane cannot be reconfigured")
+		return nil, errors.New("a busy lane cannot be reconfigured")
 	}
 	old := l.config
 	previous := l.restartConfig()
+	active := l.active
 	st := e.laneStatusLocked(l)
 	e.mu.Unlock()
 	updates := object(p["updates"])
@@ -665,8 +672,8 @@ func (e *laneEngine) reconfigure(ctx context.Context, id string, p map[string]an
 	}
 	// A dynamic lane's placement was computed for its previous layout.
 	// Validate a new layout against an explicit update or the worker pool.
-	// Static lanes are rejected above.
-	reusePin := updates["gpu_devices"] == nil
+	// Static lanes retain their configured devices across topology changes.
+	reusePin := !l.static && updates["gpu_devices"] == nil
 	if reusePin {
 		raw["gpu_devices"] = ""
 	}
@@ -690,7 +697,10 @@ func (e *laneEngine) reconfigure(ctx context.Context, id string, p map[string]an
 	if p["force_restart"] != true && !needsRestart(old, desired) && (p["require_idle"] != true || reflect.DeepEqual(old.Engine, desired.Engine)) {
 		return st, nil
 	}
-	next, err := e.plannedRestart(previous, desired, p)
+	if active != 0 && (p["require_idle"] == true || p["force_restart"] == true) {
+		return nil, errors.New("a busy lane cannot be reconfigured")
+	}
+	next, err := e.plannedRestart(previous, desired, p, l.static)
 	if err != nil {
 		return nil, err
 	}
@@ -709,35 +719,55 @@ func (e *laneEngine) reconfigure(ctx context.Context, id string, p map[string]an
 			return nil, err
 		}
 	}
-	if err = e.remove(ctx, id, old.Model); err != nil {
-		return nil, err
-	}
-	var budget *budgetObservation
-	if nightly {
-		budget, err = e.observeBudget(ctx, 0, minimum)
-	}
-	if err == nil {
-		st, err = e.start(ctx, next, false, budget)
-	}
-	if err != nil {
-		var restore *budgetObservation
-		var restoreErr error
-		if nightly {
-			restore, restoreErr = e.observeBudget(ctx, 0, minimum)
-		}
-		if restoreErr == nil {
-			previous.restore = true
-			_, restoreErr = e.start(ctx, previous, false, restore)
-		}
-		if restoreErr != nil {
-			return nil, fmt.Errorf("reconfiguration failed: %v; restore failed: %w", err, restoreErr)
-		}
-		return nil, err
-	}
-	if p["force_restart"] == true {
+	st, err = e.replaceLane(ctx, previous, next, nightly, minimum)
+	if err == nil && p["force_restart"] == true {
 		st["restarted"] = true
 	}
-	return st, nil
+	return st, err
+}
+
+var errRestoreFailed = errors.New("restore failed")
+
+// Keep the lane ID, port and capacity slot reserved during a planned restart.
+// An unsuccessful launch restores the previous settings and static flag.
+func (e *laneEngine) replaceLane(ctx context.Context, previous, next laneStart, nightly bool, minimum map[int]float64) (map[string]any, error) {
+	id := previous.LaneID()
+	l, err := e.beginTransition(ctx, id, "restarting", previous.Model)
+	if err != nil {
+		return nil, err
+	}
+	defer e.endTransition(l)
+	if err = e.waitIdle(ctx, l, 2*time.Minute); err != nil {
+		return nil, err
+	}
+	if err = e.stop(l); err != nil {
+		return nil, err
+	}
+	e.gpu.Poll(ctx)
+	start := func(request laneStart) (map[string]any, error) {
+		var budget *budgetObservation
+		if nightly {
+			observation, err := e.observeBudget(ctx, 0, minimum)
+			if err != nil {
+				return nil, err
+			}
+			budget = observation
+		}
+		return e.spawn(ctx, request, l.static, budget, true, true, l)
+	}
+	status, err := start(next)
+	if err == nil {
+		return status, nil
+	}
+	previous.restore = true
+	if _, restoreErr := start(previous); restoreErr != nil {
+		// The previous handle still holds the slot for the recovery loop.
+		e.mu.Lock()
+		l.state = "error"
+		e.mu.Unlock()
+		return nil, fmt.Errorf("reconfiguration failed: %v; %w: %w", err, errRestoreFailed, restoreErr)
+	}
+	return nil, err
 }
 
 // Check the allowed devices before stopping the current process. The claim
@@ -761,6 +791,9 @@ func (e *laneEngine) checkLayout(c lane.Config) error {
 	allowed := lane.Indices(e.cfg.Worker.GPUs, usable)
 	if modelPool, _ := e.cfg.Logos.Overrides[c.Model]["gpu_devices"].(string); modelPool != "" {
 		allowed = lane.Indices(modelPool, allowed)
+	}
+	if c.GPUs != "" {
+		allowed = lane.Indices(c.GPUs, allowed)
 	}
 	if len(usable) == 0 || len(allowed) < n {
 		return errors.New("too few usable GPUs for parallel layout")
