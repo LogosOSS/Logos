@@ -133,29 +133,11 @@ func TestP95ReplayOnReservedWorkerCompletesBothArmsAndRestores(t *testing.T) {
 	session := recheckWorker(t, ctx, r, &seqs)
 	var mu sync.Mutex
 	var measurements []int32
-	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		id := r.BenchmarkTrial(28, "demo")
-		if _, ok := signedProvider(a.Secret, req, id, "demo"); !ok {
-			t.Error("measurement escaped its pinned job")
-			w.WriteHeader(403)
-			return
-		}
-		if req.Header.Get(phaseHeader) == "warmup" {
-			fmt.Fprint(w, `{"choices":[]}`)
-			return
-		}
+	meta := replayWorkload(t, ctx, &a, func() {
 		mu.Lock()
 		measurements = append(measurements, seqs.Load())
 		mu.Unlock()
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":4}}\n\ndata: [DONE]\n\n")
-	}))
-	defer gateway.Close()
-	t.Setenv("LOGOS_BENCHMARK_INTERNAL_BASE_URL", gateway.URL)
-	meta, err := a.save(ctx, snapshot{Model: 7, ModelName: "demo", Name: "fixture", Provenance: "synthetic"}, []data{{"source_log_id": -1, "body": data{"messages": []any{data{"role": "user", "content": "ok"}}, "max_tokens": 8}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
 	check := p95Recheck{
 		search:   data{"worker_session": session, "recheck_devices": "0", "workload_id": meta.ID, "series_key": "series"},
 		original: p95Run(1, 500, 1000, 16), candidate: p95Run(2, 450, 1040, 20),
@@ -206,4 +188,34 @@ func TestP95ReplayOnReservedWorkerCompletesBothArmsAndRestores(t *testing.T) {
 	if err != nil || !verified {
 		t.Fatal("diagnostics not attached exclusively to original trial", err)
 	}
+}
+
+// All measurement requests must stay pinned to the reserved job, including
+// failed baselines. Only measured requests count towards the observed order.
+func replayWorkload(t *testing.T, ctx context.Context, a *API, onMeasurement func()) snapshot {
+	t.Helper()
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		id := a.Registry.BenchmarkTrial(28, "demo")
+		if _, ok := signedProvider(a.Secret, req, id, "demo"); !ok {
+			t.Error("measurement escaped its pinned job")
+			w.WriteHeader(403)
+			return
+		}
+		if req.Header.Get(phaseHeader) == "warmup" {
+			fmt.Fprint(w, `{"choices":[]}`)
+			return
+		}
+		if onMeasurement != nil {
+			onMeasurement()
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":4}}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(gateway.Close)
+	t.Setenv("LOGOS_BENCHMARK_INTERNAL_BASE_URL", gateway.URL)
+	meta, err := a.save(ctx, snapshot{Model: 7, ModelName: "demo", Name: "fixture", Provenance: "synthetic"}, []data{{"source_log_id": -1, "body": data{"messages": []any{data{"role": "user", "content": "ok"}}, "max_tokens": 8}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return meta
 }

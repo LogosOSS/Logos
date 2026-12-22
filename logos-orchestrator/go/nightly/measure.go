@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+var errNoMeasurement = errors.New("No measurement was recorded")
+
 func (x *execution) jobResult(ctx context.Context, id int64) (int64, error) {
 	var measurement sql.NullInt64
 	var state string
@@ -24,6 +26,9 @@ func (x *execution) jobResult(ctx context.Context, id int64) (int64, error) {
 		}
 		if info.Valid {
 			return 0, errors.New(info.String)
+		}
+		if state == "success" {
+			return 0, errNoMeasurement
 		}
 		return 0, errors.New("benchmark did not complete")
 	}
@@ -159,6 +164,9 @@ func (x *execution) trial(ctx context.Context, s, search data, meta *snapshot, b
 			}
 			var result int64
 			result, e = x.awaitJob(ctx, id, done)
+			if index == 0 && errors.Is(e, errNoMeasurement) {
+				e = errors.New("No baseline measurement was recorded")
+			}
 			d["job_id"] = id
 			if e == nil {
 				m, e := x.api.measurement(ctx, x.pair, result)
