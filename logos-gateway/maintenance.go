@@ -103,6 +103,11 @@ func (a *admission) reconcileStale(ctx context.Context) error {
  settled_cost_micro_cents=0,cost_finalized=true,error_message='gateway reservation abandoned (stale)'
  WHERE result_status IS NULL AND request_id LIKE 'gw-%' AND cost_finalized
  AND timestamp_response IS NULL
+ AND (request_id NOT LIKE 'gw-agent-%' OR NOT EXISTS (
+  SELECT FROM agent_sessions s
+  WHERE s.id=CASE WHEN pg_input_is_valid(classification_statistics #>> '{source,session_id}','bigint')
+                  THEN (classification_statistics #>> '{source,session_id}')::bigint END
+   AND s.status IN ('starting','running') AND COALESCE(s.error,'') NOT LIKE 'cancel_requested:%'))
  AND timestamp_request < now()-make_interval(mins=>$1)`, a.config.staleMinutes)
 	return err
 }

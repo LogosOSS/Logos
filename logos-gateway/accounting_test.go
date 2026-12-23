@@ -206,6 +206,34 @@ func TestAccountingPostgres(t *testing.T) {
 		}
 	}
 	assertRow(id, 56000, "success", 3, true)
+	t.Run("large responses without usage retain direct and batch fallback rules", func(t *testing.T) {
+		body := strings.NewReader(`{"data":[{"embedding":[` + strings.Repeat("0,", jsonCaptureLimit/2) + `0]}]}`)
+		large := capture{tokenOperation: true}
+		if err := g.relayJSON(ctx, httptest.NewRecorder(), d, readUpstream(ctx, body), &large, &timing{}, true); err != nil {
+			t.Fatal(err)
+		}
+		direct := newRow()
+		if err := g.settle(direct, times, large, ""); err != nil {
+			t.Fatal(err)
+		}
+		assertBilling(direct, defaultEstimateMicroCents, "fallback_missing_usage")
+
+		batch, err := g.reserve(context.WithValue(ctx, batchPriorityKey{}, k.id), k, d, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = db.Exec("DELETE FROM log_entry WHERE id=$1", batch) })
+		if err := g.settle(batch, times, large, ""); err != nil {
+			t.Fatal(err)
+		}
+		var unpriced bool
+		err = db.QueryRowContext(ctx, `SELECT cost_finalized AND settled_cost_micro_cents IS NULL
+			AND classification_statistics #>> '{billing,issue}' = 'unknown_price'
+			FROM log_entry WHERE id=$1`, batch).Scan(&unpriced)
+		if err != nil || !unpriced {
+			t.Fatalf("batch line without usage: unpriced=%v, error=%v", unpriced, err)
+		}
+	})
 	t.Run("image tool settled once with both model prices", func(t *testing.T) {
 		var toolModel int
 		if err := db.QueryRowContext(ctx, "INSERT INTO models(name) VALUES($1) RETURNING id", queueID("test-image")).Scan(&toolModel); err != nil {
@@ -424,6 +452,7 @@ func TestAccountingPostgres(t *testing.T) {
 			{"empty direct image", capture{counts: usage{"image_generation_request": 1}, image: &imageUsage{}}, "", defaultEstimateMicroCents, "fallback_missing_usage"},
 			{"reported zero", capture{nothing: true}, "", 0, ""},
 			{"error", capture{}, "upstream unavailable", 0, ""},
+			{"uncertain relayed transfer", capture{chargeUnknown: true}, "response interrupted", defaultEstimateMicroCents, "fallback_missing_usage"},
 			{"unmeasured failure", capture{counts: usage{"prompt_tokens": 1000, "usage_estimated": 1}}, "upstream unavailable", 0, ""},
 			{"priced usage", c, "", 56_000, ""},
 			{"estimated tokens", capture{counts: usage{"prompt_tokens": 1000, "usage_estimated": 1}}, "", 20_000, "fallback_missing_usage"},

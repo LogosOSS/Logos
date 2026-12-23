@@ -526,8 +526,16 @@ func (g *Gateway) relayJSON(ctx context.Context, w http.ResponseWriter, d deploy
 		return readErr
 	}
 	if !withinLimit && !translated(d.dialect) {
-		_, err := io.Copy(w, rd)
-		return err
+		projection := new(billingJSONProjection)
+		_, _ = projection.Write(body)
+		if _, err := io.Copy(io.MultiWriter(w, projection), rd); err != nil {
+			return err
+		}
+		if projected := projection.projected(); len(projected) > 0 {
+			// The response is already on the wire. Skip price enrichment and
+			// let settlement price the reported usage or apply its usual fallback.
+			new(Gateway).observe(ctx, d, c, projected, t, rd.first)
+		}
 	}
 	return nil
 }

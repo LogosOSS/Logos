@@ -323,19 +323,27 @@ export class MembersTabComponent {
     }
   }
 
-  async addMember(userId: number, role: 'owner' | 'member'): Promise<void> {
+  // Only submit a complete address on an explicit click. Typing never queries the global directory.
+  emailToAdd(value: string): string | null {
+    const email = value.trim();
+    return !this.isLogosAdminSignal() && /^[^\s@]+@[^\s@]+$/.test(email) ? email : null;
+  }
+
+  async addMember(user: number | string, role: 'owner' | 'member'): Promise<void> {
     const loading = role === 'owner' ? this.addOwnerLoading : this.addMemberLoading;
     const errSig = role === 'owner' ? this.addOwnerError : this.addMemberError;
     loading.set(true);
     errSig.set('');
     try {
-      await this.teamService.addTeamMember(this.teamId, userId, role);
-      this.refreshIfSelf(userId);
+      await this.teamService.addTeamMember(this.teamId, user, role);
+      if (typeof user === 'number') this.refreshIfSelf(user);
       if (role === 'owner') this.addOwnerOpen.set(false);
       else this.addMemberOpen.set(false);
       this.refresh.emit();
     } catch {
-      errSig.set('Failed to add, please try again.');
+      errSig.set(typeof user === 'string'
+        ? 'Could not add this account. Check the email, role and current membership.'
+        : 'Failed to add, please try again.');
     } finally {
       loading.set(false);
     }

@@ -2,12 +2,13 @@ name: Logos - Cleanup PR builds from GHCR
 
 on:
   pull_request_target:
+    branches: [main]
     types: [closed]
 
 # Cancel a still-running PR build before deleting its images. Use the build
 # workflow's group, not the default-branch ref of pull_request_target.
 concurrency:
-  group: Logos - Build-refs/pull/${{ github.event.pull_request.number }}/merge
+  group: Logos - Build-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 permissions:
@@ -18,14 +19,13 @@ permissions:
 jobs:
   cleanup:
     name: Delete PR builds from GHCR
-    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ github.event.pull_request.head.repo.id == github.event.repository.id }}
     runs-on: ubuntu-latest
     steps:
       # This privileged workflow must never check out or execute the PR head.
       - name: Checkout trusted cleanup code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       - name: Delete versions exclusive to the closed PR
