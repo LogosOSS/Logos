@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"logos.local/orchestrator/internal/testdb"
 )
@@ -155,9 +156,8 @@ func azureTestProvider(t *testing.T, db *sql.DB, baseURL string) provider {
 	return p
 }
 
-func checkAzureRefresh(t *testing.T, modelName string) {
-	db := catalogDatabase(t)
-	var version, admissions atomic.Int32
+func azureCatalogServer(t *testing.T, modelName string, version, admissions *atomic.Int32) string {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/openai/deployments":
@@ -201,9 +201,15 @@ func checkAzureRefresh(t *testing.T, modelName string) {
 			w.WriteHeader(http.StatusNoContent)
 		}
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	t.Setenv("LOGOS_INFERENCE_GATEWAY_URL", server.URL)
-	p := azureTestProvider(t, db, server.URL)
+	return server.URL
+}
+
+func checkAzureRefresh(t *testing.T, modelName string) {
+	db := catalogDatabase(t)
+	var version, admissions atomic.Int32
+	p := azureTestProvider(t, db, azureCatalogServer(t, modelName, &version, &admissions))
 	if modelName == "sample-image" {
 		if _, err := db.Exec(`INSERT INTO models(name) VALUES ('sample-image');
 			INSERT INTO model_provider(provider_id,model_id) SELECT 7,id FROM models;
@@ -252,5 +258,142 @@ func TestAzureSyncWithoutBatchProbes(t *testing.T) {
 	err := db.QueryRow("SELECT endpoint FROM model_provider WHERE provider_id=$1", p.ID).Scan(&endpoint)
 	if err != nil || !strings.Contains(endpoint, "/deployments/interactive/") {
 		t.Fatal(endpoint, err)
+	}
+}
+
+func TestAzureCatalogSurvivesFailedEligibilityWrite(t *testing.T) {
+	useDefaultBatchProbing(t)
+	for _, scenario := range []string{"new deployment", "retired deployment"} {
+		t.Run(scenario, func(t *testing.T) {
+			db := catalogDatabase(t)
+			var version, admissions atomic.Int32
+			p := azureTestProvider(t, db, azureCatalogServer(t, "fixture", &version, &admissions))
+			service := New(db, "test", func() {})
+			syncCatalog := func(v int32) {
+				t.Helper()
+				version.Store(v)
+				if err := service.syncProvider(t.Context(), p); err != nil {
+					t.Errorf("catalog refresh failed: %v", err)
+				}
+			}
+			if scenario == "retired deployment" {
+				syncCatalog(1)
+				checkAzureCatalog(t, db, p.ID, "batch-1")
+			}
+			if _, err := db.Exec("ALTER TABLE provider_model_batch_eligibility ADD CONSTRAINT reject_probe CHECK (source <> 'probe') NOT VALID"); err != nil {
+				t.Fatal(err)
+			}
+			syncCatalog(2)
+			checkAzureCatalog(t, db, p.ID, "")
+			if _, err := db.Exec("ALTER TABLE provider_model_batch_eligibility DROP CONSTRAINT reject_probe"); err != nil {
+				t.Fatal(err)
+			}
+			before := admissions.Load()
+			syncCatalog(2)
+			checkAzureCatalog(t, db, p.ID, "batch-2")
+			if additional := admissions.Load() - before; additional != 4 {
+				t.Fatalf("expected one retry, got %d admissions", additional)
+			}
+		})
+	}
+}
+
+func checkAzureCatalog(t *testing.T, db *sql.DB, providerID int64, wantBatch string) {
+	t.Helper()
+	var endpoint, batch string
+	var notices int
+	err := db.QueryRow(`SELECT mp.endpoint,coalesce(e.batch_deployment,''),
+            (SELECT count(*) FROM model_discovery_notifications WHERE model_id=m.id)
+        FROM model_provider mp JOIN models m ON mp.model_id=m.id
+        LEFT JOIN provider_model_batch_eligibility e ON e.provider_id=mp.provider_id AND e.model_id=m.id AND e.eligible
+        WHERE mp.provider_id=$1 AND m.name='fixture'`, providerID).Scan(&endpoint, &batch, &notices)
+	if err != nil || !strings.Contains(endpoint, "/deployments/interactive/") || notices != 1 || batch != wantBatch {
+		t.Fatalf("route=%q notices=%d batch=%q want %q err=%v", endpoint, notices, batch, wantBatch, err)
+	}
+}
+
+func TestFailedProbeOnlyInvalidatesContradictedTargets(t *testing.T) {
+	db := catalogDatabase(t)
+	_, err := db.Exec(`
+       INSERT INTO models(id,name) VALUES (1,'alpha'),(2,'gone'),(3,'kept'),(4,'refused'),(5,'zulu'),(6,'gone');
+       INSERT INTO model_provider(provider_id,model_id) SELECT 7,id FROM models WHERE id < 6;
+       INSERT INTO provider_model_batch_eligibility(provider_id,model_id,eligible,source,batch_deployment)
+          VALUES (7,2,true,'probe','old'),(7,3,true,'probe','active'),(7,4,false,'refusal',NULL),
+                 (8,2,true,'probe','elsewhere'),(7,6,true,'probe','unlinked');
+       ALTER TABLE provider_model_batch_eligibility ADD CONSTRAINT selective_failure
+          CHECK(model_id NOT IN (2,3,4)) NOT VALID`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	approved := probeState{Eligible: true, Preferred: "active", IDs: []string{"active"}, Checked: time.Now()}
+	states := map[string]probeState{
+		"alpha":   approved,
+		"gone":    {IDs: []string{}, Checked: time.Now()},
+		"kept":    approved,
+		"refused": approved,
+		"zulu":    approved,
+	}
+	if err := saveProbes(t.Context(), tx, provider{ID: 7}, states); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var saved string
+	err = db.QueryRow(`SELECT string_agg(provider_id || '/' || model_id || '=' || coalesce(batch_deployment,source), ',' ORDER BY provider_id,model_id)
+        FROM provider_model_batch_eligibility`).Scan(&saved)
+	if err != nil || saved != "7/1=active,7/3=active,7/4=refusal,7/5=active,7/6=unlinked,8/2=elsewhere" {
+		t.Fatal(saved, err)
+	}
+}
+
+func TestProbeSchemaErrorAbortsCatalogRefresh(t *testing.T) {
+	useDefaultBatchProbing(t)
+	db := catalogDatabase(t)
+	var version, admissions atomic.Int32
+	p := azureTestProvider(t, db, azureCatalogServer(t, "fixture", &version, &admissions))
+	if _, err := db.Exec("ALTER TABLE provider_model_batch_eligibility DROP CONSTRAINT provider_model_batch_eligibility_pkey"); err != nil {
+		t.Fatal(err)
+	}
+	if err := New(db, "test", func() {}).syncProvider(t.Context(), p); err == nil {
+		t.Fatal("missing eligibility constraint went unnoticed")
+	}
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM model_provider").Scan(&n); err != nil || n != 0 || admissions.Load() != 4 {
+		t.Fatal(n, admissions.Load(), err)
+	}
+}
+
+func TestProbeInvalidationFailureAbortsCatalogRefresh(t *testing.T) {
+	useDefaultBatchProbing(t)
+	db := catalogDatabase(t)
+	var version, admissions atomic.Int32
+	p := azureTestProvider(t, db, azureCatalogServer(t, "fixture", &version, &admissions))
+	service := New(db, "test", func() {})
+	version.Store(1)
+	if err := service.syncProvider(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	checkAzureCatalog(t, db, p.ID, "batch-1")
+	if _, err := db.Exec(`
+       ALTER TABLE provider_model_batch_eligibility ADD CONSTRAINT reject_probe CHECK (source <> 'probe') NOT VALID;
+       CREATE TABLE pinned_result(provider_id int, model_id int,
+           FOREIGN KEY(provider_id,model_id) REFERENCES provider_model_batch_eligibility(provider_id,model_id));
+       INSERT INTO pinned_result SELECT provider_id,model_id FROM provider_model_batch_eligibility;
+       UPDATE model_provider SET endpoint='unchanged'`); err != nil {
+		t.Fatal(err)
+	}
+	version.Store(2)
+	if err := service.syncProvider(t.Context(), p); err == nil {
+		t.Fatal("failed invalidation went unnoticed")
+	}
+	var endpoint string
+	if err := db.QueryRow("SELECT endpoint FROM model_provider WHERE provider_id=$1", p.ID).Scan(&endpoint); err != nil || endpoint != "unchanged" || admissions.Load() != 8 {
+		t.Fatal(endpoint, admissions.Load(), err)
 	}
 }

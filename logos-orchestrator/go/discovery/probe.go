@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -17,6 +18,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/lib/pq"
 
 	"logos.local/orchestrator/gatewayclient"
 )
@@ -361,16 +364,52 @@ func (s *Service) probeCatalog(ctx context.Context, tx *sql.Tx, p provider, deps
 	}
 	return out, nil
 }
+
 func saveProbes(ctx context.Context, tx *sql.Tx, p provider, states map[string]probeState) error {
 	for _, name := range slices.Sorted(maps.Keys(states)) {
+		// A rejected eligibility row must not discard the interactive catalog
+		// or the valid results for other models in this refresh.
+		if _, err := tx.ExecContext(ctx, "SAVEPOINT batch_probe"); err != nil {
+			return err
+		}
 		v := states[name]
 		ids, _ := json.Marshal(v.IDs)
 		_, err := tx.ExecContext(ctx, `INSERT INTO provider_model_batch_eligibility(provider_id,model_id,eligible,detail,checked_at,batch_deployment,batch_deployment_ids,source)
  SELECT $1,mp.model_id,$3,$4,$5,nullif($6,''),$7::jsonb,'probe' FROM model_provider mp JOIN models m ON m.id=mp.model_id WHERE mp.provider_id=$1 AND m.name=$2
  ON CONFLICT(provider_id,model_id) DO UPDATE SET eligible=excluded.eligible,detail=excluded.detail,checked_at=excluded.checked_at,batch_deployment=excluded.batch_deployment,batch_deployment_ids=excluded.batch_deployment_ids,source='probe'`, p.ID, name, v.Eligible, v.Detail, v.Checked, v.Preferred, string(ids))
 		if err != nil {
+			if err := recoverProbeWrite(ctx, tx, p.ID, name, string(ids), err); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT batch_probe"); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+func recoverProbeWrite(ctx context.Context, tx *sql.Tx, providerID int64, model, acceptedIDs string, cause error) error {
+	// Limit recovery to data exceptions and check violations. Schema,
+	// permission and transaction failures must still abort the refresh.
+	var dbErr *pq.Error
+	if !errors.As(cause, &dbErr) || (dbErr.Code.Class() != "22" && dbErr.Code != "23514") {
+		return cause
+	}
+	if _, err := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT batch_probe"); err != nil {
+		return err
+	}
+	// The gateway trusts confirmed targets without a TTL. Never leave a
+	// retired target eligible. Keep refusals and still-confirmed targets.
+	_, err := tx.ExecContext(ctx, `DELETE FROM provider_model_batch_eligibility e
+        USING model_provider mp JOIN models m ON m.id=mp.model_id
+        WHERE e.model_id=mp.model_id AND e.provider_id=mp.provider_id
+          AND mp.provider_id=$1 AND m.name=$2
+          AND e.source='probe' AND e.eligible AND NOT ($3::jsonb ? e.batch_deployment)`,
+		providerID, model, acceptedIDs)
+	if err != nil {
+		return err
+	}
+	log.Printf("Batch eligibility write rejected (SQLSTATE %s), retaining the interactive catalog", dbErr.Code)
 	return nil
 }
