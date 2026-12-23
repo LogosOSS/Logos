@@ -272,6 +272,10 @@ func copyExclusive(source, destination string) error {
 func saveRecord(directory string, r Record) error { return writeRecord(directory, r, false) }
 
 func submitRecord(directory string, r Record) (Record, error) {
+	// Attaching to a published order must also work on a full disk.
+	if existing, err := loadRecord(directory, r.stringValue("id")); err == nil && existing != nil && existing["tag"] == r["tag"] {
+		return existing, nil
+	}
 	if err := writeRecord(directory, r, true); !errors.Is(err, fs.ErrExist) {
 		if err != nil {
 			return nil, err

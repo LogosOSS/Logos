@@ -100,7 +100,7 @@ func parseCommand(args []string, out io.Writer) (*command, error) {
 
 func heartbeatFresh(directory string, maxAge float64) bool {
 	stat, err := os.Stat(filepath.Join(directory, "heartbeat"))
-	return err == nil && max(0, time.Since(stat.ModTime()).Seconds()) <= maxAge
+	return err == nil && stat.Mode().IsRegular() && max(0, time.Since(stat.ModTime()).Seconds()) <= maxAge
 }
 
 func printEvents(out io.Writer, r Record, shown int) int {

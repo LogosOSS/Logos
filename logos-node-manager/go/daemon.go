@@ -390,6 +390,31 @@ func runDaemon() int {
 	return serveDaemon(ctx)
 }
 
+// Keep reporting accepted orders during a read-only restart. Do not fetch
+// orders, start downloads or touch containers until a heartbeat is durable.
+func waitForHeartbeat(ctx context.Context, e engine, beat func() error) error {
+	err := beat()
+	if err == nil {
+		return nil
+	}
+	link := newLogosLink(e)
+	if link == nil {
+		return err
+	}
+	log.Printf("Deployment paused while the state directory is unavailable: %v", err)
+	reporting, stop := context.WithCancel(ctx)
+	link.storagePaused = true
+	link.workers.Go(func() { link.reporter(reporting) })
+	defer link.join()
+	defer stop()
+	for waitContext(ctx, 5*time.Second) == nil {
+		if beat() == nil {
+			return nil
+		}
+	}
+	return ctx.Err()
+}
+
 func serveDaemon(ctx context.Context) int {
 	dir := filepath.Join(stateDirectory(), "deployments")
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -397,7 +422,11 @@ func serveDaemon(ctx context.Context) int {
 		return 1
 	}
 	beat := func() error { return atomicFile(filepath.Join(stateDirectory(), "heartbeat"), []byte(utcNow()+"\n")) }
-	if err := beat(); err != nil {
+	e := configuredEngine(false)
+	if err := waitForHeartbeat(ctx, e, beat); err != nil {
+		if ctx.Err() != nil {
+			return 0
+		}
 		log.Print(err)
 		return 1
 	}
@@ -412,7 +441,6 @@ func serveDaemon(ctx context.Context) int {
 		}
 	}()
 	defer wg.Wait()
-	e := configuredEngine(false)
 	versionsPending := logStartup(e)
 	if e.kind == "worker" && setting("NODE_KEY", "") != "" && setting("ORCHESTRATOR_URL", "") != "" && serviceURL("ORCHESTRATOR_URL", "") == "" {
 		log.Print("Draining requires an HTTP or HTTPS address in NODE_MANAGER_ORCHESTRATOR_URL.")

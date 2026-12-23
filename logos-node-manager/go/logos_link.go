@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"path/filepath"
 	"sync"
@@ -24,6 +25,7 @@ type sentReport struct {
 type logosLink struct {
 	endpoint, key, kind, directory string
 	wake                           chan struct{}
+	storagePaused                  bool
 	workers                        sync.WaitGroup
 	mu                             sync.Mutex
 	rejected                       []map[string]string
@@ -34,7 +36,7 @@ type logosLink struct {
 	sent map[string]sentReport
 }
 
-func startLogosLink(ctx context.Context, e engine) *logosLink {
+func newLogosLink(e engine) *logosLink {
 	base := serviceURL("LOGOS_URL", "/api/deployments/deployer")
 	credential := "DEPLOYER_KEY"
 	if e.kind == "worker" {
@@ -44,7 +46,14 @@ func startLogosLink(ctx context.Context, e engine) *logosLink {
 	if base == "" || key == "" {
 		return nil
 	}
-	l := &logosLink{endpoint: base, key: key, kind: e.kind, directory: filepath.Join(stateDirectory(), "deployments"), wake: make(chan struct{}, 1), sent: make(map[string]sentReport)}
+	return &logosLink{endpoint: base, key: key, kind: e.kind, directory: filepath.Join(stateDirectory(), "deployments"), wake: make(chan struct{}, 1), sent: make(map[string]sentReport)}
+}
+
+func startLogosLink(ctx context.Context, e engine) *logosLink {
+	l := newLogosLink(e)
+	if l == nil {
+		return nil
+	}
 	l.workers.Go(func() { l.intake(ctx) })
 	l.workers.Go(func() { l.reporter(ctx) })
 	return l
@@ -90,6 +99,9 @@ func (l *logosLink) intake(ctx context.Context) {
 			body["known_prefetch"] = l.known
 		}
 		resp, err := l.post(ctx, "poll", body, wait+interval("ORDER_TIMEOUT_MARGIN_S", 15*time.Second, false))
+		if err == nil {
+			err = l.accept(resp)
+		}
 		pause := time.Second - time.Since(start)
 		if err != nil {
 			failures++
@@ -101,7 +113,6 @@ func (l *logosLink) intake(ctx context.Context) {
 		} else {
 			failures = 0
 			lastProblem = ""
-			l.accept(resp)
 		}
 		if waitContext(ctx, pause) != nil {
 			return
@@ -119,7 +130,26 @@ func field(obj map[string]any, key string) string {
 	return fmt.Sprint(obj[key])
 }
 
-func (l *logosLink) accept(reply map[string]any) {
+func (l *logosLink) submitOrder(id string, order map[string]any) error {
+	tag := field(order, "tag")
+	kind := clipText(field(order, "kind"), 16)
+	if err := validateID(id); err != nil {
+		return err
+	}
+	if err := validateTag(tag); err != nil {
+		return err
+	}
+	if kind != "" && kind != l.kind {
+		return fmt.Errorf("this is a %s host, and the order is for a %s host", l.kind, kind)
+	}
+	r := newRecord(l.directory, id, tag, clipText(field(order, "requested_by"), 300))
+	r["from_logos"] = true
+	_, err := submitRecord(l.directory, r)
+	return err
+}
+
+func (l *logosLink) accept(reply map[string]any) error {
+	var storageErr error
 	items, _ := reply["orders"].([]any)
 	rejections := []map[string]string{}
 	for _, item := range items[:min(len(items), 20)] {
@@ -128,19 +158,13 @@ func (l *logosLink) accept(reply map[string]any) {
 			continue
 		}
 		id := clipText(field(o, "id"), 64)
-		tag := field(o, "tag")
-		kind := clipText(field(o, "kind"), 16)
-		err := validateID(id)
-		if err == nil {
-			err = validateTag(tag)
-		}
-		if err == nil && kind != "" && kind != l.kind {
-			err = fmt.Errorf("this is a %s host, and the order is for a %s host", l.kind, kind)
-		}
-		if err == nil {
-			r := newRecord(l.directory, id, tag, clipText(field(o, "requested_by"), 300))
-			r["from_logos"] = true
-			_, err = submitRecord(l.directory, r)
+		err := l.submitOrder(id, o)
+		// A rejection permanently closes the step. The record may already
+		// exist or the order may be withdrawn before storage recovers.
+		// Retry the poll so only orders still offered can be accepted.
+		if _, failed := errors.AsType[*fs.PathError](err); failed {
+			storageErr = err
+			continue
 		}
 		if err != nil && id != "" {
 			rejections = append(rejections, map[string]string{"id": id, "rejected": clipText(err.Error(), 300)})
@@ -164,6 +188,7 @@ func (l *logosLink) accept(reply map[string]any) {
 	if len(items) > 0 {
 		l.notify()
 	}
+	return storageErr
 }
 
 func (l *logosLink) prefetch(ctx context.Context, e engine) bool {
@@ -277,14 +302,18 @@ func (l *logosLink) report(ctx context.Context) error {
 			continue
 		}
 		if r["phase"] == "done" {
-			if r["reported_at"] != nil || elapsed(r.stringValue("finished_at")) > 24*time.Hour {
+			if l.storagePaused || r["reported_at"] != nil || elapsed(r.stringValue("finished_at")) > 24*time.Hour {
 				continue
 			}
 		} else if s, ok := l.sent[r.stringValue("id")]; ok && s.digest == reportDigest(r) && now.Sub(s.at) < interval("REPORT_INTERVAL_S", 20*time.Second, false) {
 			continue
 		}
 		due = append(due, r)
-		payload = append(payload, snapshot(r))
+		view := snapshot(r)
+		if l.storagePaused {
+			view["message"] = "Deployment paused until the manager can write to its state directory."
+		}
+		payload = append(payload, view)
 	}
 	for _, r := range rejections {
 		payload = append(payload, r)

@@ -342,8 +342,10 @@ Without the address and the key, the host takes no orders from Logos.
   the id and the tag with the same patterns as for the command line, and checks that the kind of host fits (a worker
   takes no order for a core). The kind shows that a host has the key of another host. It writes the order to the state
   directory like any other request, so the queue, the phases and the time limits are the same. An order that is
-  repeated gives the same deployment. An order that cannot be run is refused in the next report, and Logos ends the
-  step as failed.
+  repeated gives the same deployment, even when the state directory no longer accepts writes. Invalid orders are
+  refused in the next report, and Logos ends the step as failed. After a storage error the manager asks Logos again
+  with the same backoff as for a failed poll. An order that was never saved must still be offered by Logos before
+  it can run. A previously saved order stays in the queue, even after a timeout in Logos.
 * **Early download.** A worker gets its order only when the core of the deployment succeeded, and its manager can
   download the new image while it waits. A worker sends `known_prefetch` with each request for orders: the id of the
   last announcement it got, empty before the first one. While the worker waits for a core, Logos answers with an
@@ -514,6 +516,11 @@ events of the deployment and, after a failure, the end of the log of the failed 
 deployment ended after the job that asked for it, and `docker logs logos-node-manager` is gone because a later run
 recreated the service. The manager keeps the 30 newest finished deployment records and the 10 newest finished self-update records. A file in `deployments/` whose name is not a
 valid deployment id is ignored and logged once.
+
+If a manager connected to Logos restarts with a readable deployment queue but cannot write its first heartbeat,
+it reports the pending deployments as paused. It retries the heartbeat every five seconds. It starts no download,
+accepts no new order and leaves the containers alone until that write succeeds. A cancelled plan or a timeout
+in the web application does not remove a pending order from disk.
 
 ## Configuration
 
