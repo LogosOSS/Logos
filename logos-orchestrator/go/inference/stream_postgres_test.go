@@ -304,3 +304,59 @@ data: {"type":"response.incomplete","response":{"status":"incomplete","incomplet
 		t.Fatal("missing billed success", success, requests, output, err)
 	}
 }
+
+func TestLocalJSONCompletesWhileSettlementIsBlocked(t *testing.T) {
+	f := newRoutingFixture(t)
+	_, _, responses, send := beginLocalRequest(t, f, "chat/completions", false)
+
+	// The command has reached the worker. Hold its ledger row until the
+	// client receives the entire response, including the end of the body.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var id int64
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM log_entry WHERE api_key_id=$1 FOR UPDATE", f.key.ID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	send(worker.Frame{Type: "command_result", Success: true, Result: json.RawMessage(`{
+		"status_code":200,"body":{"choices":[{"message":{"content":"fixture-ok"}}],
+		"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}}`)})
+	res := <-responses
+	if res == nil {
+		t.Fatal("missing HTTP response")
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != http.StatusOK || !strings.Contains(string(data), "fixture-ok") {
+		t.Fatalf("status %d, body %q, read error %v", res.StatusCode, data, err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatalf("response waited for the ledger lock to expire: %v", err)
+	}
+
+	// Settlement still runs inside the handler after the client reads EOF.
+	for {
+		var finalized bool
+		err := f.db.QueryRowContext(ctx, "SELECT coalesce(cost_finalized,false) FROM log_entry WHERE id=$1", id).Scan(&finalized)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if finalized {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	checkStreamSettlement(t, f, res.Header.Get("X-Request-ID"), "success")
+	var prompt, completion int
+	err = f.db.QueryRowContext(ctx, `SELECT
+ max(u.token_count) FILTER (WHERE tt.name='prompt_tokens'),
+ max(u.token_count) FILTER (WHERE tt.name='completion_tokens')
+ FROM usage_tokens u JOIN token_types tt ON tt.id=u.type_id WHERE u.log_entry_id=$1`, id).Scan(&prompt, &completion)
+	if err != nil || prompt != 11 || completion != 7 {
+		t.Fatalf("prompt=%d completion=%d err=%v", prompt, completion, err)
+	}
+}

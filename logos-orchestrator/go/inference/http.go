@@ -198,6 +198,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	defer a.Traces.Finish(trace)
 	outcome := tracking{full: rec.level == "FULL", path: path}
 	var limits localLimits
+	var flushJSON bool
 	status, reason := "error", "Request interrupted"
 	metricModel, metricProvider := "", ""
 	a.Metrics.Begin()
@@ -214,6 +215,11 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 			tokens = outcome.counts["prompt_tokens"] + outcome.counts["completion_tokens"]
 		}
 		a.quota.record(limits, tokens, now)
+		if flushJSON {
+			// A small HTTP/1 response can stay buffered until the handler returns.
+			// Release it after quota accounting, before the final database writes.
+			_ = http.NewResponseController(w).Flush()
+		}
 		ctx, stop := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 		defer stop()
 		for i := 0; i < 3; i++ {
@@ -417,6 +423,10 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		}
 		if outcome.full {
 			outcome.response = result.Body
+		}
+		flushJSON = status == "success" && result.Status == http.StatusOK && !job && r.RequestURI != "" && r.ProtoMajor == 1
+		if flushJSON {
+			w.Header().Set("Content-Length", fmt.Sprint(len(result.Body)))
 		}
 		result.writeResponse(w)
 		return
