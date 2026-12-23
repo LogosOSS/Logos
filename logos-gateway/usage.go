@@ -24,6 +24,7 @@ type capture struct {
 	eventStream, final, terminal, nothing bool
 	nativeZeroInput                       bool
 	tokenOperation, meteredZero           bool
+	chargeUnknown                         bool
 	audioDuration                         bool
 	outputChars                           int64
 	responseBody                          []byte

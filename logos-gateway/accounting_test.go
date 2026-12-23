@@ -442,6 +442,7 @@ func TestAccountingPostgres(t *testing.T) {
 			{"empty direct image", capture{counts: usage{"image_generation_request": 1}, image: &imageUsage{}}, "", defaultEstimateMicroCents, "fallback_missing_usage"},
 			{"reported zero", capture{nothing: true}, "", 0, ""},
 			{"error", capture{}, "upstream unavailable", 0, ""},
+			{"uncertain relayed transfer", capture{chargeUnknown: true}, "response interrupted", defaultEstimateMicroCents, "fallback_missing_usage"},
 			{"unmeasured failure", capture{counts: usage{"prompt_tokens": 1000, "usage_estimated": 1}}, "upstream unavailable", 0, ""},
 			{"priced usage", c, "", 56_000, ""},
 			{"estimated tokens", capture{counts: usage{"prompt_tokens": 1000, "usage_estimated": 1}}, "", 20_000, "fallback_missing_usage"},
