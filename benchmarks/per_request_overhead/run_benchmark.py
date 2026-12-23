@@ -38,12 +38,9 @@ Environment (both binaries required, defaults in parentheses):
   LOGOS_BENCH_STREAM          (set to "1" to measure streaming time-to-first
                                content chunk instead of non-streaming e2e)
   LOGOS_BENCH_IS_SLEEPING_DELAY_MS
-                              (artificial /is_sleeping latency on the mock
-                               lane; with LOGOS_LANE_STATUS_TTL_S=0 this proves
-                               acquire does not await the sleep probe — issue #165)
-  LOGOS_LANE_STATUS_TTL_S     (forwarded to the worker; 0 forces a status rebuild
-                               on every acquire so the sleep-probe regression is
-                               deterministic)
+                              (artificial /is_sleeping latency on the mock lane)
+  LOGOS_LANE_STATUS_TTL_S     (forwarded for compatibility with the Python worker.
+                               Go admission uses lifecycle state regardless of TTL.)
   LOGOS_BENCH_ORCHESTRATOR_BIN  production orchestrator executable
   HF_HOME / HF_HUB_OFFLINE    (inherited; see CI workflow for the HF cache)
 """
@@ -435,10 +432,8 @@ def run() -> int:
         # -- 5. report ----------------------------------------------------------
         ov = overhead_ns(logos_ns, direct_ns)
         verdict_str = overall_verdict(ov["overhead_p50_ns"], ov["overhead_p95_ns"])
-        # Issue #165 regression: with an injected /is_sleeping delay and a
-        # forced status rebuild (TTL=0), acquire must not await the probe —
-        # otherwise overhead ≈ delay. Fail when p50 overhead reaches 25% of
-        # the injected delay (well above normal forwarding noise).
+        # Waiting for the sleep probe on admission would add its delay to TTFT.
+        # Fail when p50 overhead reaches 25% of that delay.
         sleep_probe_gate: Optional[Dict[str, Any]] = None
         if is_sleeping_delay_ms > 0:
             limit_ns = int(is_sleeping_delay_ms * 0.25 * 1_000_000)

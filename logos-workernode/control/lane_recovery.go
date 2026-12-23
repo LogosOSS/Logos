@@ -13,11 +13,11 @@ import (
 	"time"
 )
 
-func (e *laneEngine) recordLivenessLocked(l *managedLane, next laneObservation, sleepProbe error, sleepResult bool) {
+func (e *laneEngine) recordLivenessLocked(l *managedLane, next laneObservation, sleepProbe error) {
 	if l.config.Engine.Sleep {
 		var netErr net.Error
 		switch {
-		case sleepResult:
+		case sleepProbe == nil:
 			l.livenessFailures = 0
 		case errors.As(sleepProbe, &netErr):
 			l.livenessFailures++

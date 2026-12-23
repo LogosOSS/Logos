@@ -174,6 +174,10 @@ func (e *laneEngine) lanesLocked() []map[string]any {
 	return out
 }
 func (e *laneEngine) Runtime(ctx context.Context) (map[string]any, error) {
+	// Only a sample started after a lifecycle command can confirm its result.
+	e.mu.Lock()
+	revision := e.revision
+	e.mu.Unlock()
 	reading := e.health.Start(ctx)
 	e.refreshLanes(ctx)
 	health, err := reading.Wait(ctx)
@@ -247,7 +251,7 @@ func (e *laneEngine) Runtime(ctx context.Context) (map[string]any, error) {
 		"timestamp":                   now,
 		"process_started_at":          e.started,
 		"version_checksum":            sha,
-		"lifecycle_revision":          e.revision,
+		"lifecycle_revision":          revision,
 		"transport":                   map[string]any{"connected": false, "worker_id": "", "consecutive_failures": 0},
 		"devices":                     snap,
 		"gpu_devices":                 e.cfg.Worker.GPUs,

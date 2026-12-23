@@ -131,8 +131,8 @@ jobs:
       - name: Run benchmark
         # Offline: the model is in the local cache (restored or primed), so a
         # flaky HF Hub connection cannot turn a startup into a failure.
-        # Streaming TTFT + a slow /is_sleeping probe with TTL=0 makes a
-        # reintroduced acquire-time sleep wait fail the gate (issue #165).
+        # Delay /is_sleeping to detect admission waiting for a status probe.
+        # Only the Python worker uses the status TTL.
         env:
           LOGOS_DOCS_ENABLED: "true"
           LOGOS_BENCH_ORCHESTRATOR_BIN: ${{ runner.temp }}/logos-overhead-orchestrator

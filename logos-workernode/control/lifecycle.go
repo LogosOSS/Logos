@@ -522,6 +522,10 @@ func (e *laneEngine) sleepWake(ctx context.Context, id string, wake bool, p map[
 	}
 	e.mu.Lock()
 	l.sleepGeneration++
+	// Only the cumulative process counters survive a residency change.
+	// The next status sample measures memory and model state again.
+	l.observation = laneObservation{counters: l.observation.counters}
+	l.stuckSince = time.Time{}
 	l.sleeping = target
 	if wake {
 		v := time.Since(now).Seconds()

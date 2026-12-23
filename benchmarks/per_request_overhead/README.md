@@ -1,16 +1,17 @@
 # Per-Request Forwarding Overhead Benchmark
 
-Measures the overhead Logos adds to a request that is forwarded from the
-orchestrator to a local workernode and back — scenario: **logosnode provider,
-warm lane (model already loaded), no other running requests**. Default CI mode
-is **streaming** `POST /v1/chat/completions` measuring **time to first content
-chunk** (TTFT), with an artificial `/is_sleeping` delay and
-`LOGOS_LANE_STATUS_TTL_S=0` so a regression that awaits the sleep probe on
-acquire fails the gate (issue #165). Headline metrics: p50 and p95 of via-Logos
-latency minus the matching direct-lane percentile; goals are **< 10 ms p50**
-and **< 30 ms p95**. Cloud providers
-share the identical path up to the relay target, so the measured orchestrator
-phases transfer; only the last network hop differs.
+CI measures the time to the first content chunk on a streaming
+`POST /v1/chat/completions` request to a warm local lane with no other
+requests running. At each percentile it subtracts the direct lane latency
+from the latency through the Logos orchestrator and worker. The targets
+are **< 10 ms p50** and **< 30 ms p95**. Explicit cloud requests bypass the
+orchestrator and fall outside this measurement.
+
+The mock lane delays `/is_sleeping` so that waiting for this probe during
+admission would be visible in the timings. The Go worker admits requests
+using its current lifecycle state while status probes run independently.
+CI passes `LOGOS_LANE_STATUS_TTL_S=0` for compatibility with the Python
+worker. This setting has no effect on Go admission.
 
 ## Workload
 

@@ -250,23 +250,41 @@ func (e *laneEngine) observeLanes(ctx context.Context) {
 				obs.metrics, obs.counters = vllmMetrics(string(raw))
 			})
 			var sleepProbe error
-			var sleep struct {
-				Sleeping *bool `json:"is_sleeping"`
-			}
+			var sleeping *bool
 			if ep.sleep {
 				probes.Go(func() {
-					raw, err := localGet(ctx, ep.port, http.MethodGet, "/is_sleeping", 5*time.Second)
-					sleepProbe = err
-					_ = json.Unmarshal(raw, &sleep)
+					sleeping, sleepProbe = probeSleep(ctx, ep.port)
 				})
 			}
 			probes.Wait()
 			<-procDone
 			obs.usage = device.ProcessMemory(ep.pid, processes)
-			e.applyLaneObservation(ep, obs, sleepProbe, sleep.Sleeping)
+			e.applyLaneObservation(ep, obs, sleepProbe, sleeping)
 		})
 	}
 	wg.Wait()
+}
+
+// A valid response establishes liveness. Only a boolean or numeric state
+// can change the last confirmed admission decision.
+func probeSleep(ctx context.Context, port int) (*bool, error) {
+	raw, err := localGet(ctx, port, http.MethodGet, "/is_sleeping", 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	var payload any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	switch value := object(payload)["is_sleeping"].(type) {
+	case bool:
+		return &value, nil
+	case float64:
+		sleeping := value != 0
+		return &sleeping, nil
+	default:
+		return nil, nil
+	}
 }
 
 func (e *laneEngine) applyLaneObservation(ep laneEndpoint, obs laneObservation, sleepProbe error, sleeping *bool) {
@@ -292,7 +310,7 @@ func (e *laneEngine) applyLaneObservation(ep laneEndpoint, obs laneObservation, 
 			obs.metrics["last_prefill_tokens"] = tokens
 		}
 	}
-	e.recordLivenessLocked(l, obs, sleepProbe, sleeping != nil)
+	e.recordLivenessLocked(l, obs, sleepProbe)
 	l.observation = obs
 	if sleeping != nil && l.transition == "" {
 		l.sleeping = "awake"
