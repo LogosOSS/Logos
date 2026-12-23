@@ -8,7 +8,6 @@ import (
 	"mime"
 	"net/http"
 	"strings"
-	"time"
 
 	"logos.local/orchestrator/monitoring"
 )
@@ -16,6 +15,8 @@ import (
 // A worker can report an HTTP error before producing the first event.
 // Keep the response uncommitted until the protocol is known.
 type streamResponse struct {
+	firstTokens *FirstTokenWriter
+	logID       int64
 	dst         http.ResponseWriter
 	live        *monitoring.Live
 	request     string
@@ -30,12 +31,15 @@ func (s *streamResponse) consume(chunk []byte, _ int, media string) error {
 	if len(chunk) == 0 {
 		return nil
 	}
+	if s.usage.firstToken == nil {
+		s.usage.firstToken = s.usage.contentTime()
+		s.firstTokens.offer(s.logID, *s.usage.firstToken)
+	}
 	if s.usage.path == "v1/audio/speech" {
 		mt, _, err := mime.ParseMediaType(media)
 		if err == nil && (strings.HasPrefix(mt, "audio/") || mt == "application/octet-stream") {
 			if !s.sent {
-				now := time.Now()
-				s.usage.first = &now
+				s.usage.first = s.usage.firstToken
 				s.binaryMedia = mt
 			}
 			s.binarySize += int64(len(chunk))
@@ -79,21 +83,28 @@ func (s *streamResponse) send(data []byte, media string) error {
 	return nil
 }
 
-func (s *streamResponse) finish(ctx context.Context, transferErr error, payload map[string]any, textStream bool) error {
+func (s *streamResponse) finish(ctx context.Context, transferErr error, payload map[string]any, estimateDisconnect bool) error {
+	closed := clientClosed(ctx, transferErr)
 	if s.binaryMedia != "" {
+		if closed {
+			s.usage.returned = nil
+		}
 		if s.usage.full {
 			s.usage.response, _ = json.Marshal(map[string]any{"binary_response": true, "content_type": s.binaryMedia, "size": s.binarySize})
 		}
 		return transferErr
 	}
-	if textStream && s.usage.called != nil && clientClosed(ctx, transferErr) {
+	if s.usage.called != nil && closed {
 		// The socket may close after valid usage JSON but before the SSE
 		// delimiter. A torn JSON fragment cannot replace earlier measurements.
 		var incomplete *json.SyntaxError
 		if err := s.usage.finishEvent(); err != nil && !errors.As(err, &incomplete) {
 			return err
 		}
-		if s.usage.clientDisconnect(ctx, transferErr, payload) {
+		if !s.usage.terminal {
+			s.usage.returned = nil
+		}
+		if estimateDisconnect && s.usage.clientDisconnect(ctx, transferErr, payload) {
 			return errors.New("Client disconnected mid-stream; upstream generation cancelled")
 		}
 	}

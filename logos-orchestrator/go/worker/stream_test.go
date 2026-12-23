@@ -167,8 +167,8 @@ func TestStreamCompletionSurvivesWorkerDisconnect(t *testing.T) {
 			}
 			stop(ErrOffline)
 			var got strings.Builder
-			err := r.consumeStream(t.Context(), s, q, time.Second, func(b []byte, _ int, _ string) error {
-				got.Write(b)
+			err := r.consumeStream(t.Context(), s, q, time.Second, func(chunk StreamChunk) error {
+				got.Write(chunk.Data)
 				return nil
 			})
 			if tc.terminal == nil {

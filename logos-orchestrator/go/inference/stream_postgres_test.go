@@ -54,12 +54,18 @@ func streamWorker(t *testing.T, ctx context.Context, registry *worker.Registry, 
 func beginLocalRequest(t *testing.T, f routingFixture, path string, stream bool) (*websocket.Conn, *http.ServeMux, <-chan *http.Response, func(worker.Frame)) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
-	t.Cleanup(cancel)
 	live := &monitoring.Live{Secret: "fixture"}
 	api := API{
 		DB: f.db, Candidates: f.candidates, Auth: &identity.Public{Store: identity.Postgres{DB: f.db}},
 		Workers: worker.NewRegistry(time.Minute), Live: live, Timeout: time.Second, StreamIdle: time.Second,
 	}
+	api.FirstTokens = NewFirstTokenWriter(f.db)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		api.FirstTokens.Run(ctx)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
 	peer := streamWorker(t, ctx, api.Workers, f)
 	mux := http.NewServeMux()
 	api.Routes(mux)
@@ -111,6 +117,7 @@ func TestLocalWorkerRejectionsAndDeadlines(t *testing.T) {
 		{"sync worker failure", false, []worker.Frame{{Type: "command_result", Error: "offline"}}, 502, "error"},
 		{"sync provider timeout", false, []worker.Frame{{Type: "command_result", Success: true, Result: json.RawMessage(`{"status_code":504,"body":{"error":{"message":"no response"}}}`)}}, 504, "timeout"},
 		{"sync invalid parameter", false, []worker.Frame{{Type: "command_result", Success: true, Result: json.RawMessage(`{"status_code":400,"body":{"error":{"message":"invalid timeout value"}}}`)}}, 400, "error"},
+		{"chunked rejection", true, []worker.Frame{{Type: "stream_start", StatusCode: 429}, {Type: "stream_chunk", Chunk: base64.StdEncoding.EncodeToString([]byte(`{"detail":"busy"}`))}, {Type: "stream_end", StatusCode: 429, Error: "capacity"}}, 429, "error"},
 		{"stream rejection", true, []worker.Frame{{Type: "stream_end", StatusCode: 429, Error: "capacity", Body: json.RawMessage(`{"detail":"capacity"}`)}}, 429, "error"},
 		{"stream provider timeout", true, []worker.Frame{{Type: "stream_end", StatusCode: 504, Error: "no reply"}}, 504, "timeout"},
 		{"empty provider timeout", true, []worker.Frame{{Type: "stream_start", StatusCode: 504}, {Type: "stream_end", Error: "lane returned HTTP 504"}}, 504, "timeout"},
@@ -130,6 +137,13 @@ func TestLocalWorkerRejectionsAndDeadlines(t *testing.T) {
 				t.Errorf("status %d, want %d, body %s, error %v", res.StatusCode, tc.code, data, err)
 			}
 			checkStreamSettlement(t, f, res.Header.Get("X-Request-ID"), tc.status)
+			if tc.stream {
+				var noToken bool
+				err := f.db.QueryRow("SELECT time_at_first_token IS NULL FROM log_entry WHERE request_id=$1", res.Header.Get("X-Request-ID")).Scan(&noToken)
+				if err != nil || !noToken {
+					t.Error("rejected stream recorded a first token", err)
+				}
+			}
 			checkStreamCleanup(t, mux)
 		})
 	}

@@ -169,7 +169,7 @@ type observation struct {
 	utilizationAtArrival      *float64
 	called, returned          *time.Time
 	counts                    billingcounts.Counts
-	first                     *time.Time
+	firstToken                *time.Time
 	tier                      string
 	response                  json.RawMessage
 }
@@ -214,10 +214,10 @@ func (l ledger) recordOutcome(ctx context.Context, rec requestRecord, out observ
 		message = string([]rune(message)[:500])
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE log_entry SET result_status=$2::result_status_enum,timestamp_response=$10,
- timestamp_provider_call=coalesce($8,timestamp_provider_call),timestamp_provider_response=$9,time_at_first_token=$3,service_tier=nullif($4,''),
+ timestamp_provider_call=$8,timestamp_provider_response=$9,time_at_first_token=$3,service_tier=nullif($4,''),
  available_vram_mb=$11,utilization_at_arrival=$12,
  reasoning_effort=nullif($7,''),error_message=nullif($5,''),response_payload=CASE WHEN pg_input_is_valid($6::text,'jsonb') THEN $6::jsonb END
- WHERE id=$1 AND result_status IS NULL`, rec.id, status, out.first, out.tier, strings.ReplaceAll(message, "\x00", ""), response,
+ WHERE id=$1 AND result_status IS NULL`, rec.id, status, out.firstToken, out.tier, strings.ReplaceAll(message, "\x00", ""), response,
 		strings.ReplaceAll(rec.effort, "\x00", ""), out.called, out.returned, time.Now(), out.availableVRAMMB, out.utilizationAtArrival)
 	if err != nil {
 		return err

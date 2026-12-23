@@ -75,6 +75,10 @@ func requestWindow(p map[string]any) int {
 }
 
 type tracking struct {
+	// SQL records the first non-empty chunk. Scheduling tracks generated
+	// content separately, so a role-only delta must not stop that clock.
+	first                      *time.Time
+	chunkAt                    time.Time
 	deltas, outputCharacters   int64
 	generatedCharacters        int64
 	settledUsage, disconnected bool
@@ -194,13 +198,20 @@ func (t *tracking) observeNative(raw []byte) error {
 	}
 	return nil
 }
+func (t *tracking) contentTime() *time.Time {
+	at := t.chunkAt
+	if at.IsZero() {
+		at = time.Now()
+	}
+	return &at
+}
+
 func (t *tracking) content(text string, generated bool) {
 	if generated {
 		t.deltas++
 	}
 	if generated && t.first == nil {
-		now := time.Now()
-		t.first = &now
+		t.first = t.contentTime()
 	}
 	if t.full && len(text) > 0 && !t.truncated {
 		if len(text) <= 10<<20-t.text.Len() {

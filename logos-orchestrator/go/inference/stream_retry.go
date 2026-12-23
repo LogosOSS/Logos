@@ -28,8 +28,7 @@ func streamRetrySettings() (int, time.Duration) {
 
 func (s *streamResponse) streamWithRetry(ctx context.Context, first *worker.WarmLease, model string, tokens int, params map[string]any, idle time.Duration, effort *effortAttempt) error {
 	retries, backoff := streamRetrySettings()
-	started := time.Now()
-	err := retryBeforeBytes(ctx, idle, backoff, retries, func(ctx context.Context, index int, sink streamConsumer) error {
+	return retryBeforeBytes(ctx, idle, backoff, retries, func(ctx context.Context, index int, sink streamConsumer) error {
 		lane := first
 		if index > 0 {
 			var err error
@@ -41,18 +40,34 @@ func (s *streamResponse) streamWithRetry(ctx context.Context, first *worker.Warm
 		defer lane.Release()
 		params["lane_id"] = lane.Lane
 		return effort.stream(func(receive streamConsumer) error {
-			sent, err := lane.StreamHTTP(ctx, params, idle, receive)
-			if sent {
-				s.usage.called = &started
-			}
-			return err
+			return s.dispatch(ctx, lane, params, idle, receive)
 		}, sink)
 	}, s.consume)
-	if s.usage.called != nil {
-		returned := time.Now()
-		s.usage.returned = &returned
+}
+
+func (s *streamResponse) dispatch(ctx context.Context, lane *worker.WarmLease, params map[string]any, idle time.Duration, receive streamConsumer) error {
+	timing, err := lane.StreamHTTP(ctx, params, idle, func(chunk worker.StreamChunk) error {
+		// Effort negotiation can hold a rejected body and retry it. Such
+		// chunks never contribute to the delivered response.
+		if len(chunk.Data) > 0 && chunk.Status < 400 {
+			s.usage.chunkAt = chunk.Arrived
+		}
+		return receive(chunk.Data, chunk.Status, chunk.Media)
+	})
+	if !timing.Sent.IsZero() {
+		s.recordTiming(ctx, timing, err)
 	}
 	return err
+}
+
+// Only a successful dispatch replaces the previous attempt. On success
+// the last byte ends provider time, even if stream_end arrives much later.
+func (s *streamResponse) recordTiming(ctx context.Context, timing worker.StreamTiming, err error) {
+	s.usage.called = &timing.Sent
+	s.usage.returned = &timing.Ended
+	if !s.usage.chunkAt.IsZero() && (err == nil || clientClosed(ctx, err)) {
+		s.usage.returned = &s.usage.chunkAt
+	}
 }
 
 // All attempts and their backoff share the first-response budget. Once any

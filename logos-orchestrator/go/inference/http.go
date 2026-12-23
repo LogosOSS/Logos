@@ -24,6 +24,7 @@ import (
 )
 
 type API struct {
+	FirstTokens                       *FirstTokenWriter
 	Candidates                        *sql.Stmt
 	scales                            effort.Cache[string]
 	EncodeAnswer                      func(context.Context, string) ([]float32, error)
@@ -402,7 +403,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 				fail(502, "Invalid audio response")
 				return
 			}
-			outcome.first = &returned
+			outcome.firstToken = &returned
 			status, reason = "success", ""
 			w.Header().Set("Content-Type", media)
 			w.WriteHeader(result.Status)
@@ -416,7 +417,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 				fail(502, "Invalid provider response")
 				return
 			}
-			outcome.first = &returned
+			outcome.firstToken = &returned
 			if outcome.failed {
 				reason = "GPU worker reported a provider error"
 			} else {
@@ -437,7 +438,10 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	if idle <= 0 {
 		idle = timeout
 	}
-	reply := streamResponse{dst: w, live: a.Live, request: rec.request, usage: &outcome}
+	reply := streamResponse{
+		dst: w, live: a.Live, request: rec.request, usage: &outcome,
+		firstTokens: a.FirstTokens, logID: rec.id,
+	}
 	err = reply.streamWithRetry(r.Context(), lease, model, window, params, idle, effort)
 	err = reply.finish(r.Context(), err, p, upload == nil && path != "v1/audio/speech")
 	if err != nil {

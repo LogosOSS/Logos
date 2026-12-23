@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -127,7 +128,8 @@ type session struct {
 	conn      *websocket.Conn
 	writing   chan struct{}
 	life      context.Context
-	stop      context.CancelCauseFunc
+	cancel    context.CancelCauseFunc
+	stoppedAt atomic.Pointer[time.Time]
 	pending   map[string]chan Frame
 	streams   map[string]*commandStream
 	buffered  int
@@ -234,7 +236,7 @@ func (r *Registry) attach(ctx context.Context, conn *websocket.Conn, a Admission
 	life, stop := context.WithCancelCause(ctx)
 	now := time.Now().UTC()
 	s := &session{restoreWake: make(chan struct{}, 1), profileStatus: make(chan Frame, 1), refresh: nodeRefresh{pending: map[string]bool{}, signal: make(chan struct{}, 1)}, connected: now, Snapshot: Snapshot{Provider: a.Provider, ID: randomID(), Worker: a.Worker, Capabilities: a.Capabilities, Configured: a.Configured,
-		Heartbeat: now, Runtime: map[string]json.RawMessage{}, Events: []json.RawMessage{}}, conn: conn, writing: make(chan struct{}, 1), life: life, stop: stop, pending: map[string]chan Frame{}, streams: map[string]*commandStream{}}
+		Heartbeat: now, Runtime: map[string]json.RawMessage{}, Events: []json.RawMessage{}}, conn: conn, writing: make(chan struct{}, 1), life: life, cancel: stop, pending: map[string]chan Frame{}, streams: map[string]*commandStream{}}
 	r.mu.Lock()
 	if err := r.conflict(a, now); err != nil {
 		r.mu.Unlock()
@@ -251,6 +253,14 @@ func (r *Registry) attach(ctx context.Context, conn *websocket.Conn, a Admission
 		old.conn.CloseNow()
 	}
 	return s, nil
+}
+
+// A consumer may be blocked on an HTTP write when the socket closes.
+// Keep the first loss time even if detach follows a replacement or error.
+func (s *session) stop(cause error) {
+	at := time.Now()
+	s.stoppedAt.CompareAndSwap(nil, &at)
+	s.cancel(cause)
 }
 
 func (r *Registry) detach(s *session) {

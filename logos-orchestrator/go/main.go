@@ -249,6 +249,7 @@ func run(ctx context.Context) error {
 	}
 	defer encoder.Close()
 	classifier := &classification.LiveCatalog{DB: db, Encoder: encoder}
+	infer.FirstTokens = inference.NewFirstTokenWriter(db)
 	infer.Classifier = classifier
 	infer.EncodeAnswer = encoder.Encode
 	discover := discovery.New(db, health.Secret, classifier.Reset)
@@ -273,6 +274,7 @@ func run(ctx context.Context) error {
 	jobCtx, stopJobs := context.WithCancel(ctx)
 	var background sync.WaitGroup
 	background.Go(func() { jobs.Run(jobCtx) })
+	background.Go(func() { infer.FirstTokens.Run(jobCtx) })
 	background.Go(func() { metrics.LogCluster(jobCtx, log.Default()) })
 	background.Go(func() { discover.Run(jobCtx) })
 	background.Go(func() { updates.Run(jobCtx) })
