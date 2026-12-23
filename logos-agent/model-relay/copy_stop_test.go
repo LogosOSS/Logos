@@ -183,6 +183,11 @@ func checkStalledRevocation(t *testing.T, stall time.Duration) {
 		synctest.Wait()
 		time.Sleep(stall)
 		synctest.Wait()
+		select {
+		case <-a.done:
+			t.Fatal("tunnel closed before the grant was revoked")
+		default:
+		}
 		a.policy(false, time.Hour, nil)
 		time.Sleep(a.proxy.ttl)
 		a.assertReleased(t)
@@ -192,4 +197,45 @@ func checkStalledRevocation(t *testing.T, stall time.Duration) {
 			}
 		}
 	})
+}
+
+func TestStalledReplyGetsFullIdlePeriodAfterDraining(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first int
+	}{{"direct", 16}, {"queued", 4096}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				a := openActiveTunnel(t, time.Hour)
+				if _, err := a.peer.Write(make([]byte, tc.first)); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.ReadFull(a.client, make([]byte, tc.first)); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.WriteString(a.peer, "tail"); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				// The request direction goes idle while the reply is blocked.
+				time.Sleep(2 * tunnelTimeout)
+				synctest.Wait()
+				var tail [4]byte
+				if _, err := io.ReadFull(a.client, tail[:]); err != nil || string(tail[:]) != "tail" {
+					t.Fatalf("lost pending reply: %q, %v", tail, err)
+				}
+				synctest.Wait()
+				start := time.Now()
+				select {
+				case <-a.done:
+				case <-time.After(tunnelTimeout + time.Second):
+					t.Fatal("tunnel outlived both idle directions")
+				}
+				if elapsed := time.Since(start); elapsed != tunnelTimeout {
+					t.Fatalf("idle time after reply drained: %v", elapsed)
+				}
+				a.assertReleased(t)
+			})
+		})
+	}
 }
