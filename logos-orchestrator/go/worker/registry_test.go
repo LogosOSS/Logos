@@ -250,7 +250,7 @@ func TestAcknowledgedCommandSurvivesDisconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.stop(ErrOffline)
-	result := make(chan Frame, 1)
+	result := newPendingCommand(t.Context(), "get_lanes")
 	s.pending["call"] = result
 	if err := r.receive(s, Frame{Type: "command_result", ID: "call", StatusCode: 409, Error: "rejected"}); err != nil {
 		t.Fatal(err)
@@ -262,5 +262,78 @@ func TestAcknowledgedCommandSurvivesDisconnect(t *testing.T) {
 	}
 	if _, err := s.awaitCommandResult(t.Context(), result); !errors.Is(err, ErrOffline) {
 		t.Fatal("missing response did not report disconnection", err)
+	}
+}
+
+// A runner can lose ownership while the worker's usage is already buffered.
+// Only the time of receipt determines whether the answer was on time.
+func TestInferenceReplyWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		onTime bool
+		stop   error
+	}{
+		{"before cancellation", true, context.Canceled},
+		{"after cancellation", false, context.Canceled},
+		{"before timeout", true, context.DeadlineExceeded},
+		{"after timeout", false, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := NewRegistry(time.Minute)
+				s, err := r.attach(t.Context(), nil, Admission{Provider: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.stop(ErrOffline)
+				const reply = `{"status_code":200,"body":{"usage":{"total_tokens":12}}}`
+				deliver := func() {
+					if err := r.receive(s, Frame{Type: "command_result", ID: "line", Success: true, Result: json.RawMessage(reply)}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// Exercise both choices when the response and context are ready.
+				for range 64 {
+					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+					p := newPendingCommand(ctx, "infer")
+					s.pending["line"] = p
+					if tc.onTime {
+						deliver()
+					}
+					if tc.stop == context.DeadlineExceeded {
+						time.Sleep(2 * time.Second)
+					}
+					cancel()
+					if !tc.onTime {
+						deliver()
+					}
+					frame, err := s.awaitCommandResult(ctx, p)
+					if tc.onTime {
+						if err != nil || !frame.Success || string(frame.Result) != reply {
+							t.Fatal("lost worker response", err)
+						}
+					} else if !errors.Is(err, tc.stop) || frame.Success || len(p.reply) != 0 {
+						t.Fatalf("late result after %v: success=%t err=%v buffered=%d", tc.stop, frame.Success, err, len(p.reply))
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestControlCommandCancellationDoesNotWaitForReply(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	s, err := r.attach(t.Context(), nil, Admission{Provider: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.stop(ErrOffline)
+	for _, action := range []string{"cancel_command", "apply_lanes", "start_calibration_session"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		p := newPendingCommand(ctx, action)
+		cancel()
+		if _, err := s.awaitCommandResult(ctx, p); !errors.Is(err, context.Canceled) || p.inference != nil {
+			t.Fatal("unconfirmed control command survived cancellation", action, err)
+		}
 	}
 }

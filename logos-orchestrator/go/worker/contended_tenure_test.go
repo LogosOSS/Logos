@@ -124,7 +124,7 @@ func TestDemandDrainWaitsForLeasesAndRechecksTarget(t *testing.T) {
 			r.stale = time.Hour
 			r.StreamTimeout = 150 * time.Second
 			s.life = t.Context()
-			s.pending = make(map[string]chan Frame)
+			s.pending = make(map[string]pendingCommand)
 			s.warm.active["main"] = 1
 			r.demand = map[string]*modelDemand{"org/model": {score: 4, updated: now}}
 			r.enqueueWarm("org/model", &warmWaiter{ctx: t.Context(), providers: []int64{7}})

@@ -47,7 +47,7 @@ func TestQueuedWarmLockSequence(t *testing.T) {
 		s.Runtime = coldRuntime(t, f)
 		s.residency.observe(s, time.Now())
 		s.life = ctx
-		s.pending = make(map[string]chan Frame)
+		s.pending = make(map[string]pendingCommand)
 		s.writing = make(chan struct{}, 1)
 		store := &queuedWakeStore{held: []restoreLock{{"target", 14, map[string]map[string]any{}}}}
 		store.coldGuardsFunc = func(_ context.Context, _ int64, _, lane string, _ bool) (bool, error) { return lane == "main", nil }

@@ -131,7 +131,7 @@ type session struct {
 	life      context.Context
 	cancel    context.CancelCauseFunc
 	stoppedAt atomic.Pointer[time.Time]
-	pending   map[string]chan Frame
+	pending   map[string]pendingCommand
 	streams   map[string]*commandStream
 	buffered  int
 	statuses  int
@@ -237,7 +237,7 @@ func (r *Registry) attach(ctx context.Context, conn *websocket.Conn, a Admission
 	life, stop := context.WithCancelCause(ctx)
 	now := time.Now().UTC()
 	s := &session{restoreWake: make(chan struct{}, 1), profileStatus: make(chan Frame, 1), refresh: nodeRefresh{pending: map[string]bool{}, signal: make(chan struct{}, 1)}, connected: now, Snapshot: Snapshot{Provider: a.Provider, ID: randomID(), Worker: a.Worker, Capabilities: a.Capabilities, Configured: a.Configured,
-		Heartbeat: now, Runtime: map[string]json.RawMessage{}, Events: []json.RawMessage{}}, conn: conn, writing: make(chan struct{}, 1), life: life, cancel: stop, pending: map[string]chan Frame{}, streams: map[string]*commandStream{}}
+		Heartbeat: now, Runtime: map[string]json.RawMessage{}, Events: []json.RawMessage{}}, conn: conn, writing: make(chan struct{}, 1), life: life, cancel: stop, pending: map[string]pendingCommand{}, streams: map[string]*commandStream{}}
 	r.mu.Lock()
 	if err := r.conflict(a, now); err != nil {
 		r.mu.Unlock()
@@ -445,12 +445,12 @@ func (r *Registry) receive(s *session, f Frame) error {
 			}
 		}
 	case "command_result":
-		if result := s.pending[f.ID]; result != nil {
+		if call, ok := s.pending[f.ID]; ok {
 			delete(s.pending, f.ID)
 			// Older workers have no lifecycle revision. Count statuses when the answer arrives,
 			// even if the command goroutine is not scheduled again until after the next status.
 			f.statusesBefore = s.statuses
-			result <- f
+			call.deliver(f)
 		}
 	default:
 		return nil
@@ -568,8 +568,8 @@ func (r *Registry) issueCommand(sendCtx, ctx context.Context, provider int64, ac
 			r.wakeScheduler()
 		}
 	}
-	result := make(chan Frame, 1)
-	s.pending[id] = result
+	call := newPendingCommand(ctx, action)
+	s.pending[id] = call
 	r.mu.Unlock()
 	defer func() { r.mu.Lock(); delete(s.pending, id); r.mu.Unlock() }()
 	if err := s.writeObserved(sendCtx, data, hooks.beforeWrite); err != nil {
@@ -579,7 +579,7 @@ func (r *Registry) issueCommand(sendCtx, ctx context.Context, provider int64, ac
 	if hooks.sent != nil {
 		hooks.sent()
 	}
-	frame, err := s.awaitCommandResult(ctx, result)
+	frame, err := s.awaitCommandResult(ctx, call)
 	if err != nil {
 		if ctx.Err() != nil && s.life.Err() == nil && action != "cancel_command" {
 			// Cancellation belongs to the original connection, never a replacement.
@@ -599,21 +599,51 @@ func (r *Registry) issueCommand(sendCtx, ctx context.Context, provider int64, ac
 	return frame, nil
 }
 
-func (s *session) awaitCommandResult(ctx context.Context, result <-chan Frame) (Frame, error) {
+type pendingCommand struct {
+	reply     chan Frame
+	inference context.Context
+}
+
+func newPendingCommand(ctx context.Context, action string) pendingCommand {
+	p := pendingCommand{reply: make(chan Frame, 1)}
+	if action == "infer" {
+		p.inference = ctx
+	}
+	return p
+}
+
+// A completed inference carries usage. Decide at receipt whether its
+// owner was still waiting, independently of when the caller resumes.
+func (p pendingCommand) deliver(frame Frame) {
+	if ctx := p.inference; ctx != nil {
+		deadline, limited := ctx.Deadline()
+		if ctx.Err() != nil || limited && !time.Now().Before(deadline) {
+			return
+		}
+	}
+	p.reply <- frame
+}
+
+func (s *session) awaitCommandResult(ctx context.Context, call pendingCommand) (Frame, error) {
+	var stopped error
 	select {
-	case frame := <-result:
+	case frame := <-call.reply:
 		return frame, nil
 	case <-s.life.Done():
-		// The reader may already have delivered this command's result
-		// before noticing the disconnect. Never replay a completed command.
-		select {
-		case frame := <-result:
-			return frame, nil
-		default:
-			return Frame{}, context.Cause(s.life)
-		}
+		stopped = context.Cause(s.life)
 	case <-ctx.Done():
-		return Frame{}, ctx.Err()
+		if call.inference == nil {
+			return Frame{}, ctx.Err()
+		}
+		stopped = ctx.Err()
+	}
+	// Keep an answer already delivered before disconnect or cancellation.
+	// Never wait for an unfinished command.
+	select {
+	case frame := <-call.reply:
+		return frame, nil
+	default:
+		return Frame{}, stopped
 	}
 }
 

@@ -27,7 +27,7 @@ func lockWakeFixture(t *testing.T) (*Registry, *session, map[string]any, []resto
 	r, s, _ := residentRegistry(t, f)
 	r.warmQueue = nil
 	s.life = t.Context()
-	s.pending = make(map[string]chan Frame)
+	s.pending = make(map[string]pendingCommand)
 	s.writing = make(chan struct{}, 1)
 	s.mergeLock("ready", lockRevision{10, true})
 	return r, s, f, []restoreLock{{"ready", 10, map[string]map[string]any{}}}

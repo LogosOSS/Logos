@@ -23,7 +23,7 @@ func drainingPair(t *testing.T, mode string) (*Registry, *session, context.Cance
 	r, s, now := residentRegistry(t, f)
 	r.planner.mode = mode
 	s.Capabilities = append(s.Capabilities, "aux")
-	s.pending = make(map[string]chan Frame)
+	s.pending = make(map[string]pendingCommand)
 	var stop context.CancelFunc
 	s.life, stop = context.WithCancel(t.Context())
 	s.warm.active["main"] = 1

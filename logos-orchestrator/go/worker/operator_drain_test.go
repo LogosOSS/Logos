@@ -61,7 +61,7 @@ func newDrainProbe(t *testing.T) *drainProbe {
 	ctx, cancel := context.WithTimeout(t.Context(), 130*time.Second)
 	t.Cleanup(cancel)
 	s.life = ctx
-	s.pending = make(map[string]chan Frame)
+	s.pending = make(map[string]pendingCommand)
 	s.writing = make(chan struct{}, 1)
 	h := &memoryHandshake{ResponseRecorder: httptest.NewRecorder(), s: s}
 	peer, _, err := websocket.Dial(ctx, "ws://synthetic.invalid/", &websocket.DialOptions{HTTPClient: &http.Client{Transport: h}})

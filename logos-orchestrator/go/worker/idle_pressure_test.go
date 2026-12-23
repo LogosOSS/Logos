@@ -51,7 +51,7 @@ func TestIdlePressureDispatch(t *testing.T) {
 			ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
 			defer stop()
 			s.life = ctx
-			s.pending = make(map[string]chan Frame)
+			s.pending = make(map[string]pendingCommand)
 			s.writing = make(chan struct{}, 1)
 			h := &memoryHandshake{ResponseRecorder: httptest.NewRecorder(), s: s}
 			peer, _, err := websocket.Dial(ctx, "ws://synthetic.invalid/", &websocket.DialOptions{HTTPClient: &http.Client{Transport: h}})
