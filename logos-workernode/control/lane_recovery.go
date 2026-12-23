@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -19,7 +20,7 @@ func (e *laneEngine) recordLivenessLocked(l *managedLane, next laneObservation, 
 		switch {
 		case sleepProbe == nil:
 			l.livenessFailures = 0
-		case errors.As(sleepProbe, &netErr):
+		case errors.As(sleepProbe, &netErr), errors.Is(sleepProbe, io.ErrUnexpectedEOF):
 			l.livenessFailures++
 		}
 	}
