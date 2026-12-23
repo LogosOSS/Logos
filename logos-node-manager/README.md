@@ -354,8 +354,11 @@ Without the address and the key, the host takes no orders from Logos.
   last. A deployment that is ordered during the download starts when the download ends. The name of the tag goes back to
   the image that it had before, so a `docker compose up` by hand starts what it would have started before. The new image
   is kept as `<image>:prefetched` (see "Images on the host"). The log of the deployment that takes this image says that
-  it was downloaded early. A manager that is stopped between the pull and this renaming leaves the tag on the new image.
-  A core host does not download early: its order comes first.
+  it was downloaded early. If the pull times out or fails, the manager checks for a changed tag and restores the
+  previous image reference. If the manager cannot verify the tag, it leaves the tag in place and reports the error.
+  A forced stop can interrupt the restoration. Check the image before a manual restart. Only the manager should write
+  release tags during an early download. Docker cannot detect a concurrent change when it restores a tag.
+  A core host receives its order first and does not download early.
 * **State of an early download.** Nothing is recorded on the host. The manager sends `early_download` with its report:
   the id of the announcement, the state (`downloading`, `downloaded` or `failed`) and, for a failed download, the reason.
   Only the newest state is sent, until a report reaches Logos. Logos shows it on the step of the worker as long as that

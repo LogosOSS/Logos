@@ -27,19 +27,37 @@ func (e engine) prefetch(ctx context.Context, tag string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = e.compose(ctx, pullTimeout(), tag, "pull", e.service); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	_, pullErr := e.compose(ctx, pullTimeout(), tag, "pull", e.service)
+	if pullErr != nil && ctx.Err() == nil {
+		log.Printf("%s was not downloaded early: %s", ref, dockerTail(pullErr, 4))
+		pullErr = errors.New(dockerTail(pullErr, 1))
+	}
+
+	// Compose can move a tag before a timeout or nonzero exit. The deployer
+	// serializes pulls and must be the sole writer of the local release tags.
+	// Docker cannot conditionally restore a tag changed by a concurrent writer.
+	cleanup := context.WithoutCancel(ctx)
+	pulled, inspectErr := imageID(cleanup, ref)
+	if inspectErr != nil && pullErr == nil {
+		// Retry only to decide whether cleanup is safe. Do not retain this download.
+		pullErr = inspectErr
+		pulled, inspectErr = imageID(cleanup, ref)
+	}
+	if inspectErr != nil {
+		return prefetchFailure(pullErr, "release tag could not be verified", inspectErr)
+	}
+	if pullErr == nil {
+		pullErr = keepPrefetch(ctx, ref, previous, pulled)
+	}
+	if pulled != previous {
+		if err := restorePrefetchTag(cleanup, ref, previous); err != nil {
+			return prefetchFailure(pullErr, "release tag could not be restored", err)
 		}
-		log.Printf("%s was not downloaded early: %s", ref, dockerTail(err, 4))
-		return errors.New(dockerTail(err, 1))
 	}
-	// A successful pull can already have moved a live tag. Finish this
-	// bounded inspection even on shutdown so we can restore the old name.
-	pulled, err := imageID(context.WithoutCancel(ctx), ref)
-	if err != nil {
-		return err
-	}
+	return pullErr
+}
+
+func keepPrefetch(ctx context.Context, ref, previous, pulled string) error {
 	if pulled == "" {
 		return fmt.Errorf("image %s is missing after its pull", ref)
 	}
@@ -55,16 +73,27 @@ func (e engine) prefetch(ctx context.Context, tag string) error {
 	if err == nil {
 		_, err = docker(ctx, queryTimeout, nil, "tag", pulled, kept)
 	}
-	var restoreErr error
-	if previous == "" {
-		_, restoreErr = docker(context.WithoutCancel(ctx), queryTimeout, nil, "rmi", ref)
-	} else {
-		_, restoreErr = docker(context.WithoutCancel(ctx), queryTimeout, nil, "tag", previous, ref)
+	return err
+}
+
+// Reserve space for both failures in the 300-character deployment report.
+func prefetchFailure(cause error, detail string, cleanupErr error) error {
+	if cause == nil {
+		return fmt.Errorf("%s: %w", detail, cleanupErr)
 	}
-	if err != nil {
+	return fmt.Errorf("%s; %s: %s", clipText(dockerTail(cause, 1), 120), detail, clipText(dockerTail(cleanupErr, 1), 120))
+}
+
+func restorePrefetchTag(ctx context.Context, ref, previous string) error {
+	if previous != "" {
+		_, err := docker(ctx, queryTimeout, nil, "tag", previous, ref)
 		return err
 	}
-	return restoreErr
+	_, err := docker(ctx, queryTimeout, nil, "rmi", ref)
+	if missingDockerObject(err) {
+		return nil
+	}
+	return err
 }
 
 func fileExists(path string) bool { f, err := os.Stat(path); return err == nil && f.Mode().IsRegular() }

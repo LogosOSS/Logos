@@ -342,6 +342,10 @@ func imageID(ctx context.Context, ref string) (string, error) {
 	if missingDockerObject(err) {
 		return "", nil
 	}
+	// Only an explicit missing-image response permits treating a tag as absent.
+	if err == nil && (id == "" || strings.ContainsAny(id, " \t\r\n")) {
+		return "", fmt.Errorf("expected one image ID for %s", ref)
+	}
 	return id, err
 }
 
