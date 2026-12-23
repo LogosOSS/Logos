@@ -239,22 +239,29 @@ type engineStats struct {
 	rates      map[string]engineRate
 }
 
-func engineSignals(s worker.WorkerMetrics) engineStats {
-	out := engineStats{states: map[string]int{}, rates: map[string]engineRate{}}
+type gpuMemory struct {
+	used, free, total float64
+}
+
+func readGPUMemory(s worker.WorkerMetrics) gpuMemory {
 	var devices struct {
 		Used  *float64 `json:"used_memory_mb"`
 		Free  *float64 `json:"free_memory_mb"`
 		Total float64  `json:"total_memory_mb"`
 	}
 	var capacity struct {
-		Free      float64 `json:"free_memory_mb"`
-		Effective float64 `json:"total_effective_vram_mb"`
+		Free      *float64 `json:"free_memory_mb"`
+		Effective float64  `json:"total_effective_vram_mb"`
 	}
-	_ = json.Unmarshal(s.Runtime["devices"], &devices)
-	_ = json.Unmarshal(s.Runtime["capacity"], &capacity)
-	out.free = capacity.Free
-	if devices.Free != nil {
-		out.free = *devices.Free
+	devicesErr := json.Unmarshal(s.Runtime["devices"], &devices)
+	capacityErr := json.Unmarshal(s.Runtime["capacity"], &capacity)
+	free := devices.Free
+	if free == nil {
+		free = capacity.Free
+	}
+	var out gpuMemory
+	if free != nil {
+		out.free = *free
 	}
 	out.used = max(0, devices.Total-out.free)
 	if devices.Used != nil {
@@ -262,6 +269,18 @@ func engineSignals(s worker.WorkerMetrics) engineStats {
 	} else if devices.Total <= 0 {
 		out.used = capacity.Effective
 	}
+	// Do not infer the physical total from used + free. The worker may
+	// exclude reserved memory from both values.
+	hasFree := devices.Free != nil || (capacityErr == nil && capacity.Free != nil)
+	if devicesErr == nil && (devices.Used != nil || hasFree) {
+		out.total = devices.Total
+	}
+	return out
+}
+
+func engineSignals(s worker.WorkerMetrics) engineStats {
+	gpu := readGPUMemory(s)
+	out := engineStats{used: gpu.used, free: gpu.free, states: map[string]int{}, rates: map[string]engineRate{}}
 	var lanes []struct {
 		State   string `json:"runtime_state"`
 		Model   string `json:"model"`
