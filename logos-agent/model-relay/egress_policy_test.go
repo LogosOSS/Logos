@@ -271,3 +271,33 @@ func TestExpiredGrantIsDeniedUntilTheBrokerRecovers(t *testing.T) {
 		t.Fatal("expected only the current policy on recovery")
 	}
 }
+
+func TestCancelingOneWaiterPreservesSharedBrokerRequest(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	reply := sync.OnceFunc(func() { close(release) })
+	defer reply()
+	p := setupGrantBroker(t, func(line string) any {
+		calls.Add(1)
+		<-release
+		if line != grantQuery(13, "secret") {
+			return nil
+		}
+		return sampleGrant()
+	})
+
+	first := p.sessionGrant(13, "secret")
+	other := p.sessionGrant(13, "secret")
+	if first != other {
+		t.Fatal("duplicate request for the same grant")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if first.wait(ctx) != nil {
+		t.Fatal("canceled waiter received a policy")
+	}
+	reply()
+	if !other.wait(t.Context()).allows("packages.example") || calls.Load() != 1 {
+		t.Fatal("second waiter lost the shared policy")
+	}
+}

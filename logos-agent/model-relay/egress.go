@@ -89,8 +89,8 @@ func newEgressProxy() (*egressProxy, error) {
 	}, nil
 }
 
-func (p *egressProxy) fetchGrant(ctx context.Context, id int64, digest [sha256.Size]byte) *egressGrant {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+func (p *egressProxy) fetchGrant(id int64, digest [sha256.Size]byte) *egressGrant {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	var dial net.Dialer
 	conn, err := dial.DialContext(ctx, "unix", p.socket)
@@ -115,9 +115,25 @@ func (p *egressProxy) fetchGrant(ctx context.Context, id int64, digest [sha256.S
 }
 
 func (p *egressProxy) grant(ctx context.Context, id int64, token string) *egressGrant {
+	return p.sessionGrant(id, token).wait(ctx)
+}
+
+func (entry *cachedGrant) wait(ctx context.Context) *egressGrant {
+	select {
+	case <-entry.ready:
+		return entry.grant
+	case <-ctx.Done():
+		return nil
+	}
+}
+
+// One broker request serves all tunnels sharing a session and token. It has
+// its own deadline so closing the first tunnel cannot cancel other waiters.
+func (p *egressProxy) sessionGrant(id int64, token string) *cachedGrant {
 	digest := sha256.Sum256([]byte(token))
-	now := time.Now()
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
 	if now.Sub(p.lastCleanup) >= time.Minute {
 		for sessionID, entry := range p.grants {
 			if !now.Before(entry.expires) {
@@ -127,19 +143,16 @@ func (p *egressProxy) grant(ctx context.Context, id int64, token string) *egress
 		p.lastCleanup = now
 	}
 	if entry := p.grants[id]; entry != nil && entry.digest == digest && now.Before(entry.expires) {
-		p.mu.Unlock()
-		select {
-		case <-entry.ready:
-			return entry.grant
-		case <-ctx.Done():
-			return nil
-		}
+		return entry
 	}
 	entry := &cachedGrant{digest: digest, expires: now.Add(p.ttl), ready: make(chan struct{})}
 	p.grants[id] = entry
-	p.mu.Unlock()
-	entry.grant = p.fetchGrant(ctx, id, digest)
-	close(entry.ready)
+	go p.loadGrant(id, entry)
+	return entry
+}
+
+func (p *egressProxy) loadGrant(id int64, entry *cachedGrant) {
+	entry.grant = p.fetchGrant(id, entry.digest)
 	if entry.grant == nil {
 		p.mu.Lock()
 		if p.grants[id] == entry {
@@ -147,7 +160,7 @@ func (p *egressProxy) grant(ctx context.Context, id int64, token string) *egress
 		}
 		p.mu.Unlock()
 	}
-	return entry.grant
+	close(entry.ready)
 }
 
 func (p *egressProxy) reserve(id int64) bool {
@@ -327,8 +340,8 @@ func (p *egressProxy) handle(conn net.Conn) {
 		return
 	}
 	defer upstream.Close()
-	grant = p.grant(ctx, id, token)
-	if !grant.allows(host) {
+	policy := p.sessionGrant(id, token)
+	if !policy.wait(ctx).allows(host) {
 		refuse(conn, 403, "session egress grant withdrawn")
 		return
 	}
@@ -340,18 +353,31 @@ func (p *egressProxy) handle(conn net.Conn) {
 	done := make(chan struct{}, 2)
 	go func() { copyTunnel(upstream, conn, reader); done <- struct{}{} }()
 	go func() { copyTunnel(conn, upstream, upstream); done <- struct{}{} }()
-	ticker := time.NewTicker(p.ttl)
-	defer ticker.Stop()
+	p.watchTunnel(id, token, host, policy, done)
+}
+
+// Renew at the actual expiry of each policy. A fixed per-tunnel ticker can
+// reuse the same grant twice when a previous tick was processed late.
+func (p *egressProxy) watchTunnel(id int64, token, host string, policy *cachedGrant, done <-chan struct{}) {
+	timer := time.NewTimer(min(p.ttl, time.Until(policy.expires)))
+	defer timer.Stop()
+	var ready <-chan struct{}
 	for finished := 0; finished < 2; {
 		select {
 		case <-done:
 			finished++
-		case <-ticker.C:
-			grant := p.grant(ctx, id, token)
-			if !grant.allows(host) {
+		case <-timer.C:
+			// Remain interruptible while the broker answers, even if the
+			// other half of the connection finishes during renewal.
+			policy = p.sessionGrant(id, token)
+			ready = policy.ready
+		case <-ready:
+			if !policy.grant.allows(host) {
 				log.Printf("session %d lost its grant for %s", id, host)
 				return
 			}
+			ready = nil
+			timer.Reset(min(p.ttl, time.Until(policy.expires)))
 		}
 	}
 }
