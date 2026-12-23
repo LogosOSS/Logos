@@ -38,6 +38,15 @@ func (w *FirstTokenWriter) offer(id int64, at time.Time) {
 }
 
 func (w *FirstTokenWriter) Run(ctx context.Context) {
+	// One reporter and one pending warning bound resources even if the
+	// container log sink stalls. Only database writes must finish on shutdown.
+	reports := make(chan uint64, 1)
+	defer close(reports)
+	go func() {
+		for n := range reports {
+			log.Printf("first-token updates deferred to settlement: %d", n)
+		}
+	}()
 	nextReport := uint64(1)
 	for {
 		select {
@@ -51,11 +60,13 @@ func (w *FirstTokenWriter) Run(ctx context.Context) {
 			if err != nil {
 				w.deferred.Add(1)
 			}
-			// Log on the writer so blocked log output cannot stall a stream.
-			// Several overflows may accumulate between two database writes.
 			if n := w.deferred.Load(); n >= nextReport {
-				log.Printf("first-token updates deferred to settlement: %d", n)
-				nextReport = 2 * n
+				select {
+				case reports <- n:
+					nextReport = 2 * n
+				default:
+					// Retry with the accumulated count on the next update.
+				}
 			}
 		}
 	}
