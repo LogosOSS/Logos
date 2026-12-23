@@ -84,11 +84,9 @@ public class UserService {
         auditLog.record("user.role_assigned", "user", saved.getId(), null,
             Map.of(), Map.of("role", saved.getRole()));
 
-        List<String> logosKeys = new ArrayList<>();
         if (body.team_ids() != null) {
             for (Integer teamId : body.team_ids()) {
-                teamService.addMember(teamId, new AddTeamMemberRequestDTO(saved.getId(), false))
-                    .ifPresent(logosKeys::add);
+                teamService.addMember(teamId, new AddTeamMemberRequestDTO(saved.getId(), false));
             }
         }
 
@@ -105,7 +103,9 @@ public class UserService {
         result.put("role", saved.getRole());
         result.put("teams", teams);
         result.put("managed", saved.getKeycloakId() != null);
-        result.put("logos_keys", logosKeys);
+        // Preserve the response shape for existing clients without exposing
+        // personal credentials; users retrieve their own keys through /me.
+        result.put("logos_keys", List.of());
         return result;
     }
 
@@ -234,8 +234,9 @@ public class UserService {
             if (!user.isActive()) throw new IllegalArgumentException("Account is inactive");
             boolean alreadyMember = teamService.isMember(teamId, user.getId());
             if (!alreadyMember) {
-                teamService.addMember(teamId, new AddTeamMemberRequestDTO(user.getId(), false))
-                    .orElseThrow(() -> new IllegalArgumentException("Could not assign team membership"));
+                if (!teamService.addMember(teamId, new AddTeamMemberRequestDTO(user.getId(), false))) {
+                    throw new IllegalArgumentException("Could not assign team membership");
+                }
             }
             row.put("membership", alreadyMember ? "Already a member" : "Member added");
         }

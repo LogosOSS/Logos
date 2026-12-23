@@ -30,11 +30,18 @@ func (p *gitPoll) candidates(ctx context.Context, since time.Time, house string)
 			continue
 		}
 		urgency := priorityOf("issue", issue.Labels)
-		if urgency.refused {
+		if urgency.refused || !p.authorizedAssignment(ctx, issue.Number) {
 			continue
 		}
 		n := issue.Number
-		task, err := renderTrigger("issue", taskFields{Number: n, Title: strings.TrimSpace(issue.Title), Body: fallbackText(limitedText(issue.Body, 6000, "\n\n[issue body truncated]"), "(no description in the issue body)"), Conversation: p.conversation(ctx, n, false)}, p.repo, house)
+		fields := taskFields{Number: n, Conversation: p.conversation(ctx, n, false)}
+		// An assignment does not authorize later edits by the reporter.
+		if p.writer(ctx, issue.User.Login) {
+			fields.IncludeReport = true
+			fields.Title = strings.TrimSpace(issue.Title)
+			fields.Body = fallbackText(limitedText(issue.Body, 6000, "\n\n[issue body truncated]"), "(no description in the issue body)")
+		}
+		task, err := renderTrigger("issue", fields, p.repo, house)
 		if err != nil {
 			return nil, err
 		}
@@ -61,7 +68,10 @@ func (p *gitPoll) candidates(ctx context.Context, since time.Time, house string)
 		}
 	}
 	for _, entry := range assigned {
-		if entry.Pull != nil {
+		if entry.Pull == nil || entry.Number <= 0 {
+			continue
+		}
+		if _, own := responsible[entry.Number]; !own && p.authorizedAssignment(ctx, entry.Number) {
 			remember(entry, true)
 		}
 	}

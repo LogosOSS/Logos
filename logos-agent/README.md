@@ -494,6 +494,12 @@ omission is disclosed, the reporter's own included: anybody can open an
 issue on a public repository, and a maintainer can repeat what matters in
 their own words.
 
+For assigned issues and pull request handovers, the runner checks who last
+assigned it in the complete GitHub timeline. That account must have permission
+to direct the runner. A missing, incomplete or revoked assignment cannot
+start work. An issue title and body reach the task only if the reporter also
+has permission. The runner still includes authorized comments.
+
 The review apps this repository runs on its own pull requests
 (`LOGOS_AGENT_REVIEW_BOTS`, `coderabbitai[bot]` and `Claudia-Anthropica`
 by default) are readable and, on a pull request this runner already owns,

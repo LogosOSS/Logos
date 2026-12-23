@@ -33,7 +33,7 @@ func (l *gitLabel) UnmarshalJSON(raw []byte) error {
 type gitItem struct {
 	ID, Number, Line                int64
 	Title, Body, State, Path, Event string
-	User, Actor                     gitUser
+	User, Actor, Assignee           gitUser
 	Labels                          []gitLabel
 	RequestedTeams                  []gitUser       `json:"requested_teams"`
 	RequestedReviewers              []gitUser       `json:"requested_reviewers"`
@@ -242,6 +242,34 @@ func newestReview(items []gitItem) *gitItem {
 	}
 	return result
 }
+
+// Only a complete timeline identifies who last assigned the runner.
+// A partial response may hide a later assignment or revocation.
+func (p *gitPoll) latestAssignment(ctx context.Context, number int64) (gitItem, bool) {
+	events, partial, err := p.g.list(ctx, fmt.Sprintf("%s/issues/%d/timeline", p.api, number), nil)
+	if err != nil || partial {
+		return gitItem{}, false
+	}
+	for i := len(events) - 1; i >= 0; i-- {
+		event := events[i]
+		if !strings.EqualFold(event.Assignee.Login, p.login) {
+			continue
+		}
+		switch event.Event {
+		case "assigned":
+			return event, true
+		case "unassigned":
+			return gitItem{}, false
+		}
+	}
+	return gitItem{}, false
+}
+
+func (p *gitPoll) authorizedAssignment(ctx context.Context, number int64) bool {
+	event, ok := p.latestAssignment(ctx, number)
+	return ok && p.writer(ctx, event.Actor.Login)
+}
+
 func (p *gitPoll) requester(ctx context.Context, pull gitItem) (string, string, int64, error) {
 	personal := slices.ContainsFunc(pull.RequestedReviewers, func(u gitUser) bool { return strings.EqualFold(u.Login, p.login) })
 	active := map[string]bool{}

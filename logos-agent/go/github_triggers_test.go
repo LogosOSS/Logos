@@ -116,6 +116,8 @@ func TestTriggerCandidatesRespectAssignmentReviewConsentAndReadOnlyMentions(t *t
 			return []any{map[string]any{"id": 21, "state": "CHANGES_REQUESTED", "user": map[string]string{"login": "review-app[bot]"}, "body": "needs a test"}}, 200, true
 		case "/repos/example/project/pulls/3/reviews/21/comments":
 			return []any{comment(22, "review-app[bot]", "inline evidence", "3")}, 200, true
+		case "/repos/example/project/issues/1/timeline", "/repos/example/project/issues/2/timeline":
+			return []any{assignmentEvent(41, "writer")}, 200, true
 		case "/repos/example/project/issues/4/timeline":
 			return []any{map[string]any{"id": 99, "event": "review_requested", "actor": map[string]string{"login": "writer"}, "requested_team": map[string]string{"slug": "maintainers"}}}, 200, true
 		case "/repos/example/project/issues/1/comments":
@@ -293,7 +295,20 @@ func testFullRepositoryPoll(t *testing.T, d database) {
 		switch r.URL.Path {
 		case "/repos/example/project/issues":
 			calls++
-			return []map[string]any{{"number": 804235, "title": "Assigned task", "body": "Update the project input format."}}, 200, true
+			return []map[string]any{
+				{"number": 804235, "title": "Assigned task", "body": "Update the project input format.", "user": map[string]string{"login": "owner"}},
+				{"number": 804236, "title": "Unauthorized issue"},
+				{"number": 804237, "title": "Assignment could not be verified"},
+				{"number": 804238, "title": "Unauthorized pull request", "pull_request": map[string]string{}},
+			}, 200, true
+		case "/repos/example/project/issues/804236/timeline", "/repos/example/project/issues/804238/timeline":
+			return []any{assignmentEvent(22, "outsider")}, 200, true
+		case "/repos/example/project/issues/804237/timeline":
+			return []any{}, 200, true
+		case "/repos/example/project/pulls/804238":
+			return map[string]any{"number": 804238, "head": map[string]any{"ref": "feature/change", "repo": map[string]string{"full_name": "example/project"}}}, 200, true
+		case "/repos/example/project/issues/804235/timeline":
+			return []any{assignmentEvent(41, "writer")}, 200, true
 		case "/repos/example/project/issues/804235/reactions":
 			if r.Method != "POST" {
 				t.Fatal(r.Method)
@@ -320,6 +335,10 @@ func testFullRepositoryPoll(t *testing.T, d database) {
 	}
 	if !ackAfterCommit || calls != 2 {
 		t.Fatal(ackAfterCommit, calls)
+	}
+	var denied int
+	if err := d.QueryRow("SELECT count(*) FROM agent_sessions WHERE trigger_ref IN ('issue-804236','issue-804237','pr-804238-assigned')").Scan(&denied); err != nil || denied != 0 {
+		t.Fatal("untrusted assignment reached the queue", denied, err)
 	}
 	var old time.Time
 	if err := d.QueryRow("SELECT comments_scanned_at FROM agent_controls WHERE id=1").Scan(&old); err != nil {
@@ -370,6 +389,9 @@ func TestInlineThreadsGroupRepliesAndFilterUntrustedContext(t *testing.T) {
 
 func TestTriggerPrioritiesAcceptStringAndObjectLabels(t *testing.T) {
 	g := triggerFixture(t, func(r *http.Request) (any, int, bool) {
+		if r.URL.Path == "/repos/example/project/issues/1/timeline" || r.URL.Path == "/repos/example/project/issues/3/timeline" {
+			return []any{assignmentEvent(43, "writer")}, 200, true
+		}
 		if r.URL.Path != "/repos/example/project/issues" {
 			return nil, 0, false
 		}

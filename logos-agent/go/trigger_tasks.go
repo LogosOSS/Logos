@@ -17,6 +17,7 @@ var taskFiles embed.FS
 var triggerTemplates = template.Must(template.ParseFS(taskFiles, "prompts/triggers/*.txt"))
 
 type taskFields struct {
+	IncludeReport                                                                bool
 	Number                                                                       int64
 	Title, Body, Branch, Base, Requester, Reviewer, Conversation, Inline, Others string
 }
