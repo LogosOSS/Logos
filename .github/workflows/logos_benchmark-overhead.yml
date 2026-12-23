@@ -105,6 +105,13 @@ jobs:
           uv pip install --python logos-orchestrator/.venv/bin/python --no-deps --require-hashes -r e2e/requirements.lock
           uv pip check --python logos-orchestrator/.venv/bin/python
 
+      - name: Verify stream timing and CSV playback
+        run: |
+          logos-orchestrator/.venv/bin/python -m pytest -q \
+            benchmarks/per_request_overhead/test_sse_ttft.py \
+            benchmarks/tests/test_sse_error_from_chunk.py \
+            benchmarks/tests/test_benchmark_csv.py
+
       - name: Build the release worker and simulated GPU environment
         run: |
           docker build --target control-build -f logos-workernode/Dockerfile -t logos-overhead-release logos-workernode

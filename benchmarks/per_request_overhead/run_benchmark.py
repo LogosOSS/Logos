@@ -56,7 +56,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 import httpx
 
@@ -170,6 +170,25 @@ def _bench_payload(model: str, *, stream: bool) -> Dict[str, Any]:
     return payload
 
 
+def _sse_payloads(resp: httpx.Response) -> Iterator[bytes]:
+    """Collect all data lines in each event, even when a read splits a CRLF."""
+    pending = bytearray()
+    previous_cr = False
+    for chunk in resp.iter_bytes():
+        if not chunk:
+            continue
+        if previous_cr:
+            chunk = chunk.removeprefix(b"\n")
+        previous_cr = chunk.endswith(b"\r")
+        pending.extend(chunk.replace(b"\r\n", b"\n").replace(b"\r", b"\n"))
+        while (end := pending.find(b"\n\n")) >= 0:
+            event = bytes(pending[:end])
+            del pending[: end + 2]
+            data = [line[5:].removeprefix(b" ") for line in event.split(b"\n") if line.startswith(b"data:")]
+            if data:
+                yield b"\n".join(data)
+
+
 def _sse_content_ttft_ns(resp: httpx.Response, t0_ns: int) -> int:
     """Stamp TTFT on the first SSE content delta; ignore comments and reject errors.
 
@@ -180,55 +199,36 @@ def _sse_content_ttft_ns(resp: httpx.Response, t0_ns: int) -> int:
     """
     import json as _json
 
-    buf = bytearray()
     first_ns: Optional[int] = None
-    saw_content = False
     saw_error = False
-    for chunk in resp.iter_bytes():
-        if not chunk:
+    saw_done = False
+    for payload in _sse_payloads(resp):
+        if not payload:
             continue
-        buf.extend(chunk)
-        while True:
-            end = buf.find(b"\n\n")
-            if end < 0:
-                break
-            raw_event = bytes(buf[:end])
-            del buf[: end + 2]
-            # Normalise CRLF event framing from some proxies.
-            event = raw_event.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-            if not event.strip():
+        if payload.strip() == b"[DONE]":
+            saw_done = True
+            continue
+        try:
+            obj = _json.loads(payload)
+        except _json.JSONDecodeError as exc:
+            raise RuntimeError("streaming response contained invalid event data") from exc
+        if not isinstance(obj, dict):
+            continue
+        if obj.get("error") is not None:
+            saw_error = True
+            continue
+        for choice in obj.get("choices") or []:
+            if not isinstance(choice, dict):
                 continue
-            # SSE comments (keepalive / logos-schedule) — never content.
-            if event.lstrip().startswith(b":"):
-                continue
-            for line in event.split(b"\n"):
-                if not line.startswith(b"data:"):
-                    continue
-                payload = line[5:].lstrip()
-                if payload == b"[DONE]":
-                    continue
-                try:
-                    obj = _json.loads(payload)
-                except _json.JSONDecodeError:
-                    continue
-                if not isinstance(obj, dict):
-                    continue
-                if obj.get("error") is not None:
-                    saw_error = True
-                    continue
-                for choice in obj.get("choices") or []:
-                    if not isinstance(choice, dict):
-                        continue
-                    delta = choice.get("delta") or {}
-                    content = delta.get("content") if isinstance(delta, dict) else None
-                    if content:
-                        if first_ns is None:
-                            first_ns = time.perf_counter_ns() - t0_ns
-                        saw_content = True
+            delta = choice.get("delta")
+            if first_ns is None and isinstance(delta, dict) and delta.get("content"):
+                first_ns = time.perf_counter_ns() - t0_ns
     if saw_error:
         raise RuntimeError("streaming response contained an error event")
-    if not saw_content or first_ns is None:
+    if first_ns is None:
         raise RuntimeError("streaming response produced no content delta")
+    if not saw_done:
+        raise RuntimeError("streaming response is missing the final [DONE] event")
     return first_ns
 
 
