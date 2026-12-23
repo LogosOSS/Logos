@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 )
 
@@ -363,6 +364,47 @@ func relayTestGateway(t *testing.T) *Gateway {
 	db := sql.OpenDB(&priceStub{})
 	t.Cleanup(func() { db.Close() })
 	return &Gateway{db: db, admission: &admission{}}
+}
+
+func TestNDJSONFlushesFirstRecordBeforeEOF(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const media = "application/x-ndjson"
+		const first = "{\"token\":1}\n"
+		const last = "{\"done\":true}\n"
+		g := relayTestGateway(t)
+		reader, writer := io.Pipe()
+		defer writer.Close()
+		g.client.Transport = relayRoundTripper(func(r *http.Request) (*http.Response, error) {
+			r.Body.Close()
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {media}}, Body: reader}, nil
+		})
+		w := httptest.NewRecorder()
+		body := []byte("{\"stream\":true}")
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+		done := make(chan error, 1)
+		go func() {
+			d := deployment{target: "http://synthetic.test/v1/chat/completions"}
+			done <- g.cloud(w, req, gatewayKey{}, d, body, time.Now(), true)
+		}()
+
+		if _, err := io.WriteString(writer, first); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if !w.Flushed || w.Body.String() != first || w.Header().Get("Content-Type") != media {
+			t.Fatalf("first record: flushed=%v type=%q body=%q", w.Flushed, w.Header().Get("Content-Type"), w.Body.String())
+		}
+		if _, err := io.WriteString(writer, last); err != nil {
+			t.Fatal(err)
+		}
+		writer.Close()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusOK || w.Body.String() != first+last {
+			t.Fatalf("status %d, body %q", w.Code, w.Body.String())
+		}
+	})
 }
 
 func TestProviderHeadersAndMethod(t *testing.T) {
