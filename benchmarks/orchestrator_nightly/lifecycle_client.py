@@ -15,6 +15,41 @@ INTERNAL = {"Authorization": "Bearer warm-lane-replay"}
 BASE = "/internal/model_benchmarks/nightly/"
 
 
+def measurements(report, results):
+    """Keep the evidence behind the extra confirmation job, without storing requests or job identifiers."""
+    entries = [entry for entry in report if entry.get("status") == "success"]
+    kinds = [entry["kind"] for entry in entries]
+    if kinds not in (["baseline", "trial"], ["baseline", "trial", "confirmation"]) or len(entries) != len(results):
+        raise ValueError("expected one baseline, one trial and at most one confirmation")
+    trial = entries[1]
+    summary = []
+    for entry, (job, _, config, metrics, _, benchmark) in zip(entries, results, strict=True):
+        if entry["job_id"] != job or entry["benchmark_id"] != benchmark:
+            raise ValueError("the reported measurements do not match the recorded jobs")
+        nightly = config["nightly"]
+        if entry["parameters"] != nightly["parameters"]:
+            raise ValueError("the report and measurement disagree on the tested parameters")
+        if entry["kind"] == "confirmation" and (
+            entry.get("confirms_benchmark_id") != trial["benchmark_id"]
+            or nightly.get("confirms_benchmark_id") != trial["benchmark_id"]
+            or entry["parameters"] != trial["parameters"]
+        ):
+            raise ValueError("the confirmation must repeat the only trial")
+        latency = metrics["request_latency_ms"]["successful"]["percentiles"]
+        summary.append(
+            {
+                "kind": entry["kind"],
+                "successful_requests": metrics["request_totals"]["successful"],
+                "tool": config["tool"],
+                "p50_ms": latency["p50"],
+                "p95_ms": latency["p95"],
+                "eligible_for_selection": nightly["eligible_for_selection"],
+                "selection_issues": nightly["selection_issues"],
+            }
+        )
+    return summary
+
+
 def run(args):
     dsn = os.environ["LOGOS_DB_URL"]
     # Entering a psycopg connection context opens a transaction even with
@@ -142,7 +177,7 @@ def run(args):
             raise TimeoutError((state, report, jobs, cur.fetchone(), post("overview", {}), post("window/status", {})))
         end = time.monotonic_ns()
         cur.execute(
-            """SELECT j.id,j.status,b.configuration,b.metrics,b.sample_size FROM jobs j
+            """SELECT j.id,j.status,b.configuration,b.metrics,b.sample_size,b.id FROM jobs j
             LEFT JOIN model_provider_benchmarks b ON b.id=(j.result_payload->>'benchmark_id')::int
             AND b.model_provider_id=%s
             WHERE environment='model-provider-benchmark' AND j.request_payload->>'nightly'='true' ORDER BY j.id""",
@@ -152,7 +187,7 @@ def run(args):
         if len(results) < 2 or first_journal is None:
             raise ValueError(("insufficient measured workloads", state, report, results))
         settled = 0
-        for job, status, config, metrics, count in results:
+        for job, status, config, metrics, count, _ in results:
             if (
                 status != "success"
                 or config["workload"]["id"] != frozen["id"]
@@ -161,8 +196,6 @@ def run(args):
             ):
                 raise ValueError(("invalid measurements", state, report, results))
             settled += check_benchmark_receipts(cur, PROVIDER, model_id, job, 1 + count)
-        by_kind = [entry["kind"] for entry in report if entry.get("status") == "success"]
-        assert by_kind[:2] == ["baseline", "trial"] and len(by_kind) == len(results)
         cur.execute(
             "SELECT (optimizer->'nightly_session'->>'trials_used')::int,recovery FROM nightly_benchmarks "
             "WHERE model_provider_id=%s",
@@ -191,10 +224,8 @@ def run(args):
             "completed_jobs": len(results),
             "activation_wait_ns": first_journal - started,
             "restored_lane_served": True,
-            "measurements": [
-                {"kind": kind, "successful_requests": row[3]["request_totals"]["successful"], "tool": row[2]["tool"]}
-                for kind, row in zip(by_kind, results)
-            ],
+            "measurements": measurements(report, results),
+            "adopted": any(entry.get("status") == "adopted" for entry in report),
         }
 
 

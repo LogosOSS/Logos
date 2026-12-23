@@ -23,7 +23,7 @@ func recheckLane(seqs int) data {
 	return data{"lane_id": "warm", "model": "demo", "occupied_gpu_devices": "0", "runtime_state": "loaded", "sleep_state": "awake", "active_requests": 0, "lane_config": config}
 }
 
-func recheckWorker(t *testing.T, ctx context.Context, registry *worker.Registry, seqs *atomic.Int32, siblings ...data) string {
+func recheckWorker(t *testing.T, ctx context.Context, registry *worker.Registry, seqs *atomic.Int32, wantAtRelease int32, siblings ...data) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
@@ -85,8 +85,8 @@ func recheckWorker(t *testing.T, ctx context.Context, registry *worker.Registry,
 				}
 				out = data{"ok": true, "required_mib_by_gpu": data{"0": 2048}}
 			case "release_nightly_gpu_budget":
-				if seqs.Load() != 16 {
-					t.Error("released before restoration")
+				if got := seqs.Load(); got != wantAtRelease {
+					t.Errorf("released with %d sequences, want %d", got, wantAtRelease)
 				}
 				seqs.Store(0)
 				out = data{}
@@ -139,7 +139,7 @@ func TestP95ReplayOnReservedWorkerCompletesBothArmsAndRestores(t *testing.T) {
 	a := API{Registry: r, DB: db, Secret: "fixture"}
 	var seqs atomic.Int32
 	seqs.Store(20)
-	session := recheckWorker(t, ctx, r, &seqs)
+	session := recheckWorker(t, ctx, r, &seqs, 16)
 	var mu sync.Mutex
 	var measurements []int32
 	meta := replayWorkload(t, ctx, &a, func() {

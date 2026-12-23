@@ -128,6 +128,11 @@ def main(workload=None, summarize_rounds=summarize):
         raise SystemExit(f"Only {len(rounds)}/{expected} arms completed. See arm receipts and the workload log.")
     metrics, medians, failures = summarize_rounds(rounds)
     non_comparable = {}
+    if workload and workload.name == "lifecycle_client.py":
+        sequences = {tuple(job["kind"] for job in row["measurements"]) for row in rounds}
+        if len(sequences) > 1:
+            # Keep all regression checks active even when the totals cover different work.
+            non_comparable["journal_to_restored"] = "Nightly rounds executed different job sequences."
     if args.media:
         if any(row["arm"] == "python" and row["speech_contract"]["exact_replies"] != 65 for row in rounds):
             non_comparable["speech"] = "The released reference returned different bytes or content type."

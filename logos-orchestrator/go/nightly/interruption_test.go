@@ -40,7 +40,7 @@ func TestNightlyInterruptionDuringBaseline(t *testing.T) {
 			replica["is_static"] = true
 			dynamic, other := sibling("dynamic", "demo", 24, 0), sibling("unrelated", "other", 16, 1)
 			held, err := a.withCluster(ctx, true, func(cluster *sql.Conn) error {
-				workload, e := baselineFixture(t, ctx, &a, &seqs, "", func() {
+				workload, e := baselineFixture(t, ctx, &a, &seqs, 16, "", func() {
 					measurements.Add(1)
 					if phase == "shutdown" {
 						// The measured lane has changed while its siblings continue serving.
@@ -101,7 +101,7 @@ func TestShutdownBeforeSavingSuccessfulMeasurementKeepsReport(t *testing.T) {
 	err := withRecoveryExecution(t, func(ctx context.Context, x *execution) error {
 		var seqs atomic.Int32
 		seqs.Store(16)
-		recheckWorker(t, ctx, x.api.Registry, &seqs)
+		recheckWorker(t, ctx, x.api.Registry, &seqs, 16)
 		x.journal = data{"provider_id": 28, "model": "demo", "model_scoped": true, "lane_id": "warm", "gpu_budget": true, "lane_config": recheckLane(16)["lane_config"], "vllm_config": data{"max_num_seqs": 16}}
 		if err := x.reserve(ctx); err != nil {
 			return err

@@ -26,7 +26,7 @@ func TestBaselineFailureRestoresBeforeReleasingReservation(t *testing.T) {
 			t.Setenv("LOGOS_CALIB_ENABLED", "false")
 			err := withRecoveryExecution(t, func(ctx context.Context, x *execution) error {
 				var seqs atomic.Int32
-				workload, err := baselineFixture(t, ctx, x.api, &seqs, tc.failure, nil)
+				workload, err := baselineFixture(t, ctx, x.api, &seqs, 16, tc.failure, nil)
 				if err != nil {
 					return err
 				}
@@ -73,7 +73,7 @@ func TestBaselineFailureRestoresBeforeReleasingReservation(t *testing.T) {
 	}
 }
 
-func baselineFixture(t *testing.T, ctx context.Context, a *API, seqs *atomic.Int32, failure string, onMeasurement func(), siblings ...data) (string, error) {
+func baselineFixture(t *testing.T, ctx context.Context, a *API, seqs *atomic.Int32, wantAtRelease int32, setup string, onMeasurement func(), siblings ...data) (string, error) {
 	t.Helper()
 	if _, err := a.DB.ExecContext(ctx, `ALTER TABLE providers ADD base_url text, ADD api_key text;
     ALTER TABLE model_provider ADD endpoint text,ADD api_key text;
@@ -81,12 +81,12 @@ func baselineFixture(t *testing.T, ctx context.Context, a *API, seqs *atomic.Int
     CREATE TABLE maintenance_benchmark(job_id int,provider_id int);
     CREATE TABLE jobs(id serial primary key,status text,environment text,request_payload jsonb,result_payload jsonb,error_message text,created_at timestamptz default now(),updated_at timestamptz default now());
     CREATE TABLE model_provider_benchmarks(id serial primary key,model_provider_id int,configuration jsonb,dataset text,sample_size int,metrics jsonb,recorded_at timestamptz);
-    UPDATE nightly_benchmarks SET recovery='{}';`+failure); err != nil {
+    UPDATE nightly_benchmarks SET recovery='{}';`+setup); err != nil {
 		return "", err
 	}
 	a.Registry.ColdGuards = calibrationGuard(true)
 	a.Secret = "fixture"
 	seqs.Store(16)
-	recheckWorker(t, ctx, a.Registry, seqs, siblings...)
+	recheckWorker(t, ctx, a.Registry, seqs, wantAtRelease, siblings...)
 	return replayWorkload(t, ctx, a, onMeasurement).ID, nil
 }
