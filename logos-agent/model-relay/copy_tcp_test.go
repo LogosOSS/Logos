@@ -288,3 +288,27 @@ func TestSmallTunnelFramesShareOneIdleTimer(t *testing.T) {
 		t.Fatalf("got %q, deadline updates %d, error %v", got, counted.updates, err)
 	}
 }
+
+func TestBulkFragmentPacing(t *testing.T) {
+	const record = 16 << 10
+	const active = 40 * time.Microsecond
+	tests := []struct {
+		name  string
+		n     int
+		gap   time.Duration
+		yield bool
+	}{
+		{"small control frame", 1, active, false},
+		{"buffered data", record, time.Microsecond, false},
+		{"active stream", record, active, true},
+		{"already coalesced", 64 << 10, active, false},
+		{"slow peer", record, 2 * time.Millisecond, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldYieldBulkThread(tc.n, tc.gap); got != tc.yield {
+				t.Fatalf("yield = %t, want %t", got, tc.yield)
+			}
+		})
+	}
+}

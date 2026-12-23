@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // A short read can leave many small segments to forward separately. Hand
@@ -114,4 +115,12 @@ func bindBulkThread(dst net.Conn) func() {
 	default:
 		return nil
 	}
+}
+
+// Give TCP a chance to coalesce incoming segments on a pinned copy thread.
+// The previous write is complete. Never wait for a minimum byte count or
+// retry a sleep interrupted by a signal.
+func yieldBulkThread() {
+	delay := syscall.NsecToTimespec(int64(time.Microsecond))
+	_ = syscall.Nanosleep(&delay, nil)
 }

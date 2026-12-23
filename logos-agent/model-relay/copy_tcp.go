@@ -117,6 +117,14 @@ func (q *tunnelQueue) write(dst net.Conn) bool {
 	return true
 }
 
+// When the socket is draining a backlog, take the next read immediately.
+// When individual TLS-sized chunks arrive a few tens of microseconds apart,
+// one scheduling interval can let TCP combine several into the next read.
+// Keep tiny control frames, large reads and slow peers on the direct path.
+func shouldYieldBulkThread(n int, gap time.Duration) bool {
+	return n >= 8<<10 && n <= 32<<10 && gap >= 16*time.Microsecond && gap <= time.Millisecond
+}
+
 func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duration) {
 	// Small requests and control packets do not need a bulk queue. Switch
 	// each direction independently once a read fills the initial buffer.
@@ -132,7 +140,11 @@ func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 			if written, err := dst.Write(data[:n]); err != nil || written != n {
 				return
 			}
-			lastActivity = time.Now()
+			now := time.Now()
+			if len(data) > small && shouldYieldBulkThread(n, now.Sub(lastActivity)) {
+				yieldBulkThread()
+			}
+			lastActivity = now
 		}
 		if readErr != nil && !renewTunnelDeadline(src, lastActivity, idleTimeout, readErr) {
 			return
@@ -150,7 +162,7 @@ func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 		if tcp, ok := reader.(*net.TCPConn); ok {
 			if release := bindBulkThread(dst); release != nil {
 				defer release()
-				data = make([]byte, 64<<10)
+				data = make([]byte, 128<<10)
 				continue
 			}
 			reader = tunnelReader(tcp)

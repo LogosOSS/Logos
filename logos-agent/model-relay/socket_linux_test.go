@@ -177,3 +177,42 @@ func TestBulkThreadSurvivesWriteBackpressure(t *testing.T) {
 		t.Fatal("idle stream did not release its thread")
 	}
 }
+
+// After a burst, a peer can send one final byte and wait for an answer.
+// Neither the data nor the half-close can depend on another full segment.
+func TestBulkThreadForwardsSingleByteBeforeHalfClose(t *testing.T) {
+	writer, source := tcpPair(t)
+	receiver, target := tcpPair(t)
+	deadline := time.Now().Add(5 * time.Second)
+	for _, c := range []net.Conn{writer, receiver} {
+		if err := c.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		copyTunnel(target, source, source)
+	}()
+	block := bytes.Repeat([]byte{0x3b}, 16<<10)
+	got := make([]byte, len(block))
+	for _, part := range [][]byte{block, block, block, block, {0x12}, {0x34}} {
+		if _, err := writer.Write(part); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(receiver, got[:len(part)]); err != nil || !bytes.Equal(got[:len(part)], part) {
+			t.Fatalf("forwarding %d bytes: %v", len(part), err)
+		}
+	}
+	if err := writer.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := receiver.Read(got); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("after half-close got %d bytes, %v", n, err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("half-close did not release stream")
+	}
+}
