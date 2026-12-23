@@ -141,8 +141,18 @@ func TestCatalogTransactionAndVersionedReceipt(t *testing.T) {
 }
 
 func TestAzureRefreshReplacesRetiredBatchDeployment(t *testing.T) {
+	useDefaultBatchProbing(t)
 	t.Run("chat", func(t *testing.T) { checkAzureRefresh(t, "fixture") })
 	t.Run("image", func(t *testing.T) { checkAzureRefresh(t, "sample-image") })
+}
+
+func azureTestProvider(t *testing.T, db *sql.DB, baseURL string) provider {
+	t.Helper()
+	p := provider{ID: 7, URL: baseURL, Key: "fixture", Kind: "azure"}
+	if _, err := db.Exec("INSERT INTO providers(id,base_url,provider_type,api_key,cloud_provider_type) VALUES($1,$2,'cloud',$3,$4)", p.ID, p.URL, p.Key, p.Kind); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 func checkAzureRefresh(t *testing.T, modelName string) {
@@ -193,10 +203,7 @@ func checkAzureRefresh(t *testing.T, modelName string) {
 	}))
 	defer server.Close()
 	t.Setenv("LOGOS_INFERENCE_GATEWAY_URL", server.URL)
-	p := provider{ID: 7, URL: server.URL, Key: "fixture", Kind: "azure"}
-	if _, err := db.Exec("INSERT INTO providers(id,base_url,provider_type,api_key,cloud_provider_type) VALUES($1,$2,'cloud',$3,$4)", p.ID, p.URL, p.Key, p.Kind); err != nil {
-		t.Fatal(err)
-	}
+	p := azureTestProvider(t, db, server.URL)
 	if modelName == "sample-image" {
 		if _, err := db.Exec(`INSERT INTO models(name) VALUES ('sample-image');
 			INSERT INTO model_provider(provider_id,model_id) SELECT 7,id FROM models;
@@ -207,7 +214,6 @@ func checkAzureRefresh(t *testing.T, modelName string) {
 	}
 	op, _ := azureOperation(modelName)
 	service := New(db, "test", func() {})
-	service.probe = true
 	for _, tc := range []struct{ version, admissions int32 }{{1, 4}, {1, 4}, {2, 8}, {2, 8}} {
 		version.Store(tc.version)
 		if err := service.syncProvider(t.Context(), p); err != nil {
@@ -222,5 +228,29 @@ func checkAzureRefresh(t *testing.T, modelName string) {
 		if err != nil || preferred != want || string(ids) != fmt.Sprintf("[%q]", want) || !strings.Contains(endpoint, "/deployments/interactive/"+op) || admissions.Load() != tc.admissions {
 			t.Fatal(preferred, string(ids), endpoint, admissions.Load(), err)
 		}
+	}
+}
+
+func TestAzureSyncWithoutBatchProbes(t *testing.T) {
+	t.Setenv("LOGOS_AZURE_BATCH_PROBE_ENABLED", "false")
+	db := catalogDatabase(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/openai/deployments" {
+			t.Errorf("unexpected request during catalog sync: %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		fmt.Fprint(w, `{"data":[{"id":"interactive","model":"fixture"}]}`)
+	}))
+	defer server.Close()
+	t.Setenv("LOGOS_INFERENCE_GATEWAY_URL", server.URL)
+	p := azureTestProvider(t, db, server.URL)
+	if err := New(db, "test", func() {}).syncProvider(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	var endpoint string
+	err := db.QueryRow("SELECT endpoint FROM model_provider WHERE provider_id=$1", p.ID).Scan(&endpoint)
+	if err != nil || !strings.Contains(endpoint, "/deployments/interactive/") {
+		t.Fatal(endpoint, err)
 	}
 }

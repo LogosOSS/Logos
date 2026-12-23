@@ -99,6 +99,7 @@ func duration(key string, fallback, minSec float64) time.Duration {
 	}
 	return time.Duration(max(n, minSec) * float64(time.Second))
 }
+
 func New(db *sql.DB, secret string, clear func()) *Service {
 	scheduled := func(prefix string, seconds float64) *schedule {
 		return &schedule{enabled: strings.EqualFold(env(prefix+"_ENABLED", "true"), "true"), interval: duration(prefix+"_INTERVAL_S", seconds, 1), wake: make(chan struct{}, 1)}
@@ -109,10 +110,23 @@ func New(db *sql.DB, secret string, clear func()) *Service {
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	return &Service{db: db, probe: strings.EqualFold(os.Getenv("LOGOS_AZURE_BATCH_PROBE_ENABLED"), "true"), probeTTL: time.Duration(days) * 24 * time.Hour, web: os.Getenv("LOGOS_WEBSERVICE_URL"), secret: secret, clearEmbeddings: clear,
-		client: &http.Client{Transport: transport, Timeout: duration("LOGOS_CLOUD_MODEL_SYNC_TIMEOUT_S", 30, .1), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		cloud:  scheduled("LOGOS_CLOUD_MODEL_SYNC", 900), azure: scheduled("LOGOS_AZURE_SYNC", 86400)}
+	return &Service{
+		db:              db,
+		web:             os.Getenv("LOGOS_WEBSERVICE_URL"),
+		secret:          secret,
+		clearEmbeddings: clear,
+		probe:           strings.EqualFold(env("LOGOS_AZURE_BATCH_PROBE_ENABLED", "true"), "true"),
+		probeTTL:        time.Duration(days) * 24 * time.Hour,
+		client: &http.Client{
+			Transport:     transport,
+			Timeout:       duration("LOGOS_CLOUD_MODEL_SYNC_TIMEOUT_S", 30, .1),
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		cloud: scheduled("LOGOS_CLOUD_MODEL_SYNC", 900),
+		azure: scheduled("LOGOS_AZURE_SYNC", 86400),
+	}
 }
+
 func (s *Service) Routes(m *http.ServeMux) {
 	m.HandleFunc("GET /internal/cloud_model_sync_status", func(w http.ResponseWriter, r *http.Request) {
 		if !identity.AuthorizeInternal(w, r, s.secret, "Internal cloud model sync status endpoint disabled") {

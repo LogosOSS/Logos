@@ -305,7 +305,7 @@ services:
       # host-mapped port — container-to-container DNS bypasses Traefik.
       LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
       LOGOS_WEBSERVICE_URL: "http://logos-webservice:8081"
-      LOGOS_AZURE_BATCH_PROBE_ENABLED: ${LOGOS_AZURE_BATCH_PROBE_ENABLED:-false}
+      LOGOS_AZURE_BATCH_PROBE_ENABLED: "${LOGOS_AZURE_BATCH_PROBE_ENABLED-true}"
       TZ: "${TZ:-Europe/Berlin}"
     expose:
       - "8080"

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -42,6 +43,32 @@ func TestPartialListingRejectsRepeatedCursor(t *testing.T) {
 		t.Fatal("accepted incomplete listing")
 	}
 }
+func useDefaultBatchProbing(t *testing.T) {
+	t.Helper()
+	const key = "LOGOS_AZURE_BATCH_PROBE_ENABLED"
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAzureBatchProbeSetting(t *testing.T) {
+	useDefaultBatchProbing(t)
+	if !New(nil, "", nil).probe {
+		t.Fatal("missing setting disabled batch checks")
+	}
+
+	for _, tc := range []struct {
+		value   string
+		enabled bool
+	}{{"true", true}, {"TRUE", true}, {"false", false}, {"", false}, {"1", false}} {
+		t.Setenv("LOGOS_AZURE_BATCH_PROBE_ENABLED", tc.value)
+		if got := New(nil, "", nil).probe; got != tc.enabled {
+			t.Errorf("probe setting %q: got %t, want %t", tc.value, got, tc.enabled)
+		}
+	}
+}
+
 func TestAzureUsesInteractiveDeployment(t *testing.T) {
 	got := azurePlan(provider{URL: "https://upstream.invalid"}, []deployment{{ID: "sample", Model: "sample"}, {ID: "interactive", Model: "sample"}, {ID: "failed", Model: "unused", Status: "failed"}}, map[string]bool{"sample": true})
 	if len(got.Models) != 1 || !strings.Contains(got.Models["sample"].Endpoint, "/deployments/interactive/chat/completions?") {
