@@ -31,6 +31,8 @@ type queueLine struct {
 
 const batchLineTimeoutMessage = "Batch line execution deadline exceeded"
 
+var errQueueAdmissionTimeout = errors.New("batch admission timed out")
+
 type queueAdmission func(context.Context, queueLease, string) (bool, error)
 
 type queuedDispatch func(context.Context, int, string, http.Header, []byte) (int, []byte, http.Header)
@@ -121,7 +123,6 @@ func (g *Gateway) renewQueueLease(ctx context.Context, b queueLease, ttl int) (b
 
 func (g *Gateway) runQueue(parent context.Context, b queueLease, ttl int, slots chan struct{}, dispatch queuedDispatch) error {
 	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
 	// Stop admitting new lines on cancellation/expiry, but let already
 	// admitted responses reach their ordinary billing and checkpoint paths.
 	admit, stop := context.WithDeadline(ctx, b.deadline)
@@ -130,7 +131,6 @@ func (g *Gateway) runQueue(parent context.Context, b queueLease, ttl int, slots 
 		stop()
 	}
 
-	heartbeatDone := make(chan struct{})
 	var beat sync.WaitGroup
 	beat.Add(1)
 	go func() {
@@ -140,8 +140,6 @@ func (g *Gateway) runQueue(parent context.Context, b queueLease, ttl int, slots 
 		defer ticker.Stop()
 		for {
 			select {
-			case <-heartbeatDone:
-				return
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
@@ -156,7 +154,7 @@ func (g *Gateway) runQueue(parent context.Context, b queueLease, ttl int, slots 
 			}
 		}
 	}()
-	defer func() { close(heartbeatDone); beat.Wait() }()
+	defer func() { cancel(); beat.Wait() }()
 	var content []byte
 	err := g.db.QueryRowContext(ctx, `SELECT f.content FROM batch_file_contents f JOIN batch_objects o ON o.id=f.batch_object_id
 		WHERE o.kind='file' AND o.execution='logos' AND o.upstream_id=$1 AND EXISTS(
@@ -226,7 +224,13 @@ func (g *Gateway) runQueue(parent context.Context, b queueLease, ttl int, slots 
 				}
 				if err != nil {
 					failure.record(err)
-					cancel()
+					if errors.Is(err, errQueueAdmissionTimeout) {
+						// A slow admission check stops new work. Keep renewing
+						// the lease while already admitted calls save their replies.
+						stop()
+					} else {
+						cancel()
+					}
 					return
 				}
 				if cancelled {
@@ -288,6 +292,8 @@ func (f *queueWorkerFailure) record(err error) {
 	// different worker finishing at the same time.
 	if f.err == nil || errors.Is(f.err, sql.ErrNoRows) {
 		f.err = err
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		f.err = errors.Join(f.err, err)
 	}
 }
 
@@ -318,8 +324,15 @@ func (g *Gateway) queueLineState(ctx context.Context, b queueLease, custom strin
 		// reply. Wait briefly, then read the result in a fresh snapshot.
 		// A single locking SELECT would still see its initial snapshot.
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
+		ctx, cancel = context.WithTimeoutCause(ctx, 5*time.Second, errQueueAdmissionTimeout)
+		defer func() {
+			// PostgreSQL may report a cancelled statement instead of a
+			// context error. Preserve both the driver error and the cause.
+			if err != nil && !errors.Is(err, sql.ErrNoRows) && context.Cause(ctx) == errQueueAdmissionTimeout {
+				err = errors.Join(errQueueAdmissionTimeout, err)
+			}
+			cancel()
+		}()
 		tx, err := g.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 		if err != nil {
 			return false, false, err
