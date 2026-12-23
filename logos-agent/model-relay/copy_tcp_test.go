@@ -312,3 +312,24 @@ func TestBulkFragmentPacing(t *testing.T) {
 		})
 	}
 }
+
+func TestBulkPacingAccountsForTLSFraming(t *testing.T) {
+	const payload = 16 << 10
+	const header = 5
+	const overhead = 1 + 16
+	record := payload + header + overhead
+	const gap = 40 * time.Microsecond
+	if !shouldYieldBulkThread(2*record, gap) {
+		t.Fatal("two full TLS records escaped pacing because of record headers and tags")
+	}
+	for _, n := range []int{record * 3, record * 4, header} {
+		if shouldYieldBulkThread(n, gap) {
+			t.Fatalf("unnecessary delay after %d bytes", n)
+		}
+	}
+	for _, d := range []time.Duration{time.Microsecond, 2 * time.Millisecond} {
+		if shouldYieldBulkThread(2*record, d) {
+			t.Fatalf("unexpected pause for gap %v", d)
+		}
+	}
+}

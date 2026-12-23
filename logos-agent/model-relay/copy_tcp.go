@@ -122,13 +122,24 @@ func (q *tunnelQueue) write(dst net.Conn) bool {
 // one scheduling interval can let TCP combine several into the next read.
 // Keep tiny control frames, large reads and slow peers on the direct path.
 func shouldYieldBulkThread(n int, gap time.Duration) bool {
-	return n >= 8<<10 && n <= 32<<10 && gap >= 16*time.Microsecond && gap <= time.Millisecond
+	// Even two ordinary 16 KiB TLS records exceed 32 KiB on the wire.
+	// Allow for the five-byte header and up to 2 KiB of expansion per record.
+	const maxRecord = (18 << 10) + 5
+	return n >= 8<<10 && n <= 2*maxRecord && gap >= 16*time.Microsecond && gap <= time.Millisecond
 }
 
 func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duration) {
 	// Small requests and control packets do not need a bulk queue. Switch
 	// each direction independently once a read fills the initial buffer.
-	const small = 4096
+	small := 4096
+	if b, ok := reader.(*bufio.Reader); ok {
+		// Avoid splitting a pipelined upload across the initial write and
+		// the bulk queue. If CONNECT left no bytes, read the socket directly.
+		small = max(small, b.Buffered())
+		if tcp, ok := src.(*net.TCPConn); ok && b.Buffered() == 0 {
+			reader = tcp
+		}
+	}
 	data := make([]byte, small)
 	lastActivity := time.Now()
 	if src.SetReadDeadline(lastActivity.Add(idleTimeout)) != nil {
