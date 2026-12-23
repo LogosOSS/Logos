@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"math"
 	"net/http"
@@ -165,7 +164,10 @@ func (g *Gateway) runQueue(ctx context.Context, b queueLease, ttl int, slots cha
 	}
 	lines, err := queueInput(content)
 	if err != nil {
-		return g.finalizeQueue(ctx, b, nil, "failed")
+		if !b.resumed || !errors.Is(err, errBatchCustomID) {
+			lines = nil
+		}
+		return g.finalizeQueue(ctx, b, lines, "failed")
 	}
 	rows, err := g.db.QueryContext(ctx, `SELECT custom_id FROM batch_line_results WHERE batch_object_id=$1`, b.id)
 	if err != nil {
@@ -250,7 +252,14 @@ func (g *Gateway) processQueueLine(ctx, admit context.Context, b queueLease, lin
 		return false, err
 	}
 	result, failed := queueResult(line.customID, reply.status, reply.body)
-	return g.checkpointDispatchedLine(ctx, b, line.customID, result, failed, ttl)
+	cancelled, err := g.checkpointDispatchedLine(ctx, b, line.customID, result, failed, ttl)
+	if !g.rejectedQueueJSON(ctx, result, err) {
+		return cancelled, err
+	}
+	// The provider may already have billed this request. Save a line error
+	// under the same ownership rules instead of dispatching it again.
+	result, _ = queueResult(line.customID, http.StatusBadGateway, []byte(queueStorageError))
+	return g.checkpointDispatchedLine(ctx, b, line.customID, result, true, ttl)
 }
 
 // A previous owner can finish a line after the initial checkpoint scan.
@@ -324,33 +333,6 @@ func (g *Gateway) runQueueLine(ctx, admit context.Context, b queueLease, line qu
 	return nil, nil
 }
 
-func queueResult(custom string, status int, body []byte) ([]byte, bool) {
-	failed := status >= 400
-	var message string
-	var payload any = json.RawMessage(body)
-	if !json.Valid(body) {
-		if len(body) == 0 {
-			payload = nil
-		} else {
-			payload = string(body)
-		}
-	}
-	if failed {
-		var envelope struct{ Error struct{ Message string } }
-		_ = json.Unmarshal(body, &envelope)
-		message = envelope.Error.Message
-		if message == "" {
-			message = fmt.Sprintf("request failed with %d", status)
-		}
-	}
-	row := map[string]any{"id": queueID("resp"), "custom_id": custom, "response": map[string]any{"status_code": status, "request_id": nil, "body": payload}, "error": nil}
-	if failed {
-		row["error"] = map[string]string{"code": strconv.Itoa(status), "message": message}
-	}
-	out, _ := json.Marshal(row)
-	return out, failed
-}
-
 // A finished line may already have incurred a charge when the lease changes.
 // Save only a missing result while the batch is open. The new owner alone
 // can update progress, renew its lease and publish the final output.
@@ -418,12 +400,22 @@ func (g *Gateway) finalizeQueue(ctx context.Context, b queueLease, lines []queue
 	}
 	var fileID any
 	var completed, failed int
-	if status != "failed" {
+	publish := status != "failed"
+	if publish {
 		if expired {
 			status = "expired"
 		} else if cancelled {
 			status = "cancelled"
 		}
+	} else if len(lines) > 0 {
+		// A resumed file can contain both an invalid ID and already paid
+		// results. Check for late inserts after locking out the former owner.
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM batch_line_results WHERE batch_object_id=$1)`, b.id).Scan(&publish)
+		if err != nil {
+			return err
+		}
+	}
+	if publish {
 		id := queueID("file")
 		if len(lines) > 0 && lines[0].path == "/v1/images/generations" {
 			completed, failed, err = publishImageResults(ctx, tx, b, id, lines)

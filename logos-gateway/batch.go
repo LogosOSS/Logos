@@ -314,9 +314,6 @@ func verifyBatchInput(ctx context.Context, g *Gateway, p batchProvider, b *batch
 			return batchFail(403, "model_not_permitted", "The input file requests a model this key may no longer run")
 		}
 		id := batchText(line["custom_id"])
-		if strings.ContainsRune(id, 0) {
-			return batchFail(400, "invalid_batch_line", "A custom_id cannot contain a null character")
-		}
 		meta := batchRequestMetadata(line)
 		if err := permitBatch(meta.ImageModels, catalog); err != nil {
 			return err

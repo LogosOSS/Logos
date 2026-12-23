@@ -195,9 +195,12 @@ func (g *Gateway) batchModels(ctx context.Context, k gatewayKey) ([]batchModel, 
 	return ds, rows.Err()
 }
 
+var errBatchCustomID = batchFail(400, "invalid_batch_line", "A custom_id cannot contain a null character")
+
 func inspectBatchLines(content []byte, apply func(object, object, string, string) error) ([]string, error) {
 	names := make(map[string]bool)
 	seen := make(map[string]bool)
+	invalidID := false
 	maxLines := batchSetting("LOGOS_MAX_BATCH_REQUESTS", 50000)
 	for raw := range bytes.SplitSeq(content, []byte{'\n'}) {
 		if len(bytes.TrimSpace(raw)) == 0 {
@@ -224,6 +227,12 @@ func inspectBatchLines(content []byte, apply func(object, object, string, string
 			return nil, batchFail(400, "unsupported_batch_endpoint", "Unsupported operation in batch input")
 		}
 		seen[id] = true
+		// Checkpoint keys are PostgreSQL text. Reject the entire file, but
+		// keep collecting valid IDs in order for recovery of earlier results.
+		if strings.ContainsRune(id, 0) {
+			invalidID = true
+			continue
+		}
 		names[strings.ToLower(name)] = true
 		for _, image := range imageModels(body) {
 			names[strings.ToLower(image)] = true
@@ -233,6 +242,9 @@ func inspectBatchLines(content []byte, apply func(object, object, string, string
 				return nil, err
 			}
 		}
+	}
+	if invalidID {
+		return nil, errBatchCustomID
 	}
 	if len(seen) == 0 {
 		return nil, batchFail(400, "empty_batch_file", "The batch input file holds no request lines")
