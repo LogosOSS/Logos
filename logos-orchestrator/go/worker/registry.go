@@ -648,9 +648,16 @@ func (f *Frame) checkCommandResult(action string) {
 }
 
 func (r *Registry) cancelCommand(s *session, id string) {
-	ctx, done := context.WithTimeout(s.life, time.Second)
+	// A busy writer must not discard the abort before the worker sees it.
+	// The session bounds the write. Only the acknowledgement gets a timer.
+	ctx, done := context.WithCancel(s.life)
 	defer done()
-	reply, err := r.commandObserved(ctx, s.Provider, "cancel_command", map[string]any{"target_cmd_id": id}, s, nil, nil)
+	var timer *time.Timer
+	sent := func() { timer = time.AfterFunc(10*time.Second, done) }
+	reply, err := r.commandObserved(ctx, s.Provider, "cancel_command", map[string]any{"target_cmd_id": id}, s, nil, sent)
+	if timer != nil {
+		timer.Stop()
+	}
 	if r.metrics != nil {
 		outcome := "failed"
 		var result struct {

@@ -33,24 +33,29 @@ func (w *FirstTokenWriter) offer(id int64, at time.Time) {
 	select {
 	case w.queue <- firstToken{id, at}:
 	default:
-		w.deferToSettlement()
-	}
-}
-
-func (w *FirstTokenWriter) deferToSettlement() {
-	if n := w.deferred.Add(1); n&(n-1) == 0 {
-		log.Printf("first-token updates deferred to settlement: %d", n)
+		w.deferred.Add(1)
 	}
 }
 
 func (w *FirstTokenWriter) Run(ctx context.Context) {
+	nextReport := uint64(1)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case token := <-w.queue:
-			if err := w.update(ctx, token); err != nil && ctx.Err() == nil {
-				w.deferToSettlement()
+			err := w.update(ctx, token)
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				w.deferred.Add(1)
+			}
+			// Log on the writer so blocked log output cannot stall a stream.
+			// Several overflows may accumulate between two database writes.
+			if n := w.deferred.Load(); n >= nextReport {
+				log.Printf("first-token updates deferred to settlement: %d", n)
+				nextReport = 2 * n
 			}
 		}
 	}
