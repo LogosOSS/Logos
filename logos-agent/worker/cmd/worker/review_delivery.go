@@ -146,7 +146,15 @@ type reviewState struct {
 	Requested bool     `json:"review_rerequested"`
 }
 
-func (s *reviewState) save(path string) error {
+func (s reviewState) save(path string) error {
+	// Runners resuming a partial delivery iterate both lists, even before
+	// the first reply or thread resolution.
+	if s.Replied == nil {
+		s.Replied = []int64{}
+	}
+	if s.Resolved == nil {
+		s.Resolved = []string{}
+	}
 	data, err := json.Marshal(s)
 	if err != nil {
 		return err

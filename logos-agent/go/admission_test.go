@@ -110,6 +110,51 @@ func testAdmissionSQL(t *testing.T, d database) {
 		t.Fatal("automatic session was not admitted", string(row), err)
 	}
 	testFleetConfigurationAdmission(t, d, take)
+	for _, remote := range []bool{false, true} {
+		testManualPriorityRequiresEligibleProfile(t, d, take, remote)
+	}
+}
+
+func testManualPriorityRequiresEligibleProfile(t *testing.T, d database, take func(string, int, string) (json.RawMessage, int64, error), remote bool) {
+	t.Helper()
+	if _, err := d.Exec(`INSERT INTO agent_workspaces VALUES (34,'linked'),(35,'automatic');
+		INSERT INTO agent_sessions(id,workspace_id,status,repo_url,repo_slug,team_repository_id)
+		VALUES (34,34,'queued','https://github.com/owner/project.git','Owner/Project',1);
+		INSERT INTO agent_sessions(id,workspace_id,status,trigger_kind,trigger_ref)
+		VALUES (35,35,'queued','issue','issue-35')`); err != nil {
+		t.Fatal(err)
+	}
+	if remote {
+		if _, err := d.Exec("UPDATE agent_sessions SET inference_provider_id=7 WHERE id IN (34,35)"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const options = `,"repository_jobs_only":true`
+	if r, _, err := take("worker", 35, options); err != nil || string(r) != "null" {
+		t.Fatal("automatic session bypassed eligible manual work", string(r), err)
+	}
+	// Deleting the repository link clears its foreign key but leaves the
+	// original checkout URL and slug on queued manual sessions.
+	if _, err := d.Exec("UPDATE agent_sessions SET team_repository_id=NULL WHERE id=34"); err != nil {
+		t.Fatal(err)
+	}
+	peek, err := d.peek(t.Context(), map[string]any{"repository_jobs_only": true, "remote": remote})
+	var selected struct{ ID int }
+	if err != nil || json.Unmarshal(peek, &selected) != nil || selected.ID != 35 {
+		t.Fatal("expected the eligible issue", string(peek), err)
+	}
+	if r, _, err := take("worker", 34, options); err != nil || string(r) != "null" {
+		t.Fatal("unlinked session remained claimable", string(r), err)
+	}
+	if r, _, err := take("worker", 35, ""); err != nil || string(r) != "null" {
+		t.Fatal("manual priority lost without a profile filter", string(r), err)
+	}
+	if r, notify, err := take("worker", 35, options); err != nil || notify != 35 || string(r) == "null" {
+		t.Fatal("unlinked manual session blocked an unrelated issue", string(r), notify, err)
+	}
+	if _, err := d.Exec("DELETE FROM agent_sessions WHERE id IN (34,35); DELETE FROM agent_workspaces WHERE id IN (34,35)"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func testFleetConfigurationAdmission(t *testing.T, d database, take func(string, int, string) (json.RawMessage, int64, error)) {

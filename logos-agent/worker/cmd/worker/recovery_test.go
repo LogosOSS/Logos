@@ -163,3 +163,25 @@ func TestRecoveryKeepsTheClaimUntilTheContainerStateIsKnown(t *testing.T) {
 		})
 	}
 }
+
+func TestRecoveryProtectsDetachedManualSessions(t *testing.T) {
+	for _, status := range []string{"starting", "running", "paused", "finalizing"} {
+		t.Run(status, func(t *testing.T) {
+			a := newAdmission(t)
+			s := a.manager
+			s.ctx = t.Context()
+			a.containerState = "running"
+			if status == "paused" {
+				a.containerState = "paused"
+			}
+			row := record{"id": 42, "workspace_id": 3, "container_id": "box", "status": status, "no_push": false,
+				"repo_slug": "example/project", "repo_url": "https://github.com/example/project.git", "team_repository_id": nil}
+			a.sessions = []record{row}
+			err := s.reconcile(t.Context())
+			s.tasks.Wait()
+			if err == nil || !strings.Contains(err.Error(), "no repository link") || len(a.actions) != 0 || row["status"] != status {
+				t.Fatalf("recovery of a detached session: %v, actions %v, status %v", err, a.actions, row["status"])
+			}
+		})
+	}
+}

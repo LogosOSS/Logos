@@ -72,6 +72,9 @@ func (s *sessionManager) reconcile(ctx context.Context) error {
 				continue
 			}
 			if !supportedJob(r) {
+				if r["trigger_kind"] == nil && r["team_repository_id"] == nil && (r["repo_slug"] != nil || r["repo_url"] != nil) {
+					return fmt.Errorf("assigned session %d has repository data but no repository link, keeping its containers intact", id)
+				}
 				return fmt.Errorf("assigned session %d requires repository workflows; keeping its containers intact", idAt(r, "id"))
 			}
 			active[idAt(r, "id")] = r

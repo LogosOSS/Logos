@@ -121,10 +121,14 @@ const claimQueue policyQuery = `SELECT s.id FROM agent_sessions s
    AND (
          s.trigger_ref IS NULL
          OR NOT EXISTS (
-             SELECT 1 FROM agent_sessions manual
-              WHERE manual.status = 'queued'
-                AND manual.trigger_ref IS NULL
-                AND (manual.inference_provider_id IS NOT NULL
+             -- Only manual work eligible for this worker can take priority.
+             SELECT 1 FROM (
+                 SELECT s.workspace_id, s.branch_name, s.inference_provider_id, s.inference_model_id
+                   FROM agent_sessions s
+                  WHERE s.status = 'queued' AND s.trigger_ref IS NULL
+                    AND (NOT $7 OR (` + repositoryJobs + `))
+             ) manual
+              WHERE (manual.inference_provider_id IS NOT NULL
                      OR manual.inference_model_id IS NOT NULL)
                     = (s.inference_provider_id IS NOT NULL OR s.inference_model_id IS NOT NULL)
                 AND NOT EXISTS (

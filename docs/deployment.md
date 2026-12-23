@@ -570,6 +570,28 @@ and the variable is required, the deployment fails before it changes anything.
 The error names the variable. Add the variable to the `.env` file, and deploy
 again.
 
+### Change between the Python and Go Agent releases
+
+**CAUTION** A worker can report good health with an incompatible Core version.
+The Go worker specifies `repository_jobs_only` when it selects and claims a session.
+The Python Core rejects this field with HTTP 422.
+The Python worker omits the field, so the Go Core can offer it sessions outside the Go worker profile.
+
+1. On **Agents**, select **Stop new sessions** before you change either host.
+   Keep this mode during the [deployment](#start-a-deployment) and any rollback.
+2. Wait for all assigned sessions to finish and for the worker to return their results.
+   Include paused sessions and sessions that still need to publish results.
+3. Check queued sessions for repository links that no longer exist.
+   The Go worker cannot claim a manual repository session after the removal of its link.
+   Resolve these sessions before you change the worker.
+   Keep each repository link until its last session finishes.
+4. Check the [orchestrator jobs](#change-between-the-python-and-go-orchestrators) before you start the deployment.
+5. On **Deployments**, check the results for Core and the [dedicated agent worker](admin/agent-worker.md#deploy-a-build-from-logos).
+   Confirm that the Agent API and the worker use the same release.
+   If a step fails, then keep **Stop new sessions** until both hosts use compatible versions.
+6. If the previous mode was **Run**, then select **Run** after all release checks pass.
+   Confirm that the worker can claim an eligible session.
+
 ### Change between the Python and Go orchestrators
 
 **WARNING** The core deployer can interrupt a job after the provider accepts the request.
