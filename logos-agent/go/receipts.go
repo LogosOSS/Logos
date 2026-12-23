@@ -194,6 +194,17 @@ func runMutation(ctx context.Context, tx *sql.Tx, worker string, call workerWrit
 		if len(args) != 3 || !eventKinds[kind] || !ok {
 			return 0, errArguments
 		}
+		if completionEvent(kind, payload) {
+			var locked int64
+			err = tx.QueryRowContext(ctx, "SELECT id FROM agent_sessions WHERE id=$1 AND worker_id=$2 FOR UPDATE", id, worker).Scan(&locked)
+			if errors.Is(err, sql.ErrNoRows) {
+				return 0, errNotAssigned
+			}
+			if err != nil {
+				return 0, err
+			}
+			return id, insertCompletionEvent(ctx, tx, id, kind, payload)
+		}
 		data, e := json.Marshal(payload)
 		if e != nil {
 			return 0, errArguments

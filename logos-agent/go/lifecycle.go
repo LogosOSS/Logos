@@ -151,7 +151,15 @@ func lifecycleWrite(ctx context.Context, tx *sql.Tx, worker string, call workerW
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO agent_events(session_id,ts,kind,payload) VALUES ($1,clock_timestamp(),'capacity',
 			jsonb_build_object('decision',$2::text,'reason',$3::text))`, id, decision, reason)
-		return json.RawMessage("true"), id, err
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	if terminalStatus(target) {
+		return json.RawMessage("true"), id, recordCompletion(ctx, tx, id, target, fields)
+	}
+	if decision != "" {
+		return json.RawMessage("true"), id, nil
 	}
 	return json.RawMessage("true"), 0, nil
 }

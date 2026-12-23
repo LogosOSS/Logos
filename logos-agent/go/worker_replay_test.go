@@ -105,11 +105,10 @@ func parallelWorkerWrites(t *testing.T, d database, first, second workerWrite) (
 	return a.body, max(a.notify, b.notify)
 }
 
-func TestConcurrentWorkerReplay(t *testing.T) {
-	d := workerReplayDatabase(t)
-	ctx := t.Context()
+func replayCalls(t *testing.T) func(int, string, string) workerWrite {
+	t.Helper()
 	now := time.Now()
-	call := func(id int, operation, args string) workerWrite {
+	return func(id int, operation, args string) workerWrite {
 		t.Helper()
 		if args != "" {
 			args = "," + args
@@ -121,6 +120,12 @@ func TestConcurrentWorkerReplay(t *testing.T) {
 		}
 		return w
 	}
+}
+
+func TestConcurrentWorkerReplay(t *testing.T) {
+	d := workerReplayDatabase(t)
+	ctx := t.Context()
+	call := replayCalls(t)
 	claim := call(1, "claim_session", `"max_active":1,"memory_mb":1024`)
 	if _, _, err := d.write(ctx, fixtureWorker, claim); !errors.Is(err, errStaleWorker) {
 		t.Fatal("unregistered worker", err)
