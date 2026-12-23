@@ -336,8 +336,8 @@ export class TeamManagementService {
     return firstValueFrom(this.http.get<AdminUser[]>('/api/users'));
   }
 
-  addTeamMember(teamId: number, userId: number, role: 'owner' | 'member'): Promise<void> {
-    const body: Record<string, unknown> = { user_id: userId };
+  addTeamMember(teamId: number, user: number | string, role: 'owner' | 'member'): Promise<void> {
+    const body: Record<string, unknown> = typeof user === 'number' ? { user_id: user } : { email: user.trim() };
     if (role === 'owner') body['is_owner'] = true;
     return firstValueFrom(this.http.post<void>(`/api/teams/${teamId}/members`, body));
   }

@@ -98,7 +98,7 @@ export class TeamManagement implements OnInit {
 
   constructor() {
     effect(() => {
-      if (this.canCreateTeam() && this.adminUsers().length === 0) {
+      if (this.canCreateTeam()) {
         void this.fetchAdminUsers();
       }
     });

@@ -56,6 +56,27 @@ class UserControllerTest {
     }
 
     @Test
+    void listUsers_appAdminOnlySeesUsersAndMembershipsFromOwnedTeams() throws Exception {
+        jdbc.update("INSERT INTO team_members (user_id, team_id, is_owner) VALUES (1003, 2002, false)");
+
+        mvc.perform(get("/users").with(TestJwt.adminUser()))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$[?(@.username == 'testuser')]").isNotEmpty())
+           .andExpect(jsonPath("$[?(@.username == 'kcmember')]").isEmpty())
+           .andExpect(jsonPath("$[?(@.username == 'manualuser')]").isEmpty())
+           .andExpect(jsonPath("$[?(@.username == 'logosadmin')].teams[?(@.name == 'test-team')]").isNotEmpty())
+           .andExpect(jsonPath("$[?(@.username == 'logosadmin')].teams[?(@.name == 'kc-team')]").isEmpty());
+    }
+
+    @Test
+    void listUsers_logosAdminStillSeesGlobalDirectory() throws Exception {
+        mvc.perform(get("/users").with(TestJwt.logosAdmin()))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$[?(@.username == 'kcmember')]").isNotEmpty())
+           .andExpect(jsonPath("$[?(@.username == 'manualuser')]").isNotEmpty());
+    }
+
+    @Test
     void listUsers_excludes_inactive_users() throws Exception {
         mvc.perform(get("/users").with(TestJwt.adminUser()))
            .andExpect(status().isOk())
@@ -68,6 +89,20 @@ class UserControllerTest {
         mvc.perform(get("/users/admins").with(TestJwt.adminUser()))
            .andExpect(status().isOk())
            .andExpect(jsonPath("$").isArray());
+    }
+
+    @Test
+    void listAdmins_scopesAppAdminsButKeepsLogosAdminGlobalAccess() throws Exception {
+        jdbc.update("UPDATE users SET role = 'app_admin' WHERE id = 1006");
+
+        mvc.perform(get("/users/admins").with(TestJwt.adminUser()))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$[?(@.username == 'adminuser')]").isNotEmpty())
+           .andExpect(jsonPath("$[?(@.username == 'kcmember')]").isEmpty());
+
+        mvc.perform(get("/users/admins").with(TestJwt.logosAdmin()))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$[?(@.username == 'kcmember')]").isNotEmpty());
     }
 
     @Test
