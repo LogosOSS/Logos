@@ -38,12 +38,6 @@ jobs:
     name: build (0, linux/amd64, ubuntu-latest)
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout image source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-
       - name: Log in to GitHub Container Registry
         if: ${{ inputs.push }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -57,13 +51,13 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/logososs/${{ inputs.image }}
-          # The image is built from the checked-out PR head.
+          # A pull request image uses the head revision, while the workflow runs on the base.
           labels: org.opencontainers.image.revision=${{ github.event.pull_request.head.sha || github.sha }}
           # Main builds and pull request builds also get a tag that names their commit. The page Deployments lists
           # these tags, so a deployment can name the exact commit that runs.
           tags: |
-            type=ref,event=pr
-            type=raw,value=pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }},enable=${{ github.event_name == 'pull_request' }}
+            type=raw,value=pr-${{ github.event.pull_request.number }},enable=${{ github.event_name == 'pull_request_target' }}
+            type=raw,value=pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }},enable=${{ github.event_name == 'pull_request_target' }}
             type=raw,value=latest,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
             type=raw,value=${{ github.sha }},enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
             type=semver,pattern={{version}}
@@ -75,10 +69,10 @@ jobs:
       - name: Build and push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          # Path context and an explicit empty token keep package-write
-          # credentials out of Dockerfile secret mounts and the source tree.
+          # Let BuildKit fetch the public commit without a token. The Dockerfile
+          # path is relative to the selected Git subdirectory.
           github-token: ""
-          context: ${{ inputs.context }}
+          context: ${{ github.server_url }}/${{ github.repository }}.git#${{ github.event.pull_request.head.sha || github.sha }}${{ inputs.context != '.' && format(':{0}', inputs.context) || '' }}
           file: ${{ inputs.file }}
           platforms: linux/amd64
           push: ${{ inputs.push }}
@@ -86,5 +80,5 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: ${{ inputs.build-args }}
           provenance: mode=max
-          cache-from: ${{ inputs.cache && format('type=gha,scope={0}', inputs.cache-scope) || '' }}
-          cache-to: ${{ inputs.cache && format('type=gha,scope={0},mode={1}', inputs.cache-scope, inputs.cache-mode) || '' }}
+          cache-from: ${{ inputs.cache && format('type=gha,scope={0}-{1}', inputs.cache-scope, github.event_name == 'pull_request_target' && format('pr-{0}', github.event.pull_request.number) || 'trusted') || '' }}
+          cache-to: ${{ inputs.cache && format('type=gha,scope={0}-{1},mode={2}', inputs.cache-scope, github.event_name == 'pull_request_target' && format('pr-{0}', github.event.pull_request.number) || 'trusted', inputs.cache-mode) || '' }}
