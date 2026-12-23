@@ -114,8 +114,8 @@ func (g *Gateway) renewQueueLease(ctx context.Context, b queueLease, ttl int) (b
 	return cancelled, err
 }
 
-func (g *Gateway) runQueue(ctx context.Context, b queueLease, ttl int, slots chan struct{}, dispatch queuedDispatch) error {
-	ctx, cancel := context.WithCancel(ctx)
+func (g *Gateway) runQueue(parent context.Context, b queueLease, ttl int, slots chan struct{}, dispatch queuedDispatch) error {
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	// Stop admitting new lines on cancellation/expiry, but let already
 	// admitted responses reach their ordinary billing and checkpoint paths.
@@ -197,18 +197,23 @@ func (g *Gateway) runQueue(ctx context.Context, b queueLease, ttl int, slots cha
 	if cancelled {
 		stop()
 	}
+	checkpoints, finish := queueCheckpointContext(parent, ctx)
+	defer finish()
 	pending := make(chan queueLine)
 	var workers sync.WaitGroup
-	var first sync.Once
-	var workErr error
+	var failure queueWorkerFailure
 	for range min(cap(slots), len(lines)) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
 			for line := range pending {
-				cancelled, err := g.processQueueLine(ctx, admit, b, line, slots, dispatch, ttl)
+				reply, err := g.runQueueLine(ctx, admit, b, line, slots, dispatch)
+				var cancelled bool
+				if err == nil && reply != nil {
+					cancelled, err = g.checkpointQueueReply(checkpoints, b, line, reply, ttl)
+				}
 				if err != nil {
-					first.Do(func() { workErr = err })
+					failure.record(err)
 					cancel()
 					return
 				}
@@ -232,8 +237,8 @@ sendLines:
 	}
 	close(pending)
 	workers.Wait()
-	if workErr != nil {
-		return workErr
+	if failure.err != nil {
+		return failure.err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -241,16 +246,45 @@ sendLines:
 	return g.finalizeQueue(ctx, b, lines, "completed")
 }
 
+// Lease loss stops unfinished calls. Completed replies may already have been
+// billed, so allow their writes to drain for up to 30 seconds after that stop.
+// Normal writes keep their existing deadline. Shutdown always stops both.
+func queueCheckpointContext(parent, execution context.Context) (context.Context, context.CancelFunc) {
+	checkpoints, cancel := context.WithCancel(parent)
+	stop := context.AfterFunc(execution, func() {
+		select {
+		case <-checkpoints.Done():
+		case <-time.After(30 * time.Second):
+			cancel()
+		}
+	})
+	return checkpoints, func() {
+		stop()
+		cancel()
+	}
+}
+
+type queueWorkerFailure struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (f *queueWorkerFailure) record(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	// A lease transfer is routine. It must not hide a failed write from a
+	// different worker finishing at the same time.
+	if f.err == nil || errors.Is(f.err, sql.ErrNoRows) {
+		f.err = err
+	}
+}
+
 type queueReply struct {
 	status int
 	body   []byte
 }
 
-func (g *Gateway) processQueueLine(ctx, admit context.Context, b queueLease, line queueLine, slots chan struct{}, dispatch queuedDispatch, ttl int) (bool, error) {
-	reply, err := g.runQueueLine(ctx, admit, b, line, slots, dispatch)
-	if err != nil || reply == nil {
-		return false, err
-	}
+func (g *Gateway) checkpointQueueReply(ctx context.Context, b queueLease, line queueLine, reply *queueReply, ttl int) (bool, error) {
 	result, failed := queueResult(line.customID, reply.status, reply.body)
 	cancelled, err := g.checkpointDispatchedLine(ctx, b, line.customID, result, failed, ttl)
 	if !g.rejectedQueueJSON(ctx, result, err) {
@@ -281,6 +315,9 @@ func (g *Gateway) runQueueLine(ctx, admit context.Context, b queueLease, line qu
 		h.Set("Logos-Logging", b.logLevel)
 	}
 	if _, bad := parseObject(line.body)["_logos_multipart"]; bad {
+		if admit.Err() != nil {
+			return nil, nil
+		}
 		return &queueReply{400, []byte(`{"error":{"message":"Unsupported request field '_logos_multipart'"}}`)}, nil
 	}
 	backoff := time.Second
@@ -307,13 +344,15 @@ func (g *Gateway) runQueueLine(ctx, admit context.Context, b queueLease, line qu
 		}
 		execution, finish := context.WithDeadline(ctx, deadline)
 		status, body, responseHeader := dispatch(execution, b.key.id, line.path, h, line.body)
-		timedOut := errors.Is(execution.Err(), context.DeadlineExceeded)
+		// Snapshot the outcome before releasing the slot. A sibling can lose
+		// the lease during handoff, after this call has already completed.
+		dispatchErr := execution.Err()
 		finish()
 		<-slots
-		if ctx.Err() != nil {
+		if errors.Is(dispatchErr, context.Canceled) {
 			return nil, nil
 		}
-		if timedOut {
+		if errors.Is(dispatchErr, context.DeadlineExceeded) {
 			return &queueReply{http.StatusGatewayTimeout, []byte(`{"error":{"message":"` + batchLineTimeoutMessage + `"}}`)}, nil
 		}
 		if status != 429 {

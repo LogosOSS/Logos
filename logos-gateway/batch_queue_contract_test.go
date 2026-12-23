@@ -84,3 +84,64 @@ func TestBatchStopsNewLinesAfterCancellation(t *testing.T) {
 		cancelLease()
 	}
 }
+
+func TestQueueCompletedReplyBeforeSlotRelease(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	run, lost := context.WithCancel(ctx)
+	defer lost()
+	// Hold the slot return so that ownership changes after the call finishes
+	// and before the worker hands its reply to the checkpoint writer.
+	slots := make(chan struct{})
+	call := make(chan context.Context, 1)
+	go func() {
+		select {
+		case <-slots:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case op := <-call:
+			<-op.Done()
+		case <-ctx.Done():
+		}
+		lost()
+		slots <- struct{}{}
+	}()
+	dispatch := func(op context.Context, _ int, _ string, _ http.Header, _ []byte) (int, []byte, http.Header) {
+		call <- op
+		return http.StatusOK, []byte(`{"charged":true}`), nil
+	}
+	b := queueLease{deadline: time.Now().Add(time.Hour)}
+	g := &Gateway{}
+	reply, err := g.runQueueLine(run, run, b, queueLine{body: json.RawMessage(`{}`)}, slots, dispatch)
+	if err != nil || reply == nil || reply.status != http.StatusOK || string(reply.body) != `{"charged":true}` || ctx.Err() != nil || run.Err() == nil {
+		t.Fatalf("reply lost at slot return: %v, %v", reply, err)
+	}
+}
+
+func TestQueueReservedFieldAfterCancellation(t *testing.T) {
+	g := &Gateway{}
+	ctx := t.Context()
+	admit, stop := context.WithCancel(ctx)
+	defer stop()
+	line := queueLine{body: json.RawMessage(`{"_logos_multipart":{}}`)}
+	dispatch := func(context.Context, int, string, http.Header, []byte) (int, []byte, http.Header) {
+		t.Fatal("reserved field reached dispatch")
+		return 0, nil, nil
+	}
+	run := func() *queueReply {
+		reply, err := g.runQueueLine(ctx, admit, queueLease{}, line, make(chan struct{}, 1), dispatch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+	if reply := run(); reply == nil || reply.status != http.StatusBadRequest {
+		t.Fatalf("expected rejection, got %v", reply)
+	}
+	stop()
+	if reply := run(); reply != nil {
+		t.Fatalf("created a result for a cancelled line: %v", reply)
+	}
+}
