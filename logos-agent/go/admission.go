@@ -91,6 +91,9 @@ const peekQueue policyQuery = `SELECT row_to_json(selected) FROM (SELECT s.id, s
 const claimQueue policyQuery = `SELECT s.id FROM agent_sessions s
  WHERE s.id = $1
    AND s.status = 'queued'
+   -- A worker can still be measuring capacity when an operator stops admission.
+   -- Keep the mode stable until the assignment and its receipt commit together.
+   AND EXISTS (SELECT 1 FROM agent_controls WHERE id=1 AND mode='running' FOR SHARE)
    AND (NOT $6 OR (` + manualJob + `))
    AND (NOT $7 OR (` + repositoryJobs + `))
    AND NOT EXISTS (

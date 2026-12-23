@@ -581,6 +581,11 @@ The Python worker omits the field, so the Go Core can offer it sessions outside 
    Keep this mode during the [deployment](#start-a-deployment) and any rollback.
 2. Wait for all assigned sessions to finish and for the worker to return their results.
    Include paused sessions and sessions that still need to publish results.
+   The Go Core checks the mode again when it assigns a session.
+   A Python Core can still accept a claim that the worker prepared before the mode changed.
+   If you are switching from Python, gracefully stop the old `agent-worker` service once the queue of assigned sessions has drained.
+   Leave its deployment manager running. Let any outstanding claim requests finish on Core, then check for assigned sessions again.
+   If a late claim succeeded, finish it on the original release with the same worker identity before switching.
 3. Check queued sessions for repository links that no longer exist.
    The Go worker cannot claim a manual repository session after the removal of its link.
    Resolve these sessions before you change the worker.

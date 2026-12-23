@@ -29,6 +29,7 @@ func workerReplayDatabase(t *testing.T) database {
 			ADD COLUMN subagent_count int, ADD COLUMN progress_percent int, ADD COLUMN progress_active_s int,
 			ADD COLUMN progress_reported_at timestamptz, ADD COLUMN active_seconds float DEFAULT 0, ADD COLUMN active_since timestamptz,
 			ADD COLUMN tokens_in int, ADD COLUMN tokens_out int, ADD COLUMN cost_usd numeric;
+		INSERT INTO agent_controls(id,mode) VALUES (1,'running');
 		INSERT INTO agent_workspaces(name) VALUES ('replay');
 		INSERT INTO agent_sessions(workspace_id,status,trigger_kind,trigger_ref,no_push) VALUES (1,'queued','issue','issue:1',true)`)
 	if err != nil {

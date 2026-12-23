@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ func testAdmissionSQL(t *testing.T, d database) {
 	if _, err := d.Exec(`ALTER TABLE agent_sessions ADD COLUMN inference_base_url text,ADD COLUMN open_pull_request bool,ADD COLUMN deploy_to_dev bool,
 		ADD COLUMN screenshot_paths jsonb,ADD COLUMN no_push bool,ADD COLUMN reaction_target text,ADD COLUMN repo_url text,
 		ADD COLUMN verification_command text,ADD COLUMN repo_base_branch text;
+		UPDATE agent_controls SET mode='running' WHERE id=1;
 		INSERT INTO agent_workspaces VALUES(30,'manual'),(31,'automatic'),(32,'shared branch');
 		INSERT INTO agent_sessions(id,workspace_id,status,branch_name,trigger_ref) VALUES
 		(30,30,'queued','topic',NULL),(31,31,'queued','trigger','pull:2'),(32,32,'queued','topic',NULL);`); err != nil {
@@ -211,5 +213,76 @@ func testFleetConfigurationAdmission(t *testing.T, d database, take func(string,
 	}
 	if _, err := d.Exec("DELETE FROM agent_events WHERE session_id=33; DELETE FROM agent_sessions WHERE id=33; DELETE FROM agent_workspaces WHERE id=33"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func admissionDatabase(t *testing.T) database {
+	t.Helper()
+	d := workerReplayDatabase(t)
+	if _, err := d.Exec("INSERT INTO agent_worker_registry(worker_id,last_contact,ready) VALUES ($1,now(),true)", fixtureWorker); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestStopAdmissionAfterSelection(t *testing.T) {
+	for _, mode := range []string{"draining", "paused"} {
+		t.Run(mode, func(t *testing.T) {
+			d := admissionDatabase(t)
+			ctx := t.Context()
+			row, err := d.peek(ctx, map[string]any{"repository_jobs_only": true})
+			if err != nil || !strings.Contains(string(row), `"id":1`) {
+				t.Fatal("expected an eligible session before the mode change", string(row), err)
+			}
+			if _, err := d.Exec("UPDATE agent_controls SET mode=$1 WHERE id=1", mode); err != nil {
+				t.Fatal(err)
+			}
+			call := replayCalls(t)
+			workerClaim := call(1, "claim_session", `"repository_jobs_only":true,"max_active":1`)
+			legacyClaim := call(2, "claim_session", "")
+			checkBlocked := func(request workerWrite) {
+				t.Helper()
+				if result, notify, err := d.write(ctx, fixtureWorker, request); err != nil || notify != 0 || string(result) != "null" {
+					t.Fatalf("unexpected claim result %s, notification %d, error %v", result, notify, err)
+				}
+			}
+			checkBlocked(workerClaim)
+			checkBlocked(legacyClaim)
+			if _, err := d.Exec("UPDATE agent_controls SET mode='running' WHERE id=1"); err != nil {
+				t.Fatal(err)
+			}
+			// A delayed retry must see the same refusal even after admission resumes.
+			checkBlocked(workerClaim)
+			fresh := call(3, "claim_session", `"repository_jobs_only":true,"max_active":1`)
+			if _, notify, err := d.write(ctx, fixtureWorker, fresh); err != nil || notify != 1 {
+				t.Fatal("fresh claim after resuming", notify, err)
+			}
+		})
+	}
+}
+
+func TestAdmissionKeepsModeStableUntilCommit(t *testing.T) {
+	d := admissionDatabase(t)
+	ctx := t.Context()
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	request := replayCalls(t)(1, "claim_session", `"max_active":1`)
+	if _, notify, err := claim(ctx, tx, fixtureWorker, request.arguments); err != nil || notify != 1 {
+		t.Fatal("claim", notify, err)
+	}
+	// Probe from a second connection without blocking the test on the first.
+	const probe = "SELECT mode FROM agent_controls WHERE id=1 FOR NO KEY UPDATE SKIP LOCKED"
+	var mode string
+	if err := d.QueryRowContext(ctx, probe).Scan(&mode); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("operator could change mode during assignment", mode, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRowContext(ctx, probe).Scan(&mode); err != nil || mode != "running" {
+		t.Fatal("operator could not change mode after commit", mode, err)
 	}
 }
