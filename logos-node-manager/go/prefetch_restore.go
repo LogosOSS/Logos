@@ -82,6 +82,14 @@ func (p prefetchRestore) resume(ctx context.Context, e engine) error {
 	e.usePrefetchBundle()
 	ref, err := e.imageReference(ctx, p.Tag)
 	if err != nil {
+		// A crash can leave only the marker to remove. A missing host
+		// Compose file need not block an order with its own bundle if the
+		// recorded tag already points to exactly its original image.
+		if ctx.Err() == nil && !strings.HasPrefix(p.Reference, "-") {
+			if current, checkErr := imageID(ctx, p.Reference); checkErr == nil && current == *p.Previous {
+				return clearPrefetchRestore()
+			}
+		}
 		return err
 	}
 	if ref != p.Reference {

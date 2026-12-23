@@ -166,6 +166,16 @@ func nonnegativeCount(n any) int {
 	return max(0, result)
 }
 
+// A restart can outlast the lease or the worker session. A status
+// check renews the original lease without ever acquiring a new one.
+func (c change) confirmDrain(ctx context.Context) bool {
+	session := c.stringValue("session_before")
+	reply, err := maintenance(ctx, "status", c, nil)
+	return err == nil && session != "" && reply["status"] == "leased" &&
+		reply["online"] == true && reply["first_status_received"] == true &&
+		reply["drained"] == true && reply["session_id"] == session
+}
+
 func verifyReconnect(ctx context.Context, c change) error {
 	if !maintenanceEnabled() || c.stringValue("cordoned_at") == "" || c.stringValue("cordon_released_at") != "" {
 		return nil

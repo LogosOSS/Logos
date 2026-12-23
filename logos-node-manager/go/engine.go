@@ -24,7 +24,7 @@ type engine struct {
 	kind, directory, project, file, envFile, service, container string
 	activeFile                                                  string
 	pins                                                        map[string]string
-	self                                                        bool
+	self, resumeDrainedSwap                                     bool
 }
 
 func setting(key, fallback string) string {

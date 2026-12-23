@@ -122,6 +122,12 @@ func (c change) keepPrevious(ctx context.Context, e engine) error {
 
 func (c change) swapContainer(ctx context.Context, e engine) error {
 	oldID, target := c.stringValue("previous_container_id"), c.stringValue("target_image_id")
+	// Check the lease before the container identity: the status call can take
+	// long enough for an interrupted Compose operation to finish meanwhile.
+	confirmed := !e.resumeDrainedSwap || c.confirmDrain(ctx)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	current, err := inspectOne(ctx, e.container)
 	if err != nil {
 		return err
@@ -129,6 +135,9 @@ func (c change) swapContainer(ctx context.Context, e engine) error {
 	if current != nil && oldID != "" && current.ID != oldID && current.Image == target {
 		c.Record["new_container_id"] = current.ID
 		return c.advance("verifying", "the container was already replaced")
+	}
+	if e.resumeDrainedSwap && current != nil && (current.ID != oldID || current.State.Running && !confirmed) {
+		return c.finish("failed", "drain_unknown", "Could not confirm the previous drain or worker identity after restart. The worker was not replaced.")
 	}
 	if err := c.keepPrevious(ctx, e); err != nil {
 		return err

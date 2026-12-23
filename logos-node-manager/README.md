@@ -107,6 +107,12 @@ until `DRAIN_TIMEOUT_S` is over. An answer that asking again cannot change (for 
 The deployment then ends as `failed` (`drain_unknown`), and the running container was not touched. The manager gives the
 cordon back as far as the orchestrator answers. Otherwise it expires after 30 minutes.
 
+When the manager resumes `swapping` after a drain, it checks that the same deployment still holds the lease and
+the same worker session is online, has reported its status and is still drained before replacing a running worker.
+If the check fails or another worker has taken its place, the manager leaves the running worker in place and
+reports `drain_unknown`. If Compose already replaced the old container with the target image, the manager
+continues with verification.
+
 ### Reports
 
 When a deployment has ended, the manager tells the orchestrator how, and the orchestrator notifies the Logos admins in
@@ -365,6 +371,8 @@ Without the address and the key, the host takes no orders from Logos.
   image IDs in `.prefetch-restore` in the state directory. An empty previous ID means that the tag was absent.
   On restart the manager checks the Compose reference, the current tag and the worker container before it retries
   restoration. A new tag owner or a worker that already uses the new image under this name takes precedence.
+  If the old Compose configuration cannot be read, the manager clears the marker only when Docker confirms
+  that the tag already has its original image or is absent as before. Otherwise, queued orders wait for recovery.
   The manager retains an invalid record or a record for a missing previous image as `.prefetch-restore.manual-*`
   and logs a warning. Check the image before a manual restart in these cases. Also check it if the manager stopped
   during the pull or before it could save the verified change. The manager cannot identify a change in that interval.

@@ -300,6 +300,7 @@ func (e engine) deploy(ctx context.Context, c change) error {
 		}
 		return c.finish("failed", "pull_failed", err.Error()+". Nothing on the host was touched.")
 	}
+	e.resumeDrainedSwap = e.kind == "worker" && c.stringValue("phase") == "swapping" && c.stringValue("cordoned_at") != ""
 	for c.stringValue("phase") != "done" {
 		if ctx.Err() != nil {
 			return ctx.Err()
