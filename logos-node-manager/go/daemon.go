@@ -450,9 +450,18 @@ func serveDaemon(ctx context.Context) int {
 			continue
 		}
 		pending := nextUnfinished(records)
-		busy, err := processSelfUpdates(ctx, pending != nil)
+		restore, restoreErr := pendingPrefetchRestore(e)
+		busy, err := processSelfUpdates(ctx, pending != nil || restore != nil || restoreErr != nil)
 		if err != nil {
 			log.Print(err)
+		}
+		if !busy && restore != nil {
+			restoreErr = restore.resume(ctx, e)
+		}
+		if restoreErr != nil {
+			log.Printf("Cannot restore the tag after an early download: %v", restoreErr)
+			waitContext(ctx, interval("LOOP_INTERVAL_S", 2*time.Second, false))
+			continue
 		}
 		if !busy && pending != nil {
 			infoLog("Processing deployment %s (tag %s, phase %s)", pending.stringValue("id"), pending.stringValue("tag"), pending.stringValue("phase"))

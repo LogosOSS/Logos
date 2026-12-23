@@ -10,14 +10,18 @@ import (
 	"time"
 )
 
-func (e engine) prefetch(ctx context.Context, tag string) error {
-	if e.kind != "worker" {
-		return nil
-	}
+func (e *engine) usePrefetchBundle() {
 	file := e.currentBundle()
 	if flagEnabled(envFileValue(e.envFile, "NODE_MANAGER_COMPOSE_FROM_TAG")) && fileExists(file) {
 		e.activeFile = file
 	}
+}
+
+func (e engine) prefetch(ctx context.Context, tag string) error {
+	if e.kind != "worker" {
+		return nil
+	}
+	e.usePrefetchBundle()
 	ref, err := e.imageReference(ctx, tag)
 	if err != nil {
 		return err
@@ -45,24 +49,45 @@ func (e engine) prefetch(ctx context.Context, tag string) error {
 	if inspectErr != nil {
 		return prefetchFailure(pullErr, "release tag could not be verified", inspectErr)
 	}
-	if pullErr == nil {
-		pullErr = keepPrefetch(ctx, ref, previous, pulled)
+	if pulled == "" {
+		if pullErr == nil {
+			pullErr = fmt.Errorf("image %s is missing after its pull", ref)
+		}
+		if previous != "" {
+			if err := restorePrefetchTag(cleanup, ref, previous); err != nil {
+				return prefetchFailure(pullErr, "release tag could not be restored", err)
+			}
+		}
+		return pullErr
 	}
-	if pulled != previous {
-		if err := restorePrefetchTag(cleanup, ref, previous); err != nil {
-			return prefetchFailure(pullErr, "release tag could not be restored", err)
+	if pulled == previous {
+		return pullErr
+	}
+	return finishPrefetch(ctx, prefetchRestore{Tag: tag, Reference: ref, Previous: &previous, Pulled: pulled}, pullErr)
+}
+
+func finishPrefetch(ctx context.Context, pending prefetchRestore, pullErr error) error {
+	ref, previous := pending.Reference, *pending.Previous
+	// Record only a change observed on both sides of the pull. Without a
+	// durable marker, undo the move immediately and skip the cache update.
+	saveErr := pending.save()
+	if saveErr != nil {
+		pullErr = prefetchFailure(pullErr, "early download could not be recorded", saveErr)
+	} else if pullErr == nil {
+		pullErr = keepPrefetch(ctx, ref, previous, pending.Pulled)
+	}
+	if err := restorePrefetchTag(context.WithoutCancel(ctx), ref, previous); err != nil {
+		return prefetchFailure(pullErr, "release tag could not be restored", err)
+	}
+	if saveErr == nil {
+		if err := clearPrefetchRestore(); err != nil {
+			return prefetchFailure(pullErr, "early download record could not be cleared", err)
 		}
 	}
 	return pullErr
 }
 
 func keepPrefetch(ctx context.Context, ref, previous, pulled string) error {
-	if pulled == "" {
-		return fmt.Errorf("image %s is missing after its pull", ref)
-	}
-	if pulled == previous {
-		return nil
-	}
 	name, _ := imageParts(ref)
 	kept := name + ":prefetched"
 	prior, err := imageID(ctx, kept)
