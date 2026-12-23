@@ -6,7 +6,6 @@ import (
 	"log"
 	"net/url"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -230,7 +229,7 @@ func (s *sessionManager) startJob(id int64, fn func(context.Context)) {
 }
 func (s *sessionManager) honorCancel(ctx context.Context, rows []record) error {
 	for _, r := range rows {
-		if strings.HasPrefix(stringAt(r, "error"), "cancel_requested:") {
+		if cancelRequested(r) {
 			if _, err := s.cancel(ctx, idAt(r, "id")); err != nil {
 				return err
 			}

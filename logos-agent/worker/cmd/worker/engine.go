@@ -34,6 +34,19 @@ type containerRow struct {
 	Labels map[string]string
 	Mounts []struct{ Source string }
 }
+
+// An omitted or null ExitCode cannot establish a successful exit.
+type containerInspection struct {
+	State struct {
+		Status   string
+		ExitCode *int
+	}
+}
+
+func (c containerInspection) finished() bool {
+	return c.State.Status == "exited" || c.State.Status == "dead"
+}
+
 type volume struct {
 	Name       string
 	Labels     map[string]string

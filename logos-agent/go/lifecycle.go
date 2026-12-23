@@ -66,7 +66,9 @@ func lifecycleWrite(ctx context.Context, tx *sql.Tx, worker string, call workerW
 		return nil, 0, errArguments
 	}
 	var current string
-	err := tx.QueryRowContext(ctx, "SELECT status FROM agent_sessions WHERE worker_id=$1 AND id=$2 FOR UPDATE", worker, id).Scan(&current)
+	var cancelling bool
+	err := tx.QueryRowContext(ctx, `SELECT status, starts_with(coalesce(error,''),'cancel_requested:')
+		FROM agent_sessions WHERE worker_id=$1 AND id=$2 FOR UPDATE`, worker, id).Scan(&current, &cancelling)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, errNotAssigned
 	}
@@ -106,7 +108,9 @@ func lifecycleWrite(ctx context.Context, tx *sql.Tx, worker string, call workerW
 			return json.RawMessage("false"), 0, nil
 		}
 	}
-	if !slices.Contains(transitions[current], target) {
+	// A link change can request cancellation after the worker's last read.
+	// Keep the workspace occupied until the worker performs cancellation.
+	if !slices.Contains(transitions[current], target) || (cancelling && target != "cancelled") {
 		return json.RawMessage("false"), 0, nil
 	}
 	reason := ""

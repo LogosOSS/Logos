@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -62,15 +61,17 @@ func (s *sessionManager) supervise(ctx context.Context, id int64, cid string) {
 	paused := false
 	for ctx.Err() == nil {
 		now := time.Now()
-		var status struct {
-			State struct {
-				Status   string
-				ExitCode int
-			}
-		}
+		var status containerInspection
 		err := s.w.engine.request(ctx, "GET", "/containers/"+url.PathEscape(cid)+"/json", nil, &status)
 		row, lookupErr := s.get(ctx, id)
 		if lookupErr != nil || row == nil {
+			return
+		}
+		if stringAt(row, "status") == "cancelled" {
+			_ = s.cleanupTerminal(ctx, id, nil, s.holdMemory(int(idAt(row, "memory_mb"))))
+			return
+		}
+		if s.cancelFromJob(row) {
 			return
 		}
 		if err != nil {
@@ -83,15 +84,14 @@ func (s *sessionManager) supervise(ctx context.Context, id int64, cid string) {
 			}
 			continue
 		}
-		if status.State.Status == "exited" || status.State.Status == "dead" {
-			s.settle(ctx, row, status.State.ExitCode, "")
-			return
-		}
-		if stringAt(row, "status") == "cancelled" || strings.HasPrefix(stringAt(row, "error"), "cancel_requested:") {
-			if stringAt(row, "status") == "cancelled" {
-				_ = s.cleanupTerminal(ctx, id, nil, s.holdMemory(int(idAt(row, "memory_mb"))))
-			} else {
-				s.tasks.Go(func() { _, _ = s.cancel(s.ctx, id) })
+		if status.finished() {
+			switch {
+			case status.State.ExitCode == nil:
+				s.settle(ctx, row, -1, "Docker did not report the session exit code")
+			case status.State.Status == "exited":
+				s.settleExit(ctx, row, cid, *status.State.ExitCode)
+			default:
+				s.settle(ctx, row, *status.State.ExitCode, "")
 			}
 			return
 		}

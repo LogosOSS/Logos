@@ -340,32 +340,31 @@ func (s *sessionManager) runHelper(ctx context.Context, j jobFiles, environment 
 		return err
 	}
 	for ctx.Err() == nil {
-		var status struct {
-			State struct {
-				Status   string
-				ExitCode int
-			}
-		}
+		var status containerInspection
 		if err = s.w.engine.request(ctx, "GET", "/containers/"+url.PathEscape(cid)+"/json", nil, &status); err != nil {
 			return err
 		}
-		if status.State.Status == "exited" || status.State.Status == "dead" {
+		if status.finished() {
+			if status.State.ExitCode == nil {
+				return fmt.Errorf("Docker did not report the %s helper exit code", phase)
+			}
+			code := *status.State.ExitCode
 			var output string
-			if status.State.ExitCode != 0 || phase == "verify" {
+			if code != 0 || phase == "verify" {
 				lines := 12
 				if phase == "verify" {
 					lines = 40
 				}
 				output = s.w.engine.helperOutput(ctx, cid, lines, environment)
 				if phase == "verify" && j.verification != nil {
-					*j.verification = helperReport{code: status.State.ExitCode, output: output}
+					*j.verification = helperReport{code: code, output: output}
 				}
 			}
-			if status.State.ExitCode != 0 {
+			if code != 0 {
 				if output != "" {
-					return fmt.Errorf("%s helper exited with status %d: %s", phase, status.State.ExitCode, output)
+					return fmt.Errorf("%s helper exited with status %d: %s", phase, code, output)
 				}
-				return fmt.Errorf("%s helper exited with status %d", phase, status.State.ExitCode)
+				return fmt.Errorf("%s helper exited with status %d", phase, code)
 			}
 			return nil
 		}
@@ -489,7 +488,7 @@ func (s *sessionManager) launchJob(ctx context.Context, row record) error {
 	}
 	continuing := previous != nil && *previous == j.branch
 	current, err := s.get(ctx, j.id)
-	if err != nil || stringAt(current, "status") != "starting" {
+	if err != nil || stringAt(current, "status") != "starting" || s.cancelFromJob(current) {
 		return err
 	}
 	var images []string
@@ -497,7 +496,7 @@ func (s *sessionManager) launchJob(ctx context.Context, row record) error {
 		images = s.attachments(ctx, j, stringAt(row, "task"))
 	}
 	current, err = s.get(ctx, j.id)
-	if err != nil || stringAt(current, "status") != "starting" {
+	if err != nil || stringAt(current, "status") != "starting" || s.cancelFromJob(current) {
 		return err
 	}
 	if err = s.prepare(ctx, j, row, continuing); err != nil {
@@ -547,7 +546,7 @@ func (s *sessionManager) launchJob(ctx context.Context, row record) error {
 		return err
 	}
 	current, err = s.get(ctx, j.id)
-	if err != nil || stringAt(current, "status") != "starting" {
+	if err != nil || stringAt(current, "status") != "starting" || s.cancelFromJob(current) {
 		return err
 	}
 	cid, err := s.container(ctx, j, "agent", network, vars, nil)

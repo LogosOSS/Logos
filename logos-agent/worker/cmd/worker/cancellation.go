@@ -1,6 +1,29 @@
 package main
 
-import "context"
+import (
+	"context"
+	"log"
+	"strings"
+)
+
+func cancelRequested(row record) bool {
+	return strings.HasPrefix(stringAt(row, "error"), "cancel_requested:")
+}
+
+// Cancellation waits for the job to finish before its last container sweep.
+// The job itself must hand that work off before returning.
+func (s *sessionManager) cancelFromJob(row record) bool {
+	if !cancelRequested(row) {
+		return false
+	}
+	id := idAt(row, "id")
+	s.tasks.Go(func() {
+		if _, err := s.cancel(s.ctx, id); err != nil && s.ctx.Err() == nil {
+			log.Printf("worker could not cancel session %d: %v", id, err)
+		}
+	})
+	return true
+}
 
 // Core stops counting the row as soon as the transition commits. Protect the
 // budget before sending it, including while a helper or launch is still live.

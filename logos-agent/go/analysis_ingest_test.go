@@ -82,6 +82,19 @@ func testAnalysisIngestSQL(t *testing.T, d database) {
 	if err := submit("other", doc, "null"); !errors.Is(err, errNotAssigned) {
 		t.Fatal(err)
 	}
+	if _, err := d.Exec("UPDATE agent_sessions SET error='cancel_requested: fixture' WHERE id=163"); err != nil {
+		t.Fatal(err)
+	}
+	if err := submit("worker", doc, "null"); err != nil {
+		t.Fatal(err)
+	}
+	var published bool
+	if err := d.QueryRow("SELECT EXISTS(SELECT 1 FROM ai_workflow_analyses WHERE agent_session_id=163 AND status='succeeded')").Scan(&published); err != nil || published {
+		t.Fatal("imported a cancelled analysis", err)
+	}
+	if _, err := d.Exec("UPDATE agent_sessions SET error=NULL WHERE id=163"); err != nil {
+		t.Fatal(err)
+	}
 	if err := submit("worker", doc, "null"); err != nil {
 		t.Fatal(err)
 	}
@@ -90,6 +103,28 @@ func testAnalysisIngestSQL(t *testing.T, d database) {
 	if err := d.QueryRow(`SELECT a.status,w.diagram_mermaid,w.proposed_diagram_mermaid,r.detected_model,r.review_status,r.api_key_id,r.previous_recommendation_id
  FROM ai_workflow_analyses a JOIN ai_workflows w ON w.analysis_id=a.id JOIN ai_llm_call_recommendations r ON r.workflow_id=w.id WHERE a.agent_session_id=163 AND a.id<>999`).Scan(&status, &diagram, &proposed, &model, &review, &key, &prior); err != nil || status != "succeeded" || diagram != "owner diagram" || proposed != "new diagram" || model != "owner model" || review != "accepted" || key != 7 || prior != 999 {
 		t.Fatal(status, diagram, proposed, model, review, key, prior, err)
+	}
+	// Simulate a restart after ingest committed but before the terminal transition.
+	var workflowID, recommendationID int64
+	if _, err := d.Exec("UPDATE agent_sessions SET status='finalizing' WHERE id=163"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`UPDATE ai_workflows SET diagram_mermaid='reviewed diagram'
+ WHERE analysis_id IN (SELECT id FROM ai_workflow_analyses WHERE agent_session_id=163) RETURNING id`).Scan(&workflowID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow("UPDATE ai_llm_call_recommendations SET review_status='rejected' WHERE workflow_id=$1 RETURNING id", workflowID).Scan(&recommendationID); err != nil {
+		t.Fatal(err)
+	}
+	if err := submit("worker", doc, "null"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT w.diagram_mermaid,r.review_status FROM ai_workflows w
+ JOIN ai_llm_call_recommendations r ON r.workflow_id=w.id WHERE w.id=$1 AND r.id=$2`, workflowID, recommendationID).Scan(&diagram, &review); err != nil || diagram != "reviewed diagram" || review != "rejected" {
+		t.Fatal("restart replaced a reviewed analysis", diagram, review, err)
+	}
+	if _, err := d.Exec("UPDATE agent_sessions SET status='running' WHERE id=163"); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := d.Exec("UPDATE ai_workflow_analyses SET status='running' WHERE agent_session_id=163"); err != nil {
 		t.Fatal(err)

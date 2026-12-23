@@ -7,6 +7,26 @@ import (
 
 type completionCase struct{ from, to, extra, status string }
 
+func TestCancellationWinsOverStaleWorkerTransitions(t *testing.T) {
+	d := workerReplayDatabase(t)
+	ctx := t.Context()
+	if _, err := d.Exec(`UPDATE agent_sessions SET status='running',worker_id=$1,trigger_kind='analysis',
+		error='cancel_requested: repository link removed or retargeted' WHERE id=1`, fixtureWorker); err != nil {
+		t.Fatal(err)
+	}
+	call := replayCalls(t)
+	for i, target := range []string{"paused", "finalizing", "succeeded", "failed"} {
+		transition := call(i+1, "transition_session", fmt.Sprintf(`"target":"%s","expected_status":"running"`, target))
+		if result, ring, err := d.write(ctx, fixtureWorker, transition); err != nil || string(result) != "false" || ring != 0 {
+			t.Fatal(target, string(result), ring, err)
+		}
+	}
+	cancel := call(5, "transition_session", `"target":"cancelled","expected_status":"running"`)
+	if result, ring, err := d.write(ctx, fixtureWorker, cancel); err != nil || string(result) != "true" || ring != 1 {
+		t.Fatal(string(result), ring, err)
+	}
+}
+
 func TestTerminalEventsCommitWithSession(t *testing.T) {
 	for _, tc := range []completionCase{
 		{"finalizing", "succeeded", `,"exit_code":0,"pr_url":"https://example.invalid/review/1"`, `{"status":"succeeded","exit_code":0,"error":null}`},

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 )
 
 // Remove abandoned containers without resuming paused work. A lost removal
@@ -64,7 +63,7 @@ func (s *sessionManager) reconcile(ctx context.Context) error {
 		}
 		for _, r := range rows {
 			id := idAt(r, "id")
-			if strings.HasPrefix(stringAt(r, "error"), "cancel_requested:") {
+			if cancelRequested(r) {
 				stopped, err := s.cancel(ctx, id)
 				if err != nil {
 					return err

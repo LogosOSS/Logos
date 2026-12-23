@@ -94,6 +94,26 @@ func (s *sessionManager) lostSettlement(ctx context.Context, id int64, cid strin
 	}
 }
 
+// A local session can exit between Docker unpause and the running transition.
+// Only a confirmed clean exit of this container may reclaim a paused row.
+func (s *sessionManager) settleExit(ctx context.Context, row record, cid string, code int) {
+	if code == 0 && stringAt(row, "status") == "paused" {
+		if cid == "" || stringAt(row, "container_id") != cid {
+			return
+		}
+		id := idAt(row, "id")
+		// If another resume or cancellation won, settle re-reads its result.
+		_, err := s.transition(ctx, id, "running", record{"expected_status": "paused", "capacity_reason": "container exited while paused"})
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("worker could not recover exit of session %d: %v", id, err)
+			}
+			return
+		}
+	}
+	s.settle(ctx, row, code, "")
+}
+
 func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, failure string) error {
 	row, err := s.get(ctx, id)
 	if err != nil || row == nil {
@@ -108,6 +128,9 @@ func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, 
 	case "cancelled", "succeeded", "failed":
 		return s.cleanupTerminal(ctx, id, nil, s.holdMemory(mb))
 	case "starting", "running", "paused", "finalizing":
+		if s.cancelFromJob(row) {
+			return nil
+		}
 	default:
 		return fmt.Errorf("cannot settle session in %q", state)
 	}

@@ -216,6 +216,9 @@ func runMutation(ctx context.Context, tx *sql.Tx, worker string, call workerWrit
 		if !ok || len(args) != 2 {
 			return 0, errArguments
 		}
+		if cancelled, err := analysisCancelled(ctx, tx, id, worker); err != nil || cancelled {
+			return 0, err
+		}
 		err = failAnalysis(ctx, tx, id, reason)
 	case "record_session_activity":
 		err = recordActivity(ctx, tx, worker, id, args)

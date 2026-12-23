@@ -170,7 +170,13 @@ func importAnalysis(ctx context.Context, tx *sql.Tx, p retryParent, doc analysis
 	}
 	sha := textValue(rowText(doc, "commit_sha"))
 	var id int64
-	err = tx.QueryRowContext(ctx, "SELECT id FROM ai_workflow_analyses WHERE agent_session_id=$1 ORDER BY id DESC LIMIT 1", p.ID).Scan(&id)
+	var imported bool
+	err = tx.QueryRowContext(ctx, "SELECT id, status='succeeded' FROM ai_workflow_analyses WHERE agent_session_id=$1 ORDER BY id DESC LIMIT 1 FOR UPDATE", p.ID).Scan(&id, &imported)
+	// A restarted finalizer submits the same session with a new request ID.
+	// Its first import already committed, and owners may have reviewed it.
+	if err == nil && imported {
+		return nil
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		err = tx.QueryRowContext(ctx, "INSERT INTO ai_workflow_analyses(team_id,team_repository_id,commit_sha,status,source,agent_session_id,started_at,finished_at) VALUES($1,$2,$3,'succeeded','agent',$4,now(),now()) RETURNING id", team, p.Team, sha, p.ID).Scan(&id)
 	} else if err == nil {
@@ -197,6 +203,17 @@ func importAnalysis(ctx context.Context, tx *sql.Tx, p retryParent, doc analysis
 	}
 	return saveRecommendations(ctx, tx, id, team, recs, priorRecs, ids)
 }
+
+func analysisCancelled(ctx context.Context, tx *sql.Tx, id int64, worker string) (bool, error) {
+	var cancelled bool
+	err := tx.QueryRowContext(ctx, `SELECT status='cancelled' OR starts_with(coalesce(error,''),'cancel_requested:')
+		FROM agent_sessions WHERE id=$1 AND worker_id=$2 FOR UPDATE`, id, worker).Scan(&cancelled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, errNotAssigned
+	}
+	return cancelled, err
+}
+
 func failAnalysis(ctx context.Context, tx *sql.Tx, id int64, message string) error {
 	if message == "" {
 		message = "analysis failed"
@@ -224,6 +241,9 @@ func submitAnalysis(ctx context.Context, tx *sql.Tx, worker string, call workerW
 		return nil, 0, errArguments
 	}
 	empty := json.RawMessage("null")
+	if cancelled, err := analysisCancelled(ctx, tx, id, worker); err != nil || cancelled {
+		return empty, 0, err
+	}
 	if p.Team == nil {
 		return empty, 0, failAnalysis(ctx, tx, id, "session has no team_repository_id")
 	}

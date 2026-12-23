@@ -128,6 +128,18 @@ func testRetriesSQL(t *testing.T, d database) {
 	if _, err := rpc("mark_analysis_failed", "other", analysisID, `"error":"message"`); !errors.Is(err, errNotAssigned) {
 		t.Fatal(err)
 	}
+	if _, err := d.Exec("UPDATE agent_sessions SET status='finalizing',error='cancel_requested: fixture' WHERE id=$1", analysisID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rpc("mark_analysis_failed", "worker", analysisID, `"error":"late result"`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow("SELECT status FROM ai_workflow_analyses WHERE agent_session_id=$1", analysisID).Scan(&state); err != nil || state != "queued" {
+		t.Fatal("changed a cancelled analysis", state, err)
+	}
+	if _, err := d.Exec("UPDATE agent_sessions SET status='queued',error=NULL WHERE id=$1", analysisID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := rpc("mark_analysis_failed", "worker", analysisID, `"error":"message"`); err != nil {
 		t.Fatal(err)
 	}

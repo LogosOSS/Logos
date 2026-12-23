@@ -69,6 +69,7 @@ func (d database) checkoutKey(ctx context.Context, worker string, id int64, flee
 			FROM team_repository_credentials c JOIN team_repositories link ON link.id=c.team_repository_id
 			WHERE link.id=s.team_repository_id AND lower(link.repo_slug)=lower(s.repo_slug)
 			  AND s.status='starting' AND s.no_push AND s.trigger_kind=$3
+			  AND NOT starts_with(coalesce(s.error,''),'cancel_requested:')
 			  AND ($3='analysis' OR (link.team_id=$4 AND NOT EXISTS (
 				  SELECT 1 FROM team_repositories other WHERE other.team_id=$4 AND other.id<>link.id
 			  )))

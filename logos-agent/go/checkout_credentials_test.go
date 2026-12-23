@@ -53,6 +53,13 @@ func testCheckoutSQL(t *testing.T, d database) {
 	}
 	read("other", "")
 	read("worker", `"synthetic test content"`)
+	if _, err := d.Exec("UPDATE agent_sessions SET error='cancel_requested: fixture' WHERE id=163"); err != nil {
+		t.Fatal(err)
+	}
+	read("worker", "null")
+	if _, err := d.Exec("UPDATE agent_sessions SET error=NULL WHERE id=163"); err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		change string
 		want   string
