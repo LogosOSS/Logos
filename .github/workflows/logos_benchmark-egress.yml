@@ -44,6 +44,9 @@ jobs:
           docker cp "$id:/usr/local/go" "$RUNNER_TEMP/go"
           docker rm "$id"
           echo "$RUNNER_TEMP/go/bin" >> "$GITHUB_PATH"
+      - name: Check transfer timestamps and response validation
+        working-directory: benchmarks/agent_model_relay
+        run: GOTOOLCHAIN=local go test -count=1 replay.go egress.go egress_test.go
       - name: Compare proxy authentication, denial and both transfer topologies
         run: |
           set -eu

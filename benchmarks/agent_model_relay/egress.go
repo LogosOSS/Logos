@@ -139,16 +139,51 @@ func transferClient() *http.Client {
 	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy), MaxConnsPerHost: 1}}
 }
 
-func transfer(client *http.Client, id int, data []byte) (sample, error) {
+// StartUS is relative to the replay start. The other times are cumulative
+// from this request's start so overlapping streams can be correlated.
+type transferTiming struct {
+	StartUS    int64 `json:"start_us"`
+	HeadersUS  int64 `json:"headers_us"`
+	FilledUS   int64 `json:"filled_us"`
+	EOFUS      int64 `json:"eof_us"`
+	FirstBytes int   `json:"first_bytes"`
+	Reads      int   `json:"reads"`
+}
+
+// Observe the existing reads without changing the buffer sizes or adding
+// a separate one-byte read to the HTTP/2 flow-control path.
+type transferBody struct {
+	io.Reader
+	first             time.Time
+	firstBytes, reads int
+}
+
+func (r *transferBody) Read(buf []byte) (int, error) {
+	n, err := r.Reader.Read(buf)
+	if n > 0 {
+		if r.reads == 0 {
+			r.first = time.Now()
+			r.firstBytes = n
+		}
+		r.reads++
+	}
+	return n, err
+}
+
+func transfer(client *http.Client, id int, data []byte, replayStart time.Time) (sample, error) {
 	start := time.Now()
 	res, err := client.Get("https://" + fixtureAddress + "/object/" + strconv.Itoa(id))
 	if err != nil {
 		return sample{}, err
 	}
 	defer res.Body.Close()
-	n, err := io.ReadFull(res.Body, data)
+	headers := time.Since(start)
+	body := transferBody{Reader: res.Body}
+	n, err := io.ReadFull(&body, data)
+	filled := time.Since(start)
 	var extra [1]byte
 	tail, end := res.Body.Read(extra[:])
+	eof := time.Since(start)
 	if err != nil || n != len(data) || tail != 0 || end != io.EOF || res.StatusCode != 200 || !bytes.Equal(data, block) || res.Header.Get("Request-ID") != strconv.Itoa(id) {
 		return sample{}, fmt.Errorf("incorrect object %d, status %d, bytes %d", id, res.StatusCode, len(data))
 	}
@@ -157,5 +192,18 @@ func transfer(client *http.Client, id int, data []byte) (sample, error) {
 	if tunnel == "" || res.ProtoMajor != 2 {
 		return sample{}, fmt.Errorf("object %d used HTTP/%d on tunnel %q", id, res.ProtoMajor, tunnel)
 	}
-	return sample{ID: id, FirstUS: elapsed, TotalUS: elapsed, tunnel: tunnel}, nil
+	return sample{
+		ID:      id,
+		FirstUS: body.first.Sub(start).Microseconds(),
+		TotalUS: elapsed,
+		tunnel:  tunnel,
+		Transfer: &transferTiming{
+			StartUS:    start.Sub(replayStart).Microseconds(),
+			HeadersUS:  headers.Microseconds(),
+			FilledUS:   filled.Microseconds(),
+			EOFUS:      eof.Microseconds(),
+			FirstBytes: body.firstBytes,
+			Reads:      body.reads,
+		},
+	}, nil
 }

@@ -104,10 +104,11 @@ func serve(egress bool) error {
 }
 
 type sample struct {
-	ID      int   `json:"id"`
-	FirstUS int64 `json:"first_us"`
-	TotalUS int64 `json:"total_us"`
-	tunnel  string
+	ID       int             `json:"id"`
+	FirstUS  int64           `json:"first_us"`
+	TotalUS  int64           `json:"total_us"`
+	Transfer *transferTiming `json:"transfer,omitempty"`
+	tunnel   string
 }
 
 func request(client *http.Client, mode string, id int) (sample, error) {
@@ -177,7 +178,7 @@ func replay(mode, scenario string, requests, concurrency int, probe bool) error 
 				var err error
 				switch scenario {
 				case "transfer", "transfer-independent":
-					results[id], err = transfer(sender, id, data)
+					results[id], err = transfer(sender, id, data, start)
 				case "denied", "connect":
 					results[id], err = connectRequest(scenario, id)
 				default:

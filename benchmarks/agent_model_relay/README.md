@@ -10,7 +10,19 @@ The two model listeners carry sandbox inference requests to the core over HTTPS.
 
 The original Python reference was built from commit `cfd5f149ea230b58c5611e14ed18e03e98bdb9b6`. Round zero captured its behavior before the first Go timing. Later paired comparisons alternate Python/Go, Go/Python and Python/Go. The JSON reports the median of three per-round values alongside each individual round, image IDs and limits. Latency uses nearest-rank percentiles. RSS is a post-workload process snapshot. CPU seconds per 1,000 requests are derived from Linux process user and system ticks, excluding the fixture. The transfer CPU cost is per 1,000 objects.
 
-The client records both completion time and time to the first complete response event in microseconds. The SSE first-event aggregate includes streaming responses only. Egress samples record completion time. Each case must return its expected status and body before the request is counted. The comparison command exits unsuccessfully if the median p95 or p99 in Go exceeds Python by both 10% and 1 ms. The gate also fails if requests per second drops by more than 10%. CPU and RSS are reported for each workload.
+The client records both completion time and time to the first complete response event in microseconds. The SSE first-event aggregate includes streaming responses only. Each case must return its expected status and body before the request is counted. The comparison command exits unsuccessfully if the median p95 or p99 in Go exceeds Python by both 10% and 1 ms. The gate also fails if requests per second drops by more than 10%. CPU and RSS are reported for each workload.
+
+For each download the JSONL sample records when the request started relative to the replay (`transfer.start_us`). Use this offset to align parallel requests. All other times are cumulative microseconds from that request's start.
+
+| Field | Observation in the client |
+| --- | --- |
+| `transfer.headers_us` | Response headers available to the HTTP client |
+| `first_us` | First nonempty body read returned to the caller |
+| `transfer.filled_us` | The caller filled the 512 KiB buffer |
+| `transfer.eof_us` | The final read confirmed the end of the stream |
+| `total_us` | Status, content and request ID verified |
+
+`transfer.first_bytes` gives the size of the first nonempty read. `transfer.reads` counts nonempty reads. The reader observes the existing buffer and read operations. To locate delays, select requests by total duration and subtract adjacent timestamps within each request. Earlier samples without `transfer` used the total duration for `first_us` on downloads. The latency checks still use `total_us` and the throughput check covers the entire replay.
 
 ## Measured results
 
