@@ -72,6 +72,25 @@ class TeamMembershipServiceTest {
     }
 
     @Test
+    void join_requiresAnExistingUserAndTeam() {
+        when(teamRepository.findById(10)).thenReturn(Optional.of(team));
+        assertThat(service.join(1, 10, false)).isFalse();
+        when(userRepository.findById(1)).thenReturn(Optional.of(user));
+        assertThat(service.join(1, 11, false)).isFalse();
+        verify(memberRepository, never()).save(any());
+        verify(apiKeyRepository, never()).save(any());
+    }
+
+    @Test
+    void join_rejectsAnInvalidTeamBeforeCreatingCredentials() {
+        stubUserAndTeam();
+        team.setName(" ");
+        assertThat(service.join(1, 10, false)).isFalse();
+        verify(memberRepository, never()).save(any());
+        verify(apiKeyRepository, never()).save(any());
+    }
+
+    @Test
     void join_createsMembershipWithSourceAndDeveloperKey() {
         when(memberRepository.findById(any())).thenReturn(Optional.empty());
         when(userRepository.findById(any())).thenReturn(Optional.of(user));
@@ -83,9 +102,9 @@ class TeamMembershipServiceTest {
         fakeKey.setKeyValue("lg-artemis-alice-randomvalue");
         when(apiKeyFactory.createDeveloperKey(user, team)).thenReturn(fakeKey);
 
-        Optional<String> result = service.join(1, 10, false);
+        boolean result = service.join(1, 10, false);
 
-        assertThat(result).isPresent().contains("lg-artemis-alice-randomvalue");
+        assertThat(result).isTrue();
         verify(apiKeyRepository).save(fakeKey);
 
         ArgumentCaptor<TeamMember> memberCaptor = ArgumentCaptor.forClass(TeamMember.class);
@@ -121,9 +140,9 @@ class TeamMembershipServiceTest {
             .thenReturn(List.of(inactiveKey));
         when(apiKeyFactory.createDeveloperKey(user, team)).thenReturn(developerKey("lg-artemis-alice-fresh", true));
 
-        Optional<String> result = service.join(1, 10, false);
+        boolean result = service.join(1, 10, false);
 
-        assertThat(result).isPresent().contains("lg-artemis-alice-fresh");
+        assertThat(result).isTrue();
         assertThat(inactiveKey.getKeyValue()).isEqualTo("lg-artemis-alice-fresh");
         assertThat(inactiveKey.getIsActive()).isTrue();
         verify(apiKeyRepository).save(inactiveKey);
@@ -141,9 +160,9 @@ class TeamMembershipServiceTest {
         when(apiKeyRepository.findByUserIdAndTeamIdAndKeyType(1, 10, ApiKeyType.developer))
             .thenReturn(List.of(activeKey));
 
-        Optional<String> result = service.join(1, 10, false);
+        boolean result = service.join(1, 10, false);
 
-        assertThat(result).isPresent().contains("lg-artemis-alice-current");
+        assertThat(result).isTrue();
         verify(apiKeyRepository, never()).save(activeKey);
         verify(apiKeyFactory, never()).createDeveloperKey(any(), any());
     }
@@ -160,9 +179,9 @@ class TeamMembershipServiceTest {
         when(apiKeyRepository.findByUserIdAndTeamIdAndKeyType(1, 10, ApiKeyType.developer))
             .thenReturn(List.of(existingKey));
 
-        Optional<String> result = service.join(1, 10, false);
+        boolean result = service.join(1, 10, false);
 
-        assertThat(result).isPresent().contains("lg-artemis-alice-existing");
+        assertThat(result).isTrue();
         assertThat(manual.getSource()).isEqualTo(TeamMemberSource.MANUAL);
         assertThat(manual.getIsOwner()).isTrue();
         assertThat(existingKey.getIsActive()).isTrue();
@@ -182,9 +201,9 @@ class TeamMembershipServiceTest {
         when(apiKeyRepository.findByUserIdAndTeamIdAndKeyType(1, 10, ApiKeyType.developer))
             .thenReturn(List.of(existingKey));
 
-        Optional<String> result = service.join(1, 10, false);
+        boolean result = service.join(1, 10, false);
 
-        assertThat(result).isPresent().contains("lg-artemis-alice-existing");
+        assertThat(result).isTrue();
         assertThat(keycloak.getSource()).isEqualTo(TeamMemberSource.KEYCLOAK);
         assertThat(existingKey.getIsActive()).isTrue();
         verify(memberRepository).save(keycloak);

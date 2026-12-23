@@ -34,6 +34,12 @@ existing user can only be changed by a Logos Admin.
 
 ![Users page](/img/roles/app-admin-user-management.png)
 
+Select **New User**. Enter the name and email address of the user. Select the teams and select **Create**.
+The **User Created!** dialog shows the username. The user can see their developer keys in **My Workspace**.
+If you do not select a team, Logos creates a key when the user joins a team.
+
+![User Created! dialog with the username and instructions for the user](/img/roles/app-admin-user-created.png)
+
 ## Teams
 
 This page shows the teams, their owners and their members. For the teams that

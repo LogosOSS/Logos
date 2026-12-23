@@ -472,6 +472,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `public-stats-hourly-load.png` | no sign-in | `/usage` — **Average local requests by hour**, with `seed/public-hourly-request-load.sql` applied | `roles/app-admin.md#settings` |
 | `app-admin-models.png` | `alexandra.szuminska` | `/models` | `roles/app-admin.md` |
 | `app-admin-user-management.png` | `alexandra.szuminska` | `/user-management` | `roles/app-admin.md` |
+| `app-admin-user-created.png` | `alexandra.szuminska` | **Users → New User → User Created!**, with a team | `roles/app-admin.md#users` |
 | `app-admin-team-management.png` | `alexandra.szuminska` | `/team-management` | `roles/app-admin.md` |
 | `team-detail-overview.png` | owner or `logos_admin` | `/teams/<id>` — **Overview** | `roles/app-admin.md#teams` |
 | `team-members-csv.png` | `alexandra.szuminska` | **Members → Import CSV**, file mapped and existing team selected | `roles/app-admin.md#members` |
