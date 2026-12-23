@@ -430,14 +430,7 @@ func TestProviderBatchPostgres(t *testing.T) {
 	}
 	ask(k, "GET", "/v1/files/"+mapped, nil, "", 404)
 	t.Setenv("LOGOS_INTERNAL_SECRET", "fixture-signing-secret")
-	req := httptest.NewRequest("POST", "/internal/batch_credentials", strings.NewReader(fmt.Sprintf(`{"api_key_id":%d}`, id)))
-	req.Header.Set("Authorization", "Bearer fixture-signing-secret")
-	w := httptest.NewRecorder()
-	g.issueBatchCredential(w, req)
-	if w.Code != 200 {
-		t.Fatal(w.Body.String())
-	}
-	token := batchText(parseObject(w.Body.Bytes())["credential"])
+	token := issueTestBatchCredential(t, &g, id)
 	res, _, err := g.batchCredentialAuth(context.Background(), token)
 	if err != nil || res.id != id {
 		t.Fatalf("scoped token: %v", err)
@@ -465,6 +458,11 @@ func TestProviderBatchPostgres(t *testing.T) {
 		}
 		ask(k, "DELETE", "/v1/files/"+fileID, nil, "", 200)
 	})
+	t.Run("webservice batch submission", func(t *testing.T) {
+		exec("INSERT INTO team_provider_permissions(team_id,provider_id) VALUES($1,$1)", id)
+		defer exec("DELETE FROM team_provider_permissions WHERE team_id=$1", id)
+		checkWebserviceBatchSubmission(t, &g, k, buf, media)
+	})
 	exec("UPDATE api_keys SET is_active=false WHERE id=$1", id)
 	if _, _, err := g.batchCredentialAuth(ctx, token); err != sql.ErrNoRows {
 		t.Fatalf("revoked scoped key: %v", err)
@@ -477,4 +475,54 @@ func TestProviderBatchPostgres(t *testing.T) {
 		exec("INSERT INTO team_provider_permissions(team_id,provider_id) VALUES($1,$1)", id)
 		checkDirectImageBatches(t, &g, k, policy)
 	})
+}
+
+func issueTestBatchCredential(t *testing.T, g *Gateway, keyID int) string {
+	t.Helper()
+	req := httptest.NewRequest("POST", "/internal/batch_credentials", strings.NewReader(fmt.Sprintf(`{"api_key_id":%d}`, keyID)))
+	req.Header.Set("Authorization", "Bearer fixture-signing-secret")
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	return batchText(parseObject(w.Body.Bytes())["credential"])
+}
+
+// The webservice exchanges a credential for each call so a slow upload
+// cannot consume the credential lifetime of the subsequent batch creation.
+func checkWebserviceBatchSubmission(t *testing.T, g *Gateway, key gatewayKey, file []byte, media string) {
+	t.Helper()
+	submit := func(path, kind, contentType, body string) batchOwner {
+		t.Helper()
+		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		r.Header.Set("logos_key", issueTestBatchCredential(t, g, key.id))
+		if contentType != "" {
+			r.Header.Set("X-Logos-Batch-Execution", "logos")
+			r.Header.Set("Content-Type", contentType)
+		}
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("%s returned HTTP %d", path, w.Code)
+		}
+		id := batchText(parseObject(w.Body.Bytes())["id"])
+		owner, err := g.ownedBatch(t.Context(), key, kind, id)
+		if err != nil || owner.execution != "logos" || owner.key != key.id || owner.team != key.team || owner.user != key.user {
+			t.Fatalf("incorrect %s ownership: %v", kind, err)
+		}
+		return owner
+	}
+	upload := submit("/v1/files", "file", media, string(file))
+	input := fmt.Sprintf(`{"input_file_id":%q,"endpoint":"/v1/chat/completions","completion_window":"24h"}`, upload.upstream)
+	job := submit("/v1/batches", "batch", "application/json", input)
+	if job.inputFile != upload.upstream {
+		t.Fatal("batch did not reference the signed upload")
+	}
+
+	cancelled := submit("/v1/batches/"+job.upstream+"/cancel", "batch", "", "")
+	if cancelled.id != job.id || batchText(cancelled.data["status"]) != "cancelling" {
+		t.Fatal("the queued batch was not cancelled")
+	}
+	finishQueueCancellation(t, g, job.upstream)
 }

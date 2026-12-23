@@ -141,6 +141,47 @@ func TestLegacyTextSettlementSurvivesDeletedInput(t *testing.T) {
 	}
 }
 
+func TestBatchUploadEmptyFilename(t *testing.T) {
+	const file = `name="file"; filename=""`
+	const named = `name="file"; filename="job.jsonl"`
+	const line = `{"custom_id":"one","method":"POST","url":"/v1/responses","body":{"model":"demo"}}`
+	for _, tc := range []struct {
+		name  string
+		parts []string
+		want  int
+	}{
+		{"unnamed file", []string{file}, 200},
+		{"omitted filename", []string{`name="file"`}, 400},
+		{"wrong field", []string{`name="other"; filename=""`}, 400},
+		{"unnamed then named", []string{file, named}, 400},
+		{"named then unnamed", []string{named, file}, 400},
+		{"extra file in another field", []string{named, `name="other"; filename=""`}, 400},
+		{"unnamed file over limit", []string{file}, 413},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.want == 413 {
+				t.Setenv("LOGOS_MAX_BATCH_FILE_BYTES", "32")
+			}
+			var body bytes.Buffer
+			body.WriteString("--form\r\nContent-Disposition: form-data; name=purpose\r\n\r\nbatch\r\n")
+			for _, part := range tc.parts {
+				fmt.Fprintf(&body, "--form\r\nContent-Disposition: form-data; %s\r\nContent-Type: application/jsonl\r\n\r\n%s\r\n", part, line)
+			}
+			body.WriteString("--form--\r\n")
+			u, err := readUpload(body.Bytes(), "multipart/form-data; boundary=form")
+			if tc.want != 200 {
+				if f, ok := err.(*batchError); !ok || f.status != tc.want {
+					t.Fatalf("got %v, want HTTP %d", err, tc.want)
+				}
+				return
+			}
+			if err != nil || u.filename != "batch.jsonl" || u.media != "application/jsonl" || string(u.content) != line {
+				t.Fatalf("unnamed file was not preserved: %v", err)
+			}
+		})
+	}
+}
+
 func TestBatchUploadLimitsAndPurpose(t *testing.T) {
 	upload := &batchUpload{filename: "input.jsonl", metadata: `{"group":"import"}`, content: []byte(strings.Repeat("x", 200))}
 	raw, media, err := batchMultipart(upload)
@@ -238,13 +279,7 @@ func checkQueueFileLifecycle(t *testing.T, g *Gateway, k gatewayKey, policy admi
 	if batchText(cancelled["status"]) != "cancelling" {
 		t.Fatalf("cancel status: %s", cancelled)
 	}
-	cancelLease, err := g.claimQueue(ctx, 120)
-	if err != nil || cancelLease.publicID != batchText(batch["id"]) {
-		t.Fatalf("acquiring cancellation: %v", err)
-	}
-	if err := g.runQueue(ctx, cancelLease, 120, make(chan struct{}, 1), g.executeQueued); err != nil {
-		t.Fatal(err)
-	}
+	finishQueueCancellation(t, g, batchText(batch["id"]))
 	final := parseObject([]byte(ask(k, "GET", batchPath, nil, "", 200)))
 	if batchText(final["status"]) != "cancelled" || string(final["cancelled_at"]) == "null" {
 		t.Fatalf("cancelled batch: %s", final)
@@ -276,5 +311,17 @@ func TestBatchUploadSummaryCountsRequestsWithoutKeepingPrompts(t *testing.T) {
 		if string(got["requests"]) != "2" || string(got["model_ids"]) != "[7]" || string(got["models"]) != `["Image","Text"]` || batchText(got["execution"]) != "provider" || strings.Contains(string(audit.summary), "private prompt") {
 			t.Fatalf("unexpected upload summary: %s", audit.summary)
 		}
+	}
+}
+
+func finishQueueCancellation(t *testing.T, g *Gateway, batchID string) {
+	t.Helper()
+	ctx := t.Context()
+	cancelLease, err := g.claimQueue(ctx, 120)
+	if err != nil || cancelLease.publicID != batchID {
+		t.Fatalf("acquiring cancellation: %v", err)
+	}
+	if err := g.runQueue(ctx, cancelLease, 120, make(chan struct{}, 1), g.executeQueued); err != nil {
+		t.Fatal(err)
 	}
 }

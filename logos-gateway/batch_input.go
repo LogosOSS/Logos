@@ -93,6 +93,19 @@ type batchUpload struct {
 	models                    []string
 }
 
+// Multipart distinguishes an explicitly empty filename from a text field.
+// Keep unnamed files subject to the same size and single-file checks.
+func batchFilename(part *multipart.Part) string {
+	if name := part.FileName(); name != "" {
+		return name
+	}
+	_, params, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+	if _, present := params["filename"]; err == nil && present {
+		return "batch.jsonl"
+	}
+	return ""
+}
+
 func readUpload(raw []byte, mediaType string) (*batchUpload, error) {
 	mt, params, err := mime.ParseMediaType(mediaType)
 	if err != nil || mt != "multipart/form-data" || params["boundary"] == "" {
@@ -113,11 +126,11 @@ func readUpload(raw []byte, mediaType string) (*batchUpload, error) {
 		if err != nil {
 			return nil, batchFail(400, "invalid_request_error", "Invalid multipart input")
 		}
-		if part.FileName() != "" {
+		if name := batchFilename(part); name != "" {
 			if u.filename != "" || part.FormName() != "file" {
 				return nil, batchFail(400, "invalid_request_error", "Batch uploads accept one file part named file")
 			}
-			u.filename = part.FileName()
+			u.filename = name
 			u.media = part.Header.Get("Content-Type")
 			n := int64(batchSetting("LOGOS_MAX_BATCH_FILE_BYTES", 50<<20))
 			u.content, err = io.ReadAll(io.LimitReader(part, n+1))
