@@ -22,11 +22,11 @@ func TestQueuedBatchJSONCustomID(t *testing.T) {
 	if !errors.As(err, &invalid) || invalid.status != 400 || invalid.code != "invalid_batch_line" {
 		t.Fatalf("expected invalid_batch_line for a NUL in custom_id, got %v", err)
 	}
-	if _, err := queueInput(input); err == nil {
+	if _, err := queueInput(input, 0); err == nil {
 		t.Fatal("a previously stored file with an invalid custom_id reached dispatch")
 	}
 	literal := strings.Replace(string(input), `a\u0000b`, `a\\u0000b`, 1)
-	lines, err := queueInput([]byte(literal))
+	lines, err := queueInput([]byte(literal), 0)
 	if err != nil || len(lines) != 1 || lines[0].customID != `a\u0000b` {
 		t.Fatalf("literal backslash in custom_id was not preserved: %v", err)
 	}

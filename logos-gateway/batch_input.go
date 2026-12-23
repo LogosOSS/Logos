@@ -198,10 +198,18 @@ func (g *Gateway) batchModels(ctx context.Context, k gatewayKey) ([]batchModel, 
 var errBatchCustomID = batchFail(400, "invalid_batch_line", "A custom_id cannot contain a null character")
 
 func inspectBatchLines(content []byte, apply func(object, object, string, string) error) ([]string, error) {
+	return inspectBatchLinesWithLimit(content, 0, apply)
+}
+
+func inspectBatchLinesWithLimit(content []byte, maxLines int, apply func(object, object, string, string) error) ([]string, error) {
+	if maxLines <= 0 {
+		maxLines = batchSetting("LOGOS_MAX_BATCH_REQUESTS", 50000)
+	}
+
 	names := make(map[string]bool)
 	seen := make(map[string]bool)
 	invalidID := false
-	maxLines := batchSetting("LOGOS_MAX_BATCH_REQUESTS", 50000)
+
 	for raw := range bytes.SplitSeq(content, []byte{'\n'}) {
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue

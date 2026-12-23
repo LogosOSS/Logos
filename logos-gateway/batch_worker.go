@@ -21,6 +21,7 @@ type queueLease struct {
 	logLevel               string
 	deadline               time.Time
 	cancelled, resumed     bool
+	acceptedLines          int
 }
 
 type queueLine struct {
@@ -48,8 +49,8 @@ func (g *Gateway) claimQueue(ctx context.Context, ttl int) (queueLease, error) {
 		started_at=coalesce(started_at,now()),runner_id=$1,lease_expires_at=now()+$2 * interval '1 second',updated_at=now()
 	FROM candidate WHERE id=candidate.batch_id
 	RETURNING id,upstream_id,coalesce(input_file_id,''),coalesce(api_key_id,0),coalesce(team_id,0),coalesce(user_id,0),
-		coalesce(log_level::text,''),created_at+interval '24 hours',clock_timestamp(),(cancel_requested OR status='cancelling'),candidate.resumed`, b.runner, ttl).
-		Scan(&b.id, &b.publicID, &b.file, &b.key.id, &b.key.team, &b.key.user, &b.logLevel, &b.deadline, &databaseNow, &b.cancelled, &b.resumed)
+		coalesce(log_level::text,''),created_at+interval '24 hours',clock_timestamp(),(cancel_requested OR status='cancelling'),candidate.resumed,total_requests`, b.runner, ttl).
+		Scan(&b.id, &b.publicID, &b.file, &b.key.id, &b.key.team, &b.key.user, &b.logLevel, &b.deadline, &databaseNow, &b.cancelled, &b.resumed, &b.acceptedLines)
 	if err == nil {
 		// PostgreSQL also checks expiry at publication. Carry the remaining
 		// duration onto the gateway's clock instead of comparing wall times.
@@ -100,9 +101,11 @@ func (g *Gateway) startCloudQueue(ctx context.Context) {
 	}()
 }
 
-func queueInput(content []byte) ([]queueLine, error) {
+// The line limit applies at submission. A later configuration change must
+// not invalidate a previously accepted batch or discard its paid results.
+func queueInput(content []byte, acceptedLines int) ([]queueLine, error) {
 	var lines []queueLine
-	_, err := inspectBatchLines(content, func(line, body object, name, endpoint string) error {
+	_, err := inspectBatchLinesWithLimit(content, acceptedLines, func(line, body object, name, endpoint string) error {
 		lines = append(lines, queueLine{batchText(line["custom_id"]), "/v1/" + endpoint, line["body"]})
 		return nil
 	})
@@ -164,7 +167,7 @@ func (g *Gateway) runQueue(parent context.Context, b queueLease, ttl int, slots 
 	if err != nil {
 		return err
 	}
-	lines, err := queueInput(content)
+	lines, err := queueInput(content, b.acceptedLines)
 	if err != nil {
 		if !b.resumed || !errors.Is(err, errBatchCustomID) {
 			lines = nil
@@ -309,7 +312,25 @@ func (g *Gateway) checkpointQueueReply(ctx context.Context, b queueLease, line q
 // even on the first runner. Check immediately before each dispatch. A late
 // reply from another runner may also have filled the missing checkpoint.
 func (g *Gateway) queueLineState(ctx context.Context, b queueLease, custom string) (cancelled, finished bool, err error) {
-	err = g.db.QueryRowContext(ctx, `SELECT cancel_requested OR status='cancelling', EXISTS (
+	query := g.db.QueryRowContext
+	if b.resumed {
+		// A predecessor may already hold FOR UPDATE while storing a late
+		// reply. Wait briefly, then read the result in a fresh snapshot.
+		// A single locking SELECT would still see its initial snapshot.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		tx, err := g.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if err != nil {
+			return false, false, err
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, "SELECT id FROM batch_objects WHERE id=$1 AND runner_id=$2 FOR KEY SHARE", b.id, b.runner); err != nil {
+			return false, false, err
+		}
+		query = tx.QueryRowContext
+	}
+	err = query(ctx, `SELECT cancel_requested OR status='cancelling', EXISTS (
   SELECT FROM batch_line_results WHERE batch_object_id=$1 AND custom_id=$3
  ) FROM batch_objects WHERE id=$1 AND runner_id=$2 AND lease_expires_at>clock_timestamp()
  AND status IN ('in_progress','cancelling')`, b.id, b.runner, custom).Scan(&cancelled, &finished)
@@ -397,10 +418,40 @@ func (g *Gateway) runQueueLine(ctx, admit context.Context, b queueLease, line qu
 	return nil, nil
 }
 
+// A serialization failure or deadlock aborts the transaction. Retry only
+// the database write with the original reply and the same lease checks.
+func (g *Gateway) checkpointDispatchedLine(ctx context.Context, b queueLease, custom string, row []byte, failed bool, ttl int) (bool, error) {
+	const maxAttempts = 3
+	for attempt := 1; ; attempt++ {
+		cancelled, err := g.saveDispatchedLine(ctx, b, custom, row, failed, ttl)
+		if err == nil || attempt == maxAttempts || ctx.Err() != nil || !checkpointRolledBack(err) {
+			return cancelled, err
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(time.Duration(attempt) * 10 * time.Millisecond):
+		}
+	}
+}
+
+func checkpointRolledBack(err error) bool {
+	var dbErr interface{ SQLState() string }
+	if !errors.As(err, &dbErr) {
+		return false
+	}
+	switch dbErr.SQLState() {
+	case "40001", "40P01":
+		return true
+	default:
+		return false
+	}
+}
+
 // A finished line may already have incurred a charge when the lease changes.
 // Save only a missing result while the batch is open. The new owner alone
 // can update progress, renew its lease and publish the final output.
-func (g *Gateway) checkpointDispatchedLine(ctx context.Context, b queueLease, custom string, row []byte, failed bool, ttl int) (bool, error) {
+func (g *Gateway) saveDispatchedLine(ctx context.Context, b queueLease, custom string, row []byte, failed bool, ttl int) (bool, error) {
 	cancelled, err := g.checkpointQueue(ctx, b, custom, row, failed, ttl)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return cancelled, err
@@ -471,13 +522,17 @@ func (g *Gateway) finalizeQueue(ctx context.Context, b queueLease, lines []queue
 		} else if cancelled {
 			status = "cancelled"
 		}
-	} else if len(lines) > 0 {
-		// A resumed file can contain both an invalid ID and already paid
-		// results. Check for late inserts after locking out the former owner.
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM batch_line_results WHERE batch_object_id=$1)`, b.id).Scan(&publish)
+	} else {
+		// A missing file or key closes the batch without publishing data.
+		// Count durable rows after locking out late writes by the old owner.
+		err = tx.QueryRowContext(ctx, `SELECT
+			count(*) FILTER (WHERE row->'error' IS NOT DISTINCT FROM 'null'::jsonb),
+			count(*) FILTER (WHERE row->'error' IS DISTINCT FROM 'null'::jsonb)
+			FROM batch_line_results WHERE batch_object_id=$1`, b.id).Scan(&completed, &failed)
 		if err != nil {
 			return err
 		}
+		publish = len(lines) > 0 && completed+failed > 0
 	}
 	if publish {
 		id := queueID("file")

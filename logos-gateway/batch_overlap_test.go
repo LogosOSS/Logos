@@ -162,3 +162,132 @@ func TestQueuePostgresOverlappingOwners(t *testing.T) {
 		})
 	}
 }
+
+// The previous runner has already saved a reply, but its transaction is
+// still open when the replacement checks whether to dispatch the same line.
+func TestQueuePostgresAdmissionDuringLateCheckpoint(t *testing.T) {
+	for _, commit := range []bool{true, false} {
+		name := "commit"
+		if !commit {
+			name = "rollback"
+		}
+		t.Run(name, func(t *testing.T) {
+			g, old, _ := claimedTestQueue(t, "a")
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			next, err := takeOverQueue(ctx, g, old)
+			if err != nil || !next.resumed || next.id != old.id {
+				t.Fatal("takeover", err)
+			}
+			// Only the writer and the admission check can use this pool.
+			g.db.SetMaxOpenConns(2)
+			writer, err := g.db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Rollback()
+			var pid int
+			if err := g.db.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+				t.Fatal(err)
+			}
+			_, err = writer.ExecContext(ctx, `WITH active AS (
+ SELECT id FROM batch_objects WHERE id=$1 AND runner_id<>$2 FOR UPDATE
+)
+INSERT INTO batch_line_results(batch_object_id,custom_id,row,finished_at)
+SELECT id,'a','{"id":"previous"}',now() FROM active`, old.id, old.runner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			type result struct {
+				cancelled, finished bool
+				err                 error
+			}
+			done := make(chan result, 1)
+			go func() {
+				cancelled, finished, err := g.queueLineState(ctx, next, "a")
+				done <- result{cancelled, finished, err}
+			}()
+			// Release the writer only once this specific reader is waiting.
+			for {
+				select {
+				case early := <-done:
+					t.Fatalf("admission returned before the checkpoint completed: %+v", early)
+				default:
+				}
+				var waiting bool
+				if err := writer.QueryRowContext(ctx, "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))", pid).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting {
+					break
+				}
+			}
+			if commit {
+				err = writer.Commit()
+			} else {
+				err = writer.Rollback()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-done:
+				if got.err != nil || got.cancelled || got.finished != commit {
+					t.Fatalf("expected finished=%t after %s, got %+v", commit, name, got)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		})
+	}
+}
+
+func TestQueuePostgresFirstOwnerUnaffected(t *testing.T) {
+	g, first, _ := claimedTestQueue(t, "a")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tx, err := g.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "SELECT id FROM batch_objects WHERE id=$1 FOR UPDATE", first.id); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, finished, err := g.queueLineState(ctx, first, "a")
+	if err != nil || cancelled || finished {
+		t.Fatal("first owner was blocked by a row lock", err)
+	}
+}
+
+func TestQueuePostgresResumedAdmissionBounded(t *testing.T) {
+	g, first, _ := claimedTestQueue(t, "a")
+	ctx, cancel := context.WithTimeout(t.Context(), 9*time.Second)
+	defer cancel()
+	next, err := takeOverQueue(ctx, g, first)
+	if err != nil || !next.resumed {
+		t.Fatal("takeover", err)
+	}
+	tx, err := g.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "SELECT id FROM batch_objects WHERE id=$1 FOR UPDATE", first.id); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, finished, err := g.queueLineState(ctx, next, "a")
+	if err == nil || cancelled || finished || ctx.Err() != nil {
+		t.Fatal("resumed admission is unbounded or bypassed lock", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, finished, err = g.queueLineState(ctx, next, "a")
+	if err != nil || cancelled || finished {
+		t.Fatal("admission after release", err)
+	}
+	if _, err := g.db.ExecContext(ctx, "SELECT id FROM batch_objects WHERE id=$1 FOR UPDATE NOWAIT", first.id); err != nil {
+		t.Fatal("admission retained its row lock", err)
+	}
+}

@@ -19,7 +19,7 @@ func claimedTestQueue(t *testing.T, ids string) (*Gateway, queueLease, []queueLi
 	for _, id := range strings.Split(ids, ",") {
 		input.WriteString(`{"custom_id":"` + id + `","method":"POST","url":"/v1/embeddings","body":{"model":"m","input":"` + id + `"}}` + "\n")
 	}
-	lines, err := queueInput([]byte(input.String()))
+	lines, err := queueInput([]byte(input.String()), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
