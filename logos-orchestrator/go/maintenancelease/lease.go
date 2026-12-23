@@ -19,8 +19,14 @@ func withAdvisory(ctx context.Context, db *sql.DB, acquire, release string, args
 	}
 	defer conn.Close()
 	var held bool
-	if err = conn.QueryRowContext(ctx, acquire, args...).Scan(&held); err != nil || !held {
+	if err = conn.QueryRowContext(ctx, acquire, args...).Scan(&held); err != nil {
+		// A cancelled query can lose its reply after PostgreSQL acquired the lock.
+		// Another borrower must never inherit that session.
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		return false, err
+	}
+	if !held {
+		return false, nil
 	}
 	defer func() {
 		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)

@@ -166,7 +166,7 @@ func idleForRecovery(journal, r data) bool {
 			ids[configuredLane(obj(c))] = true
 		}
 	}
-	model := str(journal["model"])
+	model := recoveryModel(journal)
 	for _, v := range arr(r["lanes"]) {
 		l := obj(v)
 		if len(ids) > 0 || model != "" {
@@ -212,10 +212,11 @@ func (x *execution) waitLane(ctx context.Context, id string, match func(data) bo
 		if e != nil {
 			return false, e
 		}
-		if _, ok := r["lanes"].([]any); !ok {
-			return false, errors.New("worker cannot confirm its lane inventory")
+		lanes, err := recoveryInventory(r)
+		if err != nil {
+			return false, err
 		}
-		return match(laneNamed(r, id)), nil
+		return match(lanes[id]), nil
 	})
 }
 
@@ -234,9 +235,9 @@ func reassignedLane(err error, expected string) bool {
 }
 
 func (x *execution) restoreLane(ctx context.Context, journal data, force bool) error {
-	id, model := str(journal["lane_id"]), str(journal["model"])
+	id, model := str(journal["lane_id"]), recoveryModel(journal)
 	config := maps.Clone(obj(journal["lane_config"]))
-	if config == nil || id == "" || str(config["model"]) != model {
+	if config == nil || id == "" || model == "" || str(config["model"]) != model {
 		return errors.New("incomplete original lane configuration")
 	}
 	vllm := obj(journal["vllm_config"])
@@ -251,7 +252,11 @@ func (x *execution) restoreLane(ctx context.Context, journal data, force bool) e
 	if e != nil {
 		return e
 	}
-	lane := laneNamed(r, id)
+	lanes, e := recoveryInventory(r)
+	if e != nil {
+		return e
+	}
+	lane := lanes[id]
 	if lane != nil && lane["model"] != model {
 		return fmt.Errorf("lane %s now serves a different model", id)
 	}
@@ -293,7 +298,7 @@ func (x *execution) restoreOther(ctx context.Context, config data, slept bool) e
 		if e != nil {
 			return e
 		}
-		if !sameJSON(lane["lane_config"], config) {
+		if lane["lane_id"] != id || lane["model"] != config["model"] || !sameJSON(lane["lane_config"], config) {
 			return fmt.Errorf("static lane %s no longer has its original configuration", id)
 		}
 		if lane["sleep_state"] == "sleeping" || lane["runtime_state"] == "sleeping" {
@@ -308,7 +313,11 @@ func (x *execution) restoreOther(ctx context.Context, config data, slept bool) e
 			if probe != nil {
 				return e
 			}
-			lane = laneNamed(r, id)
+			lanes, err := recoveryInventory(r)
+			if err != nil {
+				return err
+			}
+			lane = lanes[id]
 			if lane == nil {
 				return e
 			}
@@ -328,8 +337,10 @@ func (x *execution) restoreOther(ctx context.Context, config data, slept bool) e
 // Older worker-wide journals can describe only displaced lanes. Validate the
 // lists before sending commands so a malformed entry cannot be skipped.
 func validateRestoreLanes(j data) error {
-	if j["model_scoped"] == true && strings.TrimSpace(str(j["model"])) == "" {
-		return errors.New("missing model for scoped lane restoration")
+	needsModel := j["model_scoped"] == true || j["temporary_lane"] == true ||
+		j["benchmark_lane_mutated"] != false && j["mutated"] != false
+	if needsModel && recoveryModel(j) == "" {
+		return errors.New("missing or inconsistent model for lane restoration")
 	}
 	displaced := false
 	for _, key := range []string{"slept_lanes", "removed_lanes"} {
@@ -350,7 +361,7 @@ func validateRestoreLanes(j data) error {
 	}
 	displacedOnly := displaced && j["benchmark_lane_mutated"] == false &&
 		j["model_scoped"] != true && j["temporary_lane"] != true && j["gpu_budget"] != true
-	if str(j["lane_id"]) == "" && !displacedOnly {
+	if strings.TrimSpace(str(j["lane_id"])) == "" && !displacedOnly {
 		return errors.New("missing lane for restoration")
 	}
 	return nil
@@ -372,15 +383,15 @@ func (x *execution) restore(ctx context.Context, j data) error {
 	}
 	id := str(j["lane_id"])
 	if mutated && j["temporary_lane"] == true {
-		p := data{"lane_id": id}
-		if j["model_scoped"] == true {
-			p["expected_model"] = j["model"]
-		}
+		model := recoveryModel(j)
+		p := data{"lane_id": id, "expected_model": model}
 		_, e := x.call(ctx, "delete_lane", p)
-		if e != nil && !isMissing(e, id) && !reassignedLane(e, str(p["expected_model"])) {
+		if e != nil && !isMissing(e, id) && !reassignedLane(e, model) {
 			return e
 		}
-		if e = x.waitLane(ctx, id, func(l data) bool { return l == nil || p["expected_model"] != nil && l["model"] != p["expected_model"] }); e != nil {
+		if e = x.waitLane(ctx, id, func(l data) bool {
+			return l == nil || l["model"] != nil && l["model"] != model
+		}); e != nil {
 			return e
 		}
 	} else if mutated && j["benchmark_lane_mutated"] != false {

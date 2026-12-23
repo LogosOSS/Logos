@@ -75,18 +75,51 @@ func configuredLane(m data) string {
 	}
 	return strings.NewReplacer("/", "_", ":", "_").Replace(name)
 }
-func originalLanes(journal, runtime data) error {
+
+// A worker-wide journal may predate the separate model field. Only a
+// recorded model can identify the owner of a reusable lane ID.
+func recoveryModel(j data) string {
+	model := str(j["model"])
+	config := obj(j["lane_config"])
+	if j["lane_config"] != nil && config == nil {
+		return ""
+	}
+	if j["model"] == nil && j["model_scoped"] != true {
+		model = str(config["model"])
+	}
+	if strings.TrimSpace(model) == "" || config["model"] != nil && config["model"] != model {
+		return ""
+	}
+	if id, ok := config["lane_id"].(string); config["lane_id"] != nil && (!ok || id != "" && configuredLane(config) != str(j["lane_id"])) {
+		return ""
+	}
+	return model
+}
+
+func recoveryInventory(runtime data) (map[string]data, error) {
 	rows, ok := runtime["lanes"].([]any)
 	if !ok {
-		return busy("The worker cannot confirm its lane inventory")
+		return nil, busy("The worker cannot confirm its lane inventory")
 	}
 	lanes := map[string]data{}
 	for _, v := range rows {
 		lane := obj(v)
-		if str(lane["lane_id"]) == "" {
-			return busy("The worker cannot confirm its lane inventory")
+		id := str(lane["lane_id"])
+		if strings.TrimSpace(id) == "" || lanes[id] != nil {
+			return nil, busy("The worker cannot confirm its lane inventory")
 		}
-		lanes[str(lane["lane_id"])] = lane
+		if lane["model"] != nil && recoveryModel(lane) == "" {
+			return nil, busy("The worker reported an inconsistent lane identity")
+		}
+		lanes[id] = lane
+	}
+	return lanes, nil
+}
+
+func originalLanes(journal, runtime data) error {
+	lanes, err := recoveryInventory(runtime)
+	if err != nil {
+		return err
 	}
 	original := lanes[str(journal["lane_id"])]
 	if temp, _ := journal["temporary_lane"].(bool); temp {
@@ -95,6 +128,8 @@ func originalLanes(journal, runtime data) error {
 		}
 	} else if original == nil {
 		return busy("The recovered lane is not loaded on the worker")
+	} else if recoveryModel(journal) != recoveryModel(original) {
+		return busy("The lane does not run its original model")
 	} else if !reflect.DeepEqual(sub(original, "lane_config", "vllm_config"), journal["vllm_config"]) {
 		return busy("The lane does not run its original settings yet")
 	}
@@ -169,6 +204,9 @@ func (a *API) releaseJournal(ctx context.Context, pair int64, force bool) error 
 				return e
 			}
 			if mutated, ok := journal["mutated"].(bool); !force && (!ok || mutated) {
+				if err := validateRestoreLanes(journal); err != nil {
+					return busy(err.Error())
+				}
 				runtime, e := a.command(ctx, provider, "get_lanes", nil)
 				if e != nil {
 					return busy("The worker cannot confirm the original settings (" + e.Error() + ")")
