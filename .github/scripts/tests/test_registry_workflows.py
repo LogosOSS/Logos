@@ -1,6 +1,7 @@
 """Exercise image build and cleanup credential boundaries."""
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -105,6 +106,54 @@ class RegistryWorkflowsTest(unittest.TestCase):
             meta = next(s for s in steps if s.get("uses", "").startswith("docker/metadata-action@"))
             latest = next(line for line in meta["with"]["tags"].splitlines() if "value=latest" in line)
             self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", latest)
+
+    def test_worker_rebuilds_after_controller_changes_but_reuses_after_test_changes(self):
+        jobs = workflow("logos_build-and-push-docker.yml")["jobs"]
+        decide = next(step for step in jobs["check-workernode-build"]["steps"] if step.get("id") == "decision")
+        with tempfile.TemporaryDirectory() as name:
+            repo = Path(name)
+            output = repo / "decision"
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+            git("init", "-q")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            git("config", "commit.gpgsign", "false")
+            git("config", "core.hooksPath", "/dev/null")
+            git("commit", "-qm", "Base", "--allow-empty")
+            for path, expected in (
+                ("main.go", "true"),
+                ("lane/placement.go", "true"),
+                ("go.mod", "true"),
+                ("main_test.go", "false"),
+                ("lane/placement_test.go", "false"),
+            ):
+                with self.subTest(path=path):
+                    previous = git("rev-parse", "HEAD")
+                    file = repo / "logos-workernode" / "control" / path
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text("changed")
+                    git("add", str(file))
+                    git("commit", "-qm", "Change a worker file")
+                    output.write_text("")
+                    subprocess.run(
+                        ["bash", "-c", decide["run"]],
+                        cwd=repo,
+                        env={
+                            "PATH": os.environ["PATH"],
+                            "EVENT_NAME": "pull_request_target",
+                            "EVENT_ACTION": "synchronize",
+                            "CURRENT_SHA": git("rev-parse", "HEAD"),
+                            "PREVIOUS_SUCCESSFUL_SHA": previous,
+                            "GITHUB_OUTPUT": str(output),
+                            "PUBLISH": "false",
+                        },
+                        check=True,
+                        capture_output=True,
+                    )
+                    self.assertEqual(output.read_text().strip(), f"build={expected}")
 
     def test_agent_image_layout_matches_the_publisher(self):
         jobs = workflow("logos_build-and-push-docker.yml")["jobs"]

@@ -278,6 +278,50 @@ func testTriggerQueueSQL(t *testing.T, d database) {
 	}
 }
 
+func issueComments(author string, count int) []map[string]any {
+	comments := make([]map[string]any, 0, count)
+	for i := range count {
+		comments = append(comments, map[string]any{
+			"user": map[string]string{"login": author},
+			"body": "Comment [" + strconv.Itoa(i) + "]",
+		})
+	}
+	return comments
+}
+
+func checkQueuedIssueTasks(t *testing.T, d database) {
+	t.Helper()
+	task := func(ref string) string {
+		t.Helper()
+		var text string
+		if err := d.QueryRow(`SELECT task FROM agent_sessions
+            WHERE trigger_ref=$1 AND trigger_kind='issue' AND status='queued'
+              AND branch_name IS NULL AND open_pull_request AND NOT no_push`, ref).Scan(&text); err != nil {
+			t.Fatalf("queued writable issue %s: %v", ref, err)
+		}
+		return text
+	}
+	trusted := task("issue-804235")
+	for _, want := range []string{"issue #804235", "Assigned task", "Update the project input format.", "Keep the last instruction."} {
+		if !strings.Contains(trusted, want) {
+			t.Errorf("assigned task missing %q", want)
+		}
+	}
+	if strings.Contains(trusted, "Comment [") {
+		t.Error("untrusted comments in assigned task")
+	}
+	redacted := task("issue-804239")
+	if strings.Contains(redacted, "Outside title") || strings.Contains(redacted, "Outside body") || !strings.Contains(redacted, "title and body omitted") {
+		t.Error("untrusted report was not withheld with a notice")
+	}
+	if !strings.Contains(redacted, "5 older comment(s)") || !strings.Contains(redacted, "incomplete") {
+		t.Error("omitted comments were not disclosed")
+	}
+	if strings.Contains(redacted, "Comment [4]") || !strings.Contains(redacted, "Comment [5]") || !strings.Contains(redacted, "Comment [44]") {
+		t.Error("expected the 40 most recent trusted comments")
+	}
+}
+
 func testFullRepositoryPoll(t *testing.T, d database) {
 	t.Helper()
 	ctx := t.Context()
@@ -289,7 +333,7 @@ func testFullRepositoryPoll(t *testing.T, d database) {
 		t.Fatal(err)
 	}
 	calls := 0
-	var ackAfterCommit bool
+	acknowledgments := make(map[string]int)
 	blocked := false
 	g := triggerFixture(t, func(r *http.Request) (any, int, bool) {
 		switch r.URL.Path {
@@ -297,6 +341,7 @@ func testFullRepositoryPoll(t *testing.T, d database) {
 			calls++
 			return []map[string]any{
 				{"number": 804235, "title": "Assigned task", "body": "Update the project input format.", "user": map[string]string{"login": "owner"}},
+				{"number": 804239, "title": "Outside title", "body": "Outside body", "user": map[string]string{"login": "outsider"}},
 				{"number": 804236, "title": "Unauthorized issue"},
 				{"number": 804237, "title": "Assignment could not be verified"},
 				{"number": 804238, "title": "Unauthorized pull request", "pull_request": map[string]string{}},
@@ -307,14 +352,25 @@ func testFullRepositoryPoll(t *testing.T, d database) {
 			return []any{}, 200, true
 		case "/repos/example/project/pulls/804238":
 			return map[string]any{"number": 804238, "head": map[string]any{"ref": "feature/change", "repo": map[string]string{"full_name": "example/project"}}}, 200, true
-		case "/repos/example/project/issues/804235/timeline":
+		case "/repos/example/project/issues/804235/comments":
+			return append(issueComments("outsider", 60), map[string]any{"user": map[string]string{"login": "writer"}, "body": "Keep the last instruction."}), 200, true
+		case "/repos/example/project/issues/804239/comments":
+			return issueComments("writer", 45), 200, true
+		case "/repos/example/project/issues/804235/timeline", "/repos/example/project/issues/804239/timeline":
 			return []any{assignmentEvent(41, "writer")}, 200, true
-		case "/repos/example/project/issues/804235/reactions":
+		case "/repos/example/project/issues/804235/reactions", "/repos/example/project/issues/804239/reactions":
+			ref := "issue-" + strings.Split(r.URL.Path, "/")[5]
+			acknowledgments[ref]++
+			var reaction struct{ Content string }
+			if err := json.NewDecoder(r.Body).Decode(&reaction); err != nil || reaction.Content != "eyes" {
+				t.Fatal("missing eyes reaction", err)
+			}
 			if r.Method != "POST" {
 				t.Fatal(r.Method)
 			}
-			if err := d.QueryRow("SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE trigger_ref='issue-804235' AND open_pull_request AND status='queued')").Scan(&ackAfterCommit); err != nil {
-				t.Fatal(err)
+			var queued bool
+			if err := d.QueryRow("SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE trigger_ref=$1 AND open_pull_request AND status='queued')", ref).Scan(&queued); err != nil || !queued {
+				t.Fatal("acknowledged before commit", ref, err)
 			}
 			return map[string]any{"content": "eyes"}, 201, true
 		case "/repos/example/project/issues/comments":
@@ -327,14 +383,15 @@ func testFullRepositoryPoll(t *testing.T, d database) {
 	api := newAPI(d, "/unused")
 	defer api.close()
 	api.github = *g
-	for i := range 2 {
+	for i, want := range []int{2, 0} {
 		n, err := api.pollRepositories(ctx, d, time.Now().UTC())
-		if err != nil || n != 1-i {
+		if err != nil || n != want {
 			t.Fatalf("pass %d queued %d, error %v", i, n, err)
 		}
 	}
-	if !ackAfterCommit || calls != 2 {
-		t.Fatal(ackAfterCommit, calls)
+	checkQueuedIssueTasks(t, d)
+	if calls != 2 || acknowledgments["issue-804235"] != 1 || acknowledgments["issue-804239"] != 1 {
+		t.Fatal(calls, acknowledgments)
 	}
 	var denied int
 	if err := d.QueryRow("SELECT count(*) FROM agent_sessions WHERE trigger_ref IN ('issue-804236','issue-804237','pr-804238-assigned')").Scan(&denied); err != nil || denied != 0 {
