@@ -322,7 +322,7 @@ func TestProviderBatchPostgres(t *testing.T) {
 	if err != nil || lease.publicID != batchText(local["id"]) {
 		t.Fatalf("claim recovered batch %q, %v", lease.publicID, err)
 	}
-	if err := g.runQueue(ctx, lease, 120, make(chan struct{}, 1), g.executeQueued); err != nil {
+	if err := g.runQueue(ctx, lease, 120, make(chan struct{}, 1), g.executeQueuedInSlot); err != nil {
 		t.Fatal(err)
 	}
 	result := parseObject([]byte(ask(k, "GET", "/v1/batches/"+lease.publicID, nil, "", 200)))
@@ -353,6 +353,47 @@ func TestProviderBatchPostgres(t *testing.T) {
 	if sent != 1 {
 		t.Fatalf("provider inference dispatches after refusal = %d", sent)
 	}
+	t.Run("cancel while waiting for HTTP capacity", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		created := objectOf([]byte(ask(k, "POST", "/v1/batches", create, "application/json", 200)))
+		b, err := g.claimQueue(ctx, 120)
+		if err != nil || b.publicID != textOf(created["id"]) {
+			t.Fatal("claim", err)
+		}
+		g.maxInFlight = 1
+		defer func() { g.maxInFlight = 0 }()
+		if !g.tryAcquire() {
+			t.Fatal("could not reserve fixture slot")
+		}
+		slots := make(chan struct{}, 1)
+		done := make(chan error, 1)
+		go func() { done <- g.runQueue(ctx, b, 120, slots, g.executeQueuedInSlot) }()
+		for len(slots) == 0 {
+			select {
+			case err := <-done:
+				t.Fatal("queue returned before capacity was released", err)
+			case <-ctx.Done():
+				t.Fatal("batch slot not reserved")
+			case <-time.After(time.Millisecond):
+			}
+		}
+		exec("UPDATE batch_objects SET cancel_requested=true,status='cancelling' WHERE id=$1", b.id)
+		g.release()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		now := calls["POST /v1/chat/completions"]
+		mu.Unlock()
+		var cancelled bool
+		err = db.QueryRowContext(ctx, `SELECT status='cancelled' AND completed_requests=0 AND failed_requests=0
+			AND NOT EXISTS (SELECT FROM batch_line_results WHERE batch_object_id=$1)
+			FROM batch_objects WHERE id=$1`, b.id).Scan(&cancelled)
+		if now != sent || err != nil || !cancelled || len(slots) != 0 || g.inFlight.Load() != 0 {
+			t.Fatalf("calls after cancellation=%d, cancelled=%v, error=%v, slots=%d/%d", now-sent, cancelled, err, len(slots), g.inFlight.Load())
+		}
+	})
 	for _, tc := range []struct {
 		name, media, status string
 		expire              bool
@@ -381,7 +422,7 @@ func TestProviderBatchPostgres(t *testing.T) {
 			}
 			slots := make(chan struct{}, 1)
 			done := make(chan error, 1)
-			go func() { done <- g.runQueue(ctx, b, 120, slots, g.executeQueued) }()
+			go func() { done <- g.runQueue(ctx, b, 120, slots, g.executeQueuedInSlot) }()
 			select {
 			case <-headersSent:
 			case err := <-done:

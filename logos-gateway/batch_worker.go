@@ -83,7 +83,7 @@ func (g *Gateway) startCloudQueue(ctx context.Context) {
 				workers.Add(1)
 				go func() {
 					defer workers.Done()
-					if err := g.runQueue(ctx, b, ttl, slots, g.executeQueued); err != nil && ctx.Err() == nil && !errors.Is(err, sql.ErrNoRows) {
+					if err := g.runQueue(ctx, b, ttl, slots, g.executeQueuedInSlot); err != nil && ctx.Err() == nil && !errors.Is(err, sql.ErrNoRows) {
 						log.Printf("execute batch %d: %v", b.id, err)
 					}
 					done <- struct{}{}
@@ -216,7 +216,7 @@ func (g *Gateway) runQueue(parent context.Context, b queueLease, ttl int, slots 
 		go func() {
 			defer workers.Done()
 			for line := range pending {
-				reply, err := runQueueLine(ctx, admit, b, line, slots, check, dispatch)
+				reply, err := g.runQueueLine(ctx, admit, b, line, slots, check, dispatch)
 				var cancelled bool
 				if err == nil && reply != nil {
 					cancelled, err = g.checkpointQueueReply(checkpoints, b, line, reply, ttl)
@@ -316,7 +316,51 @@ func (g *Gateway) queueLineState(ctx context.Context, b queueLease, custom strin
 	return
 }
 
-func runQueueLine(ctx, admit context.Context, b queueLease, line queueLine, slots chan struct{}, check queueAdmission, dispatch queuedDispatch) (*queueReply, error) {
+// The batch slot and the HTTP gateway slot are separate limits. Both must
+// be available before the last lease, cancellation and checkpoint check.
+func (g *Gateway) queueAttempt(ctx, admit context.Context, b queueLease, line queueLine, h http.Header, check queueAdmission, dispatch queuedDispatch) (*queueReply, http.Header, error) {
+	deadline := time.Now().Add(asyncExecutionTimeout())
+	if b.deadline.Before(deadline) {
+		deadline = b.deadline
+	}
+	acquired := g.tryAcquire()
+	if !acquired {
+		wait, stop := context.WithDeadline(admit, deadline)
+		acquired = g.acquireQueued(wait)
+		stop()
+	}
+	if acquired {
+		defer g.release()
+	}
+	if admit.Err() != nil {
+		return nil, nil, nil
+	}
+	// Even a timed-out wait must not overwrite a completed line or a
+	// cancellation with a synthetic timeout.
+	allowed, err := check(admit, b, line.customID)
+	if admit.Err() != nil {
+		return nil, nil, nil
+	}
+	if err != nil || !allowed {
+		return nil, nil, err
+	}
+	// Once admitted, a cancellation request must let the current attempt
+	// finish. Losing ownership or shutting down still interrupts the call.
+	execution, finish := context.WithDeadline(ctx, deadline)
+	defer finish()
+	if acquired && execution.Err() == nil {
+		status, body, headers := dispatch(execution, b.key.id, line.path, h, line.body)
+		if execution.Err() == nil {
+			return &queueReply{status, body}, headers, nil
+		}
+	}
+	if errors.Is(execution.Err(), context.Canceled) {
+		return nil, nil, nil
+	}
+	return &queueReply{http.StatusGatewayTimeout, []byte(`{"error":{"message":"` + batchLineTimeoutMessage + `"}}`)}, nil, nil
+}
+
+func (g *Gateway) runQueueLine(ctx, admit context.Context, b queueLease, line queueLine, slots chan struct{}, check queueAdmission, dispatch queuedDispatch) (*queueReply, error) {
 	h := http.Header{}
 	if b.logLevel != "" {
 		h.Set("Logos-Logging", b.logLevel)
@@ -334,36 +378,10 @@ func runQueueLine(ctx, admit context.Context, b queueLease, line queueLine, slot
 		case <-admit.Done():
 			return nil, nil
 		}
-		allowed, err := check(admit, b, line.customID)
-		if admit.Err() != nil {
-			<-slots
-			return nil, nil
-		}
-		if err != nil || !allowed {
-			<-slots
-			return nil, err
-		}
-		// A cancellation request stops admissions, while an admitted attempt
-		// may finish until its own timeout or the batch completion deadline.
-		deadline := time.Now().Add(asyncExecutionTimeout())
-		if b.deadline.Before(deadline) {
-			deadline = b.deadline
-		}
-		execution, finish := context.WithDeadline(ctx, deadline)
-		status, body, responseHeader := dispatch(execution, b.key.id, line.path, h, line.body)
-		// Snapshot the outcome before releasing the slot. A sibling can lose
-		// the lease during handoff, after this call has already completed.
-		dispatchErr := execution.Err()
-		finish()
+		reply, responseHeader, err := g.queueAttempt(ctx, admit, b, line, h, check, dispatch)
 		<-slots
-		if errors.Is(dispatchErr, context.Canceled) {
-			return nil, nil
-		}
-		if errors.Is(dispatchErr, context.DeadlineExceeded) {
-			return &queueReply{http.StatusGatewayTimeout, []byte(`{"error":{"message":"` + batchLineTimeoutMessage + `"}}`)}, nil
-		}
-		if status != 429 {
-			return &queueReply{status, body}, nil
+		if err != nil || reply == nil || reply.status != http.StatusTooManyRequests {
+			return reply, err
 		}
 		delay := backoff
 		if s, err := strconv.ParseFloat(responseHeader.Get("Retry-After"), 64); err == nil && s > 0 && s < float64(math.MaxInt64)/float64(time.Second) {

@@ -321,7 +321,7 @@ func finishQueueCancellation(t *testing.T, g *Gateway, batchID string) {
 	if err != nil || cancelLease.publicID != batchID {
 		t.Fatalf("acquiring cancellation: %v", err)
 	}
-	if err := g.runQueue(ctx, cancelLease, 120, make(chan struct{}, 1), g.executeQueued); err != nil {
+	if err := g.runQueue(ctx, cancelLease, 120, make(chan struct{}, 1), g.executeQueuedInSlot); err != nil {
 		t.Fatal(err)
 	}
 }

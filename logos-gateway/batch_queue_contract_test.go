@@ -54,6 +54,7 @@ func TestBatchObjectSummary(t *testing.T) {
 }
 
 func TestBatchStopsNewLinesAfterCancellation(t *testing.T) {
+	var g Gateway
 	for _, lost := range []bool{false, true} {
 		ctx, cancelLease := context.WithCancel(t.Context())
 		admit, stop := context.WithCancel(ctx)
@@ -72,11 +73,11 @@ func TestBatchStopsNewLinesAfterCancellation(t *testing.T) {
 			}
 			return 200, []byte(`{"ok":true}`), nil
 		}
-		reply, err := runQueueLine(ctx, admit, b, line, slots, admitTestLine, run)
+		reply, err := g.runQueueLine(ctx, admit, b, line, slots, admitTestLine, run)
 		if err != nil || (reply == nil) != lost || reply != nil && (reply.status != 200 || string(reply.body) != `{"ok":true}`) {
 			t.Errorf("lease lost=%t: reply=%v err=%v", lost, reply, err)
 		}
-		if reply, err = runQueueLine(ctx, admit, b, line, slots, admitTestLine, run); err != nil || reply != nil || calls != 1 || len(slots) != 0 {
+		if reply, err = g.runQueueLine(ctx, admit, b, line, slots, admitTestLine, run); err != nil || reply != nil || calls != 1 || len(slots) != 0 {
 			t.Errorf("started line after cancellation or retained capacity: %d calls, %d slots", calls, len(slots))
 		}
 		stop()
@@ -85,6 +86,7 @@ func TestBatchStopsNewLinesAfterCancellation(t *testing.T) {
 }
 
 func TestQueueCompletedReplyBeforeSlotRelease(t *testing.T) {
+	var g Gateway
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	run, lost := context.WithCancel(ctx)
@@ -112,13 +114,14 @@ func TestQueueCompletedReplyBeforeSlotRelease(t *testing.T) {
 		return http.StatusOK, []byte(`{"charged":true}`), nil
 	}
 	b := queueLease{deadline: time.Now().Add(time.Hour)}
-	reply, err := runQueueLine(run, run, b, queueLine{body: json.RawMessage(`{}`)}, slots, admitTestLine, dispatch)
+	reply, err := g.runQueueLine(run, run, b, queueLine{body: json.RawMessage(`{}`)}, slots, admitTestLine, dispatch)
 	if err != nil || reply == nil || reply.status != http.StatusOK || string(reply.body) != `{"charged":true}` || ctx.Err() != nil || run.Err() == nil {
 		t.Fatalf("reply lost at slot return: %v, %v", reply, err)
 	}
 }
 
 func TestQueueReservedFieldAfterCancellation(t *testing.T) {
+	var g Gateway
 	ctx := t.Context()
 	admit, stop := context.WithCancel(ctx)
 	defer stop()
@@ -128,7 +131,7 @@ func TestQueueReservedFieldAfterCancellation(t *testing.T) {
 		return 0, nil, nil
 	}
 	run := func() *queueReply {
-		reply, err := runQueueLine(ctx, admit, queueLease{}, line, make(chan struct{}, 1), admitTestLine, dispatch)
+		reply, err := g.runQueueLine(ctx, admit, queueLease{}, line, make(chan struct{}, 1), admitTestLine, dispatch)
 		if err != nil {
 			t.Fatal(err)
 		}
