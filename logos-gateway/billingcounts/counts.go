@@ -47,7 +47,22 @@ var detailPrefixes = map[string]string{
 
 func DetailGroups() iter.Seq2[string, string] { return maps.All(detailPrefixes) }
 
+// ServiceTier reads optional provider metadata for pricing. An invalid value
+// must not select a different tariff or invalidate the usage transaction.
+func ServiceTier(raw json.RawMessage) string {
+	tier := textOf(raw)
+	if strings.ContainsRune(tier, 0) {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(tier))
+}
+
 func putCount(counts Counts, key string, raw json.RawMessage) {
+	// PostgreSQL JSONB cannot represent NUL. Keep the other measurements
+	// without folding the invalid name into a real billing counter.
+	if strings.ContainsRune(key, 0) {
+		return
+	}
 	var n int64
 	if json.Unmarshal(raw, &n) == nil && n > counts[key] {
 		counts[key] = n

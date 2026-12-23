@@ -97,7 +97,7 @@ func (t *tracking) event(raw []byte) error {
 	}
 	var e struct {
 		Usage   map[string]json.RawMessage `json:"usage"`
-		Tier    string                     `json:"service_tier"`
+		Tier    json.RawMessage            `json:"service_tier"`
 		Error   json.RawMessage            `json:"error"`
 		Choices []struct {
 			Message *struct {
@@ -118,8 +118,8 @@ func (t *tracking) event(raw []byte) error {
 	if len(e.Error) > 0 && string(e.Error) != "null" {
 		return errors.New("GPU worker returned a provider error")
 	}
-	if e.Tier != "" {
-		t.tier = e.Tier
+	if tier := billingcounts.ServiceTier(e.Tier); tier != "" {
+		t.tier = tier
 	}
 	if e.Usage != nil {
 		t.settledUsage = t.settledUsage || len(e.Usage) > 0

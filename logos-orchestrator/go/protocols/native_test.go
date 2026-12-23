@@ -55,3 +55,17 @@ func TestStatefulReferencesRequireExplicitHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestResponseUsageIsValidatedAtCompletion(t *testing.T) {
+	raw := []byte(`{"response":{"service_tier":" Flex ","usage":"pending"}}`)
+	start, err := Inspect(Responses, "response.created", raw)
+	if err != nil || start.Tier != "flex" || start.Terminal || start.Usage != nil {
+		t.Fatalf("unexpected provisional metadata: %+v, %v", start, err)
+	}
+	if _, err := Inspect(Responses, "response.completed", raw); err == nil {
+		t.Fatal("terminal event accepted malformed usage")
+	}
+	if _, err := Inspect(Responses, "response.created", []byte(`{"response":"pending"}`)); err != nil {
+		t.Fatalf("unrecognized optional metadata interrupted the stream: %v", err)
+	}
+}

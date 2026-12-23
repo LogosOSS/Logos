@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"logos.local/gateway/billingcounts"
 )
 
 const Responses = "v1/responses"
@@ -85,7 +87,7 @@ type Event struct {
 type eventObject struct {
 	Type     string                     `json:"type"`
 	Usage    map[string]json.RawMessage `json:"usage"`
-	Tier     string                     `json:"service_tier"`
+	Tier     json.RawMessage            `json:"service_tier"`
 	Error    json.RawMessage            `json:"error"`
 	Delta    json.RawMessage            `json:"delta"`
 	Response json.RawMessage            `json:"response"`
@@ -107,24 +109,20 @@ func Inspect(path, name string, raw []byte) (Event, error) {
 	if kind == "" {
 		kind = name
 	}
-	out := Event{Usage: e.Usage, Tier: e.Tier, Failed: FailureEvent(name) || FailureEvent(kind) || len(e.Error) > 0 && string(e.Error) != "null" && string(e.Error) != "{}" && string(e.Error) != `""`}
+	hasError := len(e.Error) > 0 && string(e.Error) != "null" && string(e.Error) != "{}" && string(e.Error) != `""`
+	out := Event{
+		Usage:  e.Usage,
+		Tier:   billingcounts.ServiceTier(e.Tier),
+		Failed: FailureEvent(name) || FailureEvent(kind) || hasError,
+	}
 	out.Terminal = out.Failed
 	if path == Responses {
 		if kind == "response.completed" || kind == "response.incomplete" || kind == "response.failed" {
 			out.Terminal = true
 			out.Final = e.Response
 		}
-		if out.Terminal && len(e.Response) > 0 {
-			var response eventObject
-			if err := json.Unmarshal(e.Response, &response); err != nil {
-				return Event{}, err
-			}
-			if response.Usage != nil {
-				out.Usage = response.Usage
-			}
-			if response.Tier != "" {
-				out.Tier = response.Tier
-			}
+		if err := out.readResponse(e.Response); err != nil {
+			return Event{}, err
 		}
 		if strings.HasSuffix(kind, ".delta") {
 			var delta string
@@ -174,4 +172,35 @@ func Inspect(path, name string, raw []byte) (Event, error) {
 		}
 	}
 	return out, nil
+}
+
+// A stream can name the tier at creation and report usage only at completion.
+// Before the terminal event, ignore placeholder counts and unrelated fields.
+func (out *Event) readResponse(raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var tier json.RawMessage
+	if out.Terminal {
+		var response eventObject
+		if err := json.Unmarshal(raw, &response); err != nil {
+			return err
+		}
+		if response.Usage != nil {
+			out.Usage = response.Usage
+		}
+		tier = response.Tier
+	} else {
+		var metadata struct {
+			Tier json.RawMessage `json:"service_tier"`
+		}
+		if json.Unmarshal(raw, &metadata) != nil {
+			return nil
+		}
+		tier = metadata.Tier
+	}
+	if value := billingcounts.ServiceTier(tier); value != "" {
+		out.Tier = value
+	}
+	return nil
 }

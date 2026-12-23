@@ -249,12 +249,12 @@ func (g *Gateway) observe(ctx context.Context, d deployment, c *capture, raw []b
 	if content := c.output(root, typ); content && t.first.IsZero() {
 		t.first = arrived
 	}
-	tier := strings.TrimSpace(textOf(root["service_tier"]))
+	tier := billingcounts.ServiceTier(root["service_tier"])
 	if tier == "" {
-		tier = strings.TrimSpace(textOf(nested["service_tier"]))
+		tier = billingcounts.ServiceTier(nested["service_tier"])
 	}
 	if tier != "" {
-		c.tier = strings.ToLower(tier)
+		c.tier = tier
 	}
 	target := root
 	nestedTarget := nested["usage"] != nil || nested["usageMetadata"] != nil || (d.images != nil && c.eventStream && nested != nil)
