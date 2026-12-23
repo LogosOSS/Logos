@@ -55,13 +55,19 @@ func (v laneReply) audio(tr *tracking, format string, job bool) ([]byte, string,
 		if tr.full {
 			tr.response = v.Body
 		}
-		if format != "" {
-			data, ct, err = billingcounts.RenderTranscript(v.Body, format)
-			asJSON = format == "json"
-		}
 	}
 	if err != nil {
 		return nil, "", err
+	}
+	if format != "" {
+		if !asJSON {
+			return nil, "", errors.New("expected a verbose JSON transcription response")
+		}
+		data, ct, err = billingcounts.RenderTranscript(v.Body, format)
+		if err != nil {
+			return nil, "", err
+		}
+		asJSON = format == "json"
 	}
 	if job && !asJSON {
 		if strings.HasPrefix(ct, "text/") || ct == "application/x-subrip" || format != "" {

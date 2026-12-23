@@ -149,6 +149,25 @@ func TestLocalWorkerRejectionsAndDeadlines(t *testing.T) {
 	}
 }
 
+func TestLocalWorkerSessionLostAfterDispatch(t *testing.T) {
+	f := newRoutingFixture(t)
+	peer, mux, response, _ := beginLocalRequest(t, f, "chat/completions", false)
+	// The worker has read the command but never answers. An explicit
+	// negative command_result is covered separately and remains a 502.
+	peer.CloseNow()
+	res := <-response
+	if res == nil {
+		t.Fatal("missing response after worker disconnect")
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != http.StatusServiceUnavailable || !json.Valid(data) {
+		t.Fatalf("got HTTP %d %q, error %v", res.StatusCode, data, err)
+	}
+	checkStreamSettlement(t, f, res.Header.Get("X-Request-ID"), "error")
+	checkStreamCleanup(t, mux)
+}
+
 func TestLocalStreamTermination(t *testing.T) {
 	f := newRoutingFixture(t)
 	const delta = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n"
@@ -209,10 +228,20 @@ func checkStreamSettlement(t *testing.T, f routingFixture, id, want string) {
 	t.Helper()
 	var status, reason string
 	var finalized bool
-	if err := f.db.QueryRow("SELECT result_status,coalesce(error_message,''),cost_finalized FROM log_entry WHERE request_id=$1", id).Scan(&status, &reason, &finalized); err != nil {
-		t.Fatal(err)
+	// A complete HTTP reply can reach the client before the handler
+	// finishes its final SQL transaction. Check visibility separately.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for !finalized {
+		err := f.db.QueryRowContext(ctx, "SELECT coalesce(result_status::text,''),coalesce(error_message,''),coalesce(cost_finalized,false) FROM log_entry WHERE request_id=$1", id).Scan(&status, &reason, &finalized)
+		if err != nil {
+			t.Fatal("waiting for settlement", err)
+		}
+		if !finalized {
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
-	if !finalized || status != want || (reason != "") != (status != "success") {
+	if status != want || (reason != "") != (status != "success") {
 		t.Errorf("ledger status %q, reason %q, finalized %v; want %q", status, reason, finalized, want)
 	}
 }
@@ -321,9 +350,14 @@ data: {"type":"response.incomplete","response":{"status":"incomplete","incomplet
 	}
 }
 
-func TestLocalJSONCompletesWhileSettlementIsBlocked(t *testing.T) {
-	f := newRoutingFixture(t)
-	_, _, responses, send := beginLocalRequest(t, f, "chat/completions", false)
+type blockedReply struct {
+	path, result, media, contains, outcome string
+	status                                 int
+}
+
+func checkBlockedReply(t *testing.T, f routingFixture, tc blockedReply) int64 {
+	t.Helper()
+	_, _, responses, send := beginLocalRequest(t, f, tc.path, false)
 
 	// The command has reached the worker. Hold its ledger row until the
 	// client receives the entire response, including the end of the body.
@@ -338,38 +372,59 @@ func TestLocalJSONCompletesWhileSettlementIsBlocked(t *testing.T) {
 	if err := tx.QueryRowContext(ctx, "SELECT id FROM log_entry WHERE api_key_id=$1 AND utilization_at_arrival IS NULL AND available_vram_mb IS NULL FOR UPDATE", f.key.ID).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	send(worker.Frame{Type: "command_result", Success: true, Result: json.RawMessage(`{
-		"status_code":200,"body":{"choices":[{"message":{"content":"fixture-ok"}}],
-		"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}}`)})
+	send(worker.Frame{Type: "command_result", Success: true, Result: json.RawMessage(tc.result)})
 	res := <-responses
 	if res == nil {
 		t.Fatal("missing HTTP response")
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(res.Body)
-	if err != nil || res.StatusCode != http.StatusOK || !strings.Contains(string(data), "fixture-ok") {
-		t.Fatalf("status %d, body %q, read error %v", res.StatusCode, data, err)
+	if err != nil || res.StatusCode != tc.status || res.Header.Get("Content-Type") != tc.media || !strings.Contains(string(data), tc.contains) {
+		t.Fatalf("status %d, media %q, body %q, read error %v", res.StatusCode, res.Header.Get("Content-Type"), data, err)
+	}
+	if res.ContentLength != int64(len(data)) || (tc.media == "audio/wav" && string(data) != tc.contains) {
+		t.Fatalf("length %d for %d bytes, media %q", res.ContentLength, len(data), tc.media)
 	}
 	if err := tx.Rollback(); err != nil {
 		t.Fatalf("response waited for the ledger lock to expire: %v", err)
 	}
 
-	// Settlement still runs inside the handler after the client reads EOF.
-	for {
-		var finalized bool
-		err := f.db.QueryRowContext(ctx, "SELECT coalesce(cost_finalized,false) FROM log_entry WHERE id=$1", id).Scan(&finalized)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if finalized {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	checkStreamSettlement(t, f, res.Header.Get("X-Request-ID"), tc.outcome)
+	return id
+}
+
+func TestLocalErrorAndAudioCompleteWhileSettlementIsBlocked(t *testing.T) {
+	for _, tc := range []blockedReply{
+		{
+			path: "chat/completions", status: http.StatusTooManyRequests, outcome: "error",
+			result: `{"status_code":429,"body":{"error":{"message":"rate limit exceeded","type":"rate_limit_error"}}}`,
+			media:  "application/json", contains: "rate limit exceeded",
+		},
+		{
+			path: "audio/speech", status: http.StatusOK, outcome: "success",
+			result: `{"status_code":200,"body":null,"body_encoding":"base64","body_base64":"/wAA","headers":{"content-type":"audio/wav"}}`,
+			media:  "audio/wav", contains: "\xff\x00\x00",
+		},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			checkBlockedReply(t, newRoutingFixture(t), tc)
+		})
 	}
-	checkStreamSettlement(t, f, res.Header.Get("X-Request-ID"), "success")
+}
+
+func TestLocalJSONCompletesWhileSettlementIsBlocked(t *testing.T) {
+	f := newRoutingFixture(t)
+	id := checkBlockedReply(t, f, blockedReply{
+		path: "chat/completions", status: http.StatusOK, outcome: "success",
+		result: `{"status_code":200,"body":{"choices":[{"message":{"content":"fixture-ok"}}],
+		"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}}`,
+		media: "application/json", contains: "fixture-ok",
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	var memory int32
 	var active float64
-	err = f.db.QueryRowContext(ctx, "SELECT available_vram_mb,utilization_at_arrival FROM log_entry WHERE id=$1", id).Scan(&memory, &active)
+	err := f.db.QueryRowContext(ctx, "SELECT available_vram_mb,utilization_at_arrival FROM log_entry WHERE id=$1", id).Scan(&memory, &active)
 	if err != nil || memory != 0 || active != 1 {
 		t.Fatalf("available memory=%d, active=%v: %v", memory, active, err)
 	}

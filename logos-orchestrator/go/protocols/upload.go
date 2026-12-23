@@ -149,11 +149,7 @@ func (u *Upload) Set(name, value string) {
 func (u *Upload) Stream() bool {
 	for i := len(u.fields) - 1; i >= 0; i-- {
 		if u.fields[i][0] == "stream" {
-			switch strings.ToLower(strings.TrimSpace(u.fields[i][1])) {
-			case "true", "1", "on", "yes":
-				return true
-			}
-			return false
+			return streamFlag(u.fields[i][1])
 		}
 	}
 	return false

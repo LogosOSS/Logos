@@ -18,11 +18,15 @@ import (
 
 const keepaliveComment = ": keepalive\n\n"
 
+func isWhisper(requested, resolved string) bool {
+	return strings.Contains(strings.ToLower(requested), "whisper") ||
+		strings.Contains(strings.ToLower(resolved), "whisper")
+}
+
 func supportsKeepalive(path, requested, resolved string) bool {
 	switch path {
 	case "v1/chat/completions", "v1/completions", protocols.Messages, protocols.Responses:
-		return strings.TrimSpace(requested) != "" && !strings.Contains(strings.ToLower(requested), "whisper") &&
-			!strings.Contains(strings.ToLower(resolved), "whisper")
+		return strings.TrimSpace(requested) != "" && !isWhisper(requested, resolved)
 	}
 	return false
 }

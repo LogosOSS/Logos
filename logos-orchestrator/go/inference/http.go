@@ -111,6 +111,20 @@ func (a *API) finishMetrics(model, provider, status string, elapsed time.Duratio
 	a.Metrics.Finish(model, provider, status, elapsed, counts["prompt_tokens"], counts["completion_tokens"], cached)
 }
 
+// A known length lets an HTTP/1 client finish reading a non-streaming
+// reply before the handler returns. Internal calls and jobs collect output
+// in process, and a stream can still add frames after this write.
+func prepareLocalReply(w http.ResponseWriter, r *http.Request, job bool, status, size int) bool {
+	if job || r.RequestURI == "" || r.ProtoMajor != 1 || status < 200 || status == http.StatusNoContent || status == http.StatusNotModified {
+		return false
+	}
+	if _, stream := w.(*keepaliveWriter); stream {
+		return false
+	}
+	w.Header().Set("Content-Length", fmt.Sprint(size))
+	return true
+}
+
 func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key identity.Caller, at time.Time, job bool) {
 	p, raw, upload, parseError := protocols.ReadBody(w, r, path)
 	if replyIfCanceled(w, r) {
@@ -199,7 +213,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	defer a.Traces.Finish(trace)
 	outcome := tracking{full: rec.level == "FULL", path: path}
 	var limits localLimits
-	var flushJSON bool
+	var flushReply bool
 	status, reason := "error", "Request interrupted"
 	metricModel, metricProvider := "", ""
 	a.Metrics.Begin()
@@ -216,7 +230,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 			tokens = outcome.counts["prompt_tokens"] + outcome.counts["completion_tokens"]
 		}
 		a.quota.record(limits, tokens, now)
-		if flushJSON {
+		if flushReply {
 			// A small HTTP/1 response can stay buffered until the handler returns.
 			// Release it after quota accounting, before the final database writes.
 			_ = http.NewResponseController(w).Flush()
@@ -252,7 +266,8 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		providers = append(providers, d.provider)
 	}
 	model := choices[0].name
-	stream, _ := p["stream"].(bool)
+	// Whisper always returns a complete transcript, including through an alias.
+	stream := protocols.PrepareLocalStream(p, upload, !job && !isWhisper(requested, model))
 	// Internal gRPC calls use a synthetic request without a RequestURI.
 	if stream && r.RequestURI != "" && supportsKeepalive(path, requested, model) {
 		streamWriter, pending := startKeepalive(w, r, path, rec.request)
@@ -350,10 +365,6 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	protocols.PrepareLocal(path, p)
 	format := ""
 	if upload != nil {
-		stream = upload.Stream() && !job
-		if job && p["stream"] != nil {
-			upload.Set("stream", "false")
-		}
 		upload.Set("model", model)
 		requestFormat, _ := p["response_format"].(string)
 		format = billingcounts.WhisperFormat(strings.TrimPrefix(path, "v1/"), requested, model, requestFormat, stream)
@@ -385,6 +396,8 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 			case errors.Is(problem, context.DeadlineExceeded):
 				status = "timeout"
 				fail(http.StatusGatewayTimeout, "Worker inference timed out")
+			case errors.Is(problem, worker.ErrOffline), errors.Is(problem, worker.ErrStale), errors.Is(problem, worker.ErrReplaced):
+				fail(http.StatusServiceUnavailable, "Worker session unavailable")
 			case errors.Is(problem, errInvalidWorkerResponse):
 				fail(http.StatusBadGateway, errInvalidWorkerResponse.Error())
 			default:
@@ -405,6 +418,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 			}
 			outcome.firstToken = &returned
 			status, reason = "success", ""
+			flushReply = prepareLocalReply(w, r, job, result.Status, len(data))
 			w.Header().Set("Content-Type", media)
 			w.WriteHeader(result.Status)
 			_, _ = w.Write(data)
@@ -427,10 +441,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		if outcome.full {
 			outcome.response = result.Body
 		}
-		flushJSON = status == "success" && result.Status == http.StatusOK && !job && r.RequestURI != "" && r.ProtoMajor == 1
-		if flushJSON {
-			w.Header().Set("Content-Length", fmt.Sprint(len(result.Body)))
-		}
+		flushReply = prepareLocalReply(w, r, job, result.Status, len(result.Body))
 		result.writeResponse(w)
 		return
 	}

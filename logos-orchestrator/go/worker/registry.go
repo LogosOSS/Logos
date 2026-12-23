@@ -22,6 +22,7 @@ import (
 
 var ErrOffline = errors.New("No active logosnode worker session")
 var ErrStale = errors.New("Worker session is stale")
+var ErrReplaced = errors.New("Worker session replaced")
 
 type Admission struct {
 	Provider                 int64
@@ -249,7 +250,7 @@ func (r *Registry) attach(ctx context.Context, conn *websocket.Conn, a Admission
 	r.wakeScheduler()
 	r.mu.Unlock()
 	if old != nil {
-		old.stop(errors.New("Worker session replaced"))
+		old.stop(ErrReplaced)
 		old.conn.CloseNow()
 	}
 	return s, nil

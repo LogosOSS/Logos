@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 )
 
 // ReadBody keeps file contents out of the audit representation even with full logging.
@@ -30,6 +31,40 @@ func ReadBody(w http.ResponseWriter, r *http.Request, path string) (map[string]a
 		return nil, nil, nil, &BodyError{400, "Invalid multipart inference request"}
 	}
 	return p, b, nil, nil
+}
+
+// Normalize the local worker payload before choosing infer or infer_stream.
+// A multipart request must not gain a field the client did not supply.
+func PrepareLocalStream(p map[string]any, upload *Upload, allowed bool) bool {
+	value, present := p["stream"]
+	if !present {
+		return false
+	}
+	if upload != nil {
+		if allowed && upload.Stream() {
+			return true
+		}
+		upload.Set("stream", "false")
+		return false
+	}
+	stream := allowed && streamFlag(value)
+	p["stream"] = stream
+	return stream
+}
+
+func streamFlag(value any) bool {
+	switch v := value.(type) {
+	case bool:
+		return v
+	case json.Number:
+		return v == "1"
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "true", "1", "on", "yes":
+			return true
+		}
+	}
+	return false
 }
 
 // ForwardBody serializes the canonical model for both the JSON and multipart transports.
