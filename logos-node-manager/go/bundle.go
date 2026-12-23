@@ -197,7 +197,7 @@ func (e *engine) prepare(ctx context.Context, c change) error {
 	phase := c.stringValue("phase")
 	// Recovery needs only the previous release, even if the rejected
 	// bundle has already disappeared when the manager restarts.
-	if !e.self && e.kind == "core" && phase == "rolling_back" {
+	if !e.self && (e.kind == "core" || e.kind == "worker") && phase == "rolling_back" {
 		return nil
 	}
 	if !e.self && (c.Record["compose_settled"] == true || (phase != "queued" && phase != "pulling")) {

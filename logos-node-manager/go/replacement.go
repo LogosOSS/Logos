@@ -195,6 +195,31 @@ func (c change) captureLogs(ctx context.Context, e engine) {
 	c.Record["failure_logs"] = failureLogTail(logs)
 }
 
+func (c change) unconfirmedWorkerSwap() bool {
+	return c.hadCordon() && c.stringValue("new_container_id") == ""
+}
+
+// Failed inspections do not prove that Compose replaced the worker. Before
+// a forced rollback, identify the container again, including after a restart.
+func (c change) rollbackWorker(ctx context.Context, e engine) error {
+	if c.stringValue("failure") == "internal_error" && c.unconfirmedWorkerSwap() {
+		current, err := inspectOne(ctx, e.container)
+		if err != nil {
+			return err
+		}
+		if current != nil {
+			original := current.ID == c.stringValue("previous_container_id")
+			if original && current.State.Running || !original && current.Image != c.stringValue("target_image_id") {
+				return c.finish("failed", "drain_unknown", c.stringValue("message")+". No replacement could be confirmed. The existing worker was left in place.")
+			}
+			if !original {
+				c.captureLogs(ctx, e)
+			}
+		}
+	}
+	return c.rollback(ctx, e, "previous_compose_file")
+}
+
 func (c change) rollback(ctx context.Context, e engine, fileKey string) error {
 	err := e.restore(ctx, c.Record, fileKey)
 	if ctx.Err() != nil {

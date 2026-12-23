@@ -279,7 +279,7 @@ func (e *engine) deployPhase(ctx context.Context, c change) error {
 			return e.rollbackCore(ctx, c)
 		}
 		if e.kind == "worker" {
-			return c.rollback(ctx, *e, "previous_compose_file")
+			return c.rollbackWorker(ctx, *e)
 		}
 		return c.finish("failed", "rollback_failed", "this host requires manual recovery")
 	default:
@@ -300,7 +300,7 @@ func (e engine) deploy(ctx context.Context, c change) error {
 		}
 		return c.finish("failed", "pull_failed", err.Error()+". Nothing on the host was touched.")
 	}
-	e.resumeDrainedSwap = e.kind == "worker" && c.stringValue("phase") == "swapping" && c.stringValue("cordoned_at") != ""
+	e.resumeDrainedSwap = e.kind == "worker" && c.stringValue("phase") == "swapping" && c.hadCordon()
 	for c.stringValue("phase") != "done" {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -363,7 +363,9 @@ func (c change) giveUp(ctx context.Context, e engine, reason string) error {
 		return c.finish("failed", "rollback_failed", reason)
 	case "swapping", "verifying":
 		if e.kind == "worker" {
-			c.captureLogs(ctx, e)
+			if !c.unconfirmedWorkerSwap() {
+				c.captureLogs(ctx, e)
+			}
 			return c.failOver("internal_error", reason)
 		}
 		return e.failProject(c, "internal_error", reason)

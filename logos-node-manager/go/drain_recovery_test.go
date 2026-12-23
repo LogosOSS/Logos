@@ -299,3 +299,74 @@ func TestDrainDoesNotRepeatUnchangedWait(t *testing.T) {
 		}
 	})
 }
+
+func TestRevokedCordonRequiresAnotherGrant(t *testing.T) {
+	for _, tc := range []string{"forbidden", "unexpected", "timeout", "reacquired", "disabled", "missing key"} {
+		t.Run(tc, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				c := maintenanceFixture(t, func(call string) (int, string) {
+					if call != "cordon" {
+						t.Fatal("unexpected maintenance action", call)
+					}
+					calls++
+					switch calls {
+					case 1:
+						return 200, `{"status":"granted","drained":false,"in_flight":{"worker":0}}`
+					case 2:
+						return 200, `{"status":"denied","reason":"lease_revoked"}`
+					case 3:
+						cancel()
+						return 403, "{}"
+					}
+					switch tc {
+					case "unexpected":
+						return 200, `{"status":"unknown"}`
+					case "timeout":
+						if calls > 8 {
+							t.Fatal("wait for another grant did not end")
+						}
+						return 503, "{}"
+					case "reacquired":
+						if calls == 4 {
+							return 503, "{}"
+						}
+						return 200, `{"status":"granted","drained":true,"session_id":"new","in_flight":{"worker":2}}`
+					default:
+						return 403, "{}"
+					}
+				})
+				t.Setenv("NODE_MANAGER_POLL_INTERVAL_S", "5")
+				t.Setenv("NODE_MANAGER_DRAIN_TIMEOUT_S", "15")
+				t.Setenv("NODE_MANAGER_ORCHESTRATOR_RETRY_WINDOW_S", "1")
+				e := configuredEngine(false)
+				if err := e.drain(ctx, c); !errors.Is(err, context.Canceled) {
+					t.Fatal(err)
+				}
+				r := savedDrain(t, c)
+				if r["phase"] != "draining" || r["cordoned_at"] != nil || r["drained_requests"] != 0.0 {
+					t.Fatal(r)
+				}
+				switch tc {
+				case "disabled":
+					t.Setenv("NODE_MANAGER_DRAIN_ENABLED", "false")
+				case "missing key":
+					t.Setenv("NODE_MANAGER_NODE_KEY", "")
+				}
+				if err := e.drain(t.Context(), change{c.directory, r}); err != nil {
+					t.Fatal(err)
+				}
+				r = savedDrain(t, c)
+				if tc == "reacquired" {
+					if r["phase"] != "swapping" || r["session_before"] != "new" || r["drained_requests"] != 2.0 {
+						t.Fatal(r)
+					}
+				} else if r["phase"] != "done" || r["failure"] != "drain_unknown" || r["cordon_released_at"] != nil {
+					t.Fatalf("phase=%v failure=%v attempts=%d", r["phase"], r["failure"], calls)
+				}
+			})
+		})
+	}
+}

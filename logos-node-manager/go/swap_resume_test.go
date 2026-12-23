@@ -16,7 +16,7 @@ func TestWorkerResumesDrainedSwap(t *testing.T) {
 		code, checks, swaps  int
 	}{
 		{"expired", `{"status":"no_lease","online":true,"session_id":"old"}`, "failed", "", 200, 1, 0},
-		{"busy", `{"status":"leased","drained":false,"session_id":"old","in_flight":{"worker":2}}`, "failed", "", 200, 1, 0},
+		{"busy", `{"status":"leased","online":true,"first_status_received":true,"drained":false,"session_id":"old","in_flight":{"worker":2}}`, "failed", "", 200, 1, 0},
 		{"session changed", `{"status":"leased","online":true,"first_status_received":true,"drained":true,"session_id":"other"}`, "failed", "", 200, 1, 0},
 		{"missing session", `{"status":"leased","online":true,"first_status_received":true,"drained":true}`, "failed", "", 200, 1, 0},
 		{"stale heartbeat", `{"status":"leased","online":false,"first_status_received":true,"drained":true,"session_id":"old"}`, "failed", "", 200, 1, 0},

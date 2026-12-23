@@ -52,11 +52,21 @@ func (c change) beginCordon(reply Record, requests int) error {
 	return c.save()
 }
 
+// A revoked lease clears cordoned_at. The request count survives in both
+// record formats, including a count of zero while awaiting first telemetry.
+func (c change) hadCordon() bool {
+	return c.stringValue("cordoned_at") != "" || c.Record["drained_requests"] != nil
+}
+
 func (e engine) drain(ctx context.Context, c change) error {
-	if !flagEnabled(setting("DRAIN_ENABLED", "false")) {
-		return c.advance("swapping", "")
-	}
-	if !maintenanceEnabled() {
+	enabled := flagEnabled(setting("DRAIN_ENABLED", "false"))
+	if !enabled || !maintenanceEnabled() {
+		if c.hadCordon() {
+			return c.finish("failed", "drain_unknown", "cannot confirm the earlier cordon with the current configuration. The running container was not touched.")
+		}
+		if !enabled {
+			return c.advance("swapping", "")
+		}
 		return c.advance("swapping", "draining skipped because the orchestrator address or node key is missing or invalid")
 	}
 	current, _ := inspectOne(ctx, e.container)
@@ -80,10 +90,14 @@ func (e engine) drain(ctx context.Context, c change) error {
 			return ctx.Err()
 		}
 		if err != nil {
-			if c.stringValue("cordoned_at") == "" {
+			if !c.hadCordon() {
 				return c.advance("swapping", "draining skipped: "+err.Error())
 			}
-			if !maintenanceRetryable(err) || elapsed(c.stringValue("cordoned_at")) >= drainLimit {
+			since := c.stringValue("cordoned_at")
+			if since == "" {
+				since = c.stringValue("drain_requested_at")
+			}
+			if !maintenanceRetryable(err) || elapsed(since) >= drainLimit {
 				return c.finish("failed", "drain_unknown", "the orchestrator stopped answering after the cordon ("+err.Error()+"), so the node may still have requests running. The running container was not touched.")
 			}
 			if err := progress.update(c, "the orchestrator does not answer: "+err.Error()); err != nil {
@@ -129,7 +143,7 @@ func (e engine) drain(ctx context.Context, c change) error {
 				return err
 			}
 		} else {
-			if c.stringValue("cordoned_at") == "" {
+			if !c.hadCordon() {
 				return c.advance("swapping", "draining skipped: unexpected cordon status")
 			}
 			return c.finish("failed", "drain_unknown", "the orchestrator returned an unexpected cordon status")

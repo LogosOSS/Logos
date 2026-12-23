@@ -107,11 +107,20 @@ until `DRAIN_TIMEOUT_S` is over. An answer that asking again cannot change (for 
 The deployment then ends as `failed` (`drain_unknown`), and the running container was not touched. The manager gives the
 cordon back as far as the orchestrator answers. Otherwise it expires after 30 minutes.
 
+If the orchestrator revokes a cordon, the manager waits for another grant and a new confirmation that
+the worker has drained. This applies even when the previous grant recorded zero requests. The record
+survives a restart. Missing credentials or disabling the drain after a grant ends the order with
+`drain_unknown` and leaves the worker in place. A retryable error after revocation uses the time
+since the manager started waiting for a new grant to enforce `DRAIN_TIMEOUT_S`.
+
 When the manager resumes `swapping` after a drain, it checks that the same deployment still holds the lease and
 the same worker session is online, has reported its status and is still drained before replacing a running worker.
 If the check fails or another worker has taken its place, the manager leaves the running worker in place and
 reports `drain_unknown`. If Compose already replaced the old container with the target image, the manager
-continues with verification.
+continues with verification. If repeated errors prevent the manager from confirming the swap, it checks the
+container identity again before a forced rollback. A running original worker or an unrelated container stays
+in place. If inspection keeps failing, the manager reports `rollback_failed` for manual recovery. A rollback
+uses the previous Compose configuration even when the rejected release's file has disappeared.
 
 ### Reports
 
