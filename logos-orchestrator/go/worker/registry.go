@@ -601,13 +601,19 @@ func (r *Registry) issueCommand(sendCtx, ctx context.Context, provider int64, ac
 
 type pendingCommand struct {
 	reply     chan Frame
-	inference context.Context
+	inference *inferenceReceipt
+}
+
+type inferenceReceipt struct {
+	owner      context.Context
+	started    atomic.Bool
+	publishing sync.WaitGroup
 }
 
 func newPendingCommand(ctx context.Context, action string) pendingCommand {
 	p := pendingCommand{reply: make(chan Frame, 1)}
 	if action == "infer" {
-		p.inference = ctx
+		p.inference = &inferenceReceipt{owner: ctx}
 	}
 	return p
 }
@@ -615,9 +621,14 @@ func newPendingCommand(ctx context.Context, action string) pendingCommand {
 // A completed inference carries usage. Decide at receipt whether its
 // owner was still waiting, independently of when the caller resumes.
 func (p pendingCommand) deliver(frame Frame) {
-	if ctx := p.inference; ctx != nil {
+	if receipt := p.inference; receipt != nil {
+		// Register the handoff before a canceled caller can start waiting for it.
+		receipt.publishing.Add(1)
+		defer receipt.publishing.Done()
+		receipt.started.Store(true)
+		ctx := receipt.owner
 		deadline, limited := ctx.Deadline()
-		if ctx.Err() != nil || limited && !time.Now().Before(deadline) {
+		if limited && !time.Now().Before(deadline) || ctx.Err() != nil {
 			return
 		}
 	}
@@ -637,8 +648,11 @@ func (s *session) awaitCommandResult(ctx context.Context, call pendingCommand) (
 		}
 		stopped = ctx.Err()
 	}
-	// Keep an answer already delivered before disconnect or cancellation.
-	// Never wait for an unfinished command.
+	// A reply may be between checking the owner and publishing its usage.
+	// Wait only for this local handoff, never for a worker to respond.
+	if receipt := call.inference; receipt != nil && receipt.started.Load() {
+		receipt.publishing.Wait()
+	}
 	select {
 	case frame := <-call.reply:
 		return frame, nil
