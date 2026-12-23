@@ -251,10 +251,7 @@ func (g *Gateway) processBatch(w *batchAudit, r *http.Request, k gatewayKey, pol
 		commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
 		if err := g.registerMinted(commit, b, batchText(payload["status"])); err != nil {
-			var collision *batchError
-			if !errors.As(err, &collision) {
-				g.undoMinted(commit, p, op, id)
-			}
+			g.undoMinted(commit, p, op, id, err)
 			return batchFail(502, "batch_ownership_unrecorded", "Could not record ownership of the provider object")
 		}
 	} else if op.resource == "batches" {
@@ -373,7 +370,20 @@ func sendBatchJSON(w http.ResponseWriter, status int, data []byte) error {
 	_, _ = w.Write(data)
 	return nil
 }
-func (g *Gateway) undoMinted(ctx context.Context, p batchProvider, op batchRoute, id string) {
+func (g *Gateway) undoMinted(ctx context.Context, p batchProvider, op batchRoute, id string, registerErr error) {
+	// Provider records can share storage, and a failed INSERT can hide a
+	// collision. Protect the actual remote ID, including aliased results.
+	// Only resolve a known collision while its original row still exists.
+	var collision *batchError
+	var safe bool
+	err := g.db.QueryRowContext(ctx, `SELECT
+	 (NOT $3::boolean OR EXISTS (SELECT FROM batch_objects WHERE kind=$1 AND upstream_id=$2))
+	 AND NOT EXISTS (SELECT FROM batch_objects WHERE kind=$1 AND execution<>'logos'
+	     AND coalesce(nullif(provider_object_id,''),upstream_id)=$2)`,
+		op.kind(), id, errors.As(registerErr, &collision)).Scan(&safe)
+	if err != nil || !safe {
+		return
+	}
 	method, sub := "DELETE", ""
 	if op.resource == "batches" {
 		method, sub = "POST", "cancel"
