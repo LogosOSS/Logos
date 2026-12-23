@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -104,6 +105,50 @@ class RegistryWorkflowsTest(unittest.TestCase):
             meta = next(s for s in steps if s.get("uses", "").startswith("docker/metadata-action@"))
             latest = next(line for line in meta["with"]["tags"].splitlines() if "value=latest" in line)
             self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", latest)
+
+    def test_agent_image_layout_matches_the_publisher(self):
+        jobs = workflow("logos_build-and-push-docker.yml")["jobs"]
+        for suffix in ("", "-pr"):
+            manager = jobs["build-node-manager" + suffix]
+            self.assertEqual(manager["with"]["build-args"], "AGENT_IMAGE_LAYOUT=split")
+            for component in ("core", "model-relay"):
+                job = jobs["build-agent-" + component + suffix]
+                self.assertEqual(job["with"]["image"], "logos-agent-" + component)
+                self.assertEqual(job["if"], manager["if"])
+                self.assertEqual(job["with"]["push"], manager["with"]["push"])
+
+        dockerfile = (ROOT / "logos-node-manager/Dockerfile").read_text()
+        self.assertIn("ARG AGENT_IMAGE_LAYOUT=combined", dockerfile)
+        script = ROOT / "logos-node-manager/package-agent-compose.sh"
+        with tempfile.TemporaryDirectory() as name:
+            dest = Path(name)
+            core = dest / "core.yaml"
+            worker = dest / "agent-worker.yaml"
+            core.write_bytes((ROOT / "docker-compose.yaml").read_bytes())
+            worker.write_bytes((ROOT / "logos-agent/compose.worker.yaml").read_bytes())
+            original = (core.read_bytes(), worker.read_bytes())
+
+            def package(layout):
+                return subprocess.run(["sh", script, layout, dest], capture_output=True, check=False)
+
+            self.assertNotEqual(package("unknown").returncode, 0)
+            self.assertEqual(package("split").returncode, 0)
+            self.assertEqual((core.read_bytes(), worker.read_bytes()), original)
+
+            expected_core, expected_worker = [yaml.safe_load(data) for data in original]
+            agent = expected_core["services"]["logos-agent"]
+            self.assertIn("/logos-agent-core:", agent["image"])
+            agent["image"] = agent["image"].replace("/logos-agent-core:", "/logos-agent:")
+            runner = expected_worker["services"]["agent-worker"]["image"]
+            self.assertIn("logos-agent@sha256:", runner)
+            for service in ("logos-agent-gateway", "logos-agent-remote-gateway"):
+                expected_worker["services"][service]["image"] = runner
+            expected_worker["x-model-relay"]["image"] = runner
+            self.assertEqual(package("combined").returncode, 0)
+            self.assertEqual(yaml.safe_load(core.read_bytes()), expected_core)
+            self.assertEqual(yaml.safe_load(worker.read_bytes()), expected_worker)
+            self.assertNotIn("${LOGOS_AGENT_MODEL_RELAY_IMAGE:", worker.read_text())
+            self.assertNotEqual(package("combined").returncode, 0)
 
     def test_dockerfiles_are_relative_to_the_git_context(self):
         jobs = workflow("logos_build-and-push-docker.yml")["jobs"]

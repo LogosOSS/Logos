@@ -501,6 +501,7 @@ jobs:
       context: .
       file: logos-node-manager/Dockerfile
       image: logos-node-manager
+      build-args: AGENT_IMAGE_LAYOUT=split
 
   build-node-manager:
     name: Build Logos Node Manager
@@ -515,6 +516,7 @@ jobs:
       context: .
       file: logos-node-manager/Dockerfile
       image: logos-node-manager
+      build-args: AGENT_IMAGE_LAYOUT=split
 
   build-agent-pr:
     name: Build Logos Agent Runner

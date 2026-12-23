@@ -62,6 +62,7 @@
 !logos-node-manager/go/*.go
 !docker-compose.yaml
 !logos-workernode/docker-compose.yml
+!logos-node-manager/package-agent-compose.sh
 !logos-node-manager/docker-compose.core.yml
 !logos-node-manager/docker-compose.agent-worker.yml
 !logos-agent/compose.worker.yaml

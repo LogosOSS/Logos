@@ -27,6 +27,10 @@ COPY logos-workernode/docker-compose.yml /compose/worker.yml
 COPY logos-node-manager/docker-compose.core.yml /compose/deployer.yml
 COPY logos-agent/compose.worker.yaml /compose/agent-worker.yaml
 COPY logos-node-manager/docker-compose.agent-worker.yml /compose/agent-worker-deployer.yml
+# Publishers without separate Agent packages ship all three programs in the runner.
+ARG AGENT_IMAGE_LAYOUT=combined
+RUN --mount=type=bind,source=logos-node-manager/package-agent-compose.sh,target=/tmp/agent-compose.sh \
+    sh /tmp/agent-compose.sh "$AGENT_IMAGE_LAYOUT" /compose
 LABEL io.logos.compose-bundle="1"
 
 # Marks every image of the manager. The clean-up of unused ones uses this label: once a newer image is pulled, an older

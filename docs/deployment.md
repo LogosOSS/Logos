@@ -163,6 +163,12 @@ PostgreSQL, Valkey, nginx, and GPU worker images use their own startup users and
 | `logos-workernode-mlx` | files for the native Apple Silicon worker (see the MLX section below) |
 | `logos-node-manager` | worker deployment control plane |
 
+The publisher selects the Agent images when it builds `logos-node-manager`.
+If the publisher builds separate images for the API and model relays, then it sets `AGENT_IMAGE_LAYOUT=split`.
+The default layout uses `logos-agent` for the API, worker and model relays.
+Both relays use the same image digest as the worker in this layout.
+An image download error stops the deployment. The manager keeps the selected layout.
+
 For the agent worker connection, credentials, data migration and rollback, see the [dedicated agent worker guide](admin/agent-worker.md).
 
 `REGISTRY` defaults to `ghcr.io/logososs`, and `IMAGE_TAG` defaults to `latest`.

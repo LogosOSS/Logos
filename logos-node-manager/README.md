@@ -432,12 +432,19 @@ from the chosen node-manager image, validates the host configuration and starts 
 retain its `.env`, key directory, Compose project name `logos-agent-worker` and named volumes. The installer leaves
 the running worker in place. A fresh worker starts on its first deployment order.
 
+The build selects the Agent layout once for the whole Compose bundle. A publisher that builds the dedicated API and
+relay images sets `AGENT_IMAGE_LAYOUT=split` when building the manager. Publishers with only the combined runner image
+use the default `combined` layout. In this layout Core runs the API from the selected runner tag and both relays use
+the same immutable digest as the worker. They retain their separate entry points, networks and health checks.
+A failed image pull never switches layouts.
+
 Once the deployer is online, start the deployment in Logos. After the core step succeeds, the worker takes its own
-step, pulls `logos-agent`, `logos-agent-workspace` and `logos-agent-model-relay` for the selected build, and records
+step, pulls `logos-agent`, `logos-agent-workspace` and, for a split bundle, `logos-agent-model-relay`. It records
 their distribution digests before updating containers. Older bundles use the runner image for their relays. On the first
-upgrade, an older deployer starts the Go relays from the runner image and then updates itself. Its next order pins the
-separate image for the local and cloud model relays. The egress proxy uses the runner image. Every attempt for the same order uses those immutable image references and its saved Compose
-bundle. The workspace preparation job must exit successfully; the runner and all three relays must report healthy.
+upgrade, an older deployer starts the Go relays from the runner image and then updates itself. Its next order with a
+split bundle pins the separate image for the local and cloud model relays. The egress proxy uses the runner image.
+Every attempt for the same order uses those immutable image references and its saved Compose bundle. The workspace
+preparation job must exit successfully. The runner and all three relays must report healthy.
 The runner's health includes its authenticated heartbeat, Docker connectivity, recovered session assignments, and the
 presence of the workspace image. A failed step records its service logs; fix the host and start another deployment.
 Worker identity and workspace volumes survive replacement. The worker host performs no GPU drain or global image prune.
