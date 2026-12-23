@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -35,6 +37,44 @@ func TestLinkRedeliveryWithReadOnlyStore(t *testing.T) {
 	}
 	if len(reports) != 1 || reports[0]["phase"] != "pulling" || reports[0]["requested_at"] != saved["requested_at"] {
 		t.Fatalf("duplicate delivery contradicted the saved phase: %v", reports)
+	}
+}
+
+func TestLinkRedeliveryWithUnreadableRecord(t *testing.T) {
+	var reports []any
+	l := linkFixture(t, func(_ context.Context, b Record) (*http.Response, error) {
+		reports = append(reports, b["deployments"].([]any)...)
+		return reportReply(200, `{"acked":["step"]}`)
+	})
+	saved := saveLinkRecord(t, l, "step", "pulling")
+	path := filepath.Join(l.directory, "step.json")
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	// A symlink loop forces a read error even when the tests run as root.
+	if err := os.Symlink(path, path); err != nil {
+		t.Fatal(err)
+	}
+	reply := Record{"orders": []any{map[string]any{"id": "step", "tag": "v2"}}}
+	err := l.accept(reply)
+	if _, ok := errors.AsType[*os.PathError](err); !ok || len(l.rejected) != 0 {
+		t.Errorf("expected a retryable read failure, got %v and rejections %v", err, l.rejected)
+	}
+	if err := os.Rename(path+".saved", path); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.accept(reply); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.report(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 {
+		t.Fatalf("expected one report after recovery, got %v", reports)
+	}
+	got := reports[0].(map[string]any)
+	if got["phase"] != "pulling" || got["requested_at"] != saved["requested_at"] {
+		t.Fatal("lost the original order", got)
 	}
 }
 

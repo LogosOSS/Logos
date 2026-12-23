@@ -376,6 +376,65 @@ func TestCLIOutcomeScansOnceAndRecoversAfterRestart(t *testing.T) {
 	}
 }
 
+func TestCLIOutcomeWaitsForPublishedRecord(t *testing.T) {
+	c := reportFixture(t)
+	var sent []string
+	interceptReports(t, func(_ context.Context, body Record) (*http.Response, error) {
+		sent = append(sent, body.stringValue("outcome"))
+		return reportReply(200, `{"status":"accepted"}`)
+	})
+	if err := c.save(); err != nil {
+		t.Fatal(err)
+	}
+	reportFinished(t.Context())
+	c.Record["invalid"] = make(chan int) // Fail JSON encoding before the rename.
+	if err := c.finish("succeeded", "", "ready"); err == nil {
+		t.Fatal("expected save to fail")
+	}
+	reportFinished(t.Context())
+	c.Record = savedDrain(t, c)
+	if len(sent) != 0 || c.Record["reported_at"] != nil {
+		t.Fatal("reported an unpublished outcome", sent)
+	}
+	failDeployment(t, c)
+	reportFinished(t.Context())
+	if !slices.Equal(sent, []string{"failed"}) {
+		t.Fatal("lost the published outcome", sent)
+	}
+}
+
+func TestCLIOutcomeWhenDirectoryCannotBeReadAfterRename(t *testing.T) {
+	c := reportFixture(t)
+	var sent []string
+	interceptReports(t, func(_ context.Context, body Record) (*http.Response, error) {
+		sent = append(sent, body.stringValue("deployment_id"))
+		return reportReply(200, `{"status":"accepted"}`)
+	})
+	if err := c.save(); err != nil {
+		t.Fatal(err)
+	}
+	reportFinished(t.Context()) // Complete the startup scan before the deployment finishes.
+	// Allow the rename but block opening the directory for sync. Privileged users can still sync.
+	if err := os.Chmod(c.directory, 0300); err != nil {
+		t.Fatal(err)
+	}
+	err := c.finish("succeeded", "", "ready")
+	if restoreErr := os.Chmod(c.directory, 0700); restoreErr != nil {
+		t.Fatal(restoreErr)
+	}
+	if err != nil {
+		if !errors.Is(err, os.ErrPermission) {
+			t.Fatal(err)
+		}
+		recordError(t.Context(), c, engine{}, err)
+	}
+	reportFinished(t.Context())
+	reportFinished(t.Context())
+	if !slices.Equal(sent, []string{"order"}) || savedDrain(t, c)["reported_at"] == nil {
+		t.Fatal("expected one acknowledged report without a restart", sent)
+	}
+}
+
 func TestCLIOutcomeBackoffAndExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := reportFixture(t)

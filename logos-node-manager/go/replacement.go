@@ -47,7 +47,16 @@ func (c change) advance(phase, note string) error {
 }
 
 func (c change) finish(outcome, failure, note string) error {
-	c.beforeFinish(outcome)
+	e := configuredEngine(false)
+	deployment := filepath.Base(c.directory) == "deployments" && e.kind != "agent_worker"
+	if deployment {
+		if successfulOutcome(outcome) {
+			if err := e.stageBundlePublication(c); err != nil {
+				return fmt.Errorf("%w: %w", errSavingSuccess, err)
+			}
+		}
+		c.releaseCordon()
+	}
 	c.Record["outcome"] = outcome
 	if failure == "" {
 		c.Record["failure"] = nil
@@ -58,13 +67,17 @@ func (c change) finish(outcome, failure, note string) error {
 	c.Record["finished_at"] = utcNow()
 	c.Record["phase"] = "done"
 	c.event(outcome + ": " + note)
-	if err := c.save(); err != nil {
+	// The rename can succeed even when the directory sync fails.
+	// Delivery re-reads the record and only reports a published outcome.
+	err := c.save()
+	queueFinishedReport(c)
+	if deployment && successfulOutcome(outcome) && storageFailure(err) {
+		return fmt.Errorf("%w: %w", errSavingSuccess, err)
+	}
+	if err != nil || !deployment {
 		return err
 	}
-	if filepath.Base(c.directory) == "deployments" {
-		queueFinishedReport(c)
-	}
-	return nil
+	return e.publishPendingBundle(c.directory)
 }
 
 func (c change) failOver(kind, reason string) error {

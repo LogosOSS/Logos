@@ -263,7 +263,7 @@ func (e *engine) prepare(ctx context.Context, c change) error {
 	if !e.self {
 		c.Record["compose_settled"] = true
 		if e.kind == "worker" {
-			old := filepath.Join(stateDirectory(), "compose", ".current", e.bundleName())
+			old := e.currentBundle()
 			if f, err := os.Stat(old); err == nil && f.Mode().IsRegular() {
 				c.Record["previous_compose_file"] = old
 			}

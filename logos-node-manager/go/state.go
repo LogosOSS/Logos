@@ -240,6 +240,10 @@ func writeRecord(directory string, r Record, exclusive bool) error {
 	if err != nil {
 		return err
 	}
+	return syncDirectory(directory)
+}
+
+func syncDirectory(directory string) error {
 	dir, err := os.Open(directory)
 	if err != nil {
 		return err
@@ -287,6 +291,10 @@ func submitRecord(directory string, r Record) (Record, error) {
 	if err != nil || existing == nil {
 		time.Sleep(200 * time.Millisecond)
 		existing, err = loadRecord(directory, id)
+	}
+	// A temporary read error must not turn a redelivery into a permanent refusal.
+	if _, failed := errors.AsType[*fs.PathError](err); failed {
+		return nil, err
 	}
 	if err != nil || existing == nil {
 		return nil, fmt.Errorf("record %s exists but cannot be read", id)

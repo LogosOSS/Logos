@@ -205,10 +205,13 @@ The switch is off by default. It is read at the start of every deployment, so a 
   file of its host kind out of it and removes the container. It keeps the file in `<state dir>/compose/<deployment id>/`.
   Then it checks the file with `docker compose config -q` and the `.env` file of the host. A missing variable that the
   file requires shows up here, before anything runs.
-* The deployment uses that file for every step: the pull, the swap, the check and, on a worker, the roll back. A restart
-  of the manager continues with the same file, also if the tag has moved on in the meantime.
-* A worker that has to roll back restores the previous image together with the previous compose file, the one that ran
-  last (`<state dir>/compose/.current`). The file of the new version may ask for things that the old image does not know.
+* The manager uses the same Compose file to pull, replace and verify the deployment. It keeps using that file after
+  a restart, even if the tag has moved.
+* Core and GPU worker rollbacks use the last successful Compose file in `<state dir>/compose/.current` when available.
+  The manager saves the successful outcome before replacing that file or switching back to the host file. A pending
+  marker in `<state dir>/deployments` ties the change to the order. After a restart the manager checks the saved
+  outcome and finishes any pending change before processing another deployment. If the file cannot be updated, the
+  manager keeps reporting and retries. The previous file stays available while verification is incomplete.
 * A relative path in the file, for example `./config.yml`, means the project directory of the host. The manager passes it
   with `--project-directory`.
 * A core or GPU-worker deployer can use its host Compose file when an older image has no bundle. An agent-worker

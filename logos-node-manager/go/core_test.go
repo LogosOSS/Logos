@@ -289,18 +289,24 @@ func TestCoreRemembersOnlySuccessfulComposeFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Record["compose_file"] = source
-	c.beforeFinish("succeeded")
+	if err := c.finish("succeeded", "", ""); err != nil {
+		t.Fatal(err)
+	}
 	if raw, err := os.ReadFile(current); err != nil || string(raw) != "services: {}" {
 		t.Fatal(string(raw), err)
 	}
 	c.Record["compose_file"] = ""
 	for _, outcome := range []string{"failed", "rolled_back"} {
-		c.beforeFinish(outcome)
+		if err := c.finish(outcome, "", ""); err != nil {
+			t.Fatal(err)
+		}
 		if !fileExists(current) {
 			t.Fatalf("lost previous bundle after %s", outcome)
 		}
 	}
-	c.beforeFinish("unchanged")
+	if err := c.finish("unchanged", "", ""); err != nil {
+		t.Fatal(err)
+	}
 	if fileExists(current) {
 		t.Fatal("host compose must replace the last release bundle")
 	}

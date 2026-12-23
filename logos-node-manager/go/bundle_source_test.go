@@ -133,9 +133,13 @@ func TestBundleFetchRetryAndRollbackSource(t *testing.T) {
 	}
 	c := workerOrder("run", "v2")
 	c.Record["compose_file"] = path
-	c.beforeFinish("succeeded")
+	if err := c.finish("succeeded", "", ""); err != nil {
+		t.Fatal(err)
+	}
 	f.check(t, current, "services:\n  changed: {}")
-	workerOrder("host", "v3").beforeFinish("succeeded")
+	if err := workerOrder("host", "v3").finish("succeeded", "", ""); err != nil {
+		t.Fatal(err)
+	}
 	if fileExists(filepath.Join(f.root, current)) {
 		t.Fatal("host deploy retained previous bundle")
 	}

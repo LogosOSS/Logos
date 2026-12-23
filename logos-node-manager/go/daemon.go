@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -144,32 +145,12 @@ func (e engine) cleanDeployment(ctx context.Context, c change) {
 	}
 }
 
-func (c change) beforeFinish(outcome string) {
-	if filepath.Base(c.directory) != "deployments" {
-		return
-	}
-	e := configuredEngine(false)
-	if e.kind == "agent_worker" {
-		return
-	}
+func (c change) releaseCordon() {
 	if maintenanceEnabled() && c.stringValue("cordoned_at") != "" && c.stringValue("cordon_released_at") == "" {
 		if _, err := maintenance(context.Background(), "release", c, nil); err != nil {
 			log.Printf("Failed to release the cordon for deployment %s (%v). It will expire automatically.", c.stringValue("id"), err)
 		}
 		c.Record["cordon_released_at"] = utcNow()
-	}
-	if outcome == "succeeded" || outcome == "unchanged" {
-		target := filepath.Join(stateDirectory(), "compose", ".current", e.bundleName())
-		path := c.stringValue("compose_file")
-		if path == "" {
-			if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
-				log.Print(err)
-			}
-		} else if data, err := os.ReadFile(path); err != nil {
-			log.Print(err)
-		} else if err = atomicFile(target, data); err != nil {
-			log.Print(err)
-		}
 	}
 }
 
@@ -348,6 +329,12 @@ func recordError(ctx context.Context, c change, e engine, cause error) {
 	if c.stringValue("phase") == "done" {
 		return
 	}
+	// A write failure does not invalidate a successful health check.
+	// Re-enter the saved phase without consuming a verification retry.
+	if errors.Is(cause, errSavingSuccess) {
+		waitContext(ctx, interval("LOOP_INTERVAL_S", 2*time.Second, false))
+		return
+	}
 	n := c.attempts() + 1
 	c.Record["attempts"] = n
 	if n >= 3 {
@@ -451,6 +438,11 @@ func serveDaemon(ctx context.Context) int {
 	}
 	for ctx.Err() == nil {
 		reportFinished(ctx)
+		if err := e.publishPendingBundle(dir); err != nil {
+			log.Printf("Cannot update the last successful Compose file: %v", err)
+			waitContext(ctx, interval("LOOP_INTERVAL_S", 2*time.Second, false))
+			continue
+		}
 		records, err := listRecords(dir)
 		if err != nil {
 			log.Print(err)

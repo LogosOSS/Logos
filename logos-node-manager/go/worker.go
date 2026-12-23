@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -15,7 +14,7 @@ func (e engine) prefetch(ctx context.Context, tag string) error {
 	if e.kind != "worker" {
 		return nil
 	}
-	file := filepath.Join(stateDirectory(), "compose", ".current", e.bundleName())
+	file := e.currentBundle()
 	if flagEnabled(envFileValue(e.envFile, "NODE_MANAGER_COMPOSE_FROM_TAG")) && fileExists(file) {
 		e.activeFile = file
 	}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"maps"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -66,7 +65,7 @@ func (e engine) previousCoreCompose(c change) (string, error) {
 	if file := c.stringValue("previous_compose_file"); file != "" {
 		return file, nil
 	}
-	current := filepath.Join(stateDirectory(), "compose", ".current", e.bundleName())
+	current := e.currentBundle()
 	if fileExists(current) {
 		return current, nil
 	}
