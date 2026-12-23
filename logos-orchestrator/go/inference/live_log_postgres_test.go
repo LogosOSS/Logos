@@ -33,6 +33,7 @@ func TestLiveLogTracksSelectionBeforeSettlement(t *testing.T) {
 		err := f.db.QueryRowContext(ctx, `SELECT model_id=$2 AND provider_id IS NOT DISTINCT FROM $3
  AND (timestamp_forwarding IS NOT NULL)=$4 AND (timestamp_provider_call IS NOT NULL)=$4
  AND timestamp_provider_response IS NULL AND timestamp_response IS NULL AND result_status IS NULL
+ AND utilization_at_arrival IS NULL AND available_vram_mb IS NULL
  AND input_payload IS NULL AND headers IS NULL AND client_ip IS NULL
  FROM log_entry WHERE request_id=$1`, rec.request, f.model, expected, dispatched).Scan(&ok)
 		if err != nil || !ok {
@@ -44,11 +45,15 @@ func TestLiveLogTracksSelectionBeforeSettlement(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(other.provider, true)
-	if err := store.settle(ctx, rec, observation{}, "success", ""); err != nil {
+	// The queued request had no provider at arrival. Only the serving
+	// worker's memory reading is available at dispatch.
+	memory := int32(1024)
+	if err := store.settle(ctx, rec, observation{availableVRAMMB: &memory}, "success", ""); err != nil {
 		t.Fatal(err)
 	}
 	var settled bool
-	err = f.db.QueryRowContext(ctx, `SELECT count(*)=1 AND bool_and(provider_id=$2 AND result_status='success' AND timestamp_response IS NOT NULL AND cost_finalized)
+	err = f.db.QueryRowContext(ctx, `SELECT count(*)=1 AND bool_and(provider_id=$2 AND result_status='success' AND timestamp_response IS NOT NULL AND cost_finalized
+ AND utilization_at_arrival IS NULL AND available_vram_mb IS NOT DISTINCT FROM 1024)
  FROM log_entry WHERE request_id=$1`, rec.request, other.provider).Scan(&settled)
 	if err != nil || !settled {
 		t.Errorf("final entry lost selected provider: %v", err)

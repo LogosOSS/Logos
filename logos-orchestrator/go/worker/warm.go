@@ -17,6 +17,7 @@ import (
 type warmState struct {
 	bookings             map[*WarmLease]replicaWork
 	lanes                []warmLane
+	vram                 *vramSnapshot
 	active, fresh, turns map[string]int
 	liveLanes            map[string]int
 	healthy              bool
@@ -77,7 +78,7 @@ func signalNumber(raw json.RawMessage) float64 {
 	return n
 }
 func (s *warmState) observe(snapshot map[string]json.RawMessage) {
-	var rows []laneTelemetry
+	var rows []warmLaneReport
 	var prof map[string]contextProfile
 	var status struct {
 		Healthy *bool `json:"healthy"`
@@ -85,7 +86,8 @@ func (s *warmState) observe(snapshot map[string]json.RawMessage) {
 	_ = json.Unmarshal(snapshot["node_health"], &status)
 	s.healthy = status.Healthy == nil || *status.Healthy
 	_ = json.Unmarshal(snapshot["model_profiles"], &prof)
-	_ = json.Unmarshal(snapshot["lanes"], &rows)
+	lanesOK := json.Unmarshal(snapshot["lanes"], &rows) == nil
+	s.vram = observeVRAM(snapshot["devices"], rows, lanesOK)
 	s.lanes = s.lanes[:0]
 	if s.turns == nil {
 		s.turns = map[string]int{}
@@ -150,12 +152,16 @@ func (a laneRank) compare(b laneRank) int {
 }
 
 type WarmLease struct {
+	// Booked requests for this provider and model, including this request.
+	// Queued requests did not have a bound provider at arrival.
+	UtilizationAtArrival *float64
 	// A queued request may be dispatched on a different worker. Zero means
 	// that no separate queue prediction was made.
 	PredictedProvider int64
 	Provider          int64
 	Lane              string
 	model             string
+	vram              *vramSnapshot
 	session           *session
 	registry          *Registry
 	epoch             int
@@ -228,7 +234,10 @@ func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int
 	chosen.warm.active[best.lane]++
 	chosen.warm.fresh[best.lane]++
 	chosen.residency.recordUse(best.lane, time.Now())
-	lease := &WarmLease{model: model, Provider: chosen.Provider, Lane: best.lane, session: chosen, registry: r, epoch: chosen.statuses}
+	lease := &WarmLease{
+		model: model, Provider: chosen.Provider, Lane: best.lane,
+		session: chosen, registry: r, epoch: chosen.statuses, vram: chosen.warm.vram,
+	}
 	if r.planner.mode == "simple" && r.planner.replicate && permit == nil {
 		if chosen.warm.bookings == nil {
 			chosen.warm.bookings = map[*WarmLease]replicaWork{}

@@ -26,7 +26,7 @@ func (q deploymentQuery) Query(ctx context.Context, db *sql.DB, key int, filters
 
 const (
 	GrantedModels       deploymentQuery = effectiveDeploymentsSQL + `SELECT m.name,coalesce(m.description,''),coalesce((SELECT json_agg(a.alias ORDER BY a.alias) FROM model_aliases a WHERE a.model_id=m.id),'[]'::json),m.recommended_default FROM models m WHERE EXISTS (SELECT FROM effective_deployments d WHERE d.model_id=m.id) ORDER BY m.id`
-	InferenceCandidates deploymentQuery = effectiveDeploymentsSQL + `SELECT m.id,m.name,p.id,coalesce(p.name,''),p.provider_type::text,region.privacy_level::text,coalesce(m.weight_cost,0),
+	InferenceCandidates deploymentQuery = effectiveDeploymentsSQL + `SELECT m.id,m.name,p.id,coalesce(p.name,''),p.provider_type::text,region.privacy_level::text,coalesce(m.weight_cost,0),coalesce(p.total_vram_mb,0),
  CASE WHEN p.provider_type='cloud' AND coalesce(p.cloud_provider_type='azure',
     p.base_url ~* '^[[:space:]]*(https?://)?([a-z0-9-]+[.])*openai[.]azure[.]com(:[0-9]+)?([/?#]|$)')
  THEN coalesce((SELECT 'route:' || substring(mp.endpoint from '/deployments/([^/?]+)')

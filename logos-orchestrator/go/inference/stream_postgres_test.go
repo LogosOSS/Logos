@@ -223,6 +223,7 @@ func TestLocalKeepaliveBeforeWorkerReply(t *testing.T) {
 	t.Setenv("LOGOS_STREAM_KEEPALIVE_S", "0.02")
 	f := newRoutingFixture(t)
 	f.exec("UPDATE api_keys SET log='FULL' WHERE id=$1", f.key.ID)
+	f.exec("UPDATE providers SET total_vram_mb=4096 WHERE id=$1", f.provider)
 	_, mux, response, send := beginLocalRequest(t, f, "chat/completions", true)
 	// Wait for a flushed comment before the worker sends even its headers.
 	res := <-response
@@ -256,6 +257,7 @@ func TestLocalKeepaliveBeforeWorkerReply(t *testing.T) {
 	var recorded bool
 	err = f.db.QueryRow(`SELECT coalesce(
   initial_priority = priority_when_scheduled AND initial_priority IN ('low','normal','high')
+  AND available_vram_mb=4096 AND utilization_at_arrival=1
   AND queue_depth_at_enqueue=0 AND queue_depth_at_schedule=0 AND queue_depth_at_arrival=0
   AND timestamp_provider_call >= timestamp_forwarding AND timestamp_provider_response >= time_at_first_token
   AND timestamp_provider_response <= timestamp_response
@@ -267,7 +269,7 @@ func TestLocalKeepaliveBeforeWorkerReply(t *testing.T) {
   WHERE request_id=$1`, id).Scan(&recorded)
 	if err != nil || !recorded {
 		var state string
-		_ = f.db.QueryRow(`SELECT json_build_array(initial_priority,priority_when_scheduled,queue_depth_at_enqueue,queue_depth_at_schedule,queue_depth_at_arrival,timestamp_forwarding,timestamp_provider_call,time_at_first_token,timestamp_provider_response,timestamp_response,classification_statistics,model_id,provider_id)::text FROM log_entry WHERE request_id=$1`, id).Scan(&state)
+		_ = f.db.QueryRow(`SELECT json_build_array(initial_priority,priority_when_scheduled,queue_depth_at_enqueue,queue_depth_at_schedule,queue_depth_at_arrival,available_vram_mb,utilization_at_arrival,timestamp_forwarding,timestamp_provider_call,time_at_first_token,timestamp_provider_response,timestamp_response,classification_statistics,model_id,provider_id)::text FROM log_entry WHERE request_id=$1`, id).Scan(&state)
 		t.Fatalf("missing routing details or inconsistent dispatch timestamps: %v, %s", err, state)
 	}
 	checkStreamCleanup(t, mux)
@@ -319,7 +321,7 @@ func TestLocalJSONCompletesWhileSettlementIsBlocked(t *testing.T) {
 	}
 	defer tx.Rollback()
 	var id int64
-	if err := tx.QueryRowContext(ctx, "SELECT id FROM log_entry WHERE api_key_id=$1 FOR UPDATE", f.key.ID).Scan(&id); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM log_entry WHERE api_key_id=$1 AND utilization_at_arrival IS NULL AND available_vram_mb IS NULL FOR UPDATE", f.key.ID).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	send(worker.Frame{Type: "command_result", Success: true, Result: json.RawMessage(`{
@@ -351,6 +353,12 @@ func TestLocalJSONCompletesWhileSettlementIsBlocked(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	checkStreamSettlement(t, f, res.Header.Get("X-Request-ID"), "success")
+	var memory int32
+	var active float64
+	err = f.db.QueryRowContext(ctx, "SELECT available_vram_mb,utilization_at_arrival FROM log_entry WHERE id=$1", id).Scan(&memory, &active)
+	if err != nil || memory != 0 || active != 1 {
+		t.Fatalf("available memory=%d, active=%v: %v", memory, active, err)
+	}
 	var prompt, completion int
 	err = f.db.QueryRowContext(ctx, `SELECT
  max(u.token_count) FILTER (WHERE tt.name='prompt_tokens'),

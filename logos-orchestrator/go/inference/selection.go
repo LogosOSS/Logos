@@ -27,7 +27,7 @@ func (f *fault) Error() string { return f.text }
 
 type deployment struct {
 	pinCloud, multipleModels          bool
-	model, provider                   int64
+	model, provider, totalVRAMMB      int64
 	name, kind, privacy, providerName string
 	latentDemand, azureRoute          string
 	aliases                           []string
@@ -302,7 +302,7 @@ func allowedDeployments(ctx context.Context, candidates *sql.Stmt, keyID int) ([
 	for rows.Next() {
 		var d deployment
 		var raw []byte
-		if err := rows.Scan(&d.model, &d.name, &d.provider, &d.providerName, &d.kind, &d.privacy, &d.cost, &d.azureRoute, &raw); err != nil {
+		if err := rows.Scan(&d.model, &d.name, &d.provider, &d.providerName, &d.kind, &d.privacy, &d.cost, &d.totalVRAMMB, &d.azureRoute, &raw); err != nil {
 			return nil, &fault{503, "Deployment catalog unavailable"}
 		}
 		if err := json.Unmarshal(raw, &d.aliases); err != nil {

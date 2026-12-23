@@ -314,10 +314,10 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		fail(bad.code, bad.text)
 		return
 	}
-	var modelID int64
+	var modelID, totalVRAMMB int64
 	for _, d := range fresh {
 		if d.provider == lease.Provider && d.name == model {
-			modelID = d.model
+			modelID, totalVRAMMB = d.model, d.totalVRAMMB
 			metricModel, metricProvider = d.name, d.providerName
 			break
 		}
@@ -338,6 +338,8 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		fail(429, message)
 		return
 	}
+	outcome.availableVRAMMB = lease.AvailableVRAMMB(totalVRAMMB)
+	outcome.utilizationAtArrival = lease.UtilizationAtArrival
 	a.Metrics.Scheduled(metricModel, metricProvider, prediction.state.ColdStart())
 	a.Metrics.SchedulingDecision("scheduled")
 	a.Metrics.Prediction(metricModel, prediction.provider, prediction.state)

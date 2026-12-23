@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"encoding/json"
 	"testing"
 	"testing/synctest"
 )
@@ -10,7 +11,6 @@ func TestQueuedPredictionSurvivesDispatchOnAnotherPeer(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := peerFixture(t, mode)
-				ready := r.sessions[2].warm.lanes
 				r.sessions[1].warm.lanes = nil
 				r.sessions[2].warm.lanes = nil
 				estimates := map[int64]Readiness{1: {Tier: "cold_reclaim", Seconds: 12, Warmth: -1}}
@@ -30,7 +30,9 @@ func TestQueuedPredictionSurvivesDispatchOnAnotherPeer(t *testing.T) {
 					t.Fatal("request did not wait")
 				}
 				r.mu.Lock()
-				r.sessions[2].warm.lanes = ready
+				serving := r.sessions[2]
+				serving.Runtime["devices"] = json.RawMessage(`{"telemetry_available":true,"free_memory_mb":4096}`)
+				serving.warm.observe(serving.Runtime)
 				r.wakeScheduler()
 				r.mu.Unlock()
 				lease := <-result
@@ -40,6 +42,12 @@ func TestQueuedPredictionSurvivesDispatchOnAnotherPeer(t *testing.T) {
 				defer lease.Release()
 				if lease.Provider != 2 || lease.PredictedProvider != 1 {
 					t.Fatalf("dispatch=%d, predicted=%d", lease.Provider, lease.PredictedProvider)
+				}
+				if lease.UtilizationAtArrival != nil {
+					t.Fatal("queue dispatch reported a later booking count as arrival utilization")
+				}
+				if mb := lease.AvailableVRAMMB(8192); mb == nil || *mb != 4096 {
+					t.Fatal("missing VRAM from the worker selected at dispatch")
 				}
 			})
 		})

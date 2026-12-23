@@ -116,6 +116,8 @@ func (r *Registry) AcquireQueued(ctx context.Context, providers []int64, model s
 		permit := benchmarkPermit(ctx)
 		immediate := r.immediateProviders(providers, model, tokens, preferred, peers, permit)
 		if lease := r.acquireWarmLocked(immediate, model, tokens, preferred, permit); lease != nil {
+			active := float64(lease.session.bookedModels[model])
+			lease.UtilizationAtArrival = &active
 			r.recordPrefix(keys, preferred, lease.Provider)
 			r.prefix.record(keys, lease.Provider, time.Now())
 			r.mu.Unlock()
