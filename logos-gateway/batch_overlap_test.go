@@ -91,15 +91,16 @@ func TestQueuePostgresOverlappingOwners(t *testing.T) {
 			g, old, lines := claimedTestQueue(t, tc.ids)
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
-			started := make(chan struct{})
+			started := make(chan struct{}, len(lines))
 			release := make(chan struct{})
 			done := make(chan error, 1)
 			previous := func(execution context.Context, _ int, _ string, _ http.Header, body []byte) (int, []byte, http.Header) {
+				started <- struct{}{}
 				if batchText(parseObject(body)["input"]) != tc.late {
 					<-execution.Done()
 					return 500, nil, nil
 				}
-				close(started)
+
 				select {
 				case <-release:
 					return tc.status, []byte(`{"owner":"previous"}`), nil
@@ -109,10 +110,14 @@ func TestQueuePostgresOverlappingOwners(t *testing.T) {
 				}
 			}
 			go func() { done <- g.runQueue(ctx, old, 60, make(chan struct{}, len(lines)), previous) }()
-			select {
-			case <-started:
-			case <-ctx.Done():
-				t.Fatal("first owner never started")
+			// Every old dispatch must be in flight before the transfer.
+			// A line still waiting for admission must stop on lease loss.
+			for range lines {
+				select {
+				case <-started:
+				case <-ctx.Done():
+					t.Fatal("first owner did not start every line")
+				}
 			}
 			next, err := takeOverQueue(ctx, g, old)
 			if err != nil || next.id != old.id || next.runner == old.runner {

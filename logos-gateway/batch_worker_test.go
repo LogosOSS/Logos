@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+func admitTestLine(context.Context, queueLease, string) (bool, error) { return true, nil }
+
 func TestQueueRateLimitRetryAndCancellation(t *testing.T) {
 	var calls atomic.Int32
 	slots := make(chan struct{}, 1)
@@ -28,8 +30,7 @@ func TestQueueRateLimitRetryAndCancellation(t *testing.T) {
 		return 200, []byte(`{"x":2}`), nil
 	}
 	b := queueLease{key: gatewayKey{id: 123}, logLevel: "FULL", deadline: time.Now().Add(time.Hour)}
-	g := &Gateway{}
-	reply, err := g.runQueueLine(t.Context(), t.Context(), b, line, slots, run)
+	reply, err := runQueueLine(t.Context(), t.Context(), b, line, slots, admitTestLine, run)
 	if err != nil || reply == nil || reply.status != 200 || string(reply.body) != `{"x":2}` || calls.Load() != 2 {
 		t.Fatalf("reply %v after %d attempts, err=%v", reply, calls.Load(), err)
 	}
@@ -39,7 +40,7 @@ func TestQueueRateLimitRetryAndCancellation(t *testing.T) {
 		cancel()
 		return 429, nil, http.Header{"Retry-After": {"120"}}
 	}
-	if reply, err = g.runQueueLine(t.Context(), admit, b, line, slots, run); err != nil || reply != nil {
+	if reply, err = runQueueLine(t.Context(), admit, b, line, slots, admitTestLine, run); err != nil || reply != nil {
 		t.Fatal("a stopped 429 should not produce a checkpoint")
 	}
 }

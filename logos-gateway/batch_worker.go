@@ -30,6 +30,8 @@ type queueLine struct {
 
 const batchLineTimeoutMessage = "Batch line execution deadline exceeded"
 
+type queueAdmission func(context.Context, queueLease, string) (bool, error)
+
 type queuedDispatch func(context.Context, int, string, http.Header, []byte) (int, []byte, http.Header)
 
 func (g *Gateway) claimQueue(ctx context.Context, ttl int) (queueLease, error) {
@@ -199,6 +201,13 @@ func (g *Gateway) runQueue(parent context.Context, b queueLease, ttl int, slots 
 	}
 	checkpoints, finish := queueCheckpointContext(parent, ctx)
 	defer finish()
+	check := func(ctx context.Context, b queueLease, custom string) (bool, error) {
+		cancelled, finished, err := g.queueLineState(ctx, b, custom)
+		if cancelled {
+			stop()
+		}
+		return !cancelled && !finished, err
+	}
 	pending := make(chan queueLine)
 	var workers sync.WaitGroup
 	var failure queueWorkerFailure
@@ -207,7 +216,7 @@ func (g *Gateway) runQueue(parent context.Context, b queueLease, ttl int, slots 
 		go func() {
 			defer workers.Done()
 			for line := range pending {
-				reply, err := g.runQueueLine(ctx, admit, b, line, slots, dispatch)
+				reply, err := runQueueLine(ctx, admit, b, line, slots, check, dispatch)
 				var cancelled bool
 				if err == nil && reply != nil {
 					cancelled, err = g.checkpointQueueReply(checkpoints, b, line, reply, ttl)
@@ -296,20 +305,18 @@ func (g *Gateway) checkpointQueueReply(ctx context.Context, b queueLease, line q
 	return g.checkpointDispatchedLine(ctx, b, line.customID, result, true, ttl)
 }
 
-// A previous owner can finish a line after the initial checkpoint scan.
-// Recheck after acquiring the slot, including on retries after a 429.
-func (g *Gateway) skipQueueLine(ctx context.Context, b queueLease, custom string) (bool, error) {
-	if !b.resumed {
-		return false, nil
-	}
-	var skip bool
-	err := g.db.QueryRowContext(ctx, `SELECT cancel_requested OR status='cancelling' OR EXISTS (
-		SELECT FROM batch_line_results WHERE batch_object_id=$1 AND custom_id=$3
-	) FROM batch_objects WHERE id=$1 AND runner_id=$2`, b.id, b.runner, custom).Scan(&skip)
-	return skip, err
+// A slot wait or a rate-limit delay can outlast the lease or a cancellation
+// even on the first runner. Check immediately before each dispatch. A late
+// reply from another runner may also have filled the missing checkpoint.
+func (g *Gateway) queueLineState(ctx context.Context, b queueLease, custom string) (cancelled, finished bool, err error) {
+	err = g.db.QueryRowContext(ctx, `SELECT cancel_requested OR status='cancelling', EXISTS (
+  SELECT FROM batch_line_results WHERE batch_object_id=$1 AND custom_id=$3
+ ) FROM batch_objects WHERE id=$1 AND runner_id=$2 AND lease_expires_at>clock_timestamp()
+ AND status IN ('in_progress','cancelling')`, b.id, b.runner, custom).Scan(&cancelled, &finished)
+	return
 }
 
-func (g *Gateway) runQueueLine(ctx, admit context.Context, b queueLease, line queueLine, slots chan struct{}, dispatch queuedDispatch) (*queueReply, error) {
+func runQueueLine(ctx, admit context.Context, b queueLease, line queueLine, slots chan struct{}, check queueAdmission, dispatch queuedDispatch) (*queueReply, error) {
 	h := http.Header{}
 	if b.logLevel != "" {
 		h.Set("Logos-Logging", b.logLevel)
@@ -327,12 +334,12 @@ func (g *Gateway) runQueueLine(ctx, admit context.Context, b queueLease, line qu
 		case <-admit.Done():
 			return nil, nil
 		}
-		skip, err := g.skipQueueLine(admit, b, line.customID)
+		allowed, err := check(admit, b, line.customID)
 		if admit.Err() != nil {
 			<-slots
 			return nil, nil
 		}
-		if err != nil || skip {
+		if err != nil || !allowed {
 			<-slots
 			return nil, err
 		}
