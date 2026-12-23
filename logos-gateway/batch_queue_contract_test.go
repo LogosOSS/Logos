@@ -72,11 +72,12 @@ func TestBatchStopsNewLinesAfterCancellation(t *testing.T) {
 			}
 			return 200, []byte(`{"ok":true}`), nil
 		}
-		code, body, save := runQueueLine(ctx, admit, b, line, slots, run)
-		if save == lost || save && (code != 200 || string(body) != `{"ok":true}`) {
-			t.Errorf("lease lost=%t: save=%t HTTP %d %s", lost, save, code, body)
+		g := &Gateway{}
+		reply, err := g.runQueueLine(ctx, admit, b, line, slots, run)
+		if err != nil || (reply == nil) != lost || reply != nil && (reply.status != 200 || string(reply.body) != `{"ok":true}`) {
+			t.Errorf("lease lost=%t: reply=%v err=%v", lost, reply, err)
 		}
-		if _, _, ok := runQueueLine(ctx, admit, b, line, slots, run); ok || calls != 1 || len(slots) != 0 {
+		if reply, err = g.runQueueLine(ctx, admit, b, line, slots, run); err != nil || reply != nil || calls != 1 || len(slots) != 0 {
 			t.Errorf("started line after cancellation or retained capacity: %d calls, %d slots", calls, len(slots))
 		}
 		stop()

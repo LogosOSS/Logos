@@ -21,7 +21,7 @@ type queueLease struct {
 	publicID, file, runner string
 	logLevel               string
 	deadline               time.Time
-	cancelled              bool
+	cancelled, resumed     bool
 }
 
 type queueLine struct {
@@ -35,17 +35,25 @@ type queuedDispatch func(context.Context, int, string, http.Header, []byte) (int
 
 func (g *Gateway) claimQueue(ctx context.Context, ttl int) (queueLease, error) {
 	var b queueLease
+	var databaseNow time.Time
 	b.runner = queueID("runner")
-	err := g.db.QueryRowContext(ctx, `UPDATE batch_objects SET
-		status=CASE WHEN status='validating' THEN 'in_progress' ELSE status END,
+	err := g.db.QueryRowContext(ctx, `WITH candidate AS (
+		SELECT id AS batch_id, runner_id IS NOT NULL AS resumed FROM batch_objects
+		WHERE kind='batch' AND execution='logos' AND status IN ('validating','in_progress','cancelling')
+		AND (runner_id IS NULL OR lease_expires_at IS NULL OR lease_expires_at<=now())
+		ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+	)
+	UPDATE batch_objects SET status=CASE WHEN status='validating' THEN 'in_progress' ELSE status END,
 		started_at=coalesce(started_at,now()),runner_id=$1,lease_expires_at=now()+$2 * interval '1 second',updated_at=now()
-		WHERE id=(SELECT id FROM batch_objects WHERE kind='batch' AND execution='logos'
-		AND status IN ('validating','in_progress','cancelling') AND
-		(runner_id IS NULL OR lease_expires_at IS NULL OR lease_expires_at<=now())
-		ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
-		RETURNING id,upstream_id,coalesce(input_file_id,''),coalesce(api_key_id,0),coalesce(team_id,0),coalesce(user_id,0),
-		coalesce(log_level::text,''),created_at+interval '24 hours',(cancel_requested OR status='cancelling')`, b.runner, ttl).
-		Scan(&b.id, &b.publicID, &b.file, &b.key.id, &b.key.team, &b.key.user, &b.logLevel, &b.deadline, &b.cancelled)
+	FROM candidate WHERE id=candidate.batch_id
+	RETURNING id,upstream_id,coalesce(input_file_id,''),coalesce(api_key_id,0),coalesce(team_id,0),coalesce(user_id,0),
+		coalesce(log_level::text,''),created_at+interval '24 hours',clock_timestamp(),(cancel_requested OR status='cancelling'),candidate.resumed`, b.runner, ttl).
+		Scan(&b.id, &b.publicID, &b.file, &b.key.id, &b.key.team, &b.key.user, &b.logLevel, &b.deadline, &databaseNow, &b.cancelled, &b.resumed)
+	if err == nil {
+		// PostgreSQL also checks expiry at publication. Carry the remaining
+		// duration onto the gateway's clock instead of comparing wall times.
+		b.deadline = time.Now().Add(b.deadline.Sub(databaseNow))
+	}
 	return b, err
 }
 
@@ -196,12 +204,7 @@ func (g *Gateway) runQueue(ctx context.Context, b queueLease, ttl int, slots cha
 		go func() {
 			defer workers.Done()
 			for line := range pending {
-				status, body, ok := runQueueLine(ctx, admit, b, line, slots, dispatch)
-				if !ok {
-					return
-				}
-				result, failed := queueResult(line.customID, status, body)
-				cancelled, err := g.checkpointDispatchedLine(ctx, b, line.customID, result, failed, ttl)
+				cancelled, err := g.processQueueLine(ctx, admit, b, line, slots, dispatch, ttl)
 				if err != nil {
 					first.Do(func() { workErr = err })
 					cancel()
@@ -236,24 +239,56 @@ sendLines:
 	return g.finalizeQueue(ctx, b, lines, "completed")
 }
 
-func runQueueLine(ctx, admit context.Context, b queueLease, line queueLine, slots chan struct{}, dispatch queuedDispatch) (int, []byte, bool) {
+type queueReply struct {
+	status int
+	body   []byte
+}
+
+func (g *Gateway) processQueueLine(ctx, admit context.Context, b queueLease, line queueLine, slots chan struct{}, dispatch queuedDispatch, ttl int) (bool, error) {
+	reply, err := g.runQueueLine(ctx, admit, b, line, slots, dispatch)
+	if err != nil || reply == nil {
+		return false, err
+	}
+	result, failed := queueResult(line.customID, reply.status, reply.body)
+	return g.checkpointDispatchedLine(ctx, b, line.customID, result, failed, ttl)
+}
+
+// A previous owner can finish a line after the initial checkpoint scan.
+// Recheck after acquiring the slot, including on retries after a 429.
+func (g *Gateway) skipQueueLine(ctx context.Context, b queueLease, custom string) (bool, error) {
+	if !b.resumed {
+		return false, nil
+	}
+	var skip bool
+	err := g.db.QueryRowContext(ctx, `SELECT cancel_requested OR status='cancelling' OR EXISTS (
+		SELECT FROM batch_line_results WHERE batch_object_id=$1 AND custom_id=$3
+	) FROM batch_objects WHERE id=$1 AND runner_id=$2`, b.id, b.runner, custom).Scan(&skip)
+	return skip, err
+}
+
+func (g *Gateway) runQueueLine(ctx, admit context.Context, b queueLease, line queueLine, slots chan struct{}, dispatch queuedDispatch) (*queueReply, error) {
 	h := http.Header{}
 	if b.logLevel != "" {
 		h.Set("Logos-Logging", b.logLevel)
 	}
 	if _, bad := parseObject(line.body)["_logos_multipart"]; bad {
-		return 400, []byte(`{"error":{"message":"Unsupported request field '_logos_multipart'"}}`), true
+		return &queueReply{400, []byte(`{"error":{"message":"Unsupported request field '_logos_multipart'"}}`)}, nil
 	}
 	backoff := time.Second
 	for admit.Err() == nil {
 		select {
 		case slots <- struct{}{}:
 		case <-admit.Done():
-			return 0, nil, false
+			return nil, nil
 		}
+		skip, err := g.skipQueueLine(admit, b, line.customID)
 		if admit.Err() != nil {
 			<-slots
-			return 0, nil, false
+			return nil, nil
+		}
+		if err != nil || skip {
+			<-slots
+			return nil, err
 		}
 		// A cancellation request stops admissions, while an admitted attempt
 		// may finish until its own timeout or the batch completion deadline.
@@ -267,13 +302,13 @@ func runQueueLine(ctx, admit context.Context, b queueLease, line queueLine, slot
 		finish()
 		<-slots
 		if ctx.Err() != nil {
-			return 0, nil, false
+			return nil, nil
 		}
 		if timedOut {
-			return http.StatusGatewayTimeout, []byte(`{"error":{"message":"` + batchLineTimeoutMessage + `"}}`), true
+			return &queueReply{http.StatusGatewayTimeout, []byte(`{"error":{"message":"` + batchLineTimeoutMessage + `"}}`)}, nil
 		}
 		if status != 429 {
-			return status, body, true
+			return &queueReply{status, body}, nil
 		}
 		delay := backoff
 		if s, err := strconv.ParseFloat(responseHeader.Get("Retry-After"), 64); err == nil && s > 0 && s < float64(math.MaxInt64)/float64(time.Second) {
@@ -282,11 +317,11 @@ func runQueueLine(ctx, admit context.Context, b queueLease, line queueLine, slot
 		select {
 		case <-time.After(delay):
 		case <-admit.Done():
-			return 0, nil, false
+			return nil, nil
 		}
 		backoff = min(time.Minute, backoff*2)
 	}
-	return 0, nil, false
+	return nil, nil
 }
 
 func queueResult(custom string, status int, body []byte) ([]byte, bool) {
@@ -349,7 +384,11 @@ func (g *Gateway) checkpointQueue(ctx context.Context, b queueLease, custom stri
 	if err != nil {
 		return false, err
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO batch_line_results(batch_object_id,custom_id,row,finished_at) VALUES($1,$2,$3::jsonb,now()) ON CONFLICT DO NOTHING`, b.id, custom, string(row))
+	// A late insert by the predecessor has no progress count. If this owner
+	// already dispatched the same line, its own answer takes precedence.
+	res, err := tx.ExecContext(ctx, `INSERT INTO batch_line_results(batch_object_id,custom_id,row,finished_at)
+		VALUES($1,$2,$3::jsonb,now()) ON CONFLICT (batch_object_id,custom_id)
+		DO UPDATE SET row=excluded.row,finished_at=excluded.finished_at WHERE $4`, b.id, custom, string(row), b.resumed)
 	if err != nil {
 		return false, err
 	}

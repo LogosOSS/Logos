@@ -28,9 +28,10 @@ func TestQueueRateLimitRetryAndCancellation(t *testing.T) {
 		return 200, []byte(`{"x":2}`), nil
 	}
 	b := queueLease{key: gatewayKey{id: 123}, logLevel: "FULL", deadline: time.Now().Add(time.Hour)}
-	status, raw, ok := runQueueLine(t.Context(), t.Context(), b, line, slots, run)
-	if !ok || status != 200 || string(raw) != `{"x":2}` || calls.Load() != 2 {
-		t.Fatalf("status %d after %d attempts", status, calls.Load())
+	g := &Gateway{}
+	reply, err := g.runQueueLine(t.Context(), t.Context(), b, line, slots, run)
+	if err != nil || reply == nil || reply.status != 200 || string(reply.body) != `{"x":2}` || calls.Load() != 2 {
+		t.Fatalf("reply %v after %d attempts, err=%v", reply, calls.Load(), err)
 	}
 	admit, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -38,7 +39,7 @@ func TestQueueRateLimitRetryAndCancellation(t *testing.T) {
 		cancel()
 		return 429, nil, http.Header{"Retry-After": {"120"}}
 	}
-	if _, _, ok = runQueueLine(t.Context(), admit, b, line, slots, run); ok {
+	if reply, err = g.runQueueLine(t.Context(), admit, b, line, slots, run); err != nil || reply != nil {
 		t.Fatal("a stopped 429 should not produce a checkpoint")
 	}
 }
