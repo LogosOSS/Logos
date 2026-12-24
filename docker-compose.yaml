@@ -520,6 +520,8 @@ services:
       # rather than the full UI host (else the browser finds no matching passkey).
       KEYCLOAK_PASSKEY_RP_ID: "${KEYCLOAK_PASSKEY_RP_ID:-aet.cit.tum.de}"
       KEYCLOAK_PASSKEY_RP_NAME: "${KEYCLOAK_PASSKEY_RP_NAME:-Logos}"
+      # Seasonal decorations in the web application, served to the UI via /info.
+      LOGOS_SEASONAL_FEATURES_ENABLED: "${LOGOS_SEASONAL_FEATURES_ENABLED:-false}"
       # Empty default: KeycloakProperties auto-derives audience from client id.
       KEYCLOAK_AUDIENCE: "${KEYCLOAK_AUDIENCE:-}"
       KEYCLOAK_SYNC_ENABLED: "${KEYCLOAK_SYNC_ENABLED:-false}"
