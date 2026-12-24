@@ -28,16 +28,15 @@ var tunnelReads = sync.OnceValue(func() chan *socketReader {
 
 // A single copy direction owns the reader, including its completion signal.
 type socketReader struct {
-	raw        syscall.RawConn
-	pending    chan<- *socketReader
-	afterPause io.Reader
-	done       chan struct{}
-	attempt    func(uintptr) bool
-	first      bool
-	fd         int
-	buf        []byte
-	n          int
-	err        error
+	raw     syscall.RawConn
+	pending chan<- *socketReader
+	done    chan struct{}
+	attempt func(uintptr) bool
+	first   bool
+	fd      int
+	buf     []byte
+	n       int
+	err     error
 }
 
 func tunnelReader(conn *net.TCPConn) io.Reader {
@@ -48,25 +47,6 @@ func tunnelReader(conn *net.TCPConn) io.Reader {
 	r := &socketReader{raw: raw, pending: tunnelReads(), done: make(chan struct{}, 1)}
 	r.attempt = r.tryRead
 	return r
-}
-
-// A paced read consumes queued bytes or EOF immediately. End the raw
-// callback even on EAGAIN: only the ordinary TCP read after the pause
-// may wait for readiness, with the current deadline and close state.
-func pacedTunnelReader(conn *net.TCPConn) io.Reader {
-	raw, err := conn.SyscallConn()
-	if err != nil {
-		return nil
-	}
-	r := &socketReader{raw: raw, afterPause: conn}
-	r.attempt = r.readOnce
-	return r
-}
-
-func (r *socketReader) readOnce(fd uintptr) bool {
-	r.fd = int(fd)
-	r.receive()
-	return true
 }
 
 func (r *socketReader) Read(buf []byte) (int, error) {
@@ -80,10 +60,6 @@ func (r *socketReader) Read(buf []byte) (int, error) {
 	r.buf = nil
 	if err != nil {
 		return 0, err
-	}
-	if r.err == syscall.EAGAIN && r.afterPause != nil {
-		yieldBulkThread()
-		return r.afterPause.Read(buf)
 	}
 	return r.n, r.err
 }
