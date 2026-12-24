@@ -128,6 +128,9 @@ USER 10001:10001
 RUN test -r /usr/share/logos/all-MiniLM-L6-v2/1_Pooling/config.json \
  && test -r /usr/share/logos/all-MiniLM-L6-v2/model.safetensors
 
+ARG LOGOS_VERSION
+ENV LOGOS_VERSION=$LOGOS_VERSION
+
 EXPOSE 8080 50051
 
 CMD ["uvicorn", "logos.main:app", "--host", "0.0.0.0", "--port", "8080", "--ws-ping-interval", "60", "--ws-ping-timeout", "60", "--ws-max-size", "268435456"]

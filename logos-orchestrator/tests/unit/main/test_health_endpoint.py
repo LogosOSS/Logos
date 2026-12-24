@@ -61,6 +61,11 @@ class _FakeGateway:
 
 
 @pytest.fixture(autouse=True)
+def clear_build_version(monkeypatch):
+    monkeypatch.delenv("LOGOS_VERSION", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def fake_gateway(monkeypatch):
     _FakeGateway.providers = []
     _FakeGateway.calls = 0
@@ -105,6 +110,7 @@ def _health_request(client_ip: str = "203.0.113.1") -> SimpleNamespace:
 
 @pytest.mark.asyncio
 async def test_local_up_returns_200_lean_payload(monkeypatch):
+    monkeypatch.setenv("LOGOS_VERSION", "v1.2.3")
     _FakeDBManager.providers = [
         {"provider_id": 1, "name": "node-a", "provider_type": "logosnode"},
     ]
@@ -120,6 +126,7 @@ async def test_local_up_returns_200_lean_payload(monkeypatch):
 
     assert response.status_code == 200
     body = _body(response)
+    assert body["version"] == "v1.2.3"
     assert body["status"] == "UP"
     assert body["local_models"] == "UP"
     # /health stays a lean liveness signal — it is public, so the model
@@ -163,6 +170,7 @@ def _cloud(*states: str) -> list[CloudProviderHealth]:
 
 @pytest.mark.asyncio
 async def test_local_down_returns_503_and_keeps_cloud_breakdown(monkeypatch):
+    monkeypatch.setenv("LOGOS_VERSION", "v1.2.3")
     _serve(monkeypatch, local_up=False, cloud_configured=True)
     _FakeGateway.providers = _cloud("up")
 
@@ -170,6 +178,7 @@ async def test_local_down_returns_503_and_keeps_cloud_breakdown(monkeypatch):
 
     assert response.status_code == 503
     body = _body(response)
+    assert body["version"] == "v1.2.3"
     # Cloud still serves, so the instance is degraded rather than down.
     assert body["status"] == "DEGRADED"
     assert body["local_models"] == "DOWN"
