@@ -317,7 +317,7 @@ func (d database) grant(ctx context.Context, worker string, id int64) (egressGra
 	var result egressGrant
 	var hosts []byte
 	// Worker ownership and the live repository grant are read in one snapshot.
-	err := d.QueryRowContext(ctx, `SELECT s.status,s.egress_token_hash,coalesce(tr.agent_egress_hosts,'[]'::jsonb),
+	err := d.QueryRowContext(ctx, `SELECT s.status,s.egress_token_hash,`+repositoryHostsSQL+`,
 		coalesce(tr.agent_egress_unrestricted,false)
 		FROM agent_sessions s LEFT JOIN team_repositories tr ON tr.id=s.team_repository_id
 		AND tr.agent_enabled AND lower(tr.repo_slug)=lower(s.repo_slug)

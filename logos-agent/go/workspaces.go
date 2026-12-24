@@ -96,11 +96,24 @@ func (d database) deleteWorkspace(ctx context.Context, id int64) error {
 	}
 	return tx.Commit()
 }
+
+// Some records encode the array as JSON text. Decode one layer only
+// for a list of strings. Keep malformed text opaque so the grant reader
+// rejects it without breaking the list of other repositories.
+const repositoryHostsSQL = `CASE
+    WHEN jsonb_typeof(tr.agent_egress_hosts)='string'
+         AND pg_input_is_valid(tr.agent_egress_hosts #>> '{}','jsonb')
+    THEN (SELECT CASE WHEN jsonb_typeof(hosts)='array'
+                      AND NOT jsonb_path_exists(hosts,'$[*] ? (@.type() != "string")')
+                      THEN hosts ELSE tr.agent_egress_hosts END
+          FROM (SELECT (tr.agent_egress_hosts #>> '{}')::jsonb AS hosts) decoded)
+    ELSE coalesce(tr.agent_egress_hosts,'[]'::jsonb) END`
+
 func (d database) repositories(ctx context.Context) (json.RawMessage, error) {
 	var data json.RawMessage
 	err := d.QueryRowContext(ctx, `SELECT coalesce(json_agg(r),'[]') FROM (SELECT id,team_id,repo_slug,coalesce(nullif(branch,''),'main') AS branch,verification_command,
-	coalesce(agent_egress_hosts,'[]'::jsonb) AS agent_egress_hosts,coalesce(agent_egress_unrestricted,false) AS agent_egress_unrestricted,
-	coalesce(agent_may_comment,false) AS agent_may_comment FROM team_repositories WHERE agent_enabled ORDER BY id) r`).Scan(&data)
+	`+repositoryHostsSQL+` AS agent_egress_hosts,coalesce(agent_egress_unrestricted,false) AS agent_egress_unrestricted,
+	coalesce(agent_may_comment,false) AS agent_may_comment FROM team_repositories tr WHERE agent_enabled ORDER BY id) r`).Scan(&data)
 	return data, err
 }
 

@@ -100,7 +100,7 @@ func (d database) recoveryRead(ctx context.Context, worker, op string, args map[
 		if rawID == nil || slug == "" {
 			return json.RawMessage(closed), nil
 		}
-		stmt = `SELECT coalesce((SELECT jsonb_build_object('agent_egress_hosts',coalesce(tr.agent_egress_hosts,'[]'::jsonb),
+		stmt = `SELECT coalesce((SELECT jsonb_build_object('agent_egress_hosts',` + repositoryHostsSQL + `,
 			'agent_egress_unrestricted',coalesce(tr.agent_egress_unrestricted,false),'agent_may_comment',coalesce(tr.agent_may_comment,false))
 			FROM team_repositories tr WHERE tr.id=$1 AND tr.agent_enabled AND lower(tr.repo_slug)=lower($2)
 			AND EXISTS(SELECT 1 FROM agent_sessions s WHERE s.team_repository_id=tr.id AND lower(s.repo_slug)=lower(tr.repo_slug)
