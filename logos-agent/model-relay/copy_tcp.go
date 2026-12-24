@@ -145,16 +145,20 @@ func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 	if src.SetReadDeadline(lastActivity.Add(idleTimeout)) != nil {
 		return
 	}
+	var paced io.Reader
+	var paceNext bool
 	for {
-		n, readErr := reader.Read(data)
+		current := reader
+		if paceNext {
+			current, paceNext = paced, false
+		}
+		n, readErr := current.Read(data)
 		if n > 0 {
 			if written, err := dst.Write(data[:n]); err != nil || written != n {
 				return
 			}
 			now := time.Now()
-			if len(data) > small && shouldYieldBulkThread(n, now.Sub(lastActivity)) {
-				yieldBulkThread()
-			}
+			paceNext = paced != nil && shouldYieldBulkThread(n, now.Sub(lastActivity))
 			lastActivity = now
 		}
 		if readErr != nil && !renewTunnelDeadline(src, lastActivity, idleTimeout, readErr) {
@@ -173,6 +177,7 @@ func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 		if tcp, ok := reader.(*net.TCPConn); ok {
 			if release := bindBulkThread(dst); release != nil {
 				defer release()
+				paced = pacedTunnelReader(tcp)
 				data = make([]byte, 128<<10)
 				continue
 			}
