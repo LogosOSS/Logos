@@ -55,7 +55,7 @@ func (r *Registry) estimateWithDepth(provider int64, model string, prompt, depth
 	if r.coldDisabled || r.ColdGuards == nil {
 		return Readiness{}, false
 	}
-	plan := s.coldPlan(model)
+	plan := s.requestPlan(model)
 	var action string
 	var reclaim float64
 	if plan == nil {

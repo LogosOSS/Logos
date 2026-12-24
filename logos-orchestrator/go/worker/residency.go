@@ -246,7 +246,7 @@ func (r *Registry) residencyCycle(s *session, now time.Time) {
 		}) {
 			continue
 		}
-		if s.coldPlan(model) != nil {
+		if s.requestPlan(model) != nil {
 			r.wakeScheduler()
 			return
 		}

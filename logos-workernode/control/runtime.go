@@ -229,10 +229,20 @@ func (e *laneEngine) Runtime(ctx context.Context) (map[string]any, error) {
 				pub[k] = override[k]
 			}
 		}
+		// Capabilities alone do not pin the window. Decode the engine
+		// override exactly as at launch, including quoted numeric values.
+		if window := e.cfg.Engines.VLLM.Overrides[model]["max_model_len"]; window != nil {
+			pub["max_model_len"] = window
+		}
+		c, err := lane.Decode(map[string]any{"model": model, "vllm_config": pub})
+		if c.Engine.MaxLen > 0 {
+			pub["max_model_len"] = c.Engine.MaxLen
+		} else {
+			delete(pub, "max_model_len")
+		}
 		if len(pub) > 0 {
 			configured[model] = pub
 		}
-		c, err := lane.Decode(map[string]any{"model": model, "vllm_config": pub})
 		if err == nil {
 			g, source := lane.GMU(c, e.profiles[model], snap.Total/float64(max(1, len(snap.Devices))))
 			gmus[model] = map[string]any{"gpu_memory_utilization": g, "source": source}

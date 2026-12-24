@@ -251,7 +251,7 @@ func manualPlan(s *session, model string, kv int64) *coldProposal {
 		runtime["configured_vllm_by_model"], _ = json.Marshal(overrides)
 		p.Pairs = []coldKV{{MB: float64(kv), Context: ctx}}
 	}
-	proposal := d.loadPlan(runtime, s.residency.rows, model, p, mem, false)
+	proposal := d.loadPlan(runtime, s.residency.rows, model, p, mem, loadOptions{})
 	return proposal.withFreeID(s.residency.rows, false)
 }
 func (o Operations) runManual(s *session, k coldKey, m *manualLoad) {

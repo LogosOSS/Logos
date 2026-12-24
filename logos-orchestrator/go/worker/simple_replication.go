@@ -132,7 +132,7 @@ func (p *placement) replicaLoad(s *session, model string, tokens int) *coldPropo
 	if limit > 0 && len(p.rows) >= limit {
 		return nil
 	}
-	proposal := p.summary.loadPlan(s.Runtime, p.rows, model, p.profile, p.mem, true)
+	proposal := p.summary.loadPlan(s.Runtime, p.rows, model, p.profile, p.mem, loadOptions{diskFallback: true})
 	if proposal == nil {
 		return nil
 	}

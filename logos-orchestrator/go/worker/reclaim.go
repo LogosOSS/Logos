@@ -344,7 +344,7 @@ func (r *Registry) runResidency(s *session, a *residencyAction) {
 		dispatchedAt = s.statuses
 		if a.target != "" {
 			current := r.reclaim(s, a.target, time.Now(), false)
-			if s.coldPlan(a.target) != nil || current == nil || *current != *a {
+			if s.requestPlan(a.target) != nil || current == nil || *current != *a {
 				return false
 			}
 		}

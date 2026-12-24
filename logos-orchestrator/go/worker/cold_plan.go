@@ -18,6 +18,7 @@ type coldProposal struct {
 	afterWake           string // lane whose GPUs must remain independent through dispatch
 	params              map[string]any
 	hostMB              float64
+	belowFloor          int // nonzero only for a queued load below the preferred context
 }
 
 type coldProfile struct {
@@ -164,7 +165,7 @@ func availablePlacement(runtime map[string]json.RawMessage, summary coldDevices,
 	if limit > 0 && len(rows) >= limit {
 		return nil
 	}
-	p := summary.loadPlan(runtime, rows, model, profile, mem, !replica)
+	p := summary.loadPlan(runtime, rows, model, profile, mem, loadOptions{diskFallback: !replica, allowNarrow: !replica})
 	return p.withFreeID(rows, replica)
 }
 
@@ -210,8 +211,13 @@ func (summary coldDevices) canWake(l *coldLane, profile coldProfile, required fl
 	return true
 }
 
-func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, rows []coldLane, model string, profile coldProfile, mem float64, diskFallback bool) *coldProposal {
-	required := profile.hostFootprint(model, rows, profile.TP, diskFallback)
+type loadOptions struct {
+	diskFallback bool
+	allowNarrow  bool
+}
+
+func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, rows []coldLane, model string, profile coldProfile, mem float64, options loadOptions) *coldProposal {
+	required := profile.hostFootprint(model, rows, profile.TP, options.diskFallback)
 	if !hostFits(runtime, required, 0) {
 		return nil
 	}
@@ -231,9 +237,10 @@ func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, rows []c
 	}
 	_ = json.Unmarshal(runtime["startup_gmu_by_model"], &startup)
 	var configured map[string]struct {
-		GMU float64         `json:"gpu_memory_utilization"`
-		TP  int             `json:"tensor_parallel_size"`
-		KV  json.RawMessage `json:"kv_cache_memory_bytes"`
+		GMU    float64         `json:"gpu_memory_utilization"`
+		TP     int             `json:"tensor_parallel_size"`
+		KV     json.RawMessage `json:"kv_cache_memory_bytes"`
+		Window json.RawMessage `json:"max_model_len"`
 	}
 	_ = json.Unmarshal(runtime["configured_vllm_by_model"], &configured)
 	conf := configured[model]
@@ -281,6 +288,15 @@ func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, rows []c
 		}
 	}
 	kv, ok := profile.kvConfig(availableKV, pin)
+	var belowFloor int
+	windowPinned := len(conf.Window) != 0 && string(conf.Window) != "null"
+	if !ok && options.allowNarrow && pin == 0 && !windowPinned && profile.ContextFloor > 0 {
+		// The profile is a copy. Relax only its preference for context,
+		// never an explicit KV or window size or a memory constraint.
+		belowFloor = profile.minimumContext()
+		profile.ContextFloor = 0
+		kv, ok = profile.kvConfig(availableKV, pin)
+	}
 	if !ok {
 		return nil
 	}
@@ -291,7 +307,13 @@ func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, rows []c
 		devices[i] = strconv.Itoa(id)
 	}
 	id := "planner-" + laneIDSuffix(model)
-	return &coldProposal{action: "add_lane", model: model, lane: id, hostMB: required, params: map[string]any{"model": model, "lane_id": id, "vllm": true, "gpu_devices": strings.Join(devices, ","), "vllm_config": kv}}
+	return &coldProposal{
+		action: "add_lane", model: model, lane: id, hostMB: required, belowFloor: belowFloor,
+		params: map[string]any{
+			"model": model, "lane_id": id, "vllm": true,
+			"gpu_devices": strings.Join(devices, ","), "vllm_config": kv,
+		},
+	}
 }
 
 func pinnedKV(raw json.RawMessage) (float64, bool) {

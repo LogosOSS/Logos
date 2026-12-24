@@ -43,7 +43,7 @@ func (r *Registry) needsReclaim(s *session, model string, w *warmWaiter, now tim
 		if peer.cold != nil || now.Before(r.coldCooldown[coldKey{id, model}]) {
 			continue
 		}
-		if p := peer.coldPlan(model); p != nil && peer.allowsPlacement(p) && peer.actions[r.replicaCommand(p)] && r.benchmarkAllows(peer, model, p.lane, permit) {
+		if p := peer.requestPlan(model); p != nil && peer.allowsPlacement(p) && peer.actions[r.replicaCommand(p)] && r.benchmarkAllows(peer, model, p.lane, permit) {
 			return false
 		}
 	}

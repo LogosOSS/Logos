@@ -70,7 +70,17 @@ type coldCache struct {
 	plans map[string]*coldProposal
 }
 
+// Hints and replicas may only use placements meeting the preferred window.
+// Keep a single cached result per status, including failed placements.
 func (s *session) coldPlan(model string) *coldProposal {
+	p := s.requestPlan(model)
+	if p != nil && p.belowFloor > 0 {
+		return nil
+	}
+	return p
+}
+
+func (s *session) requestPlan(model string) *coldProposal {
 	if s.coldCache.epoch != s.statuses || s.coldCache.plans == nil {
 		s.coldCache = coldCache{s.statuses, map[string]*coldProposal{}}
 	}
@@ -117,18 +127,37 @@ func (r *Registry) coldCandidateLocked(model string, providers []int64, permit *
 		if err != nil || !s.HasStatus || s.cold != nil || s.calibrating || !slices.Contains(s.Capabilities, model) || !s.warm.healthy || r.cordonedLocked(id) || time.Now().Before(r.coldCooldown[coldKey{id, model}]) {
 			continue
 		}
-		p := s.coldPlan(model)
+		p := s.requestPlan(model)
+		if p != nil && p.belowFloor > 0 && !r.hasWaitingRequest(model, id) {
+			continue
+		}
 		if p == nil || !s.allowsPlacement(p) || !r.benchmarkAllows(s, model, p.lane, permit) {
 			continue
 		}
 		if !s.actions[r.replicaCommand(p)] {
 			continue
 		}
-		if best == nil || best.action != p.action && p.action == "wake_lane" || best.action == p.action && id < chosen.Provider {
+		if best == nil || p.preferredOver(best, id, chosen.Provider) {
 			best, chosen = p, s
 		}
 	}
 	return chosen, best
+}
+
+func (p *coldProposal) preferredOver(other *coldProposal, provider, otherProvider int64) bool {
+	if p.action != other.action {
+		return p.action == "wake_lane"
+	}
+	if (p.belowFloor > 0) != (other.belowFloor > 0) {
+		return p.belowFloor == 0
+	}
+	return provider < otherProvider
+}
+
+func (r *Registry) hasWaitingRequest(model string, provider int64) bool {
+	return slices.ContainsFunc(r.warmQueue[model], func(w *warmWaiter) bool {
+		return w.ctx.Err() == nil && slices.Contains(w.providers, provider)
+	})
 }
 
 func (r *Registry) stillNeedsCold(s *session, p *coldProposal) bool {
@@ -138,7 +167,7 @@ func (r *Registry) stillNeedsCold(s *session, p *coldProposal) bool {
 	if s.extra == p {
 		return r.stillWantsReplica(s, p)
 	}
-	if !r.hintWantsLocked(p, s.Provider) && !slices.ContainsFunc(r.warmQueue[p.model], func(w *warmWaiter) bool { return w.ctx.Err() == nil && slices.Contains(w.providers, s.Provider) }) {
+	if !r.hasWaitingRequest(p.model, s.Provider) && (p.belowFloor > 0 || !r.hintWantsLocked(p, s.Provider)) {
 		return false
 	}
 	if r.benchmarkHeldLocked(s.Provider, p.model, p.lane) && !slices.ContainsFunc(r.warmQueue[p.model], func(w *warmWaiter) bool {
@@ -146,7 +175,8 @@ func (r *Registry) stillNeedsCold(s *session, p *coldProposal) bool {
 	}) {
 		return false
 	}
-	return s.allowsPlacement(p) && s.recheckLoad(p, s.coldPlan(p.model))
+	current := s.requestPlan(p.model)
+	return current != nil && current.belowFloor == p.belowFloor && s.allowsPlacement(p) && s.recheckLoad(p, current)
 }
 
 type coldOutcome uint8
@@ -207,7 +237,7 @@ func (r *Registry) executeCold(ctx context.Context, s *session, p *coldProposal)
 		}
 		params = map[string]any{"lanes": rows}
 	}
-	reply, err := r.commandGuarded(ctx, s.Provider, action, params, s, func() bool {
+	reply, err := r.commandObserved(ctx, s.Provider, action, params, s, func() bool {
 		if action == "apply_lanes" {
 			rows, valid := s.desiredLaneSet("", p.params)
 			if !valid || !reflect.DeepEqual(rows, params["lanes"]) {
@@ -215,6 +245,11 @@ func (r *Registry) executeCold(ctx context.Context, s *session, p *coldProposal)
 			}
 		}
 		return r.stillNeedsCold(s, p)
+	}, func() {
+		if p.belowFloor > 0 {
+			config, _ := p.params["vllm_config"].(map[string]any)
+			log.Printf("warning: queued load uses max_model_len=%v below the preferred context of %d tokens", config["max_model_len"], p.belowFloor)
+		}
 	})
 	if errors.Is(err, errColdSuperseded) {
 		return coldSuperseded
