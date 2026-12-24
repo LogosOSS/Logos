@@ -13,6 +13,20 @@
   &-icon {
     fill: rgb(var(--color-white));
   }
+
+  &-hat-body {
+    fill: rgb(var(--color-seasonal-hat));
+  }
+
+  &-hat-shade {
+    fill: rgb(var(--color-seasonal-hat-shade));
+  }
+
+  &-hat-trim {
+    fill: rgb(var(--color-white));
+    stroke: rgb(var(--color-seasonal-trim-border));
+    stroke-width: 6;
+  }
 }
 
 .clip-rect {

@@ -1178,6 +1178,12 @@ These optional variables change the behavior of the capacity planner:
 |---|---|---|
 | `LOGOS_IDLE_SLEEP_L1_S` | `1800` | The number of seconds that a lane can stay idle before the capacity planner puts it to sleep. A locked lane never sleeps. |
 
+This optional variable changes the web application:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `LOGOS_SEASONAL_FEATURES_ENABLED` | `false` | If `true`, the logo shows a Santa hat from 24 to 26 December in the time zone of the browser. The web service sends the value on `/api/info`. Recreate the web service container after a change, then reload the page. |
+
 The hardware configuration of the worker is in its `config.yml`, never in `.env`.
 It includes the models, the lane port range and the vLLM overrides. See the
 [worker node guide](admin/worker-node.md) and the

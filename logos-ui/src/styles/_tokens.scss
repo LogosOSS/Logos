@@ -115,6 +115,10 @@
 
   // ── Constants ──
   --color-white:  255 255 255;         // text/icons on colored fills
+  // Seasonal logo decoration; drawn on the primary logo fill in both themes.
+  --color-seasonal-hat:         211 47  47;   // #D32F2F
+  --color-seasonal-hat-shade:   183 28  28;   // #B71C1C
+  --color-seasonal-trim-border: 201 209 217;  // #C9D1D9
   --shadow-color: 0 0 0;
 
   // ── Opacities ──
