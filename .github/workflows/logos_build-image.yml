@@ -3,6 +3,12 @@ name: Logos - Build image
 on:
   workflow_call:
     inputs:
+      revision:
+        required: true
+        type: string
+      pull-request:
+        type: string
+        default: ""
       image:
         required: true
         type: string
@@ -51,16 +57,16 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/logososs/${{ inputs.image }}
-          # A pull request image uses the head revision, while the workflow runs on the base.
-          labels: org.opencontainers.image.revision=${{ github.event.pull_request.head.sha || github.sha }}
+          # A pull request image uses the head revision, even when the workflow runs on main.
+          labels: org.opencontainers.image.revision=${{ inputs.revision }}
           # Main builds and pull request builds also get a tag that names their commit. The page Deployments lists
           # these tags, so a deployment can name the exact commit that runs.
           tags: |
-            type=raw,value=pr-${{ github.event.pull_request.number }},enable=${{ github.event_name == 'pull_request_target' }}
-            type=raw,value=pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }},enable=${{ github.event_name == 'pull_request_target' }}
+            type=raw,value=pr-${{ inputs.pull-request }},enable=${{ inputs.pull-request != '' }}
+            type=raw,value=pr-${{ inputs.pull-request }}-${{ inputs.revision }},enable=${{ inputs.pull-request != '' }}
             type=raw,value=latest,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
             type=raw,value=${{ github.sha }},enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-            type=semver,pattern={{version}}
+            type=semver,pattern={{version}},enable=${{ github.event_name == 'release' }}
           flavor: latest=false
 
       - name: Set up Buildx
@@ -72,7 +78,7 @@ jobs:
           # Let BuildKit fetch the public commit without a token. The Dockerfile
           # path is relative to the selected Git subdirectory.
           github-token: ""
-          context: ${{ github.server_url }}/${{ github.repository }}.git#${{ github.event.pull_request.head.sha || github.sha }}${{ inputs.context != '.' && format(':{0}', inputs.context) || '' }}
+          context: ${{ github.server_url }}/${{ github.repository }}.git#${{ inputs.revision }}${{ inputs.context != '.' && format(':{0}', inputs.context) || '' }}
           file: ${{ inputs.file }}
           platforms: linux/amd64
           push: ${{ inputs.push }}
@@ -80,5 +86,5 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: ${{ inputs.build-args }}
           provenance: mode=max
-          cache-from: ${{ inputs.cache && format('type=gha,scope={0}-{1}', inputs.cache-scope, github.event_name == 'pull_request_target' && format('pr-{0}', github.event.pull_request.number) || 'trusted') || '' }}
-          cache-to: ${{ inputs.cache && format('type=gha,scope={0}-{1},mode={2}', inputs.cache-scope, github.event_name == 'pull_request_target' && format('pr-{0}', github.event.pull_request.number) || 'trusted', inputs.cache-mode) || '' }}
+          cache-from: ${{ inputs.cache && format('type=gha,scope={0}-{1}', inputs.cache-scope, inputs.pull-request != '' && format('pr-{0}', inputs.pull-request) || 'trusted') || '' }}
+          cache-to: ${{ inputs.cache && format('type=gha,scope={0}-{1},mode={2}', inputs.cache-scope, inputs.pull-request != '' && format('pr-{0}', inputs.pull-request) || 'trusted', inputs.cache-mode) || '' }}

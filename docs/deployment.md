@@ -180,6 +180,13 @@ All images use these tags in GHCR:
 - Same-repository pull requests publish `pr-<number>` and `pr-<number>-<commit hash>`. Dependabot builds without publishing.
 - A pull request build that changes nothing of the vLLM worker does not build it again. It tags the last worker image of the pull request with the new commit.
 
+The PR workflow requests images without registry permissions.
+The **Logos - PR images** workflow on `main` checks the repository, open PR, branch and exact commit with GitHub.
+It accepts no files from the requesting workflow.
+BuildKit reads the public commit directly. The Dockerfiles receive no GitHub token.
+The publisher builds the webservice image last. The Deployments page checks its tag before it offers the build.
+Check **Logos - PR images** for publication errors. A successful request alone does not confirm publication.
+
 When a PR closes, cleanup deletes versions whose tags all belong to that PR.
 Versions with other tags remain available. Untagged manifests also remain because live image indexes can reference them.
 Cleanup uses trusted default-branch code and the workflow's `GITHUB_TOKEN`.
