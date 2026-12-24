@@ -87,4 +87,7 @@ jobs:
           build-args: ${{ inputs.build-args }}
           provenance: mode=max
           cache-from: ${{ inputs.cache && format('type=gha,scope={0}-{1}', inputs.cache-scope, inputs.pull-request != '' && format('pr-{0}', inputs.pull-request) || 'trusted') || '' }}
-          cache-to: ${{ inputs.cache && format('type=gha,scope={0}-{1},mode={2}', inputs.cache-scope, inputs.pull-request != '' && format('pr-{0}', inputs.pull-request) || 'trusted', inputs.cache-mode) || '' }}
+          # workflow_run can read the default branch cache. BuildKit fails if it attempts an export.
+          cache-to: >-
+            ${{ inputs.cache && inputs.pull-request == '' && (github.event_name == 'push' || github.event_name == 'release') &&
+            format('type=gha,scope={0}-trusted,mode={1}', inputs.cache-scope, inputs.cache-mode) || '' }}

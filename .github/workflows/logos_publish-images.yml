@@ -317,7 +317,10 @@ jobs:
           build-args: |
             GIT_SHA=${{ inputs.revision }}
           cache-from: type=gha,scope=${{ inputs.pull-request != '' && format('logos-workernode-mlx-pr-{0}', inputs.pull-request) || 'logos-workernode-mlx-trusted' }}
-          cache-to: type=gha,scope=${{ inputs.pull-request != '' && format('logos-workernode-mlx-pr-{0}', inputs.pull-request) || 'logos-workernode-mlx-trusted' }},mode=max
+          # workflow_run can read the default branch cache. BuildKit fails if it attempts an export.
+          cache-to: >-
+            ${{ inputs.pull-request == '' && (github.event_name == 'push' || github.event_name == 'release') &&
+            'type=gha,scope=logos-workernode-mlx-trusted,mode=max' || '' }}
 
   build-node-manager:
     name: Build Logos Node Manager

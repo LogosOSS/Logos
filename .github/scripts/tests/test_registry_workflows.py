@@ -309,10 +309,29 @@ class RegistryWorkflowsTest(unittest.TestCase):
         callers = workflow("logos_publish-images.yml")["jobs"]
         for job in (builder, callers["build-workernode-mlx"]):
             build = next(s for s in job["steps"] if s.get("uses", "").startswith("docker/build-push-action@"))
-            cache = build["with"]["cache-to"]
-            self.assertIn("inputs.pull-request != ''", cache)
-            self.assertIn("inputs.pull-request", cache)
-            self.assertIn("trusted", cache)
+            source = build["with"]["cache-from"]
+            self.assertIn("inputs.pull-request != ''", source)
+            self.assertIn("inputs.pull-request", source)
+            self.assertIn("trusted", source)
+            # A PR cannot populate the trusted cache, even through a reusable workflow.
+            self.assertIn("inputs.pull-request == ''", build["with"]["cache-to"])
+
+    def test_only_main_and_release_builds_export_the_actions_cache(self):
+        builder = workflow("logos_build-image.yml")["jobs"]["build"]
+        mlx = workflow("logos_publish-images.yml")["jobs"]["build-workernode-mlx"]
+        trusted = "(github.event_name == 'push' || github.event_name == 'release')"
+        for job, enabled, export in (
+            (
+                builder,
+                "inputs.cache && ",
+                "format('type=gha,scope={0}-trusted,mode={1}', inputs.cache-scope, inputs.cache-mode)",
+            ),
+            (mlx, "", "'type=gha,scope=logos-workernode-mlx-trusted,mode=max'"),
+        ):
+            step = next(s for s in job["steps"] if s.get("uses", "").startswith("docker/build-push-action@"))
+            expected = "${{ " + enabled + "inputs.pull-request == '' && " + trusted + " && " + export + " || '' }}"
+            self.assertEqual(step["with"]["cache-to"], expected)
+            self.assertNotIn("cache-mode", job)
 
     def test_every_image_gets_a_tag_that_names_its_commit(self):
         # The page Deployments deploys these tags: the full hash for main, pr-<number>-<hash> for pull requests.
