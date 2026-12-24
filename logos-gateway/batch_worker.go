@@ -32,6 +32,7 @@ type queueLine struct {
 const batchLineTimeoutMessage = "Batch line execution deadline exceeded"
 
 var errQueueAdmissionTimeout = errors.New("batch admission timed out")
+var errQueueLeaseExpired = errors.New("batch lease expired")
 
 type queueAdmission func(context.Context, queueLease, string) (bool, error)
 
@@ -144,7 +145,10 @@ func (g *Gateway) runQueue(parent context.Context, b queueLease, ttl int, slots 
 				return
 			case <-ticker.C:
 			}
-			cancelled, err := g.renewQueueLease(ctx, b, ttl)
+			// A stalled heartbeat cannot protect a checkpoint beyond its lease.
+			renew, done := context.WithTimeout(ctx, time.Duration(ttl)*time.Second)
+			cancelled, err := g.renewQueueLease(renew, b, ttl)
+			done()
 			if err != nil {
 				cancel()
 				return
@@ -154,7 +158,8 @@ func (g *Gateway) runQueue(parent context.Context, b queueLease, ttl int, slots 
 			}
 		}
 	}()
-	defer func() { cancel(); beat.Wait() }()
+	stopHeartbeat := sync.OnceFunc(func() { cancel(); beat.Wait() })
+	defer stopHeartbeat()
 	var content []byte
 	err := g.db.QueryRowContext(ctx, `SELECT f.content FROM batch_file_contents f JOIN batch_objects o ON o.id=f.batch_object_id
 		WHERE o.kind='file' AND o.execution='logos' AND o.upstream_id=$1 AND EXISTS(
@@ -212,6 +217,18 @@ func (g *Gateway) runQueue(parent context.Context, b queueLease, ttl int, slots 
 	pending := make(chan queueLine)
 	var workers sync.WaitGroup
 	var failure queueWorkerFailure
+	// A retry can observe expiry just before the heartbeat. Stop admitting
+	// lines and recover the lease only to save already dispatched replies.
+	// A competing claim wins if it has already changed the runner.
+	var draining bool
+	drain := sync.OnceValue(func() error {
+		stop()
+		renew, done := context.WithTimeout(ctx, 5*time.Second)
+		defer done()
+		_, err := g.renewQueueLease(renew, b, ttl)
+		draining = err == nil
+		return err
+	})
 	for range min(cap(slots), len(lines)) {
 		workers.Add(1)
 		go func() {
@@ -223,6 +240,12 @@ func (g *Gateway) runQueue(parent context.Context, b queueLease, ttl int, slots 
 					cancelled, err = g.checkpointQueueReply(checkpoints, b, line, reply, ttl)
 				}
 				if err != nil {
+					if errors.Is(err, errQueueLeaseExpired) {
+						if err = drain(); err == nil {
+							failure.record(sql.ErrNoRows)
+							return
+						}
+					}
 					failure.record(err)
 					if errors.Is(err, errQueueAdmissionTimeout) {
 						// A slow admission check stops new work. Keep renewing
@@ -253,6 +276,18 @@ sendLines:
 	}
 	close(pending)
 	workers.Wait()
+	if draining {
+		// Checkpoints extend the lease. Stop renewing before handing the
+		// unfinished lines back, and never shorten a successor's lease.
+		stopHeartbeat()
+		release, done := context.WithTimeout(parent, 5*time.Second)
+		defer done()
+		_, err := g.db.ExecContext(release, `UPDATE batch_objects SET lease_expires_at=clock_timestamp()
+ WHERE id=$1 AND runner_id=$2`, b.id, b.runner)
+		if err != nil {
+			failure.record(err)
+		}
+	}
 	if failure.err != nil {
 		return failure.err
 	}
@@ -319,20 +354,20 @@ func (g *Gateway) checkpointQueueReply(ctx context.Context, b queueLease, line q
 // reply from another runner may also have filled the missing checkpoint.
 func (g *Gateway) queueLineState(ctx context.Context, b queueLease, custom string) (cancelled, finished bool, err error) {
 	query := g.db.QueryRowContext
+	// An exclusive table lock can block even the first runner's plain SELECT.
+	ctx, cancel := context.WithTimeoutCause(ctx, 5*time.Second, errQueueAdmissionTimeout)
+	defer func() {
+		// PostgreSQL may report a cancelled statement instead of a
+		// context error. Preserve both the driver error and the cause.
+		if err != nil && !errors.Is(err, sql.ErrNoRows) && context.Cause(ctx) == errQueueAdmissionTimeout {
+			err = errors.Join(errQueueAdmissionTimeout, err)
+		}
+		cancel()
+	}()
 	if b.resumed {
 		// A predecessor may already hold FOR UPDATE while storing a late
 		// reply. Wait briefly, then read the result in a fresh snapshot.
 		// A single locking SELECT would still see its initial snapshot.
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeoutCause(ctx, 5*time.Second, errQueueAdmissionTimeout)
-		defer func() {
-			// PostgreSQL may report a cancelled statement instead of a
-			// context error. Preserve both the driver error and the cause.
-			if err != nil && !errors.Is(err, sql.ErrNoRows) && context.Cause(ctx) == errQueueAdmissionTimeout {
-				err = errors.Join(errQueueAdmissionTimeout, err)
-			}
-			cancel()
-		}()
 		tx, err := g.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 		if err != nil {
 			return false, false, err
@@ -343,10 +378,14 @@ func (g *Gateway) queueLineState(ctx context.Context, b queueLease, custom strin
 		}
 		query = tx.QueryRowContext
 	}
-	err = query(ctx, `SELECT cancel_requested OR status='cancelling', EXISTS (
+	var expired bool
+	err = query(ctx, `SELECT coalesce(lease_expires_at<=clock_timestamp(),true), cancel_requested OR status='cancelling', EXISTS (
   SELECT FROM batch_line_results WHERE batch_object_id=$1 AND custom_id=$3
- ) FROM batch_objects WHERE id=$1 AND runner_id=$2 AND lease_expires_at>clock_timestamp()
- AND status IN ('in_progress','cancelling')`, b.id, b.runner, custom).Scan(&cancelled, &finished)
+ ) FROM batch_objects WHERE id=$1 AND runner_id=$2
+ AND status IN ('in_progress','cancelling')`, b.id, b.runner, custom).Scan(&expired, &cancelled, &finished)
+	if err == nil && expired {
+		return false, false, errQueueLeaseExpired
+	}
 	return
 }
 
