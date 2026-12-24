@@ -457,7 +457,13 @@ jobs:
 
       - name: Collect Java libraries
         # Lets the Java analysis resolve the types the web service imports.
-        run: mvn -B -q dependency:copy-dependencies -DincludeScope=test -DoutputDirectory=target/dependency
+        # The pinned Spring Boot parent manages the plugin version. Using its
+        # coordinates avoids a repository-wide prefix lookup on the runner.
+        env:
+          MAVEN_ARGS: -Daether.transport.http.retryHandler.count=2
+        run: >-
+          ./maven-central/mvn.sh -B -q org.apache.maven.plugins:maven-dependency-plugin:copy-dependencies
+          -DincludeScope=test -DoutputDirectory=target/dependency
         working-directory: logos-webservice
 
       - name: Set up Node.js for registry tests
@@ -465,14 +471,14 @@ jobs:
         with:
           node-version-file: logos-ui/.nvmrc
 
-      - name: Test registry cleanup with coverage
+      - name: Test PR image verification and registry cleanup with coverage
         run: |
           mkdir -p .github/scripts/coverage
           node --test --experimental-test-coverage \
-            --test-coverage-include='.github/scripts/cleanup-ghcr.cjs' \
+            --test-coverage-include='.github/scripts/*.cjs' \
             --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=lcov --test-reporter-destination=.github/scripts/coverage/lcov.info \
-            .github/scripts/tests/cleanup-ghcr.test.cjs
+            .github/scripts/tests/*.test.cjs
 
       - name: Run analysis
         uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0

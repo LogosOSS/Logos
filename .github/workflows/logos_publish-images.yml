@@ -1,0 +1,463 @@
+# Only main, releases and the verified default-branch PR publisher call this workflow.
+name: Logos - Publish images
+on:
+  workflow_call:
+    inputs:
+      revision:
+        required: true
+        type: string
+      pull-request:
+        type: string
+        default: ""
+      publish:
+        required: true
+        type: boolean
+
+permissions: {}
+
+jobs:
+  check-workernode-build:
+    name: Check whether the vLLM worker must be built
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      build: ${{ steps.decision.outputs.build }}
+      previous-sha: ${{ steps.previous-build.outputs.head-sha }}
+    steps:
+      # Use the base checkout for git diff. The full history includes the
+      # same-repository head without putting any PR files on the runner.
+      - name: Fetch history for the worker comparison
+        if: ${{ inputs.pull-request != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      # A pull request keeps the same pr-<number> image tag for its lifetime.
+      # Use the commit of the last successful worker job as the baseline. This
+      # still reuses a worker that succeeded in an otherwise failed workflow,
+      # while a failed worker build is retried on the next run.
+      - name: Find previous successful worker build
+        if: ${{ inputs.pull-request != '' }}
+        id: previous-build
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PR_NUMBER: ${{ inputs.pull-request }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pullNumber = Number(process.env.PR_NUMBER);
+            const response = await github.rest.actions.listWorkflowRuns({
+              owner,
+              repo,
+              workflow_id: "logos_publish-pr.yml",
+              event: "workflow_run",
+              per_page: 100,
+            });
+
+            const tag = new RegExp(`^pr-${pullNumber}-([0-9a-f]{40})$`);
+            for (const run of response.data.workflow_runs) {
+              const match = tag.exec(run.display_title);
+              if (!match || run.id === context.runId) continue;
+              const jobs = await github.paginate(
+                github.rest.actions.listJobsForWorkflowRun,
+                { owner, repo, run_id: run.id, filter: "latest", per_page: 100 },
+              );
+              const successfulWorker = jobs.some(job =>
+                job.name.includes("Build Logos Worker Node (vLLM) / build (") &&
+                job.conclusion === "success"
+              );
+
+              if (successfulWorker) {
+                core.setOutput("head-sha", match[1]);
+                return;
+              }
+            }
+
+            core.setOutput("head-sha", "");
+
+      - name: Decide whether to build the vLLM worker
+        id: decision
+        env:
+          PR_NUMBER: ${{ inputs.pull-request }}
+          CURRENT_SHA: ${{ inputs.revision }}
+          PREVIOUS_SUCCESSFUL_SHA: ${{ steps.previous-build.outputs.head-sha }}
+          PUBLISH: ${{ inputs.publish }}
+          PULL_REQUEST_IMAGE: ghcr.io/logososs/logos-workernode-vllm:pr-${{ inputs.pull-request }}-${{ steps.previous-build.outputs.head-sha }}
+        run: |
+          set -euo pipefail
+
+          # A closed PR loses its images. Always check that a candidate still exists before reuse.
+          if [ -z "$PR_NUMBER" ] || [ -z "$PREVIOUS_SUCCESSFUL_SHA" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "Building worker: no previous successful PR build."
+            exit 0
+          fi
+
+          if ! git cat-file -e "${PREVIOUS_SUCCESSFUL_SHA}^{commit}" 2>/dev/null; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "Building worker: previous worker commit is unavailable locally."
+            exit 0
+          fi
+
+          # Compare only inputs that can change the worker image. Documentation,
+          # tests, research results, Compose files, and host configuration are
+          # excluded because Dockerfile/.dockerignore keep them out of the image.
+          if git diff --quiet "$PREVIOUS_SUCCESSFUL_SHA" "$CURRENT_SHA" -- \
+            logos-workernode/Dockerfile \
+            logos-workernode/.dockerignore \
+            logos-workernode/requirements.txt \
+            logos-workernode/requirements.lock \
+            logos-workernode/logos_worker_node \
+            logos-workernode/control \
+            ':(exclude,glob)logos-workernode/control/**/*_test.go' \
+            logos-workernode/tools \
+            ':(exclude,glob)logos-workernode/tools/**/*.md' \
+            .github/workflows/logos_publish-pr.yml \
+            .github/workflows/logos_publish-images.yml \
+            .github/workflows/logos_build-and-push-docker.yml \
+            .github/workflows/logos_build-image.yml; then
+            # A skipped build retags the exact image that we compared against, so that image has to exist. A run that
+            # published nothing, such as one of Dependabot, leaves none. Dependabot cannot publish, so it never
+            # needs one.
+            if [ "$PUBLISH" = true ] && ! docker buildx imagetools inspect "$PULL_REQUEST_IMAGE" > /dev/null; then
+              echo "build=true" >> "$GITHUB_OUTPUT"
+              echo "Building worker: $PULL_REQUEST_IMAGE cannot be read, so there is nothing to tag."
+            else
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              echo "Skipping worker: build inputs are unchanged since $PREVIOUS_SUCCESSFUL_SHA."
+            fi
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "Building worker: build inputs changed since $PREVIOUS_SUCCESSFUL_SHA."
+          fi
+
+  build-server:
+    name: Build Logos Server
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      revision: ${{ inputs.revision }}
+      pull-request: ${{ inputs.pull-request }}
+      push: ${{ inputs.publish }}
+      context: .
+      file: logos-orchestrator/Dockerfile
+      # Keep the intermediate build stages in a separate cache for each PR.
+      cache: true
+      cache-scope: logos-orchestrator
+      cache-mode: max
+      image: logos-orchestrator
+
+  build-inference-gateway:
+    name: Build Logos Inference Gateway
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      revision: ${{ inputs.revision }}
+      pull-request: ${{ inputs.pull-request }}
+      push: ${{ inputs.publish }}
+      context: logos-gateway
+      file: Dockerfile
+      cache: true
+      cache-scope: logos-gateway
+      image: logos-gateway
+
+  build-ui:
+    name: Build Logos UI
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      revision: ${{ inputs.revision }}
+      pull-request: ${{ inputs.pull-request }}
+      push: ${{ inputs.publish }}
+      context: logos-ui
+      file: Dockerfile
+      # Retain the intermediate npm and Angular build stage.
+      cache: true
+      cache-scope: logos-ui
+      cache-mode: max
+      image: logos-ui
+
+  build-db:
+    name: Build Logos DB
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      revision: ${{ inputs.revision }}
+      pull-request: ${{ inputs.pull-request }}
+      push: ${{ inputs.publish }}
+      context: db
+      file: Dockerfile
+      # min mode (the default) is sufficient: everything runs in the final
+      # stage, so the resulting image's layers are the whole cache.
+      cache: true
+      cache-scope: logos-db
+      image: logos-db
+
+  build-workernode-vllm:
+    name: Build Logos Worker Node (vLLM)
+    needs: check-workernode-build
+    if: needs.check-workernode-build.outputs.build == 'true'
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      revision: ${{ inputs.revision }}
+      pull-request: ${{ inputs.pull-request }}
+      push: ${{ inputs.publish }}
+      context: logos-workernode
+      file: Dockerfile
+      # Limit cache use for the large CUDA layers.
+      cache: true
+      cache-scope: logos-workernode-vllm
+      # The worker reports the exact commit used by BuildKit.
+      build-args: |
+        GIT_SHA=${{ inputs.revision }}
+      image: logos-workernode-vllm
+
+  # Even a reused worker needs a tag for this exact revision.
+  tag-workernode-vllm:
+    name: Tag Logos Worker Node (vLLM)
+    needs: check-workernode-build
+    if: needs.check-workernode-build.outputs.build == 'false' && inputs.pull-request != '' && inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Tag the worker image of the pull request with this commit
+        env:
+          IMAGE: ghcr.io/logososs/logos-workernode-vllm
+          PULL_REQUEST: ${{ inputs.pull-request }}
+          HEAD_SHA: ${{ inputs.revision }}
+          PREVIOUS_SHA: ${{ needs.check-workernode-build.outputs.previous-sha }}
+        run: |
+          docker buildx imagetools create \
+            --tag "$IMAGE:pr-$PULL_REQUEST-$HEAD_SHA" \
+            --tag "$IMAGE:pr-$PULL_REQUEST" \
+            "$IMAGE:pr-$PULL_REQUEST-$PREVIOUS_SHA"
+
+  build-workernode-mlx:
+    name: Build Logos Worker Node (MLX / Apple Silicon)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Log in to GitHub Container Registry
+        if: ${{ inputs.publish }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker meta
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          # Publish target for the MLX distribution image, in the same GHCR
+          # namespace as every other Logos image. Written literally because it
+          # must stay identical to the default IMAGE ref in
+          # logos-workernode/scripts/bootstrap-macos.sh — that script is
+          # the consumer, and nothing in CI catches a publish/consumer
+          # mismatch.
+          images: ghcr.io/logososs/logos-workernode-mlx
+          labels: org.opencontainers.image.revision=${{ inputs.revision }}
+          # Use the same tags as the other images.
+          tags: |
+            type=raw,value=pr-${{ inputs.pull-request }},enable=${{ inputs.pull-request != '' }}
+            type=raw,value=pr-${{ inputs.pull-request }}-${{ inputs.revision }},enable=${{ inputs.pull-request != '' }}
+            type=raw,value=latest,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+            type=raw,value=${{ github.sha }},enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{version}},enable=${{ github.event_name == 'release' }}
+          flavor: |
+            latest=false
+
+      # linux/arm64 to match the Macs that consume it. The payload is pure
+      # Python and shell, so this only spares Docker Desktop from emulating a
+      # foreign image while copying files out of it.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          github-token: ""
+          context: ${{ github.server_url }}/${{ github.repository }}.git#${{ inputs.revision }}:logos-workernode
+          file: Dockerfile.mlx
+          platforms: linux/arm64
+          push: ${{ inputs.publish }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # The commit shown as this worker's version; see the vLLM worker job.
+          build-args: |
+            GIT_SHA=${{ inputs.revision }}
+          cache-from: type=gha,scope=${{ inputs.pull-request != '' && format('logos-workernode-mlx-pr-{0}', inputs.pull-request) || 'logos-workernode-mlx-trusted' }}
+          cache-to: type=gha,scope=${{ inputs.pull-request != '' && format('logos-workernode-mlx-pr-{0}', inputs.pull-request) || 'logos-workernode-mlx-trusted' }},mode=max
+
+  build-node-manager:
+    name: Build Logos Node Manager
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      revision: ${{ inputs.revision }}
+      pull-request: ${{ inputs.pull-request }}
+      push: ${{ inputs.publish }}
+      # The repository root, because the image also carries the compose files of the commit.
+      context: .
+      file: logos-node-manager/Dockerfile
+      image: logos-node-manager
+
+  build-agent:
+    name: Build Logos Agent Runner
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      revision: ${{ inputs.revision }}
+      pull-request: ${{ inputs.pull-request }}
+      push: ${{ inputs.publish }}
+      # Built from the repository root: the Dockerfile copies paths under
+      # logos-agent, matching how the orchestrator image is built.
+      context: .
+      file: logos-agent/Dockerfile
+      image: logos-agent
+
+  build-agent-gateway:
+    name: Build Logos Agent Gateway
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      revision: ${{ inputs.revision }}
+      pull-request: ${{ inputs.pull-request }}
+      push: ${{ inputs.publish }}
+      # Built from the repository root like the other agent images: the
+      # `file` path is resolved relative to the context, so a context of the
+      # gateway's own directory would look for the Dockerfile inside itself.
+      context: .
+      file: agent-gateway/Dockerfile
+      image: logos-agent-gateway
+
+  build-rate-gateway:
+    name: Build Logos Rate Gateway
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      revision: ${{ inputs.revision }}
+      pull-request: ${{ inputs.pull-request }}
+      push: ${{ inputs.publish }}
+      # Same root context as the agent gateway: the nginx configuration and
+      # entrypoint are COPYed from rate-limit-gateway/ (and must be
+      # whitelisted in .dockerignore for that to work).
+      context: .
+      file: rate-limit-gateway/Dockerfile
+      image: logos-rate-gateway
+
+  build-agent-workspace:
+    name: Build Logos Agent Workspace
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      revision: ${{ inputs.revision }}
+      pull-request: ${{ inputs.pull-request }}
+      push: ${{ inputs.publish }}
+      context: .
+      file: logos-agent/workspace/Dockerfile
+      image: logos-agent-workspace
+
+  verify-stack:
+    name: Check stack before publication
+    # Deployments checks the webservice image to determine whether the stack is available.
+    # A worker can be built or retagged. Dependabot can skip a retag because it never pushes.
+    needs:
+      - check-workernode-build
+      - build-server
+      - build-inference-gateway
+      - build-ui
+      - build-db
+      - build-workernode-vllm
+      - tag-workernode-vllm
+      - build-workernode-mlx
+      - build-node-manager
+      - build-agent
+      - build-agent-gateway
+      - build-rate-gateway
+      - build-agent-workspace
+    if: >-
+      !cancelled() && !failure() &&
+      needs.check-workernode-build.result == 'success' &&
+      (!inputs.publish || needs.build-workernode-vllm.result == 'success' || needs.tag-workernode-vllm.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      # Recheck after the slow image builds. A PR can close or move while the worker is building.
+      - name: Require the same open pull request
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PR_NUMBER: ${{ inputs.pull-request }}
+          REVISION: ${{ inputs.revision }}
+          PUBLISH: ${{ inputs.publish }}
+        with:
+          script: |
+            if (!process.env.PR_NUMBER || process.env.PUBLISH !== 'true') return;
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo, pull_number: Number(process.env.PR_NUMBER)
+            });
+            if (pr.state !== 'open' || pr.base.ref !== 'main' ||
+                pr.head.repo?.id !== context.payload.repository.id || pr.head.sha !== process.env.REVISION) {
+              core.setFailed('The PR closed or changed during the image build.');
+            }
+
+  build-webservice:
+    name: Build Logos Webservice
+    needs: verify-stack
+    if: "!cancelled() && needs.verify-stack.result == 'success'"
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      revision: ${{ inputs.revision }}
+      pull-request: ${{ inputs.pull-request }}
+      push: ${{ inputs.publish }}
+      context: logos-webservice
+      file: Dockerfile
+      # Retain the intermediate Maven build stage.
+      cache: true
+      cache-scope: logos-webservice
+      cache-mode: max
+      image: logos-webservice
