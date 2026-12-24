@@ -159,6 +159,7 @@ func TestCloudSurface(t *testing.T) {
 	}{
 		{"GET", "/v1/models", nil, 404}, {"GET", "/v1/messages", nil, 404},
 		{"POST", "/v1/../messages", []string{valid}, 404}, {"POST", "/worker/v1/store/get_session", nil, 404},
+		{"GET", "/worker/v1/store/get_session", nil, 404}, {"GET", "/internal/agent_credentials", nil, 404},
 		{"POST", "/v1/messages", nil, 403}, {"POST", "/v1/messages", []string{"Bearer short"}, 403},
 		{"POST", "/v1/messages", []string{valid, valid}, 403},
 	} {
