@@ -12,11 +12,8 @@ Read this page first if the documentation is not clear. For diagrams of the
 system, see [System Design](./system-design). The diagrams show the top-level
 design, the deployment, the data model, and the request flow.
 
-Logos is an LLM engineering platform. A client calls Logos like an OpenAI
-endpoint (`/v1/chat/completions`, `/v1/models`, …). Logos sends the request to
-one of two kinds of backend: a cloud provider or a self-hosted GPU worker.
-Logos does logging, billing, policy checks, and scheduling between the client
-and the backend.
+Logos connects applications to cloud models and local GPU workers.
+It checks access and budgets, selects a deployment, and records usage.
 
 ## Subsystem Decomposition
 
@@ -33,20 +30,20 @@ A Logos environment can use these hosts:
 | Subsystem | Directory | What it is |
 |---|---|---|
 | **Web service** | `logos-webservice/` | Spring Boot service for identity, billing, statistics, management APIs and Liquibase schema migrations. |
-| **Inference gateway** | `logos-gateway/` | Go service for `/v1`, `/openai` and `/jobs`. It authenticates API keys, checks budgets and sends named cloud requests to their providers. The orchestrator handles automatic model selection and local GPU deployments. Traefik balances traffic across gateway replicas. |
-| **Orchestrator** | `logos-orchestrator/` | FastAPI service (single instance). It selects models for automatic routing and schedules **local** (logosnode) work. It holds the registry of connected worker nodes. It sends each request to the chosen provider. The Go gateway handles requests that name a model and use a cloud deployment. |
-| **UI** | `logos-ui/` | The Angular admin frontend. The same Traefik instance that serves the API also serves the UI. |
+| **Inference gateway** | `logos-gateway/` | Go service for `/v1`, `/v2`, `/openai` and `/jobs`. It authenticates API keys, checks budgets and sends named cloud requests to their providers. The orchestrator handles automatic model selection and local GPU deployments. Traefik balances traffic across gateway replicas. |
+| **Orchestrator** | `logos-orchestrator/` | Go service. It selects models for automatic routing and schedules **local** (logosnode) work. It holds the registry of connected worker nodes. It sends each request to the chosen provider. The Go gateway handles requests that name a model and use a cloud deployment. |
+| **UI** | `logos-ui/` | The Angular web application. The same Traefik instance that serves the API also serves the UI. |
 | **Database** | `db/` | PostgreSQL 17 plus `pg_cron`. The Liquibase changelogs of the web service are the source of truth for the schema. |
 | **Keycloak** | `keycloak/` | The OpenID Connect provider for login. The development stack includes its own Keycloak. A production deployment uses the existing identity provider of the organisation. |
-| **Traefik** | (compose file) | The reverse proxy in front of all other services. It does TLS (Let's Encrypt in production) and path-based routing, which puts the UI and the API on one domain. Inference paths (`/v1`, `/openai`, `/jobs`) go to the Go gateway. Management API paths go to the web service. Worker control routes that need the live registry stay on the orchestrator. |
-| **Rate-limit gateway** | `rate-limit-gateway/` | An nginx front door in front of Traefik. It enforces request budgets for each IP address. This is the first layer of the two-layer rate limiting (per IP address here, per service in Traefik; see [deployment](../deployment.md#security--rate-limiting)). |
+| **Traefik** | (compose file) | The reverse proxy in front of all other services. It does TLS (Let's Encrypt in production) and path-based routing, which puts the UI and the API on one domain. Inference paths (`/v1`, `/v2`, `/openai`, `/jobs`) go to the Go gateway. Management API paths go to the web service. Worker control routes that need the live registry stay on the orchestrator. |
+| **Rate-limit gateway** | `rate-limit-gateway/` | Traefik sends each public request to nginx for the per-IP check. nginx returns approved requests to the internal Traefik entry point. See [rate limits](../deployment.md#security--rate-limiting). |
 
 ### Worker Node (Separate Machine)
 
 | Subsystem | Directory | What it is |
 |---|---|---|
-| **Worker node** | `logos-workernode/` | The outbound worker for local inference. It runs one **lane** (a `vllm serve` process) for each configured model. It keeps a WebSocket session open to the orchestrator. It reports the runtime state, so that the orchestrator can schedule against warm and cold capacity. It also calibrates the model memory profiles automatically. |
-| **Node manager** | `logos-node-manager/` | An optional service on a worker host. It replaces the worker container with a new image and checks the new container. If the new container does not become healthy, it starts the previous version again. On a worker that drains, it first asks the orchestrator to cordon the worker, so that the requests that run on it finish. |
+| **Worker node** | `logos-workernode/` | The Go controller manages local inference in the Linux container. It runs one **lane** (a `vllm serve` process) for each configured model. It keeps a WebSocket session open to the orchestrator. It reports the runtime state, so that the orchestrator can schedule against warm and cold capacity. It also calibrates the model memory profiles automatically. |
+| **Node manager** | `logos-node-manager/` | An optional Go service on a worker host. It replaces the worker container with a new image and checks the new container. If the new container does not become healthy, it starts the previous version again. On a worker that drains, it first asks the orchestrator to cordon the worker, so that the requests that run on it finish. |
 
 <a id="agent-stack-optional-core-node" />
 
@@ -63,18 +60,21 @@ The [worker runbook](../admin/agent-worker.md) covers the connection and the tra
 
 These internal engineering references are optional. You do not need them to use Logos:
 the
-[request pipeline reference](https://github.com/LogosOSS/Logos/blob/main/logos-orchestrator/src/logos/pipeline/README.md),
+[request pipeline reference](https://github.com/LogosOSS/Logos/blob/main/logos-orchestrator/README.md),
 the [agent runner README](https://github.com/LogosOSS/Logos/blob/main/logos-agent/README.md),
 and the [worker node guide](https://github.com/LogosOSS/Logos/blob/main/logos-workernode/AGENTS.md).
 
 ## Request Routing and Replication
 
 The structural diagrams (top-level, deployment, data model, inference paths)
-are on [System Design](./system-design). The diagram shows how Traefik routes inference and management requests to separate services.
+are on [System Design](./system-design). The arrows show which service starts each connection. A worker opens a WebSocket.
+The orchestrator uses the same connection to send work to the worker.
+If the orchestrator selects a cloud model, it sends the request back to the gateway.
+The gateway calls the provider. The dashed boxes show optional agent services.
 
 <img
   src={useBaseUrl('/img/architecture.svg')}
-  alt="Traefik routes inference to Go gateway replicas and management traffic to the web service. Each gateway can call a cloud provider or the orchestrator."
+  alt="The gateway calls a cloud provider or asks the orchestrator to select a model or GPU. Workers connect to the orchestrator."
   style={{width: '100%', height: 'auto'}}
 />
 
@@ -84,7 +84,7 @@ This design has three properties:
   It does not need an inbound port, so a worker behind a NAT or a firewall
   works without a change. All control messages (sleep, wake, calibrate, lane
   changes) use this connection.
-- **The client sees one domain.** Traefik routes `/v1`, `/openai` and `/jobs` to the inference gateway.
+- **The client sees one domain.** Traefik routes `/v1`, `/v2`, `/openai` and `/jobs` to the inference gateway.
   Management requests go to the web service. Worker control routes that need the live registry go to the orchestrator.
 - **Inference replicas share traffic.** Traefik distributes requests across `logos-gateway` replicas.
   The replicas share their cloud rate limits in Valkey. If a replica stops, its open streams end.

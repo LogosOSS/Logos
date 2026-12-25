@@ -337,6 +337,7 @@ jobs:
       context: .
       file: logos-node-manager/Dockerfile
       image: logos-node-manager
+      build-args: AGENT_IMAGE_LAYOUT=split
 
   build-agent:
     name: Build Logos Agent Runner
@@ -353,6 +354,34 @@ jobs:
       context: .
       file: logos-agent/Dockerfile
       image: logos-agent
+
+  build-agent-core:
+    name: Build Logos Agent Core
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      revision: ${{ inputs.revision }}
+      pull-request: ${{ inputs.pull-request }}
+      push: ${{ inputs.publish }}
+      context: ./logos-agent/go
+      file: Dockerfile
+      image: logos-agent-core
+
+  build-agent-model-relay:
+    name: Build Logos Agent Model Relay
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      revision: ${{ inputs.revision }}
+      pull-request: ${{ inputs.pull-request }}
+      push: ${{ inputs.publish }}
+      context: ./logos-agent/model-relay
+      file: Dockerfile
+      image: logos-agent-model-relay
 
   build-agent-gateway:
     name: Build Logos Agent Gateway
@@ -417,6 +446,8 @@ jobs:
       - build-workernode-mlx
       - build-node-manager
       - build-agent
+      - build-agent-core
+      - build-agent-model-relay
       - build-agent-gateway
       - build-rate-gateway
       - build-agent-workspace

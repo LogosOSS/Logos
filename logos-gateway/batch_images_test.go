@@ -138,7 +138,7 @@ func checkDirectImageBatches(t *testing.T, g *Gateway, key gatewayKey, policy ad
 		r.Header.Set("X-Logos-Batch-Execution", mode)
 		r.Header.Set("Content-Type", media)
 		w := httptest.NewRecorder()
-		if !g.serveBatch(w, r, k, policy, body, time.Now()) || w.Code != code {
+		if !g.serveBatch(w, r, k, policy, time.Now()) || w.Code != code {
 			t.Fatalf("%s %s: got %d expected %d, %.300s", method, path, w.Code, code, w.Body.String())
 		}
 		return w.Body.Bytes()
@@ -157,7 +157,13 @@ func checkDirectImageBatches(t *testing.T, g *Gateway, key gatewayKey, policy ad
 	if e := upload("provider", 400); batchText(parseObject(e["error"])["code"]) != "model_not_available_for_batch" {
 		t.Fatal(e)
 	}
-	f := upload("auto", 200)
+	// Reverse lexical order to distinguish the input order from an ID sort.
+	ordered := line + "\n" + strings.Replace(line, "coast", "bay", 1)
+	localRaw, localMedia, err := batchMultipart(&batchUpload{filename: "images.jsonl", content: []byte(ordered)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := parseObject(ask(key, "POST", "/v1/files", "auto", localMedia, localRaw, 200))
 	if batchText(f["logos_execution"]) != "logos" {
 		t.Fatal("unconfirmed image batch went upstream")
 	}
@@ -187,7 +193,11 @@ func checkDirectImageBatches(t *testing.T, g *Gateway, key gatewayKey, policy ad
 	ask(foreign, "GET", output+"/content", "", "", nil, 404)
 	details := parseObject(ask(key, "GET", output, "", "", nil, 200))
 	result := ask(key, "GET", output+"/content", "", "", nil, 200)
-	if batchText(parseObject(result)["custom_id"]) != "coast" || !bytes.Contains(result, []byte(image)) || string(details["bytes"]) != strconv.Itoa(len(result)) {
+	rows := bytes.Split(bytes.TrimSpace(result), []byte("\n"))
+	if len(rows) != 2 || batchText(parseObject(rows[0])["custom_id"]) != "coast" || batchText(parseObject(rows[1])["custom_id"]) != "bay" {
+		t.Fatal("image output lost the input order")
+	}
+	if !bytes.Contains(rows[0], []byte(image)) || !bytes.Contains(rows[1], []byte(image)) || string(details["bytes"]) != strconv.Itoa(len(result)) {
 		t.Fatalf("wrong result, got %d bytes", len(result))
 	}
 	ask(key, "DELETE", output, "", "", nil, 200)

@@ -1,0 +1,117 @@
+{
+  "base": "cfd5f149ea230b58c5611e14ed18e03e98bdb9b6",
+  "rounds": [
+    {
+      "arm": "python",
+      "sync_completion_p50_ms": 48.249979,
+      "sync_completion_p95_ms": 51.78914819999999,
+      "sync_completion_p99_ms": 61.842883209999975,
+      "sync_rps": 80.72141403767311,
+      "jobs_completion_p50_ms": 82.2607085,
+      "jobs_completion_p95_ms": 137.13939374999995,
+      "jobs_completion_p99_ms": 154.84869070999997,
+      "jobs_rps": 48.58518266574543
+    },
+    {
+      "arm": "go",
+      "sync_completion_p50_ms": 48.8307085,
+      "sync_completion_p95_ms": 50.23241255,
+      "sync_completion_p99_ms": 57.23620445999997,
+      "sync_rps": 81.09868011112475,
+      "jobs_completion_p50_ms": 55.674958,
+      "jobs_completion_p95_ms": 60.161439249999994,
+      "jobs_completion_p99_ms": 66.37701145999999,
+      "jobs_rps": 70.11766072145595
+    },
+    {
+      "arm": "go",
+      "sync_completion_p50_ms": 48.0097085,
+      "sync_completion_p95_ms": 49.20516705,
+      "sync_completion_p99_ms": 57.93346386999997,
+      "sync_rps": 82.18383857716496,
+      "jobs_completion_p50_ms": 55.781792,
+      "jobs_completion_p95_ms": 61.56430889999999,
+      "jobs_completion_p99_ms": 65.15917788,
+      "jobs_rps": 72.53229750442816
+    },
+    {
+      "arm": "python",
+      "sync_completion_p50_ms": 47.7159165,
+      "sync_completion_p95_ms": 50.313099949999994,
+      "sync_completion_p99_ms": 56.757641209999974,
+      "sync_rps": 83.08409004234623,
+      "jobs_completion_p50_ms": 76.528958,
+      "jobs_completion_p95_ms": 99.94574724999998,
+      "jobs_completion_p99_ms": 105.75357624999997,
+      "jobs_rps": 57.70487204389583
+    },
+    {
+      "arm": "python",
+      "sync_completion_p50_ms": 47.489604,
+      "sync_completion_p95_ms": 49.92815434999999,
+      "sync_completion_p99_ms": 55.49583308999998,
+      "sync_rps": 82.91208402401799,
+      "jobs_completion_p50_ms": 74.5188125,
+      "jobs_completion_p95_ms": 87.2249411,
+      "jobs_completion_p99_ms": 100.32099890999996,
+      "jobs_rps": 59.17898860513845
+    },
+    {
+      "arm": "go",
+      "sync_completion_p50_ms": 47.9648755,
+      "sync_completion_p95_ms": 50.00922224999999,
+      "sync_completion_p99_ms": 58.026572289999976,
+      "sync_rps": 81.57395238266088,
+      "jobs_completion_p50_ms": 57.8140625,
+      "jobs_completion_p95_ms": 62.80848935,
+      "jobs_completion_p99_ms": 69.27045312999998,
+      "jobs_rps": 68.83930253141617
+    }
+  ],
+  "median": {
+    "go": {
+      "sync_completion_p50_ms": 48.0097085,
+      "sync_completion_p95_ms": 50.00922224999999,
+      "sync_completion_p99_ms": 57.93346386999997,
+      "sync_rps": 81.57395238266088,
+      "jobs_completion_p50_ms": 55.781792,
+      "jobs_completion_p95_ms": 61.56430889999999,
+      "jobs_completion_p99_ms": 66.37701145999999,
+      "jobs_rps": 70.11766072145595
+    },
+    "python": {
+      "sync_completion_p50_ms": 47.7159165,
+      "sync_completion_p95_ms": 50.313099949999994,
+      "sync_completion_p99_ms": 56.757641209999974,
+      "sync_rps": 82.91208402401799,
+      "jobs_completion_p50_ms": 76.528958,
+      "jobs_completion_p95_ms": 99.94574724999998,
+      "jobs_completion_p99_ms": 105.75357624999997,
+      "jobs_rps": 57.70487204389583
+    }
+  },
+  "settled": 816,
+  "regressions": [],
+  "images": {
+    "worker_fixture": "sha256:08d75c29f0102b87b363a575c59c72a7d2c9ceea0ca9bffc594a96fcb1f93aa7",
+    "python_controller": "sha256:96884ead0765c48a67ad5fe55cf77a50fccea6c279bc99f6c295986a71d711a6",
+    "go_controller": "sha256:c0072df4ef7dae68b0d1f061355c391866ae6c34f85a95e3fcb84e3a266223a9"
+  },
+  "reference_source_trees": {
+    "logos-orchestrator/src": "e65278018d04740208041ca6a03ce7663b5a2027",
+    "logos-workernode/logos_worker_node": "176cf812ac012a3a0835e5183ff4649b3c525a7f"
+  },
+  "go_worker_sha256": "b62e58202eceac97e21b781b70bf9cc9734bfce6cd4953425d41a62504fc4cac",
+  "aisim_sha256": "67b028a34714dc780a0924c7451bedf85f0ace0c6102e70ec98fb98ca501bf08",
+  "lane_fixture_sha256": {
+    "fake_vllm/native.py": "3d20628168477b4654974b2b25de18192460bddbf9e94070c51e2ec64e52d65a",
+    "fake_vllm/structured.py": "bf94fee5a0642135a29a2b90a9f2cff201a9b26593a41aacbae9c51574bd88e7",
+    "gpusim/server.py": "5de05b34a2204befcc95f33a0c2fb78cd6d40f069a5cf17b6bbcc2f662c2fd4a"
+  },
+  "cpu_sets": {
+    "controller": "12,13",
+    "worker": "6,7",
+    "client": "8,9"
+  },
+  "concurrency": 4
+}

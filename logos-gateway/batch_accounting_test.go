@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -140,6 +141,47 @@ func TestLegacyTextSettlementSurvivesDeletedInput(t *testing.T) {
 	}
 }
 
+func TestBatchUploadEmptyFilename(t *testing.T) {
+	const file = `name="file"; filename=""`
+	const named = `name="file"; filename="job.jsonl"`
+	const line = `{"custom_id":"one","method":"POST","url":"/v1/responses","body":{"model":"demo"}}`
+	for _, tc := range []struct {
+		name  string
+		parts []string
+		want  int
+	}{
+		{"unnamed file", []string{file}, 200},
+		{"omitted filename", []string{`name="file"`}, 400},
+		{"wrong field", []string{`name="other"; filename=""`}, 400},
+		{"unnamed then named", []string{file, named}, 400},
+		{"named then unnamed", []string{named, file}, 400},
+		{"extra file in another field", []string{named, `name="other"; filename=""`}, 400},
+		{"unnamed file over limit", []string{file}, 413},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.want == 413 {
+				t.Setenv("LOGOS_MAX_BATCH_FILE_BYTES", "32")
+			}
+			var body bytes.Buffer
+			body.WriteString("--form\r\nContent-Disposition: form-data; name=purpose\r\n\r\nbatch\r\n")
+			for _, part := range tc.parts {
+				fmt.Fprintf(&body, "--form\r\nContent-Disposition: form-data; %s\r\nContent-Type: application/jsonl\r\n\r\n%s\r\n", part, line)
+			}
+			body.WriteString("--form--\r\n")
+			u, err := readUpload(body.Bytes(), "multipart/form-data; boundary=form")
+			if tc.want != 200 {
+				if f, ok := err.(*batchError); !ok || f.status != tc.want {
+					t.Fatalf("got %v, want HTTP %d", err, tc.want)
+				}
+				return
+			}
+			if err != nil || u.filename != "batch.jsonl" || u.media != "application/jsonl" || string(u.content) != line {
+				t.Fatalf("unnamed file was not preserved: %v", err)
+			}
+		})
+	}
+}
+
 func TestBatchUploadLimitsAndPurpose(t *testing.T) {
 	upload := &batchUpload{filename: "input.jsonl", metadata: `{"group":"import"}`, content: []byte(strings.Repeat("x", 200))}
 	raw, media, err := batchMultipart(upload)
@@ -158,6 +200,8 @@ func TestBatchUploadLimitsAndPurpose(t *testing.T) {
 		{"file", "LOGOS_MAX_BATCH_FILE_BYTES", "128", media, raw, 413},
 		{"envelope", "LOGOS_MAX_BATCH_REQUEST_BYTES", "128", media, raw, 413},
 		{"missing file", "", "", media, []byte{}, 400},
+		{"truncated file", "", "", media, raw[:bytes.Index(raw, upload.content)+12], 400},
+		{"truncated form field", "", "", media, raw[:bytes.Index(raw, []byte(upload.metadata))+4], 400},
 		{"wrong format", "", "", "application/json", raw, 415},
 		{"invalid purpose", "", "", media, []byte(strings.Replace(string(raw), "\r\n\r\nbatch\r\n", "\r\n\r\nother\r\n", 1)), 400},
 	} {
@@ -177,16 +221,26 @@ func checkQueueFileLifecycle(t *testing.T, g *Gateway, k gatewayKey, policy admi
 	buf []byte, media string, ask func(gatewayKey, string, string, []byte, string, int) string) {
 	t.Helper()
 	ctx := t.Context()
-	req := httptest.NewRequest("POST", "/v1/files", nil)
+	uploadKey := k
+	uploadKey.level = "FULL"
+	req := httptest.NewRequest("POST", "/v1/files", bytes.NewReader(buf))
 	req.Header.Set("Content-Type", media)
 	req.Header.Set("X-Logos-Batch-Execution", "logos")
 	res := httptest.NewRecorder()
-	if !g.serveBatch(res, req, k, policy, buf, time.Now()) || res.Code != 200 {
+	if !g.serveBatch(res, req, uploadKey, policy, time.Now()) || res.Code != 200 {
 		t.Fatalf("queue upload returned %d: %s", res.Code, res.Body.String())
 	}
 	file := batchText(parseObject(res.Body.Bytes())["id"])
 	if file == "" {
 		t.Fatal("queue file ID missing")
+	}
+	var uploadSummary bool
+	err := g.db.QueryRowContext(ctx, `SELECT privacy_level='FULL' AND input_payload->>'execution'='logos'
+ AND input_payload->>'requests'='1' AND input_payload->'model_ids'=jsonb_build_array((SELECT id FROM models WHERE name='ci-model'))
+ AND NOT (input_payload::text LIKE '%messages%')
+ FROM log_entry WHERE api_key_id=$1 AND request_id LIKE 'batch-api-%' ORDER BY id DESC LIMIT 1`, k.id).Scan(&uploadSummary)
+	if err != nil || !uploadSummary {
+		t.Errorf("missing or unsafe upload summary: %v %v", uploadSummary, err)
 	}
 	path := "/v1/files/" + file
 	details := parseObject([]byte(ask(k, "GET", path, nil, "", 200)))
@@ -202,7 +256,20 @@ func checkQueueFileLifecycle(t *testing.T, g *Gateway, k gatewayKey, policy admi
 		ask(k, "POST", "/v1/batches", input, "application/json", 400)
 	}
 	input := []byte(fmt.Sprintf(`{"input_file_id":%q,"endpoint":"/v1/chat/completions","completion_window":"24h","metadata":{"source":"sdk"}}`, file))
-	batch := parseObject([]byte(ask(k, "POST", "/v1/batches", input, "application/json", 200)))
+	create := httptest.NewRequest("POST", "/v1/batches", bytes.NewReader(input))
+	create.Header.Set("Logos-Logging", "YES")
+	response := httptest.NewRecorder()
+	if !g.serveBatch(response, create, uploadKey, policy, time.Now()) || response.Code != 200 {
+		t.Fatalf("create local batch: %d %s", response.Code, response.Body.String())
+	}
+	batch := parseObject(response.Body.Bytes())
+	var created bool
+	err = g.db.QueryRowContext(ctx, `SELECT b.log_level='FULL' AND le.privacy_level='FULL' AND le.input_payload->>'input_file_id'=b.input_file_id
+ FROM batch_objects b JOIN log_entry le ON le.api_key_id=b.api_key_id
+ WHERE b.kind='batch' AND b.upstream_id=$1 AND le.request_id LIKE 'batch-api-%' ORDER BY le.id DESC LIMIT 1`, batchText(batch["id"])).Scan(&created)
+	if err != nil || !created {
+		t.Errorf("creation log and batch consent differ: %t %v", created, err)
+	}
 	batchPath := "/v1/batches/" + batchText(batch["id"])
 	if batchText(parseObject(batch["metadata"])["source"]) != "sdk" {
 		t.Fatalf("batch lost caller metadata: %s", batch)
@@ -212,17 +279,49 @@ func checkQueueFileLifecycle(t *testing.T, g *Gateway, k gatewayKey, policy admi
 	if batchText(cancelled["status"]) != "cancelling" {
 		t.Fatalf("cancel status: %s", cancelled)
 	}
-	cancelLease, err := g.claimQueue(ctx, 120)
-	if err != nil || cancelLease.publicID != batchText(batch["id"]) {
-		t.Fatalf("acquiring cancellation: %v", err)
-	}
-	if err := g.runQueue(ctx, cancelLease, 120, make(chan struct{}, 1), g.executeQueued); err != nil {
-		t.Fatal(err)
-	}
+	finishQueueCancellation(t, g, batchText(batch["id"]))
 	final := parseObject([]byte(ask(k, "GET", batchPath, nil, "", 200)))
 	if batchText(final["status"]) != "cancelled" || string(final["cancelled_at"]) == "null" {
 		t.Fatalf("cancelled batch: %s", final)
 	}
 	ask(k, "DELETE", path, nil, "", 200)
 	ask(k, "GET", path+"/content", nil, "", 404)
+}
+
+func TestBatchUploadSummaryCountsRequestsWithoutKeepingPrompts(t *testing.T) {
+	content := []byte(`{"custom_id":"a","url":"/v1/responses","body":{"model":"Text","input":"private prompt","tools":[{"type":"image_generation","model":"Image"}]}}
+
+{"custom_id":"b","url":"/v1/responses","body":{"model":"text","input":"private prompt"}}`)
+	catalog := map[string]batchModel{"text": {id: 7, name: "Text"}, "image": {id: 8, name: "Image"}}
+	for _, level := range []string{"FULL", "BILLING"} {
+		audit := &batchAudit{}
+		names, err := audit.inspectUpload(content, level)
+		if err != nil || len(names) != 2 {
+			t.Fatal(names, err)
+		}
+		upload := &batchUpload{filename: "fixture.jsonl", content: content, models: names}
+		audit.upload(upload, 1, catalog)
+		if level == "BILLING" {
+			if audit.summary != nil || audit.directModels != nil {
+				t.Fatal("billing-only request retained upload metadata")
+			}
+			continue
+		}
+		got := parseObject(audit.summary)
+		if string(got["requests"]) != "2" || string(got["model_ids"]) != "[7]" || string(got["models"]) != `["Image","Text"]` || batchText(got["execution"]) != "provider" || strings.Contains(string(audit.summary), "private prompt") {
+			t.Fatalf("unexpected upload summary: %s", audit.summary)
+		}
+	}
+}
+
+func finishQueueCancellation(t *testing.T, g *Gateway, batchID string) {
+	t.Helper()
+	ctx := t.Context()
+	cancelLease, err := g.claimQueue(ctx, 120)
+	if err != nil || cancelLease.publicID != batchID {
+		t.Fatalf("acquiring cancellation: %v", err)
+	}
+	if err := g.runQueue(ctx, cancelLease, 120, make(chan struct{}, 1), g.executeQueuedInSlot); err != nil {
+		t.Fatal(err)
+	}
 }

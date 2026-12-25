@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/lib/pq"
+	"logos.local/gateway/answerreuse"
+	"logos.local/gateway/minilm"
 )
 
 // Python reference: SentenceTransformer at the pinned image revision, CPU FP32,
@@ -34,10 +36,10 @@ func referenceQuestions(t *testing.T) []goldenEmbedding {
 func referenceVector(t *testing.T, encoded string) []float32 {
 	t.Helper()
 	buf, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil || len(buf) != 4*miniWidth {
+	if err != nil || len(buf) != 4*minilm.Width {
 		t.Fatal("invalid reference embedding", err)
 	}
-	v := make([]float32, miniWidth)
+	v := make([]float32, minilm.Width)
 	for i := range v {
 		v[i] = math.Float32frombits(binary.LittleEndian.Uint32(buf[i*4:]))
 	}
@@ -48,16 +50,16 @@ func TestMiniLMReferenceEmbeddings(t *testing.T) {
 	if dir == "" {
 		t.Skip("set LOGOS_ANSWER_ENCODER_DIR to the pinned model directory")
 	}
-	model, err := loadMiniEncoder(dir)
+	model, err := minilm.Load(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range referenceQuestions(t) {
 		text := "query: " + tc.NFD
-		if ids := model.tokenize(text); !slices.Equal(ids, tc.IDs) {
+		if ids := model.Tokenize(text); !slices.Equal(ids, tc.IDs) {
 			t.Errorf("%q tokens %v, want %v", tc.Text, ids, tc.IDs)
 		}
-		v, err := model.encode(t.Context(), text)
+		v, err := model.Encode(t.Context(), text)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,8 +68,8 @@ func TestMiniLMReferenceEmbeddings(t *testing.T) {
 		for i, value := range want {
 			worst = max(worst, math.Abs(float64(v[i]-value)))
 		}
-		if worst > 1e-5 || miniDot(want, v) < 0.99999 {
-			t.Errorf("%q maximum coordinate error %g, cosine %g", tc.Text, worst, miniDot(want, v))
+		if worst > 1e-5 || minilm.Dot(want, v) < 0.99999 {
+			t.Errorf("%q maximum coordinate error %g, cosine %g", tc.Text, worst, minilm.Dot(want, v))
 		}
 	}
 }
@@ -87,12 +89,12 @@ func TestMiniLMSemanticAnswerReuse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	hit, err := g.lookupCached(t.Context(), scope, cases[1].Text)
-	if err != nil || !hit.agreed || hit.score < 0.85 || hit.answer != "Track your package" {
+	hit, err := answerreuse.Lookup(t.Context(), g.db, g.encoder.encode, scope, cases[1].Text)
+	if err != nil || !hit.Agreed || hit.Score < 0.85 || hit.Text != "Track your package" {
 		t.Fatalf("paraphrase: %+v, %v", hit, err)
 	}
-	miss, err := g.lookupCached(t.Context(), scope, cases[5].Text)
-	if err != nil || miss.score >= 0.85 {
+	miss, err := answerreuse.Lookup(t.Context(), g.db, g.encoder.encode, scope, cases[5].Text)
+	if err != nil || miss.Score >= 0.85 {
 		t.Fatalf("unrelated question: %+v, %v", miss, err)
 	}
 }

@@ -29,11 +29,12 @@ from logos_worker_node.logos_bridge import LogosBridgeClient
 from logos_worker_node.metal import MetalMetricsCollector, is_metal_backend, supports_gpu_host_reboot
 from logos_worker_node.model_cache import ModelRamCache, _DisabledModelRamCache, create_model_cache
 from logos_worker_node.model_profiles import ModelProfileRegistry
-from logos_worker_node.models import HF_REDUNDANT_WEIGHT_PATTERNS, ProcessState, model_can_sleep
+from logos_worker_node.models import ProcessState, model_can_sleep
 from logos_worker_node.node_config import apply_node_config, entries_from_yaml_file, plans_from_app_config, yaml_drift
 from logos_worker_node.node_settings import apply_node_settings, settings_from_yaml_file
 from logos_worker_node.profile_fingerprint import node_calibration_keys, node_config_fingerprints, node_slice_gpu_counts
 from logos_worker_node.runtime import SERVICE_VERSION, _build_host_memory_summary, existing_volume_path
+from logos_worker_node.vllm_launch import HF_REDUNDANT_WEIGHT_PATTERNS
 
 logging.basicConfig(
     level=logging.INFO,

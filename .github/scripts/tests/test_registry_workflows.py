@@ -246,6 +246,50 @@ class RegistryWorkflowsTest(unittest.TestCase):
                     )
                     self.assertEqual(output.read_text().strip(), f"build={expected}")
 
+    def test_agent_image_layout_matches_the_publisher(self):
+        jobs = workflow("logos_publish-images.yml")["jobs"]
+        manager = jobs["build-node-manager"]
+        self.assertEqual(manager["with"]["build-args"], "AGENT_IMAGE_LAYOUT=split")
+        for component in ("core", "model-relay"):
+            job = jobs["build-agent-" + component]
+            self.assertEqual(job["with"]["image"], "logos-agent-" + component)
+            self.assertNotIn("if", job)
+            self.assertNotIn("if", manager)
+            self.assertEqual(job["with"]["push"], manager["with"]["push"])
+
+        dockerfile = (ROOT / "logos-node-manager/Dockerfile").read_text()
+        self.assertIn("ARG AGENT_IMAGE_LAYOUT=combined", dockerfile)
+        script = ROOT / "logos-node-manager/package-agent-compose.sh"
+        with tempfile.TemporaryDirectory() as name:
+            dest = Path(name)
+            core = dest / "core.yaml"
+            worker = dest / "agent-worker.yaml"
+            core.write_bytes((ROOT / "docker-compose.yaml").read_bytes())
+            worker.write_bytes((ROOT / "logos-agent/compose.worker.yaml").read_bytes())
+            original = (core.read_bytes(), worker.read_bytes())
+
+            def package(layout):
+                return subprocess.run(["sh", script, layout, dest], capture_output=True, check=False)
+
+            self.assertNotEqual(package("unknown").returncode, 0)
+            self.assertEqual(package("split").returncode, 0)
+            self.assertEqual((core.read_bytes(), worker.read_bytes()), original)
+
+            expected_core, expected_worker = [yaml.safe_load(data) for data in original]
+            agent = expected_core["services"]["logos-agent"]
+            self.assertIn("/logos-agent-core:", agent["image"])
+            agent["image"] = agent["image"].replace("/logos-agent-core:", "/logos-agent:")
+            runner = expected_worker["services"]["agent-worker"]["image"]
+            self.assertIn("logos-agent@sha256:", runner)
+            for service in ("logos-agent-gateway", "logos-agent-remote-gateway"):
+                expected_worker["services"][service]["image"] = runner
+            expected_worker["x-model-relay"]["image"] = runner
+            self.assertEqual(package("combined").returncode, 0)
+            self.assertEqual(yaml.safe_load(core.read_bytes()), expected_core)
+            self.assertEqual(yaml.safe_load(worker.read_bytes()), expected_worker)
+            self.assertNotIn("${LOGOS_AGENT_MODEL_RELAY_IMAGE:", worker.read_text())
+            self.assertNotEqual(package("combined").returncode, 0)
+
     def test_dockerfiles_are_relative_to_the_git_context(self):
         jobs = workflow("logos_publish-images.yml")["jobs"]
         builder = workflow("logos_build-image.yml")["jobs"]["build"]["steps"][-1]["with"]
@@ -288,6 +332,12 @@ class RegistryWorkflowsTest(unittest.TestCase):
             expected = "${{ " + enabled + "inputs.pull-request == '' && " + trusted + " && " + export + " || '' }}"
             self.assertEqual(step["with"]["cache-to"], expected)
             self.assertNotIn("cache-mode", job)
+
+    def test_orchestrator_reports_the_release_tag_or_the_requested_revision(self):
+        server = workflow("logos_publish-images.yml")["jobs"]["build-server"]
+        self.assertEqual(
+            server["with"]["build-args"], "LOGOS_VERSION=${{ github.event.release.tag_name || inputs.revision }}"
+        )
 
     def test_every_image_gets_a_tag_that_names_its_commit(self):
         # The page Deployments deploys these tags: the full hash for main, pr-<number>-<hash> for pull requests.

@@ -206,6 +206,49 @@ func TestAccountingPostgres(t *testing.T) {
 		}
 	}
 	assertRow(id, 56000, "success", 3, true)
+	t.Run("stream retains flex price after malformed tier", func(t *testing.T) {
+		exec(`INSERT INTO token_prices(type_id,model_id,provider_id,unit,min_context_tokens,service_tier,valid_from,price_per_k_unit)
+ SELECT type_id,model_id,provider_id,unit,min_context_tokens,'flex',valid_from,price_per_k_unit/2
+ FROM token_prices WHERE model_id=501 AND provider_id=501 AND service_tier='default'`)
+		defer exec("DELETE FROM token_prices WHERE model_id=501 AND provider_id=501 AND service_tier='flex'")
+		captured := capture{eventStream: true}
+		timing := times
+		g.observe(ctx, d, &captured, []byte(`{"type":"response.created","response":{"service_tier":" Flex "}}`), &timing, at)
+		result := g.observe(ctx, d, &captured, []byte(`{"type":"response.completed","response":{"service_tier":"de\u0000fault","usage":{"input_tokens":1000,"output_tokens":300}}}`), &timing, at)
+		var cost float64
+		raw := objectOf(objectOf(objectOf(result)["response"])["usage"])["cost"]
+		if err := json.Unmarshal(raw, &cost); err != nil || math.Round(cost*1e8) != 28000 || captured.tier != "flex" {
+			t.Fatalf("tier=%q price=%f err=%v", captured.tier, cost, err)
+		}
+		row := newRow()
+		if err := g.settle(row, timing, captured, ""); err != nil {
+			t.Fatal(err)
+		}
+		assertRow(row, 28000, "success", 2, false)
+	})
+	t.Run("usage with invalid optional metadata", func(t *testing.T) {
+		for _, tc := range []struct{ name, extra string }{
+			{"tier", `"service_tier":"def\u0000ault","usage":{"prompt_tokens":1000,"completion_tokens":300}`},
+			{"quantity", `"usage":{"prompt_tokens":1000,"completion_tokens":300,"prompt\u0000_tokens":9000}`},
+			{"detail", `"usage":{"prompt_tokens":1000,"completion_tokens":300,"prompt_tokens_details":{"cache\u0000d_tokens":900}}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				raw := []byte("{" + tc.extra + "}")
+				captured := capture{}
+				timing := times
+				result := g.observe(ctx, d, &captured, raw, &timing, time.Now())
+				row := newRow()
+				if err := g.settle(row, timing, captured, ""); err != nil {
+					t.Fatal(err)
+				}
+				assertRow(row, 56000, "success", 2, false)
+				if captured.tier != "" || textOf(objectOf(objectOf(result)["usage"])["cost_currency"]) != "USD" {
+					t.Fatal("invalid optional metadata suppressed the usage price or selected an unintended tier")
+				}
+			})
+		}
+	})
+
 	t.Run("large responses without usage retain direct and batch fallback rules", func(t *testing.T) {
 		body := strings.NewReader(`{"data":[{"embedding":[` + strings.Repeat("0,", jsonCaptureLimit/2) + `0]}]}`)
 		large := capture{tokenOperation: true}
@@ -385,6 +428,16 @@ func TestAccountingPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRow(id, 56000, "success", 3, true)
+	t.Run("adapted effort preserves submitted payload", func(t *testing.T) {
+		retryID := newRow()
+		if err := g.settle(retryID, times, capture{resentEffort: "low", counts: usage{"total_tokens": 0}}, ""); err != nil {
+			t.Fatal(err)
+		}
+		var actual, submitted string
+		if err := db.QueryRowContext(ctx, `SELECT reasoning_effort,input_payload->>'reasoning_effort' FROM log_entry WHERE id=$1`, retryID).Scan(&actual, &submitted); err != nil || actual != "low" || submitted != "high" {
+			t.Fatalf("effective %q submitted %q: %v", actual, submitted, err)
+		}
+	})
 	k.level = "BILLING"
 	failed := newRow()
 	if err := g.settle(failed, times, c, "upstream error"); err != nil {

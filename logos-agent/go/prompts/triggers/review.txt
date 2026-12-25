@@ -1,0 +1,9 @@
+A review on pull request #{{.Number}} ('{{.Title}}') asked for changes. You are working in a checkout of that pull request's own branch, and your commit updates it — there is no new pull request to open.
+
+Review by {{.Reviewer}}:
+
+{{.Body}}
+
+{{.Inline}}Check each point against the current code before you change anything — lines move, and some of it may already be addressed. Fix what is still valid, add regression coverage for it, and run the tests and linters of the part you touched.
+
+Answer each inline comment where it was made: one file per comment under `$LOGOS_ARTIFACT_DIR/replies/`, named after the id the comment is listed with — `replies/<comment id>.md`. Each one in English, saying what you changed and how you verified it, or why it needed no change; the runner posts it into that comment's own thread, resolves the thread, and asks the reviewer to look at the pull request again. Only a point that no inline comment carries — one that lives in the review body alone — goes into `$LOGOS_ARTIFACT_DIR/reply.md`, where the runner posts it as a single comment. Do not merge the pull request and do not force-push.

@@ -232,7 +232,7 @@ func TestMessageSearchModelTurnThroughCloudRelay(t *testing.T) {
 				d := deployment{model: 1, provider: 2, name: "unit", kind: "cloud", cloudKind: "anthropic", base: "https://provider.test"}
 				r := httptest.NewRequest("POST", "/v1/messages", nil)
 				w := httptest.NewRecorder()
-				if !g.serveMessageSearch(w, r, gatewayKey{id: 1}, admissionPolicy{}, d, parseObject(body), body, time.Now()) {
+				if !g.serveMessageSearch(w, r, gatewayKey{id: 1}, admissionPolicy{}, d, parseObject(body), body, nil) {
 					t.Fatal("request went unhandled")
 				}
 				if status == 429 {
@@ -271,5 +271,56 @@ func TestSearchTurnCancellationDoesNotSubmitModelWork(t *testing.T) {
 	status, answer := searchTurns(ctx, document{}, document{}, func(document) (int, document) { t.Fatal("cancelled model request"); return 0, nil }, nil)
 	if status != 499 || answer["type"] != "error" {
 		t.Fatalf("cancelled search returned %d, %v", status, answer)
+	}
+}
+
+func TestLocalSearchDelegatesScopedTurns(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		for _, named := range []bool{false, true} {
+			t.Run(fmt.Sprintf("stream=%t/named=%t", stream, named), func(t *testing.T) {
+				var turns int
+				d := deployment{}
+				if named {
+					d = deployment{model: 7, provider: 9, name: "fixture", kind: "logosnode", localCandidates: []int{9, 10}}
+				}
+				local, err := orchestratorProxy("http://orchestrator.test")
+				if err != nil {
+					t.Fatal(err)
+				}
+				local.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+					turns++
+					b, err := io.ReadAll(req.Body)
+					if err != nil {
+						return nil, err
+					}
+					pin := req.Header.Get(localDeploymentHeader)
+					if req.Header.Get("Authorization") != "Bearer fixture" || req.URL.Path != "/v1/messages" || strings.Contains(string(b), "web_search_20250305") || bodyStream(parseObject(b)) || named && pin != "7/~9,10" || !named && pin != "" {
+						t.Errorf("incorrect local turn: %s %q %s", req.URL, pin, b)
+					}
+					switch turns {
+					case 1:
+						return searchHTTPReply(200, `{"type":"message","content":[{"type":"tool_use","id":"fixture","name":"web_search","input":{"query":"term"}}],"stop_reason":"tool_use","usage":{"input_tokens":2,"output_tokens":1}}`), nil
+					case 2:
+						if !strings.Contains(string(b), "Original description") {
+							t.Error("search evidence missing")
+						}
+						return searchHTTPReply(200, `{"type":"message","content":[{"type":"text","text":"Local answer"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`), nil
+					default:
+						t.Error("unbounded search turns")
+						return searchHTTPReply(500, `{}`), nil
+					}
+				})
+				mockSearchTransport(t, func(*http.Request) (*http.Response, error) { return searchHTTPReply(200, searchPage), nil })
+				g := Gateway{local: local}
+				body := fmt.Appendf(nil, `{"model":"fixture","stream":%t,"messages":[{"role":"user","content":"search"}],"tools":[{"type":"web_search_20250305","name":"web_search"}]}`, stream)
+				r := httptest.NewRequest("POST", "/v1/messages", nil)
+				r.Header.Set("Authorization", "Bearer fixture")
+				r.Header.Set(localDeploymentHeader, "bogus")
+				w := httptest.NewRecorder()
+				if !g.serveMessageSearch(w, r, gatewayKey{id: 1}, admissionPolicy{}, d, parseObject(body), body, nil) || w.Code != 200 || turns != 2 || !strings.Contains(w.Body.String(), "Local answer") || !strings.Contains(w.Body.String(), `"web_search_requests":1`) || stream != strings.Contains(w.Body.String(), "event: message_stop") {
+					t.Fatalf("local turns=%d, HTTP %d: %s", turns, w.Code, w.Body)
+				}
+			})
+		}
 	}
 }

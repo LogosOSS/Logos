@@ -1,0 +1,15 @@
+**
+!logos-gateway/go.mod
+!logos-gateway/go.sum
+!logos-gateway/minilm/
+!logos-gateway/credentials/
+!logos-gateway/modelnames/
+!logos-gateway/billingcounts/
+!logos-gateway/effort/
+!logos-orchestrator/go/
+logos-orchestrator/go/coverage/
+
+!logos-gateway/licenses/Apache-2.0.txt
+!logos-orchestrator/pyproject.toml
+!logos-orchestrator/uv.lock
+!logos-gateway/answerreuse/

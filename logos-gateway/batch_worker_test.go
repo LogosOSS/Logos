@@ -14,7 +14,10 @@ import (
 	"time"
 )
 
+func admitTestLine(context.Context, queueLease, string) (bool, error) { return true, nil }
+
 func TestQueueRateLimitRetryAndCancellation(t *testing.T) {
+	var g Gateway
 	var calls atomic.Int32
 	slots := make(chan struct{}, 1)
 	line := queueLine{"task", "/v1/embeddings", json.RawMessage(`{"model":"m"}`)}
@@ -28,9 +31,9 @@ func TestQueueRateLimitRetryAndCancellation(t *testing.T) {
 		return 200, []byte(`{"x":2}`), nil
 	}
 	b := queueLease{key: gatewayKey{id: 123}, logLevel: "FULL", deadline: time.Now().Add(time.Hour)}
-	status, raw, ok := runQueueLine(t.Context(), t.Context(), b, line, slots, run)
-	if !ok || status != 200 || string(raw) != `{"x":2}` || calls.Load() != 2 {
-		t.Fatalf("status %d after %d attempts", status, calls.Load())
+	reply, err := g.runQueueLine(t.Context(), t.Context(), b, line, slots, admitTestLine, run)
+	if err != nil || reply == nil || reply.status != 200 || string(reply.body) != `{"x":2}` || calls.Load() != 2 {
+		t.Fatalf("reply %v after %d attempts, err=%v", reply, calls.Load(), err)
 	}
 	admit, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -38,7 +41,7 @@ func TestQueueRateLimitRetryAndCancellation(t *testing.T) {
 		cancel()
 		return 429, nil, http.Header{"Retry-After": {"120"}}
 	}
-	if _, _, ok = runQueueLine(t.Context(), admit, b, line, slots, run); ok {
+	if reply, err = g.runQueueLine(t.Context(), admit, b, line, slots, admitTestLine, run); err != nil || reply != nil {
 		t.Fatal("a stopped 429 should not produce a checkpoint")
 	}
 }
@@ -88,36 +91,38 @@ func queueTestDatabase(t *testing.T) *sql.DB {
 	return db
 }
 
+func insertTestQueue(t *testing.T, g *Gateway, content string) int64 {
+	t.Helper()
+	ctx := t.Context()
+	k := gatewayKey{id: 501, team: 501, user: 501}
+	tx, err := g.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	file := queueID("file")
+	if err := storeQueueFile(ctx, tx, k, file, "input.jsonl", "batch", []byte(content), []string{"m"}); err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	err = tx.QueryRowContext(ctx, `INSERT INTO batch_objects(kind,upstream_id,execution,api_key_id,team_id,user_id,input_file_id,endpoint,status,completion_window,total_requests)
+			VALUES('batch',$1,'logos',501,501,501,$2,'/v1/embeddings','validating','24h',$3) RETURNING id`, queueID("batch"), file, strings.Count(strings.TrimSpace(content), "\n")+1).Scan(&id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func TestQueuePostgresRecoveryAndTerminalFiles(t *testing.T) {
 	g := &Gateway{db: queueTestDatabase(t)}
 	ctx := t.Context()
-	k := gatewayKey{id: 501, team: 501, user: 501}
-	newBatch := func(content string) int64 {
-		t.Helper()
-		tx, err := g.db.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
-		file := queueID("file")
-		if err := storeQueueFile(ctx, tx, k, file, "input.jsonl", "batch", []byte(content), []string{"m"}); err != nil {
-			t.Fatal(err)
-		}
-		var id int64
-		err = tx.QueryRowContext(ctx, `INSERT INTO batch_objects(kind,upstream_id,execution,api_key_id,team_id,user_id,input_file_id,endpoint,status,completion_window,total_requests)
-			VALUES('batch',$1,'logos',501,501,501,$2,'/v1/embeddings','validating','24h',2) RETURNING id`, queueID("batch"), file).Scan(&id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
-		return id
-	}
 	content := `{"custom_id":"a","method":"POST","url":"/v1/embeddings","body":{"model":"m","input":"a"}}
 {"custom_id":"b","method":"POST","url":"/v1/embeddings","body":{"model":"m","input":"b"}}
 `
-	id := newBatch(content)
+	id := insertTestQueue(t, g, content)
 	old, err := g.claimQueue(ctx, 3)
 	if err != nil || old.id != id {
 		t.Fatalf("claim: %v", err)
@@ -179,7 +184,7 @@ func TestQueuePostgresRecoveryAndTerminalFiles(t *testing.T) {
 		{"cancelled", "cancel_requested=true,status='cancelling'"},
 		{"expired", "created_at=now()-interval '25 hours'"},
 	} {
-		id := newBatch(content)
+		id := insertTestQueue(t, g, content)
 		if _, err := g.db.ExecContext(ctx, "UPDATE batch_objects SET "+term.update+" WHERE id=$1", id); err != nil {
 			t.Fatal(err)
 		}

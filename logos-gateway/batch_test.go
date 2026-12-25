@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"logos.local/gateway/credentials"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -202,7 +203,7 @@ func TestProviderBatchPostgres(t *testing.T) {
 		r.Header.Set("Content-Type", media)
 		r.Header.Set("logos-logging", "NO")
 		w := httptest.NewRecorder()
-		if !g.serveBatch(w, r, key, policy, body, time.Now()) || w.Code != want {
+		if !g.serveBatch(w, r, key, policy, time.Now()) || w.Code != want {
 			t.Fatalf("%s %s returned %d %s (want %d)", method, path, w.Code, w.Body.String(), want)
 		}
 		return w.Body.String()
@@ -215,6 +216,18 @@ func TestProviderBatchPostgres(t *testing.T) {
 	ask(foreign, "GET", "/openai/v1/files/file-ci-provider/content", nil, "", 404)
 	ask(k, "GET", "/v1/files", nil, "", 200)
 	create := []byte(`{"input_file_id":"file-ci-provider","endpoint":"/v1/chat/completions","completion_window":"24h"}`)
+	// Ownership of the input file does not grant the submitting role or
+	// restore a provider permission withdrawn since upload.
+	exec("UPDATE users SET role='app_developer' WHERE id=$1", id)
+	denied := ask(k, "POST", "/jobs/openai/batches", []byte("not JSON"), "application/json", 403)
+	if !strings.Contains(denied, "batch_admin_required") {
+		t.Fatal(denied)
+	}
+	exec("UPDATE users SET role='app_admin' WHERE id=$1", id)
+	ask(foreign, "POST", "/v1/batches", create, "application/json", 404)
+	exec("DELETE FROM team_provider_permissions WHERE team_id=$1", id)
+	ask(k, "POST", "/v1/batches", create, "application/json", 403)
+	exec("INSERT INTO team_provider_permissions(team_id,provider_id) VALUES($1,$1)", id)
 	exec("DELETE FROM team_model_permissions WHERE team_id=$1", id)
 	ask(k, "POST", "/v1/batches", create, "application/json", 403)
 	exec("INSERT INTO team_model_permissions(team_id,model_id) VALUES($1,$1)", id)
@@ -222,7 +235,16 @@ func TestProviderBatchPostgres(t *testing.T) {
 	g.admission.caps.blocked.Store(&providerLease{expires: time.Now().Add(time.Minute), providers: map[int]bool{id: true}})
 	ask(k, "POST", "/jobs/v1/files", buf, media, 402)
 	ask(k, "POST", "/v1/batches", create, "application/json", 402)
+	// Existing work stays cancellable after role and provider revocation.
+	// Settlement keeps the creating request's opt-out if the key changes.
+	exec("UPDATE users SET role='app_developer' WHERE id=$1", id)
+	exec("UPDATE api_keys SET log='FULL' WHERE id=$1", id)
+	exec("DELETE FROM team_provider_permissions WHERE team_id=$1", id)
+	ask(foreign, "POST", "/v1/batches/batch-ci-provider/cancel", nil, "", 404)
+	ask(k, "GET", "/v1/batches/batch-ci-provider", nil, "", 403)
 	ask(k, "POST", "/v1/batches/batch-ci-provider/cancel", nil, "", 200)
+	exec("INSERT INTO team_provider_permissions(team_id,provider_id) VALUES($1,$1)", id)
+	exec("UPDATE users SET role='app_admin' WHERE id=$1", id)
 	// A client may never poll the batch. The background pass must still book it.
 	if err := g.reconcileBatches(ctx); err != nil {
 		t.Fatal(err)
@@ -263,6 +285,13 @@ func TestProviderBatchPostgres(t *testing.T) {
 	if err != nil || count != 1 || cost != 28000 || chars != 5 {
 		t.Fatalf("batch ledger count=%d cost=%d chars=%d err=%v", count, cost, chars, err)
 	}
+	var private bool
+	err = db.QueryRowContext(ctx, `SELECT privacy_level='BILLING' AND input_payload IS NULL AND team_id=$1 AND user_id=$1
+ FROM log_entry WHERE api_key_id=$1 AND service_tier='batch'`, id).Scan(&private)
+	if err != nil || !private {
+		t.Fatalf("settlement lost owner or logging opt-out: %t %v", private, err)
+	}
+	exec("UPDATE api_keys SET log='BILLING' WHERE id=$1", id)
 	// A provider can reject a file even after its capability probe succeeded.
 	// In auto mode the same request creates a real queue entry. Its execution
 	// traverses the ordinary model selector and signed TLS provider call.
@@ -293,7 +322,7 @@ func TestProviderBatchPostgres(t *testing.T) {
 	if err != nil || lease.publicID != batchText(local["id"]) {
 		t.Fatalf("claim recovered batch %q, %v", lease.publicID, err)
 	}
-	if err := g.runQueue(ctx, lease, 120, make(chan struct{}, 1), g.executeQueued); err != nil {
+	if err := g.runQueue(ctx, lease, 120, make(chan struct{}, 1), g.executeQueuedInSlot); err != nil {
 		t.Fatal(err)
 	}
 	result := parseObject([]byte(ask(k, "GET", "/v1/batches/"+lease.publicID, nil, "", 200)))
@@ -324,6 +353,47 @@ func TestProviderBatchPostgres(t *testing.T) {
 	if sent != 1 {
 		t.Fatalf("provider inference dispatches after refusal = %d", sent)
 	}
+	t.Run("cancel while waiting for HTTP capacity", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		created := objectOf([]byte(ask(k, "POST", "/v1/batches", create, "application/json", 200)))
+		b, err := g.claimQueue(ctx, 120)
+		if err != nil || b.publicID != textOf(created["id"]) {
+			t.Fatal("claim", err)
+		}
+		g.maxInFlight = 1
+		defer func() { g.maxInFlight = 0 }()
+		if !g.tryAcquire() {
+			t.Fatal("could not reserve fixture slot")
+		}
+		slots := make(chan struct{}, 1)
+		done := make(chan error, 1)
+		go func() { done <- g.runQueue(ctx, b, 120, slots, g.executeQueuedInSlot) }()
+		for len(slots) == 0 {
+			select {
+			case err := <-done:
+				t.Fatal("queue returned before capacity was released", err)
+			case <-ctx.Done():
+				t.Fatal("batch slot not reserved")
+			case <-time.After(time.Millisecond):
+			}
+		}
+		exec("UPDATE batch_objects SET cancel_requested=true,status='cancelling' WHERE id=$1", b.id)
+		g.release()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		now := calls["POST /v1/chat/completions"]
+		mu.Unlock()
+		var cancelled bool
+		err = db.QueryRowContext(ctx, `SELECT status='cancelled' AND completed_requests=0 AND failed_requests=0
+			AND NOT EXISTS (SELECT FROM batch_line_results WHERE batch_object_id=$1)
+			FROM batch_objects WHERE id=$1`, b.id).Scan(&cancelled)
+		if now != sent || err != nil || !cancelled || len(slots) != 0 || g.inFlight.Load() != 0 {
+			t.Fatalf("calls after cancellation=%d, cancelled=%v, error=%v, slots=%d/%d", now-sent, cancelled, err, len(slots), g.inFlight.Load())
+		}
+	})
 	for _, tc := range []struct {
 		name, media, status string
 		expire              bool
@@ -352,7 +422,7 @@ func TestProviderBatchPostgres(t *testing.T) {
 			}
 			slots := make(chan struct{}, 1)
 			done := make(chan error, 1)
-			go func() { done <- g.runQueue(ctx, b, 120, slots, g.executeQueued) }()
+			go func() { done <- g.runQueue(ctx, b, 120, slots, g.executeQueuedInSlot) }()
 			select {
 			case <-headersSent:
 			case err := <-done:
@@ -390,28 +460,55 @@ func TestProviderBatchPostgres(t *testing.T) {
 			}
 		})
 	}
+	t.Run("ownership failures", func(t *testing.T) { checkBatchOwnershipFailures(t, k, policy, upload) })
+	t.Run("reconciliation window", func(t *testing.T) { checkBatchReconciliationWindow(t, k) })
 	checkQueueFileLifecycle(t, &g, k, policy, upload.filename, buf, media, ask)
 	exec("DELETE FROM team_provider_permissions WHERE team_id=$1", id)
 	ask(k, "GET", "/v1/files/"+mapped+"/content", nil, "", 403)
-	ask(k, "DELETE", "/v1/files/"+mapped, nil, "", 200)
-	t.Setenv("LOGOS_INTERNAL_SECRET", "fixture-signing-secret")
-	req := httptest.NewRequest("POST", "/internal/batch_credentials", strings.NewReader(fmt.Sprintf(`{"api_key_id":%d}`, id)))
-	req.Header.Set("Authorization", "Bearer fixture-signing-secret")
-	w := httptest.NewRecorder()
-	g.issueBatchCredential(w, req)
-	if w.Code != 200 {
-		t.Fatal(w.Body.String())
+	deleted := parseObject([]byte(ask(k, "DELETE", "/v1/files/"+mapped, nil, "", 200)))
+	if batchText(deleted["id"]) != mapped {
+		t.Fatal("deletion exposed the upstream file ID")
 	}
-	token := batchText(parseObject(w.Body.Bytes())["credential"])
+	ask(k, "GET", "/v1/files/"+mapped, nil, "", 404)
+	t.Setenv("LOGOS_INTERNAL_SECRET", "fixture-signing-secret")
+	token := issueTestBatchCredential(t, &g, id)
 	res, _, err := g.batchCredentialAuth(context.Background(), token)
 	if err != nil || res.id != id {
 		t.Fatalf("scoped token: %v", err)
 	}
+	t.Run("signed upload", func(t *testing.T) {
+		exec("INSERT INTO team_provider_permissions(team_id,provider_id) VALUES($1,$1)", id)
+		defer exec("DELETE FROM team_provider_permissions WHERE team_id=$1", id)
+		r := httptest.NewRequest("POST", "/jobs/openai/v1/files", strings.NewReader(string(buf)))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Content-Type", media)
+		r.Header.Set("X-Logos-Batch-Execution", "logos")
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, r)
+		if rec.Code != 200 {
+			t.Fatalf("signed upload returned HTTP %d", rec.Code)
+		}
+		fileID := batchText(parseObject(rec.Body.Bytes())["id"])
+		owner, err := g.ownedBatch(ctx, k, "file", fileID)
+		if err != nil || owner.execution != "logos" || owner.key != k.id || owner.team != k.team {
+			t.Fatalf("incorrect upload ownership: %v", err)
+		}
+		content := ask(k, "GET", "/v1/files/"+fileID+"/content", nil, "", 200)
+		if batchText(parseObject(parseObject([]byte(content))["body"])["model"]) != "ci-model" {
+			t.Error("upload lost the requested model")
+		}
+		ask(k, "DELETE", "/v1/files/"+fileID, nil, "", 200)
+	})
+	t.Run("webservice batch submission", func(t *testing.T) {
+		exec("INSERT INTO team_provider_permissions(team_id,provider_id) VALUES($1,$1)", id)
+		defer exec("DELETE FROM team_provider_permissions WHERE team_id=$1", id)
+		checkWebserviceBatchSubmission(t, &g, k, buf, media)
+	})
 	exec("UPDATE api_keys SET is_active=false WHERE id=$1", id)
 	if _, _, err := g.batchCredentialAuth(ctx, token); err != sql.ErrNoRows {
 		t.Fatalf("revoked scoped key: %v", err)
 	}
-	if _, ok := verifyBatchToken(token+"x", "fixture-signing-secret", time.Now()); ok {
+	if _, ok := credentials.VerifyBatch(token+"x", "fixture-signing-secret", time.Now()); ok {
 		t.Fatal("tampered token accepted")
 	}
 	t.Run("direct images", func(t *testing.T) {
@@ -419,4 +516,54 @@ func TestProviderBatchPostgres(t *testing.T) {
 		exec("INSERT INTO team_provider_permissions(team_id,provider_id) VALUES($1,$1)", id)
 		checkDirectImageBatches(t, &g, k, policy)
 	})
+}
+
+func issueTestBatchCredential(t *testing.T, g *Gateway, keyID int) string {
+	t.Helper()
+	req := httptest.NewRequest("POST", "/internal/batch_credentials", strings.NewReader(fmt.Sprintf(`{"api_key_id":%d}`, keyID)))
+	req.Header.Set("Authorization", "Bearer fixture-signing-secret")
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	return batchText(parseObject(w.Body.Bytes())["credential"])
+}
+
+// The webservice exchanges a credential for each call so a slow upload
+// cannot consume the credential lifetime of the subsequent batch creation.
+func checkWebserviceBatchSubmission(t *testing.T, g *Gateway, key gatewayKey, file []byte, media string) {
+	t.Helper()
+	submit := func(path, kind, contentType, body string) batchOwner {
+		t.Helper()
+		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		r.Header.Set("logos_key", issueTestBatchCredential(t, g, key.id))
+		if contentType != "" {
+			r.Header.Set("X-Logos-Batch-Execution", "logos")
+			r.Header.Set("Content-Type", contentType)
+		}
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("%s returned HTTP %d", path, w.Code)
+		}
+		id := batchText(parseObject(w.Body.Bytes())["id"])
+		owner, err := g.ownedBatch(t.Context(), key, kind, id)
+		if err != nil || owner.execution != "logos" || owner.key != key.id || owner.team != key.team || owner.user != key.user {
+			t.Fatalf("incorrect %s ownership: %v", kind, err)
+		}
+		return owner
+	}
+	upload := submit("/v1/files", "file", media, string(file))
+	input := fmt.Sprintf(`{"input_file_id":%q,"endpoint":"/v1/chat/completions","completion_window":"24h"}`, upload.upstream)
+	job := submit("/v1/batches", "batch", "application/json", input)
+	if job.inputFile != upload.upstream {
+		t.Fatal("batch did not reference the signed upload")
+	}
+
+	cancelled := submit("/v1/batches/"+job.upstream+"/cancel", "batch", "", "")
+	if cancelled.id != job.id || batchText(cancelled.data["status"]) != "cancelling" {
+		t.Fatal("the queued batch was not cancelled")
+	}
+	finishQueueCancellation(t, g, job.upstream)
 }

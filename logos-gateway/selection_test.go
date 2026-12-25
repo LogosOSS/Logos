@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"logos.local/gateway/answerreuse"
 )
 
 func TestPinnedModelRoutingHonorsPrivacyCostAndProvider(t *testing.T) {
@@ -38,7 +40,7 @@ func TestNamedCacheScopeAndEligibility(t *testing.T) {
 		k    gatewayKey
 		want string
 	}{{gatewayKey{id: 11}, "key:11:checkout"}, {gatewayKey{id: 10, team: 3}, "team:3:checkout"}} {
-		scope, e := cacheScope(h, tc.k)
+		scope, e := answerreuse.Scope(h, tc.k.team, tc.k.id)
 		if e != nil || scope != tc.want {
 			t.Error(scope, e)
 		}
@@ -48,12 +50,12 @@ func TestNamedCacheScopeAndEligibility(t *testing.T) {
 		{`{"model":"m","tools":[],"messages":[{"role":"user","content":"Hi"}]}`, ""},
 		{`{"stream":true,"messages":[{"role":"user","content":"Hi"}]}`, ""},
 	} {
-		if got := reusableQuestion(parseObject([]byte(tc.doc)), "chat/completions"); got != tc.want {
+		if got := answerreuse.Question(parseObject([]byte(tc.doc)), "chat/completions", bodyStream(parseObject([]byte(tc.doc)))); got != tc.want {
 			t.Fatalf("got %s", got)
 		}
 	}
 	h.Set("Logos-Context", strings.Repeat("x", 201))
-	if _, err := cacheScope(h, gatewayKey{}); err == nil {
+	if _, err := answerreuse.Scope(h, 0, 0); err == nil {
 		t.Fatal("accepted long context")
 	}
 }

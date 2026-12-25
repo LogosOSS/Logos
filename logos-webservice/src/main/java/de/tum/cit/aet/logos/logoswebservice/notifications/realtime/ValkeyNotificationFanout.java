@@ -13,7 +13,7 @@ import org.springframework.context.annotation.Configuration;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
- * Multi-replica fan-out over Valkey pub/sub (the {@code logos-redis} instance
+ * Multi-replica fan-out over Valkey pub/sub (the {@code logos-valkey} instance
  * the gateway rate limiter already shares): the publishing replica sends the
  * event to one channel, and every replica, itself included, pushes it to its
  * own sockets. The default; {@code logos.notifications.fanout=local} opts out.

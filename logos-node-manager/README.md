@@ -107,6 +107,21 @@ until `DRAIN_TIMEOUT_S` is over. An answer that asking again cannot change (for 
 The deployment then ends as `failed` (`drain_unknown`), and the running container was not touched. The manager gives the
 cordon back as far as the orchestrator answers. Otherwise it expires after 30 minutes.
 
+If the orchestrator revokes a cordon, the manager waits for another grant and a new confirmation that
+the worker has drained. This applies even when the previous grant recorded zero requests. The record
+survives a restart. Missing credentials or disabling the drain after a grant ends the order with
+`drain_unknown` and leaves the worker in place. A retryable error after revocation uses the time
+since the manager started waiting for a new grant to enforce `DRAIN_TIMEOUT_S`.
+
+When the manager resumes `swapping` after a drain, it checks that the same deployment still holds the lease and
+the same worker session is online, has reported its status and is still drained before replacing a running worker.
+If the check fails or another worker has taken its place, the manager leaves the running worker in place and
+reports `drain_unknown`. If Compose already replaced the old container with the target image, the manager
+continues with verification. If repeated errors prevent the manager from confirming the swap, it checks the
+container identity again before a forced rollback. A running original worker or an unrelated container stays
+in place. If inspection keeps failing, the manager reports `rollback_failed` for manual recovery. A rollback
+uses the previous Compose configuration even when the rejected release's file has disappeared.
+
 ### Reports
 
 When a deployment has ended, the manager tells the orchestrator how, and the orchestrator notifies the Logos admins in
@@ -205,10 +220,13 @@ The switch is off by default. It is read at the start of every deployment, so a 
   file of its host kind out of it and removes the container. It keeps the file in `<state dir>/compose/<deployment id>/`.
   Then it checks the file with `docker compose config -q` and the `.env` file of the host. A missing variable that the
   file requires shows up here, before anything runs.
-* The deployment uses that file for every step: the pull, the swap, the check and, on a worker, the roll back. A restart
-  of the manager continues with the same file, also if the tag has moved on in the meantime.
-* A worker that has to roll back restores the previous image together with the previous compose file, the one that ran
-  last (`<state dir>/compose/.current`). The file of the new version may ask for things that the old image does not know.
+* The manager uses the same Compose file to pull, replace and verify the deployment. It keeps using that file after
+  a restart, even if the tag has moved.
+* Core and GPU worker rollbacks use the last successful Compose file in `<state dir>/compose/.current` when available.
+  The manager saves the successful outcome before replacing that file or switching back to the host file. A pending
+  marker in `<state dir>/deployments` ties the change to the order. After a restart the manager checks the saved
+  outcome and finishes any pending change before processing another deployment. If the file cannot be updated, the
+  manager keeps reporting and retries. The previous file stays available while verification is incomplete.
 * A relative path in the file, for example `./config.yml`, means the project directory of the host. The manager passes it
   with `--project-directory`.
 * A core or GPU-worker deployer can use its host Compose file when an older image has no bundle. An agent-worker
@@ -342,8 +360,10 @@ Without the address and the key, the host takes no orders from Logos.
   the id and the tag with the same patterns as for the command line, and checks that the kind of host fits (a worker
   takes no order for a core). The kind shows that a host has the key of another host. It writes the order to the state
   directory like any other request, so the queue, the phases and the time limits are the same. An order that is
-  repeated gives the same deployment. An order that cannot be run is refused in the next report, and Logos ends the
-  step as failed.
+  repeated gives the same deployment, even when the state directory no longer accepts writes. Invalid orders are
+  refused in the next report, and Logos ends the step as failed. After a storage error the manager asks Logos again
+  with the same backoff as for a failed poll. An order that was never saved must still be offered by Logos before
+  it can run. A previously saved order stays in the queue, even after a timeout in Logos.
 * **Early download.** A worker gets its order only when the core of the deployment succeeded, and its manager can
   download the new image while it waits. A worker sends `known_prefetch` with each request for orders: the id of the
   last announcement it got, empty before the first one. While the worker waits for a core, Logos answers with an
@@ -352,9 +372,20 @@ Without the address and the key, the host takes no orders from Logos.
   last. A deployment that is ordered during the download starts when the download ends. The name of the tag goes back to
   the image that it had before, so a `docker compose up` by hand starts what it would have started before. The new image
   is kept as `<image>:prefetched` (see "Images on the host"). The log of the deployment that takes this image says that
-  it was downloaded early. A manager that is stopped between the pull and this renaming leaves the tag on the new image.
-  A core host does not download early: its order comes first.
-* **State of an early download.** Nothing is recorded on the host. The manager sends `early_download` with its report:
+  it was downloaded early. If the pull times out or fails, the manager checks for a changed tag and restores the
+  previous image reference. If the manager cannot verify the tag, it leaves the tag in place and reports the error.
+  Only the manager should write release tags during an early download. Docker cannot detect a concurrent change
+  when it restores a tag. A core host receives its order first and does not download early.
+* **Recovery of a release tag.** After the manager verifies a tag change, it saves the previous and downloaded
+  image IDs in `.prefetch-restore` in the state directory. An empty previous ID means that the tag was absent.
+  On restart the manager checks the Compose reference, the current tag and the worker container before it retries
+  restoration. A new tag owner or a worker that already uses the new image under this name takes precedence.
+  If the old Compose configuration cannot be read, the manager clears the marker only when Docker confirms
+  that the tag already has its original image or is absent as before. Otherwise, queued orders wait for recovery.
+  The manager retains an invalid record or a record for a missing previous image as `.prefetch-restore.manual-*`
+  and logs a warning. Check the image before a manual restart in these cases. Also check it if the manager stopped
+  during the pull or before it could save the verified change. The manager cannot identify a change in that interval.
+* **State of an early download.** The recovery file contains no deployment order. The manager sends `early_download` with its report,
   the id of the announcement, the state (`downloading`, `downloaded` or `failed`) and, for a failed download, the reason.
   Only the newest state is sent, until a report reaches Logos. Logos shows it on the step of the worker as long as that
   step has nothing else to show. A download that fails ends no deployment, because the deployment pulls again.
@@ -430,10 +461,19 @@ from the chosen node-manager image, validates the host configuration and starts 
 retain its `.env`, key directory, Compose project name `logos-agent-worker` and named volumes. The installer leaves
 the running worker in place. A fresh worker starts on its first deployment order.
 
+The build selects the Agent layout once for the whole Compose bundle. A publisher that builds the dedicated API and
+relay images sets `AGENT_IMAGE_LAYOUT=split` when building the manager. Publishers with only the combined runner image
+use the default `combined` layout. In this layout Core runs the API from the selected runner tag and both relays use
+the same immutable digest as the worker. They retain their separate entry points, networks and health checks.
+A failed image pull never switches layouts.
+
 Once the deployer is online, start the deployment in Logos. After the core step succeeds, the worker takes its own
-step, pulls `logos-agent` and `logos-agent-workspace` for the selected build and records both distribution digests before
-updating containers. Every attempt for the same order uses those immutable image references and its saved Compose
-bundle. The workspace preparation job must exit successfully; the runner and all three relays must report healthy.
+step, pulls `logos-agent`, `logos-agent-workspace` and, for a split bundle, `logos-agent-model-relay`. It records
+their distribution digests before updating containers. Older bundles use the runner image for their relays. On the first
+upgrade, an older deployer starts the Go relays from the runner image and then updates itself. Its next order with a
+split bundle pins the separate image for the local and cloud model relays. The egress proxy uses the runner image.
+Every attempt for the same order uses those immutable image references and its saved Compose bundle. The workspace
+preparation job must exit successfully. The runner and all three relays must report healthy.
 The runner's health includes its authenticated heartbeat, Docker connectivity, recovered session assignments, and the
 presence of the workspace image. A failed step records its service logs; fix the host and start another deployment.
 Worker identity and workspace volumes survive replacement. The worker host performs no GPU drain or global image prune.
@@ -512,6 +552,11 @@ events of the deployment and, after a failure, the end of the log of the failed 
 deployment ended after the job that asked for it, and `docker logs logos-node-manager` is gone because a later run
 recreated the service. The manager keeps the 30 newest finished deployment records and the 10 newest finished self-update records. A file in `deployments/` whose name is not a
 valid deployment id is ignored and logged once.
+
+If a manager connected to Logos restarts with a readable deployment queue but cannot write its first heartbeat,
+it reports the pending deployments as paused. It retries the heartbeat every five seconds. It starts no download,
+accepts no new order and leaves the containers alone until that write succeeds. A cancelled plan or a timeout
+in the web application does not remove a pending order from disk.
 
 ## Configuration
 
@@ -643,13 +688,14 @@ For people who change the code:
 
 ## Tests
 
+The production image runs the Go binary in `go/`. Its tests exercise the daemon, CLI, persisted records, Docker commands and HTTP protocols. Run them with a local Go toolchain:
+
 ```bash
-cd logos-node-manager
-uv sync --locked --extra dev --no-install-project --python 3.13
-.venv/bin/python -m pytest
+cd logos-node-manager/go
+go test -race ./...
 ```
 
-The unit tests need no Docker. `FakeDocker` in `tests/conftest.py` simulates the engine.
+The Go unit tests simulate Docker and exercise persisted deployment records without a running engine.
 
 `tests/smoke/run-smoke.sh` runs the real manager container against a dummy worker, with real Docker, a local registry
 and no GPU. It covers a normal deployment, a broken release that is rolled back, a tag that does not exist, a deployment
@@ -662,6 +708,8 @@ runs afterwards, a worker that stays as it was, a helper that is gone), the way 
 image does not come up, and the update that follows a deployment on its own. The script builds the image of the manager
 from the root of the repository, like the build of the image. It needs a running Docker engine and network access to pull
 the base images.
+
+The [container benchmark](../benchmarks/node_manager/README.md) compares command latency, daemon startup and idle memory for both images.
 
 ## Limits of this version
 

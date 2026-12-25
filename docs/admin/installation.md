@@ -86,13 +86,15 @@ docker build -t "$REGISTRY/logos-orchestrator:$IMAGE_TAG" -f logos-orchestrator/
 docker build -t "$REGISTRY/logos-webservice:$IMAGE_TAG" logos-webservice
 docker build -t "$REGISTRY/logos-ui:$IMAGE_TAG" logos-ui
 docker build -t "$REGISTRY/logos-db:$IMAGE_TAG" db
+docker build -t "$REGISTRY/logos-agent-core:$IMAGE_TAG" logos-agent/go
 docker build -t "$REGISTRY/logos-agent:$IMAGE_TAG" -f logos-agent/Dockerfile .
 docker build -t "$REGISTRY/logos-agent-gateway:$IMAGE_TAG" -f agent-gateway/Dockerfile .
+docker build -t "$REGISTRY/logos-agent-model-relay:$IMAGE_TAG" logos-agent/model-relay
 docker build -t "$REGISTRY/logos-agent-workspace:$IMAGE_TAG" -f logos-agent/workspace/Dockerfile .
 docker build -t "$REGISTRY/logos-rate-gateway:$IMAGE_TAG" -f rate-limit-gateway/Dockerfile .
 ```
 
-The full stack needs all eight images. `logos-rate-gateway` is the only router
+`logos-rate-gateway` is the only router
 on the public entrypoints. Without it, the stack serves no public traffic. If
 the agent profile is enabled, start the dedicated worker with pinned images. See the [dedicated agent worker guide](agent-worker.md).
 
@@ -134,7 +136,6 @@ The production stack keeps the following data:
 | Storage | Type | Contents |
 | --- | --- | --- |
 | `postgres_data` | named volume | PostgreSQL data |
-| `data_volume` | named volume | orchestrator working data (`/src/logos`) |
 | `agent_artifacts` | named volume | historical agent artifacts on Core (read-only) |
 | `agent_state` (literal name `logos_agent_state`) | named volume | historical agent state on Core (read-only) |
 | `./letsencrypt` | bind mount | Traefik Let's Encrypt certificate state |

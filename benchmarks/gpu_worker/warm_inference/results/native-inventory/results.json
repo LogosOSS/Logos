@@ -1,0 +1,79 @@
+{
+  "base": "cfd5f149ea230b58c5611e14ed18e03e98bdb9b6",
+  "median": {
+    "go": {
+      "p50_ms": 2.8177295,
+      "p95_ms": 4.469835449999995,
+      "p99_ms": 9.485297919999992,
+      "reads_per_second": 1633.7817042998072
+    },
+    "python": {
+      "p50_ms": 6.2729165,
+      "p95_ms": 9.140310099999999,
+      "p99_ms": 10.522531419999996,
+      "reads_per_second": 874.587838455545
+    }
+  },
+  "runs": [
+    {
+      "arm": "python",
+      "p50_ms": 6.2729165,
+      "p95_ms": 9.140310099999999,
+      "p99_ms": 10.522531419999996,
+      "reads_per_second": 874.587838455545,
+      "checked_requests": 400
+    },
+    {
+      "arm": "go",
+      "p50_ms": 2.615229,
+      "p95_ms": 3.836937199999999,
+      "p99_ms": 5.632818749999981,
+      "reads_per_second": 1858.8523068510483,
+      "checked_requests": 400
+    },
+    {
+      "arm": "go",
+      "p50_ms": 2.9806045,
+      "p95_ms": 4.8514021,
+      "p99_ms": 9.762151989999996,
+      "reads_per_second": 1633.7817042998072,
+      "checked_requests": 400
+    },
+    {
+      "arm": "python",
+      "p50_ms": 5.983583,
+      "p95_ms": 8.216737799999999,
+      "p99_ms": 9.892041339999992,
+      "reads_per_second": 918.9101068193486,
+      "checked_requests": 400
+    },
+    {
+      "arm": "python",
+      "p50_ms": 8.506479,
+      "p95_ms": 15.582425599999997,
+      "p99_ms": 21.82728551,
+      "reads_per_second": 634.1090417776306,
+      "checked_requests": 400
+    },
+    {
+      "arm": "go",
+      "p50_ms": 2.8177295,
+      "p95_ms": 4.469835449999995,
+      "p99_ms": 9.485297919999992,
+      "reads_per_second": 1621.5457508107081,
+      "checked_requests": 400
+    }
+  ],
+  "regressions": [],
+  "cpu_sets": {
+    "controller": "12,13",
+    "worker": "0,1",
+    "client": "10,11"
+  },
+  "images": {
+    "python_controller": "sha256:96884ead0765c48a67ad5fe55cf77a50fccea6c279bc99f6c295986a71d711a6",
+    "go_controller": "sha256:1bb8690f471d5224863d201c8c0a2aead71c14b61c4511c568bfa6c3623a4b5d",
+    "worker_fixture": "sha256:08d75c29f0102b87b363a575c59c72a7d2c9ceea0ca9bffc594a96fcb1f93aa7"
+  },
+  "native_worker_sha256": "8fb31ce795cd42a0c5b0cc1ab4dc488b3d6cb5574989093327f259d4adfad291"
+}

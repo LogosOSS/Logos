@@ -75,7 +75,13 @@ func (g *Gateway) handleCloudQueue(w http.ResponseWriter, r *http.Request, k gat
 }
 
 func (g *Gateway) streamImageResults(ctx context.Context, w http.ResponseWriter, file batchOwner) error {
-	rows, err := g.db.QueryContext(ctx, `SELECT row::text || chr(10) FROM batch_line_results WHERE batch_object_id=$1 ORDER BY custom_id`, file.id)
+	// Older image outputs have no order index. They retain their stable ID order.
+	rows, err := g.db.QueryContext(ctx, `SELECT r.row::text || chr(10)
+		FROM batch_line_results r
+		LEFT JOIN jsonb_array_elements_text(
+			(SELECT convert_from(content,'UTF8')::jsonb FROM batch_file_contents WHERE batch_object_id=$1)
+		) WITH ORDINALITY AS input(custom_id,position) ON input.custom_id=r.custom_id
+		WHERE r.batch_object_id=$1 ORDER BY input.position, r.custom_id`, file.id)
 	if err != nil {
 		return err
 	}
@@ -136,6 +142,31 @@ func (g *Gateway) rerunCloudQueue(w http.ResponseWriter, r *http.Request, k gate
 	return g.createQueueObjects(w, r, k, policy, upload, nil, creationBody, true)
 }
 
+func validateQueueInput(content []byte, fields object, catalog map[string]batchModel) (string, int, error) {
+	endpoint := batchPath(batchText(fields["endpoint"]))
+	if endpoint == "" {
+		return "", 0, batchFail(400, "invalid_request_error", "A batch needs an endpoint")
+	}
+	if !supportedBatchEndpoint(endpoint) {
+		return "", 0, batchFail(400, "unsupported_batch_endpoint", "Unsupported batch endpoint")
+	}
+	if batchText(fields["completion_window"]) != "24h" {
+		return "", 0, batchFail(400, "invalid_request_error", "completion_window must be 24h")
+	}
+	count := 0
+	models, err := inspectBatchLines(content, func(line, fields object, model, path string) error {
+		count++
+		return validateBatchLine(line, path, endpoint)
+	})
+	if err != nil {
+		return "", 0, err
+	}
+	if err = permitBatch(models, catalog); err != nil {
+		return "", 0, err
+	}
+	return endpoint, count, nil
+}
+
 func (g *Gateway) createQueueObjects(w http.ResponseWriter, r *http.Request, k gatewayKey, policy admissionPolicy, upload *batchUpload, owner *batchOwner, body []byte, createBatch bool) error {
 	ctx := r.Context()
 	if createBatch {
@@ -182,22 +213,8 @@ func (g *Gateway) createQueueObjects(w http.ResponseWriter, r *http.Request, k g
 	}
 	if createBatch {
 		fields := parseObject(body)
-		endpoint := batchPath(batchText(fields["endpoint"]))
-		if !supportedBatchEndpoint(endpoint) {
-			return batchFail(400, "unsupported_batch_endpoint", "Unsupported batch endpoint")
-		}
-		if batchText(fields["completion_window"]) != "24h" {
-			return batchFail(400, "invalid_request_error", "completion_window must be 24h")
-		}
-		count := 0
-		models, err := inspectBatchLines(content, func(line, fields object, model, path string) error {
-			count++
-			return validateBatchLine(line, path, endpoint)
-		})
+		endpoint, count, err := validateQueueInput(content, fields, catalog)
 		if err != nil {
-			return err
-		}
-		if err = permitBatch(models, catalog); err != nil {
 			return err
 		}
 		input := publicID

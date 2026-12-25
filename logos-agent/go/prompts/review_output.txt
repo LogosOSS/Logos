@@ -1,0 +1,3 @@
+After completing the review, write exactly one word to `$LOGOS_ARTIFACT_DIR/reply.md`. Use `Accepted` to approve if there are no blocking issues. Skip nits and optional suggestions. Use `Rejected` to request changes if the diff introduces a concrete problem that must be fixed before merging. If you cannot review the diff, leave the verdict file absent. Keep summaries and checks in your private final message.
+
+Only for `Rejected`, write the blocking findings to `$LOGOS_ARTIFACT_DIR/review-comments.json` as a nonempty JSON list of `{"path": ..., "line": ..., "body": ...}` objects. Use a repository-relative path and a changed line number on the new side of the diff. Explain the impact and required fix in one or two short sentences per finding (500 characters maximum).

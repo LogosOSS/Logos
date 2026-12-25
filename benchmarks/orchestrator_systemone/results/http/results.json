@@ -1,0 +1,85 @@
+{
+  "base": "cfd5f149ea230b58c5611e14ed18e03e98bdb9b6",
+  "rounds": [
+    {
+      "arm": "python",
+      "systemone_completion_p50_ms": 59.4719795,
+      "systemone_completion_p95_ms": 90.65961219999998,
+      "systemone_completion_p99_ms": 104.27070771000002,
+      "systemone_rps": 58.69517859314055
+    },
+    {
+      "arm": "go",
+      "systemone_completion_p50_ms": 52.961479,
+      "systemone_completion_p95_ms": 81.7707189,
+      "systemone_completion_p99_ms": 82.95444302,
+      "systemone_rps": 68.97597884592949
+    },
+    {
+      "arm": "go",
+      "systemone_completion_p50_ms": 50.481646,
+      "systemone_completion_p95_ms": 77.47479184999999,
+      "systemone_completion_p99_ms": 85.75819500000001,
+      "systemone_rps": 73.50381683039956
+    },
+    {
+      "arm": "python",
+      "systemone_completion_p50_ms": 76.524771,
+      "systemone_completion_p95_ms": 109.43747224999997,
+      "systemone_completion_p99_ms": 131.15832317,
+      "systemone_rps": 48.057419533490226
+    },
+    {
+      "arm": "python",
+      "systemone_completion_p50_ms": 60.278562,
+      "systemone_completion_p95_ms": 92.67546249999998,
+      "systemone_completion_p99_ms": 112.88987000000002,
+      "systemone_rps": 59.398841917856295
+    },
+    {
+      "arm": "go",
+      "systemone_completion_p50_ms": 50.434229,
+      "systemone_completion_p95_ms": 67.11635404999998,
+      "systemone_completion_p99_ms": 80.96326998,
+      "systemone_rps": 73.27048729776307
+    }
+  ],
+  "median": {
+    "go": {
+      "systemone_completion_p50_ms": 50.481646,
+      "systemone_completion_p95_ms": 77.47479184999999,
+      "systemone_completion_p99_ms": 82.95444302,
+      "systemone_rps": 73.27048729776307
+    },
+    "python": {
+      "systemone_completion_p50_ms": 60.278562,
+      "systemone_completion_p95_ms": 92.67546249999998,
+      "systemone_completion_p99_ms": 112.88987000000002,
+      "systemone_rps": 58.69517859314055
+    }
+  },
+  "settled": 630,
+  "regressions": [],
+  "images": {
+    "worker_fixture": "sha256:08d75c29f0102b87b363a575c59c72a7d2c9ceea0ca9bffc594a96fcb1f93aa7",
+    "python_controller": "sha256:96884ead0765c48a67ad5fe55cf77a50fccea6c279bc99f6c295986a71d711a6",
+    "go_controller": "sha256:019f4dc6d2ed2aba6069c155e6063d1216703882921714d5ec7895c560e717c3"
+  },
+  "reference_source_trees": {
+    "logos-orchestrator/src": "e65278018d04740208041ca6a03ce7663b5a2027",
+    "logos-workernode/logos_worker_node": "176cf812ac012a3a0835e5183ff4649b3c525a7f"
+  },
+  "go_worker_sha256": "b62e58202eceac97e21b781b70bf9cc9734bfce6cd4953425d41a62504fc4cac",
+  "aisim_sha256": "67b028a34714dc780a0924c7451bedf85f0ace0c6102e70ec98fb98ca501bf08",
+  "lane_fixture_sha256": {
+    "fake_vllm/native.py": "56eeb0d0924e1719c9f0bc11f635e181e040ad38ea09351f00230e82f7307309",
+    "fake_vllm/structured.py": "6b011c16550e8db6523ec424135cfbf596056ad28a4f39d2b075ef1472dbef87",
+    "gpusim/server.py": "2b29b51debe977caf61e9ce75d5e8b8e5602ed00e526a535b61e2feccea7529a"
+  },
+  "cpu_sets": {
+    "controller": "12,13",
+    "worker": "6,7",
+    "client": "8,9"
+  },
+  "concurrency": 4
+}

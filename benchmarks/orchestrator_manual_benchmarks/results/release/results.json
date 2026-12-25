@@ -1,0 +1,109 @@
+{
+  "base": "619d1ed078fb87f2a2bc4b43a0d3bcc50572e635",
+  "rounds": [
+    {
+      "arm": "python",
+      "hardware_limits_completion_p50_ms": 3.2347055,
+      "hardware_limits_completion_p95_ms": 6.529333,
+      "hardware_limits_completion_p99_ms": 8.465710949999977,
+      "hardware_limits_rps": 891.1088824570785,
+      "job_complete_ms": 17271.883465,
+      "job_submit_ms": 7.725884,
+      "job_cancel_ms": 9.069486
+    },
+    {
+      "arm": "go",
+      "hardware_limits_completion_p50_ms": 1.74726,
+      "hardware_limits_completion_p95_ms": 3.27021275,
+      "hardware_limits_completion_p99_ms": 4.15289565,
+      "hardware_limits_rps": 2012.0483656814908,
+      "job_complete_ms": 84.446721,
+      "job_submit_ms": 4.467546,
+      "job_cancel_ms": 0.928073
+    },
+    {
+      "arm": "go",
+      "hardware_limits_completion_p50_ms": 1.7573535,
+      "hardware_limits_completion_p95_ms": 2.9363585,
+      "hardware_limits_completion_p99_ms": 3.398428849999999,
+      "hardware_limits_rps": 2041.3158337812333,
+      "job_complete_ms": 83.105933,
+      "job_submit_ms": 3.79602,
+      "job_cancel_ms": 0.872795
+    },
+    {
+      "arm": "python",
+      "hardware_limits_completion_p50_ms": 3.3661075,
+      "hardware_limits_completion_p95_ms": 7.1040005,
+      "hardware_limits_completion_p99_ms": 8.137376049999999,
+      "hardware_limits_rps": 874.4000049048375,
+      "job_complete_ms": 17177.011156,
+      "job_submit_ms": 8.329617,
+      "job_cancel_ms": 9.01204
+    },
+    {
+      "arm": "python",
+      "hardware_limits_completion_p50_ms": 3.4017795,
+      "hardware_limits_completion_p95_ms": 7.124061,
+      "hardware_limits_completion_p99_ms": 9.57598379999999,
+      "hardware_limits_rps": 839.0847100099479,
+      "job_complete_ms": 17508.712367,
+      "job_submit_ms": 7.182438,
+      "job_cancel_ms": 11.963764
+    },
+    {
+      "arm": "go",
+      "hardware_limits_completion_p50_ms": 1.75887,
+      "hardware_limits_completion_p95_ms": 3.1578095,
+      "hardware_limits_completion_p99_ms": 3.7352591499999974,
+      "hardware_limits_rps": 2003.930804206708,
+      "job_complete_ms": 82.569477,
+      "job_submit_ms": 3.631773,
+      "job_cancel_ms": 0.971648
+    }
+  ],
+  "median": {
+    "go": {
+      "hardware_limits_completion_p50_ms": 1.7573535,
+      "hardware_limits_completion_p95_ms": 3.1578095,
+      "hardware_limits_completion_p99_ms": 3.7352591499999974,
+      "hardware_limits_rps": 2012.0483656814908,
+      "job_complete_ms": 83.105933,
+      "job_submit_ms": 3.79602,
+      "job_cancel_ms": 0.928073
+    },
+    "python": {
+      "hardware_limits_completion_p50_ms": 3.3661075,
+      "hardware_limits_completion_p95_ms": 7.1040005,
+      "hardware_limits_completion_p99_ms": 8.465710949999977,
+      "hardware_limits_rps": 874.4000049048375,
+      "job_complete_ms": 17271.883465,
+      "job_submit_ms": 7.725884,
+      "job_cancel_ms": 9.069486
+    }
+  },
+  "settled": 30,
+  "regressions": [],
+  "images": {
+    "worker_fixture": "sha256:b3eaf1112a8b1cec8482fb37af873220cb58c1da3dfbb52ee87bfa35d56d140c",
+    "python_controller": "sha256:7e81260dbf747818ecad7374568ccd520cbd738b9076ded48ddced211ad55138",
+    "go_controller": "sha256:85b52535d5ea3d2c60af792d82a0980da7388c967412926d24913eca5c137750"
+  },
+  "reference_source_trees": {
+    "logos-orchestrator/src": "d374657604871728bacaa977a7c8fd86bb697ad5",
+    "logos-workernode/logos_worker_node": "7cdc1d3fb235a6ee52a755f1276a2b7ae515c287"
+  },
+  "go_worker_sha256": "b19e40d4d990fd75d2b881e3f961b32c43ad6e04314390d65a6c965f1ca82d7f",
+  "aisim_sha256": "f71d0c69f632aeeccf7053e1fcea16e41e5f0b6dff0fc4aee2cbb272b900c391",
+  "lane_fixture_sha256": {
+    "fake_vllm/native.py": "56eeb0d0924e1719c9f0bc11f635e181e040ad38ea09351f00230e82f7307309",
+    "fake_vllm/structured.py": "6b011c16550e8db6523ec424135cfbf596056ad28a4f39d2b075ef1472dbef87",
+    "gpusim/server.py": "2b29b51debe977caf61e9ce75d5e8b8e5602ed00e526a535b61e2feccea7529a"
+  },
+  "cpu_sets": {
+    "controller": "0,1",
+    "worker": "2",
+    "client": "3"
+  },
+  "concurrency": 4
+}

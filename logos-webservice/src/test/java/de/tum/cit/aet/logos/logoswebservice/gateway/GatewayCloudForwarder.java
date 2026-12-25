@@ -14,6 +14,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
@@ -327,24 +329,26 @@ public class GatewayCloudForwarder {
             .body(GatewayRelayOccupancy.track(stream));
     }
 
-    /** An I/O cancellation must not interrupt the JDBC write that accounts for it. */
     private static void notifyFailure(java.util.function.BiConsumer<String, GatewayForwardResult> callback,
                                       String error, GatewayForwardResult result) {
-        boolean interrupted = Thread.interrupted();
-        try {
-            callback.accept(error, result);
-        } finally {
-            if (interrupted) Thread.currentThread().interrupt();
-        }
+        settle(() -> callback.accept(error, result));
     }
 
     private static void notifySuccess(java.util.function.Consumer<GatewayForwardResult> callback,
                                       GatewayForwardResult result) {
-        boolean interrupted = Thread.interrupted();
+        settle(() -> callback.accept(result));
+    }
+
+    // A second shutdown interrupt during JDBC can close the virtual thread's
+    // socket. Keep settlement on its own thread and retain the relay owner
+    // until the transaction finishes. join preserves the caller's interrupt.
+    private static void settle(Runnable write) {
         try {
-            callback.accept(result);
-        } finally {
-            if (interrupted) Thread.currentThread().interrupt();
+            CompletableFuture.runAsync(write, Thread::startVirtualThread).join();
+        } catch (CompletionException failure) {
+            if (failure.getCause() instanceof RuntimeException cause) throw cause;
+            if (failure.getCause() instanceof Error cause) throw cause;
+            throw failure;
         }
     }
 
@@ -389,15 +393,16 @@ public class GatewayCloudForwarder {
                 if (error == null && capture.firstByteAt() == null && !(timedOut && eventStream)) {
                     error = "Provider delivered no response body";
                 }
+                // The drain already runs independently of the servlet relay.
                 if (error != null || upstreamError != null) {
                     if (onFailure != null) {
-                        notifyFailure(onFailure, error, new GatewayForwardResult(capture.usage(), capture.capturedBody(),
+                        onFailure.accept(error, new GatewayForwardResult(capture.usage(), capture.capturedBody(),
                             capture.serviceTier(), timings, capture.imageUsage()));
                     }
                 } else if (onSuccess != null) {
                     Map<String, Long> usage = eventStream
                         ? capture.disconnectedUsage(request, timedOut) : capture.usage();
-                    notifySuccess(onSuccess, new GatewayForwardResult(usage, capture.capturedBody(),
+                    onSuccess.accept(new GatewayForwardResult(usage, capture.capturedBody(),
                         capture.serviceTier(), timings, capture.imageUsage()));
                 }
             } finally {

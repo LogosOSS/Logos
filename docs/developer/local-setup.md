@@ -46,26 +46,26 @@ To add an account, edit `keycloak/tum-realm.json`. Then restart the
 
 Sign in as `tobias.wasner`, open **Teams → New Team**, choose its privacy setting and add an owner. In the team’s **Members** tab, choose **Import CSV**. Map first name, last name and email, then import the selected rows. Choose **Add Member** for one existing account. Logos stores membership, ownership and global roles. Use **Users** to change roles. Signing in again preserves these choices.
 
-## Orchestrator (Python)
+<a id="orchestrator-python" />
 
-The orchestrator is the main Python service. It is an installable package in
-`logos-orchestrator/`. Use Python 3.13 and `uv`:
+## Orchestrator
 
-It installs the exact versions from `uv.lock`:
+The release image runs the Go HTTP and gRPC service. The development stack builds the service and its model.
+To run the Go tests from the repository root, use the toolchain version in `logos-orchestrator/go/go.mod`.
+
+```bash
+cd logos-orchestrator/go
+go test -mod=readonly -race ./...
+```
+
+Paired comparisons build the original Python services from the historical revision pinned in the workflow.
+The current controller and worker are built from Go. For operator benchmarks the runtime image
+includes GuideLLM. To install that CLI separately, run the following from the repository root.
 
 ```bash
 cd logos-orchestrator
-uv sync --locked --python 3.13
+uv sync --locked --only-group benchmark-cli --python 3.13
 ```
-
-The `pyproject.toml` in the repository root only configures the formatters.
-It is not the orchestrator package. Thus you can ignore the warning about
-its missing `[project]` table.
-
-In PyCharm, use `logos-orchestrator/.venv/bin/python` as the interpreter. If
-PyCharm shows **Package requirements are not satisfied**, select
-**Sync project**. PyCharm then installs the packages with `uv`. You do not
-need a `requirements.txt` file.
 
 ## Angular UI
 

@@ -1,63 +1,15 @@
 [project]
-name = "logos"
+name = "logos-benchmark-tools"
 version = "3.0"
-description = "Logos is an LLM Engineering Platform that includes usage logging, billing, central resouce management, policy-based model selection, scheduling, and monitoring."
-authors = [
-    {name = "Tobias Wasner",email = "tobias.wasner@tum.de"}
-]
-readme = "README.md"
 requires-python = ">=3.13,<4.0.0"
-dependencies = [
-    "fastapi[standard]==0.141.1",
-    "httpx==0.27.2",
-    "httpx2==2.18.1",
-    "requests==2.34.2",
-    "openai==1.109.1",
-    "pytest==9.1.1",
-    "pytest-asyncio==1.4.0",
-    "psycopg2-binary==2.9.13",
-    # Held on 2.0: SQLAlchemy 2.1 made psycopg (v3) the default driver for
-    # `postgresql://` URLs, and the driver installed here is psycopg2-binary.
-    # Bumping the pin means switching LOGOS_DB_URL to `postgresql+psycopg2://`
-    # everywhere, or migrating to psycopg 3.
-    "sqlalchemy==2.0.54",
-    "grpcio==1.84.0",
-    "grpcio-tools==1.71.2",
-    "protobuf==5.29.6",
-    "python-dateutil==2.9.0.post0",
-    "sentence-transformers==5.7.0",
-    "transformers==5.27.1",
-    "torch==2.14.0",
-    "prometheus-client==0.21.1",
-    "python-multipart==0.0.32",
-    # Text datasets and frozen request replay use the base package.
-    "guidellm==0.8.1",
-    "numpy==2.5.4",
-    "starlette==1.6.0",
-]
+dependencies = []
 
-[project.optional-dependencies]
-dev = [
-    "coverage[toml]==7.17.2",
-    "pytest-timeout==2.4.0",
-]
+# Installed only in the GuideLLM environment used by operator benchmarks.
+[dependency-groups]
+benchmark-cli = ["guidellm==0.8.1", "torch==2.14.0"]
+test-coverage = ["coverage[toml]==7.17.2"]
 
-[tool.poetry]
-packages = [{ include = "logos", from = "src" }]
-
-[build-system]
-requires = ["poetry-core==2.5.0"]
-build-backend = "poetry.core.masonry.api"
-
-# ---------------------------------------------------------------------------
-# uv: pin torch to the CPU-only PyTorch wheel index
-# ---------------------------------------------------------------------------
-# sentence-transformers pulls in torch as a transitive dep; this container has
-# no GPU, so torch should resolve from PyTorch's CPU-only index rather than
-# PyPI's default CUDA wheels (which drag in ~15 nvidia-cu12 packages). Scoping
-# the extra index to just `torch` (via `explicit = true` + `tool.uv.sources`)
-# means the Dockerfile's `uv pip install .` doesn't need a blanket
-# `--index-strategy unsafe-best-match` search across both indexes.
+# GuideLLM uses torch for measurements. Keep the CPU wheels on the core host.
 [[tool.uv.index]]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
@@ -65,58 +17,3 @@ explicit = true
 
 [tool.uv.sources]
 torch = { index = "pytorch-cpu" }
-
-# ---------------------------------------------------------------------------
-# Pytest
-# ---------------------------------------------------------------------------
-
-[tool.pytest.ini_options]
-pythonpath = ["src"]
-testpaths = ["tests/unit"]
-asyncio_mode = "auto"
-addopts = "-ra --strict-markers --strict-config"
-markers = [
-    "integration: tests against an explicitly supplied disposable PostgreSQL database",
-    "slow: tests that take more than a few seconds",
-]
-filterwarnings = []
-
-# ---------------------------------------------------------------------------
-# Coverage
-# ---------------------------------------------------------------------------
-
-[tool.coverage.run]
-source = ["src"]
-branch = true
-omit = [
-    "*/tests/*",
-    "*/__pycache__/*",
-]
-
-[tool.coverage.report]
-exclude_lines = [
-    "pragma: no cover",
-    "def __repr__",
-    "raise NotImplementedError",
-    "if __name__ == .__main__.:",
-]
-
-# ---------------------------------------------------------------------------
-# Formatting / lint
-# ---------------------------------------------------------------------------
-
-[tool.black]
-line-length = 120
-target-version = ["py313"]
-extend-exclude = '''
-/(
-  | \.venv
-  | shared
-  | logos-ui
-)/
-'''
-
-[tool.isort]
-profile = "black"
-line_length = 120
-skip = [".venv", "logos-ui"]
