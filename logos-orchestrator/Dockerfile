@@ -49,6 +49,8 @@ RUN groupadd --system --gid 10001 logos \
 ENV HOME=/home/logos
 WORKDIR /home/logos
 USER 10001:10001
+ARG LOGOS_VERSION
+ENV LOGOS_VERSION=$LOGOS_VERSION
 EXPOSE 8080 50051
 ENTRYPOINT ["/usr/local/bin/logos-orchestrator"]
 

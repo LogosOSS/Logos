@@ -146,6 +146,7 @@ jobs:
       push: ${{ inputs.publish }}
       context: .
       file: logos-orchestrator/Dockerfile
+      build-args: LOGOS_VERSION=${{ github.event.release.tag_name || inputs.revision }}
       # Keep the intermediate build stages in a separate cache for each PR.
       cache: true
       cache-scope: logos-orchestrator

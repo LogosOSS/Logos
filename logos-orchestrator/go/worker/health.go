@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -191,6 +192,9 @@ func (h *Health) public(w http.ResponseWriter, r *http.Request) {
 		v["status"] = "DEGRADED"
 	}
 	v["cloud_models"] = state
+	if version := os.Getenv("LOGOS_VERSION"); version != "" {
+		v["version"] = version
+	}
 	if len(details) > 0 {
 		v["detail"] = strings.Join(details, " ")
 	}

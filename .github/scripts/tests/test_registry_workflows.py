@@ -333,6 +333,12 @@ class RegistryWorkflowsTest(unittest.TestCase):
             self.assertEqual(step["with"]["cache-to"], expected)
             self.assertNotIn("cache-mode", job)
 
+    def test_orchestrator_reports_the_release_tag_or_the_requested_revision(self):
+        server = workflow("logos_publish-images.yml")["jobs"]["build-server"]
+        self.assertEqual(
+            server["with"]["build-args"], "LOGOS_VERSION=${{ github.event.release.tag_name || inputs.revision }}"
+        )
+
     def test_every_image_gets_a_tag_that_names_its_commit(self):
         # The page Deployments deploys these tags: the full hash for main, pr-<number>-<hash> for pull requests.
         main_commit = (

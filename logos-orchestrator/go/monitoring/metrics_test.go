@@ -18,7 +18,11 @@ import (
 
 func TestMetricsAccessAndRequestLifecycle(t *testing.T) {
 	var providers = []gatewayclient.ProviderHealth{{Name: "fixture-cloud", State: "down"}}
-	m := NewMetrics("fixture", worker.NewRegistry(time.Minute), func(context.Context) ([]gatewayclient.ProviderHealth, error) { return providers, nil })
+	calls := 0
+	m := NewMetrics("fixture", worker.NewRegistry(time.Minute), func(context.Context) ([]gatewayclient.ProviderHealth, error) {
+		calls++
+		return providers, nil
+	})
 	m.Begin()
 	m.Scheduled("sample", "fixture-node", true)
 	m.Finish("sample", "fixture-node", "success", time.Second, 4, 3, 1)
@@ -32,7 +36,13 @@ func TestMetricsAccessAndRequestLifecycle(t *testing.T) {
 	if code, _ := scrape("wrong"); code != 401 {
 		t.Fatal(code)
 	}
+	if calls != 0 {
+		t.Fatal("unauthorized scrape contacted the gateway")
+	}
 	code, raw := scrape("fixture")
+	if calls != 1 {
+		t.Fatalf("got %d gateway calls for one authorized scrape", calls)
+	}
 	for _, line := range []string{`logos_requests_total{status="completed"} 1`, `logos_requests_in_flight 0`, `logos_prompt_tokens_total{model="sample",provider="fixture-node"} 4`, `logos_cloud_provider_up{provider="fixture-cloud"} 0`, `logos_request_duration_seconds_bucket`} {
 		if code != 200 || !strings.Contains(raw, line) {
 			t.Errorf("missing %s", line)
