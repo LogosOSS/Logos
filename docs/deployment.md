@@ -1083,12 +1083,14 @@ COMPOSE_FILE=docker-compose.yaml \
 ## Health Endpoint
 
 `GET /health` on the orchestrator is the health signal for external monitors.
-It does not need a credential. A per-IP rate limit applies to it. The body
-contains states and counts only, and no model names, provider names or errors.
+It does not need a credential. A per-IP rate limit applies to it. The response
+includes the build version if available. It omits model names, provider
+names and internal errors.
 
 | Field | Values | Meaning |
 |---|---|---|
 | `status` | `UP`, `DEGRADED`, `DOWN` | `UP` if the instance serves completely. `DEGRADED` if a part still serves. `DOWN` if nothing serves. |
+| `version` | text | The release tag or commit ID. If the build has no version, the response omits this field. |
 | `local_models` | `UP`, `DOWN` | `UP` if an online worker node has 1 or more capable models. |
 | `cloud_models` | `UP`, `DEGRADED`, `DOWN` | The state of the cloud providers that have a model deployment. |
 | `cloud_providers_total` | number | The number of cloud providers that the inference gateway checks. |
