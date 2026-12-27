@@ -45,7 +45,7 @@ def build_command(server, extras, monkeypatch):
         VllmEngineConfig(global_extra_args=extras if global_args else []),
     )
     monkeypatch.setattr(handle, "_resolve_vllm_binary", lambda _binary: ["vllm"])
-    monkeypatch.setattr("logos_worker_node.vllm_process.detect_cuda_arch", lambda: "")
+    monkeypatch.setattr("logos_worker_node.vllm_launch.detect_cuda_arch", lambda: "")
     lane = LaneConfig(
         model="org/model",
         vllm=True,

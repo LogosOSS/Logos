@@ -1,15 +1,14 @@
 """Model/engine acceptance task using the release's real checkout, verifier and Git publication."""
 
-import io
 import json
 import os
+import socket
+import subprocess
 import sys
 import time
 import uuid
 from pathlib import Path
 from urllib.request import Request, urlopen
-
-import run_session  # shipped in the workspace image
 
 ARTIFACTS = Path("/artifacts")
 
@@ -53,17 +52,21 @@ def agent():
         if time.monotonic() > deadline:
             raise RuntimeError("Timed out waiting for the restart check")
         time.sleep(1)
-    run_session.Result().write()
+    (ARTIFACTS / "result.json").write_text(
+        json.dumps(
+            {
+                "branch": os.getenv("LOGOS_SESSION_BRANCH", ""),
+                "pr_url": None,
+                "committed": False,
+                "files_changed": 0,
+                "tokens_in": 0,
+                "tokens_out": 0,
+                "cost_usd": 0.0,
+                "error": None,
+            }
+        )
+    )
     return 0
-
-
-class FixtureIdentity:
-    """The disposable Git daemon has no GitHub identity endpoint."""
-
-    def open(self, request, timeout):
-        assert request.full_url == "https://api.github.com/user"
-        assert request.get_header("Authorization") == "Bearer fixture-only"
-        return io.BytesIO(json.dumps({"login": run_session.agent_login()}).encode())
 
 
 def main():
@@ -77,8 +80,10 @@ def main():
             raise RuntimeError("Smoke sessions publish only to the fixture Git daemon")
     if phase in {"snapshot", "finalize"}:
         os.environ["GITHUB_TOKEN"] = "fixture-only"
-        run_session.build_opener = lambda *handlers: FixtureIdentity()
-    status = run_session.main()
+        if socket.gethostbyname("api.github.com") != socket.gethostbyname("fixture-git"):
+            raise RuntimeError("The fixed token identity endpoint must resolve to the private fixture")
+        os.environ["SSL_CERT_FILE"] = "/usr/local/share/worker-smoke/cert.pem"
+    status = subprocess.run(["/usr/local/bin/logos-agent-workspace"], check=False).returncode
     if status or phase != "finalize":
         return status
     marker = ARTIFACTS / "fixture-finalizations"

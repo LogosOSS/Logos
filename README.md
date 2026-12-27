@@ -122,20 +122,20 @@ management APIs and database migrations.
 
 The [system design](https://logososs.github.io/Logos/developer/system-design) covers the deployment
 view, the data model and the request flow. The
-[request lifecycle reference](logos-orchestrator/src/logos/pipeline/README.md) describes the
+[orchestrator guide](logos-orchestrator/README.md) describes the
 classification, scheduling, context-resolution, forwarding and completion boundaries.
 
 ## Repository layout
 
 | Directory | Stack | Contents |
 | --- | --- | --- |
-| [`logos-orchestrator/`](logos-orchestrator) | Python 3.13, FastAPI, uv | Core proxy: authentication, classification, scheduling, provider routing, request logging |
+| [`logos-orchestrator/`](logos-orchestrator) | Go, GuideLLM CLI | Local GPU scheduling, automatic model selection, worker connections and request accounting |
 | [`logos-webservice/`](logos-webservice) | Java 25, Spring Boot | Management REST API and PostgreSQL schema migrations (Liquibase) |
 | [`logos-gateway/`](logos-gateway) | Go | Public inference, cloud streaming, admission and billing |
 | [`logos-ui/`](logos-ui) | Angular | Web application for teams, keys, models, statistics and billing |
-| [`logos-workernode/`](logos-workernode) | Python | GPU worker-node control plane: vLLM lane lifecycle, calibration, WebSocket bridge |
-| [`logos-node-manager/`](logos-node-manager) | Python | Deploys GPU worker nodes |
-| [`logos-agent/`](logos-agent) | Python, FastAPI | Runs coding agents in isolated containers |
+| [`logos-workernode/`](logos-workernode) | Go in the Linux container, Python for vLLM and the macOS worker | GPU worker control process, lane lifecycle, calibration and WebSocket bridge |
+| [`logos-node-manager/`](logos-node-manager) | Go | Deploys GPU worker nodes |
+| [`logos-agent/`](logos-agent) | Go (Core, dedicated worker, workspace, model relays and egress proxy) | Runs coding agents in isolated containers |
 | [`e2e/`](e2e) | pytest, Playwright | GPU-less end-to-end suite |
 | [`docs/`](docs) | Docusaurus | User, administrator and developer documentation |
 | `agent-gateway/`, `rate-limit-gateway/` | nginx | Edge proxies around the agent runner and the orchestrator |
@@ -151,12 +151,11 @@ classification, scheduling, context-resolution, forwarding and completion bounda
 
 ## Development
 
-You need Python 3.13 with [uv](https://docs.astral.sh/uv/), Docker with Docker Compose, Node.js
-for `logos-ui/` and `docs/`, and [Artemis developer access](https://request.aet.cit.tum.de/) to
-push to this repository.
+Use the Go version in each service's `go.mod` for native development. The test harness and benchmark tools use Python 3.13 with [uv](https://docs.astral.sh/uv/).
+Use Docker Compose for the stack and Node.js for `logos-ui/` and `docs/`. Pushing to the repository requires [Artemis developer access](https://request.aet.cit.tum.de/).
 
 ```bash
-(cd logos-orchestrator && uv sync --locked --python 3.13) # orchestrator dependencies
+(cd logos-orchestrator && uv sync --locked --only-group benchmark-cli --python 3.13) # Optional GuideLLM CLI
 uv venv .venv-pre-commit --python 3.13                     # from the repository root
 uv pip install --python .venv-pre-commit/bin/python --no-deps --require-hashes \
   -r tools/pre-commit/requirements.lock
@@ -177,8 +176,8 @@ page covers SSH and database access to `logos-test.aet.cit.tum.de`.
 
 Dependabot checks Maven (including the Spring Boot parent), uv projects, pip inputs, the UI and documentation npm
 manifests, GitHub Actions, Dockerfiles and Compose images weekly. Routine groups include major, minor and patch
-versions. The agent and node manager share a uv group. GitHub Actions, benchmark tools and pre-commit hooks share a CI tooling PR.
-The orchestrator and UI keep their own SQLAlchemy and TypeScript compatibility rules. FastAPI has a separate pip
+versions. GitHub Actions, benchmark tools and pre-commit hooks share a CI tooling PR.
+The UI has a TypeScript compatibility rule. FastAPI has a separate pip
 group because the worker image must also satisfy vLLM's requirements. PostgreSQL, Redis and Liquibase image majors
 are reviewed by dependency so a migration can proceed on its own timeline. Security updates have separate groups
 in the service, application and image configurations.

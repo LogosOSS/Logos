@@ -1,0 +1,231 @@
+{
+  "env": {
+    "db_url_host": "127.0.0.1:5432/logosdb",
+    "is_sleeping_delay_ms": 500,
+    "lane_status_ttl_s": "0",
+    "mock_lane": "http://127.0.0.1:11436",
+    "orchestrator": "http://127.0.0.1:8090",
+    "perf_trace": true,
+    "python": "/home/runner/work/Logos/Logos/logos-orchestrator/.venv/bin/python",
+    "stream": true,
+    "worker_python": null,
+    "worker_runtime": "Go"
+  },
+  "fail_ns": 25000000,
+  "generated_at": "2026-12-12T20:54:50+00:00",
+  "goal_ns": 10000000,
+  "metric": "ttft",
+  "n_traces": 400,
+  "overhead": {
+    "direct_median_ns": 1057289.5,
+    "logos_median_ns": 15418769.5,
+    "n_direct": 200,
+    "n_logos": 400,
+    "overhead_ns": 14361480.0,
+    "overhead_p50_ns": 14361480.0,
+    "overhead_p95_ns": 16348665.649999995
+  },
+  "p95_goal_ns": 30000000,
+  "phases": {
+    "auth.api_key": {
+      "count": 400.0,
+      "mean_ns": 56322.1425,
+      "p50_ns": 31954.5,
+      "total_ns": 22528857.0
+    },
+    "auth.log_usage_insert": {
+      "count": 400.0,
+      "mean_ns": 1359125.1075,
+      "p50_ns": 1330348.0,
+      "total_ns": 543650043.0
+    },
+    "auth.parse_log": {
+      "count": 400.0,
+      "mean_ns": 1751117.025,
+      "p50_ns": 1555808.5,
+      "total_ns": 700446810.0
+    },
+    "auth.team_lookup": {
+      "count": 400.0,
+      "mean_ns": 23990.47,
+      "p50_ns": 5029.0,
+      "total_ns": 9596188.0
+    },
+    "context.resolve_db": {
+      "count": 400.0,
+      "mean_ns": 1630647.53,
+      "p50_ns": 1528792.5,
+      "total_ns": 652259012.0
+    },
+    "context.select_lane": {
+      "count": 400.0,
+      "mean_ns": 45050.2225,
+      "p50_ns": 43791.0,
+      "total_ns": 18020089.0
+    },
+    "mode.budget_check": {
+      "count": 400.0,
+      "mean_ns": 16692.3425,
+      "p50_ns": 16636.0,
+      "total_ns": 6676937.0
+    },
+    "mode.resolve_model": {
+      "count": 400.0,
+      "mean_ns": 10836.13,
+      "p50_ns": 10218.5,
+      "total_ns": 4334452.0
+    },
+    "pipeline.classify": {
+      "count": 400.0,
+      "mean_ns": 131135.9025,
+      "p50_ns": 113150.0,
+      "total_ns": 52454361.0
+    },
+    "pipeline.context": {
+      "count": 400.0,
+      "mean_ns": 1722285.5075,
+      "p50_ns": 1613761.5,
+      "total_ns": 688914203.0
+    },
+    "pipeline.schedule": {
+      "count": 400.0,
+      "mean_ns": 516740.8675,
+      "p50_ns": 541654.0,
+      "total_ns": 206696347.0
+    },
+    "schedule.affinity": {
+      "count": 400.0,
+      "mean_ns": 1540.5575,
+      "p50_ns": 1422.0,
+      "total_ns": 616223.0
+    },
+    "schedule.capacity": {
+      "count": 400.0,
+      "mean_ns": 16001.915,
+      "p50_ns": 14747.5,
+      "total_ns": 6400766.0
+    },
+    "schedule.capacity.info": {
+      "count": 400.0,
+      "mean_ns": 8680.4175,
+      "p50_ns": 8105.0,
+      "total_ns": 3472167.0
+    },
+    "schedule.capacity.par": {
+      "count": 400.0,
+      "mean_ns": 3721.6125,
+      "p50_ns": 3446.0,
+      "total_ns": 1488645.0
+    },
+    "schedule.ettft": {
+      "count": 400.0,
+      "mean_ns": 15547.7675,
+      "p50_ns": 14642.0,
+      "total_ns": 6219107.0
+    },
+    "schedule.infra": {
+      "count": 400.0,
+      "mean_ns": 40903.4475,
+      "p50_ns": 38446.5,
+      "total_ns": 16361379.0
+    },
+    "schedule.latency": {
+      "count": 400.0,
+      "mean_ns": 16136.9025,
+      "p50_ns": 15429.0,
+      "total_ns": 6454761.0
+    },
+    "schedule.metrics": {
+      "count": 400.0,
+      "mean_ns": 60211.8775,
+      "p50_ns": 60959.0,
+      "total_ns": 24084751.0
+    },
+    "schedule.profiles": {
+      "count": 400.0,
+      "mean_ns": 3679.04,
+      "p50_ns": 3446.0,
+      "total_ns": 1471616.0
+    },
+    "schedule.profiles.name": {
+      "count": 400.0,
+      "mean_ns": 1576.705,
+      "p50_ns": 1532.5,
+      "total_ns": 630682.0
+    },
+    "schedule.reserve": {
+      "count": 400.0,
+      "mean_ns": 237221.7525,
+      "p50_ns": 267291.5,
+      "total_ns": 94888701.0
+    },
+    "schedule.score": {
+      "count": 400.0,
+      "mean_ns": 130974.8725,
+      "p50_ns": 124792.5,
+      "total_ns": 52389949.0
+    },
+    "schedule.signals": {
+      "count": 400.0,
+      "mean_ns": 17468.4175,
+      "p50_ns": 16706.0,
+      "total_ns": 6987367.0
+    },
+    "schedule.tokens": {
+      "count": 400.0,
+      "mean_ns": 10546.125,
+      "p50_ns": 9502.5,
+      "total_ns": 4218450.0
+    },
+    "schedule.view": {
+      "count": 400.0,
+      "mean_ns": 29320.045,
+      "p50_ns": 27120.5,
+      "total_ns": 11728018.0
+    },
+    "setup.deployments": {
+      "count": 400.0,
+      "mean_ns": 125633.125,
+      "p50_ns": 1163.0,
+      "total_ns": 50253250.0
+    },
+    "setup.filter_logosnode": {
+      "count": 400.0,
+      "mean_ns": 53872.195,
+      "p50_ns": 51806.0,
+      "total_ns": 21548878.0
+    }
+  },
+  "scenario": "logosnode, warm lane, no concurrent requests, streaming TTFT POST /v1/chat/completions (is_sleeping_delay=500ms, ttl=0s)",
+  "sleep_probe_gate": {
+    "delay_ms": 500,
+    "hits_during_run": 0,
+    "limit_ns": 125000000,
+    "observed_probe_ms": 502.629084,
+    "ok": true,
+    "overhead_p50_ns": 14361480.0
+  },
+  "summary": {
+    "direct": {
+      "max_ns": 1586823.0,
+      "mean_ns": 1106658.32,
+      "min_ns": 967462.0,
+      "n": 200,
+      "p50_ns": 1057289.5,
+      "p90_ns": 1231556.0,
+      "p95_ns": 1260670.2,
+      "p99_ns": 1341076.3999999997
+    },
+    "logos": {
+      "max_ns": 29883205.0,
+      "mean_ns": 13422239.1125,
+      "min_ns": 7944118.0,
+      "n": 400,
+      "p50_ns": 15418769.5,
+      "p90_ns": 16555876.300000003,
+      "p95_ns": 17609335.849999994,
+      "p99_ns": 22133458.519999977
+    }
+  },
+  "verdict": "WARN"
+}

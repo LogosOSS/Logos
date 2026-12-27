@@ -59,15 +59,19 @@ Prefer `\password`: it keeps the cleartext value out of command history and SQL 
 See the [PostgreSQL password instructions](https://www.postgresql.org/docs/17/sql-alterrole.html).
 Do not delete the volume to change its password.
 
-Valkey uses `requirepass`. The web service and the Valkey health check use the same `LOGOS_REDIS_PASSWORD`.
-To change the Valkey password, update `.env`, then recreate Valkey and the web service together.
+Valkey uses `requirepass`. The gateway, web service and Valkey health check share `LOGOS_REDIS_PASSWORD`.
+To change the password, update `.env` and recreate all three services together.
 
-On upgrade from Redis, the core deployment replaces the existing `logos-redis` container in place. Keep the
-existing credentials and Compose project. No backup or import of shared state is necessary: the service
-does not write snapshots or an append-only file. The cache restart clears up to 60 seconds of rate-limit
-history. Requests with a configured limit can temporarily return HTTP 503 while the store is unavailable.
-Live notification pushes between replicas can pause; the persisted inbox remains available. To roll back,
-deploy the previous Logos release with its matching Compose file and the same credentials.
+The Compose service formerly named `logos-redis` is now `logos-valkey`. Keep the existing Compose project and
+credentials. Deploy all gateway and web service replicas together so they share one rate-limit window and
+notification channel. Update any custom `REDIS_HOST` overrides that point to the old service. The core deployment
+removes orphaned containers. For manual upgrades, remove the old store with the previous Compose file once
+all replicas use the new store. To roll back, deploy the previous release with its matching Compose file
+and the same credentials.
+
+Valkey stores no snapshots or append-only file, so there is no data to import. Restarting it clears up to
+60 seconds of rate-limit history. Requests with a configured limit can temporarily return HTTP 503 while
+the store is unavailable. Live notifications between replicas can pause. The persisted inbox stays available.
 
 ## Residency policy
 
@@ -153,11 +157,17 @@ PostgreSQL, Valkey, nginx, and GPU worker images use their own startup users and
 | `logos-ui` | Angular web application |
 | `logos-db` | PostgreSQL 17 plus `pg_cron` |
 | `logos-rate-gateway` | per-IP rate limiting (nginx) |
-| `logos-agent`, `logos-agent-gateway` | Agent API and model gateways on Core (`agent` profile) |
-| `logos-agent`, `logos-agent-workspace` | Dedicated agent worker and workspace on a separate Docker engine |
+| `logos-agent-core`, `logos-agent-gateway` | Agent API and model gateways on Core (`agent` profile) |
+| `logos-agent`, `logos-agent-model-relay`, `logos-agent-workspace` | Dedicated agent worker, model relays and workspace on a separate Docker engine |
 | `logos-workernode-vllm` | the worker node runtime (on the GPU host) |
 | `logos-workernode-mlx` | files for the native Apple Silicon worker (see the MLX section below) |
 | `logos-node-manager` | worker deployment control plane |
+
+The publisher selects the Agent images when it builds `logos-node-manager`.
+If the publisher builds separate images for the API and model relays, then it sets `AGENT_IMAGE_LAYOUT=split`.
+The default layout uses `logos-agent` for the API, worker and model relays.
+Both relays use the same image digest as the worker in this layout.
+An image download error stops the deployment. The manager keeps the selected layout.
 
 For the agent worker connection, credentials, data migration and rollback, see the [dedicated agent worker guide](admin/agent-worker.md).
 
@@ -566,6 +576,67 @@ compose file comes from the image of the tag (see
 and the variable is required, the deployment fails before it changes anything.
 The error names the variable. Add the variable to the `.env` file, and deploy
 again.
+
+### Change between the Python and Go Agent releases
+
+**CAUTION** A worker can report good health with an incompatible Core version.
+The Go worker specifies `repository_jobs_only` when it selects and claims a session.
+The Python Core rejects this field with HTTP 422.
+The Python worker omits the field, so the Go Core can offer it sessions outside the Go worker profile.
+
+1. On **Agents**, select **Stop new sessions** before you change either host.
+   Keep this mode during the [deployment](#start-a-deployment) and any rollback.
+2. Wait for all assigned sessions to finish and for the worker to return their results.
+   Include paused sessions and sessions that still need to publish results.
+   The Go Core checks the mode again when it assigns a session.
+   A Python Core can still accept a claim that the worker prepared before the mode changed.
+   If you are switching from Python, gracefully stop the old `agent-worker` service once the queue of assigned sessions has drained.
+   Leave its deployment manager running. Let any outstanding claim requests finish on Core, then check for assigned sessions again.
+   If a late claim succeeded, finish it on the original release with the same worker identity before switching.
+3. Check queued sessions for repository links that no longer exist.
+   The Go worker cannot claim a manual repository session after the removal of its link.
+   Resolve these sessions before you change the worker.
+   Keep each repository link until its last session finishes.
+4. Check the [orchestrator jobs](#change-between-the-python-and-go-orchestrators) before you start the deployment.
+5. On **Deployments**, check the results for Core and the [dedicated agent worker](admin/agent-worker.md#deploy-a-build-from-logos).
+   Confirm that the Agent API and the worker use the same release.
+   If a step fails, then keep **Stop new sessions** until both hosts use compatible versions.
+6. If the previous mode was **Run**, then select **Run** after all release checks pass.
+   Confirm that the worker can claim an eligible session.
+
+### Change between the Python and Go orchestrators
+
+**WARNING** The core deployer can interrupt a job after the provider accepts the request.
+The job can stay in `pending` or `running`. A second submission can cause a second charge.
+**Deployments** does not check for open jobs. The GPU worker drain starts after the core deployment.
+After a rollback, Python leaves pending Go jobs in the database. A later Go deployment can start them.
+
+1. Pause new inference requests at all entry points. Include internal clients, agents and scheduled benchmarks.
+   Keep the deployment API and `GET /jobs/{id}` available.
+2. Wait for all accepted requests to finish. Check the request logs for the last calls and their usage.
+3. On the primary Logos database, run this check in a separate session with read access to all rows.
+
+   ```sql
+   BEGIN READ ONLY;
+   SET LOCAL lock_timeout = '2s';
+   SET LOCAL statement_timeout = '15s';
+   SELECT pg_is_in_recovery() AS replica,
+          EXISTS (SELECT 1 FROM public.jobs
+                  WHERE status IN ('pending', 'running')) AS open_jobs,
+          EXISTS (SELECT 1 FROM public.log_entry
+                  WHERE result_status IS NULL
+                    AND timestamp_response IS NULL) AS open_requests;
+   COMMIT;
+   ```
+
+4. If the check fails or any value is true, investigate before you deploy.
+   The check includes gateway jobs and benchmarks. It cannot detect writes that the Python process still holds in memory.
+   If a job stays open, check its status and the provider records.
+   Do not resubmit it while it can still run.
+5. Keep new requests on hold during the [deployment](#start-a-deployment) and any rollback.
+   For a rollback, make sure that all Go orchestrators stop before the Python orchestrator starts.
+   The Python startup check can mark active Go requests as failed.
+6. Verify the active version and the last request records. Then resume new requests.
 
 ### Start a deployment
 
@@ -986,12 +1057,12 @@ budget snapshots belong to individual gateway instances. All replicas share the 
 
 Gateway settings include the following.
 
-- `LOGOS_REF_CACHE_TTL_S` (default `1`) controls how long each gateway and orchestrator process reuses a successful API key lookup.
-  PostgreSQL sends a notification after a key rotation, deactivation or owner role change commits.
-  Each process discards cached key data when it receives the signal. If the connection drops, cached keys still expire within 1 s of the original lookup.
-  The webservice installs the notification triggers in Liquibase migration 129.
-  Set the value to `0` for a database lookup on each request. The orchestrator also uses this setting for other reference data.
-- `REDIS_HOST` / `REDIS_PORT` (default `logos-redis` / `6379` in compose) —
+- `LOGOS_REF_CACHE_TTL_S` controls how long each gateway process keeps the result of a successful API key lookup.
+  The default and maximum duration is 1 s. Set the value to `0` for a database lookup on each request.
+  PostgreSQL sends a notification after a key rotation, key deactivation or change to the role of the owner.
+  Each gateway process clears the key cache when it receives the notification.
+  The Go orchestrator reads the current key from the database on each request.
+- `REDIS_HOST` / `REDIS_PORT` (default `logos-valkey` / `6379` in compose) —
   the shared rate-limit store for the inference gateway. It is ephemeral. A
   Valkey restart clears the window (the limits reset for up to 60 s). If a per-key
   limit is set and Valkey is not reachable, then cloud admission fails closed

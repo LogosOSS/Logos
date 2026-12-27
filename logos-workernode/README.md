@@ -8,6 +8,8 @@ It does four things:
 - reports runtime/device/lane status so Logos can schedule against warm/cold capacity,
 - auto-calibrates model memory profiles (observed reservation, base residency, sleeping residual); Logos stores them centrally and hands them back on restart.
 
+The Linux Docker image starts `/usr/local/bin/logos-worker` as PID 1. Its Go process owns lane scheduling, the WebSocket bridge, metrics and recovery. vLLM, CUDA kernel warmup and individual calibration measurements use the engine's Python environment. The macOS installation runs the native Metal worker described in [MACOS.md](MACOS.md). GPU-less before-and-after measurements and hardware limits are recorded in [the worker benchmark](../benchmarks/gpu_worker/README.md).
+
 ## Configuration split
 
 | Source | What | Managed by |

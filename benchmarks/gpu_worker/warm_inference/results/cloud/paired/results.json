@@ -1,0 +1,85 @@
+{
+  "base": "cfd5f149ea230b58c5611e14ed18e03e98bdb9b6",
+  "median": {
+    "go": {
+      "p50_ms": 9.4485625,
+      "p95_ms": 17.425671149999996,
+      "p99_ms": 29.95385624999996,
+      "requests_per_second": 629.3444017727612
+    },
+    "python": {
+      "p50_ms": 60.946313,
+      "p95_ms": 78.37775419999996,
+      "p99_ms": 93.12295299999998,
+      "requests_per_second": 118.56760104369569
+    }
+  },
+  "runs": [
+    {
+      "arm": "python",
+      "p50_ms": 58.9383955,
+      "p95_ms": 68.17433305,
+      "p99_ms": 73.18781158,
+      "requests_per_second": 124.71764113124348,
+      "checked_requests": 400,
+      "unselected_model_succeeded": false
+    },
+    {
+      "arm": "go",
+      "p50_ms": 9.048792,
+      "p95_ms": 13.190777049999996,
+      "p99_ms": 30.788088089999995,
+      "requests_per_second": 681.3920694160266,
+      "checked_requests": 400,
+      "unselected_model_succeeded": true
+    },
+    {
+      "arm": "go",
+      "p50_ms": 9.4485625,
+      "p95_ms": 17.425671149999996,
+      "p99_ms": 27.26670091999993,
+      "requests_per_second": 629.3444017727612,
+      "checked_requests": 400,
+      "unselected_model_succeeded": true
+    },
+    {
+      "arm": "python",
+      "p50_ms": 60.946313,
+      "p95_ms": 91.43820834999997,
+      "p99_ms": 175.07668532999998,
+      "requests_per_second": 111.3344061485165,
+      "checked_requests": 400,
+      "unselected_model_succeeded": false
+    },
+    {
+      "arm": "python",
+      "p50_ms": 60.9675,
+      "p95_ms": 78.37775419999996,
+      "p99_ms": 93.12295299999998,
+      "requests_per_second": 118.56760104369569,
+      "checked_requests": 400,
+      "unselected_model_succeeded": false
+    },
+    {
+      "arm": "go",
+      "p50_ms": 9.7999795,
+      "p95_ms": 22.398562799999997,
+      "p99_ms": 29.95385624999996,
+      "requests_per_second": 585.8252975787107,
+      "checked_requests": 400,
+      "unselected_model_succeeded": true
+    }
+  ],
+  "regressions": [],
+  "cpu_sets": {
+    "controller": "12,13",
+    "client": "8,9",
+    "cloud_peer": "6,7"
+  },
+  "images": {
+    "python_controller": "sha256:96884ead0765c48a67ad5fe55cf77a50fccea6c279bc99f6c295986a71d711a6",
+    "go_controller": "sha256:019f4dc6d2ed2aba6069c155e6063d1216703882921714d5ec7895c560e717c3",
+    "gateway": "sha256:314cd31b1bfda5ba51f15c68963ddb7b4af2a37359f5c27f64c63904bceb6e7b"
+  },
+  "cloud_peer_sha256": "eb1b886bb2fa64899ea2695b0eaca5f33c11c2cee3f0a2b89beaeb95a9534413"
+}

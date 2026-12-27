@@ -64,7 +64,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from logos_worker_node.asyncio_tasks import cancel_and_wait
-from logos_worker_node.node_health import NodeHealthStatus, evaluate_node_health
+from logos_worker_node.node_health import DEFAULT_POLL_INTERVAL_S, NodeHealthStatus, evaluate_node_health
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +80,6 @@ _LINUX_REBOOT_CMD_RESTART = 0x01234567
 _GPU_REASON_PREFIX = "gpu-"
 
 
-DEFAULT_POLL_INTERVAL_S = 60.0
 DEFAULT_TRIGGER_THRESHOLD = 3
 
 

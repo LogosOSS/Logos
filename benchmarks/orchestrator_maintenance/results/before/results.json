@@ -1,0 +1,26 @@
+{
+  "medians": {
+    "cordon": {
+      "python": {
+        "p50_ms": 2.472792,
+        "p95_ms": 3.191042,
+        "p99_ms": 3.621542,
+        "rps": 1272.8497663737612
+      }
+    },
+    "status": {
+      "python": {
+        "p50_ms": 2.2526669999999998,
+        "p95_ms": 2.600833,
+        "p99_ms": 2.853791,
+        "rps": 1497.0140068215344
+      }
+    }
+  },
+  "regressions": [],
+  "base": "cfd5f149ea230b58c5611e14ed18e03e98bdb9b6",
+  "python": "sha256:96884ead0765c48a67ad5fe55cf77a50fccea6c279bc99f6c295986a71d711a6",
+  "candidate": null,
+  "server_cpus": "4-5",
+  "client_cpus": "2-3"
+}

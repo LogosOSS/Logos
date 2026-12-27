@@ -943,6 +943,15 @@ class GatewayCloudBillingEndToEndTest {
 
     @Test
     void interruptedVirtualBodyAccountsForFailureAndRestoresInterrupt() throws Exception {
+        assertInterruptedSettlement(false);
+    }
+
+    @Test
+    void shutdownInterruptDuringSettlementKeepsTheOriginalFailure() throws Exception {
+        assertInterruptedSettlement(true);
+    }
+
+    private void assertInterruptedSettlement(boolean interruptDuringSettlement) throws Exception {
         // Binary bodies pass through immediately, so the barrier proves the relay is waiting for more bytes.
         responseContentType = "application/octet-stream";
         responseBody = "first";
@@ -970,7 +979,11 @@ class GatewayCloudBillingEndToEndTest {
         });
         try {
             assertThat(firstByte.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-            relay.interrupt();
+            if (interruptDuringSettlement) {
+                interruptBlockedSettlement(logId, relay);
+            } else {
+                relay.interrupt();
+            }
             assertThat(finished.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
             assertThat(failure.get()).isInstanceOf(java.io.InterruptedIOException.class);
             assertThat(interrupted.get()).isTrue();
@@ -982,6 +995,36 @@ class GatewayCloudBillingEndToEndTest {
             relay.interrupt();
             relay.join(5000);
             responseTailRelease.countDown();
+        }
+    }
+
+    // Hold the log row until PostgreSQL confirms the failure callback is
+    // writing it. A second shutdown interrupt can now hit JDBC deterministically.
+    private void interruptBlockedSettlement(int logId, Thread relay) throws Exception {
+        try (var connection = java.sql.DriverManager.getConnection(postgres.getJdbcUrl(),
+                postgres.getUsername(), postgres.getPassword())) {
+            connection.setAutoCommit(false);
+            try (var lock = connection.prepareStatement("SELECT id FROM log_entry WHERE id = ? FOR UPDATE");
+                 var waiters = connection.prepareStatement("SELECT EXISTS (SELECT 1 FROM pg_locks "
+                     + "WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))")) {
+                lock.setInt(1, logId);
+                try (var row = lock.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                }
+                relay.interrupt();
+                long start = System.nanoTime();
+                while (true) {
+                    try (var row = waiters.executeQuery()) {
+                        if (row.next() && row.getBoolean(1)) break;
+                    }
+                    assertThat(System.nanoTime() - start).as("JDBC settlement did not reach the locked row")
+                        .isLessThan(java.util.concurrent.TimeUnit.SECONDS.toNanos(5));
+                    Thread.sleep(5);
+                }
+                relay.interrupt();
+            } finally {
+                connection.rollback();
+            }
         }
     }
 

@@ -449,8 +449,13 @@ func searchParameters(body []byte, liteLLM bool) (string, int64, error) {
 	return query, n, nil
 }
 
-func (g *Gateway) serveMessageSearch(w http.ResponseWriter, r *http.Request, k gatewayKey, policy admissionPolicy, d deployment, fields object, body []byte, arrived time.Time) bool {
-	if !bytes.Contains(fields["tools"], []byte("web_search_")) {
+func mayHaveSearchTool(raw []byte) bool {
+	// JSON allows any character in a tool type to be escaped.
+	return bytes.Contains(raw, []byte("web_search_")) || bytes.Contains(raw, []byte(`\u`))
+}
+
+func (g *Gateway) serveMessageSearch(w http.ResponseWriter, r *http.Request, k gatewayKey, policy admissionPolicy, d deployment, fields object, body []byte, renew func(*http.Request) *admissionFailure) bool {
+	if !mayHaveSearchTool(fields["tools"]) {
 		return false
 	}
 	m := decodeDoc(body)
@@ -467,6 +472,7 @@ func (g *Gateway) serveMessageSearch(w http.ResponseWriter, r *http.Request, k g
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	turnRequest := r.Clone(ctx)
+	continuation := false
 	call := func(request document) (status int, answer document) {
 		// A relay aborts an already-committed client stream on a transport error.
 		// Here that "client" is an in-process subrequest, not the outer connection.
@@ -484,7 +490,26 @@ func (g *Gateway) serveMessageSearch(w http.ResponseWriter, r *http.Request, k g
 			return 400, nil
 		}
 		capture := &searchTurnResponse{headers: http.Header{}}
-		g.forwardNamed(capture, turnRequest, k, policy, d, parseObject(raw), raw, time.Now(), "messages")
+		if d.direct() {
+			g.forwardNamed(capture, turnRequest, k, policy, d, parseObject(raw), raw, time.Now(), "messages")
+		} else {
+			local := turnRequest.Clone(ctx)
+			if continuation && renew != nil {
+				if denied := renew(local); denied != nil {
+					return denied.status, document{"type": "error", "error": document{"type": "api_error", "message": denied.message}}
+				}
+			}
+			continuation = true
+			local.Body = io.NopCloser(bytes.NewReader(raw))
+			local.ContentLength = int64(len(raw))
+			local.Header.Del("Content-Length")
+			local.Header.Set("Content-Type", "application/json")
+			if d.model != 0 {
+				g.proxySelectedLocal(capture, local, d)
+			} else {
+				g.proxyLocal(capture, local)
+			}
+		}
 		return capture.status, decodeDoc(capture.body.Bytes())
 	}
 	if !bodyStream(fields) {

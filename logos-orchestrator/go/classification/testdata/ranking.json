@@ -1,0 +1,184 @@
+{
+  "Models": [
+    {
+      "ID": 3,
+      "Latency": 32,
+      "Accuracy": 18,
+      "Cost": 12,
+      "Quality": 14,
+      "Tags": "Code python",
+      "Description": "Python code and tests"
+    },
+    {
+      "ID": 7,
+      "Latency": 18,
+      "Accuracy": 30,
+      "Cost": 40,
+      "Quality": 18,
+      "Tags": null,
+      "Description": "Caf\u00e9 recommendations in Paris"
+    },
+    {
+      "ID": 9,
+      "Latency": 18,
+      "Accuracy": 30,
+      "Cost": 40,
+      "Quality": 18,
+      "Tags": "",
+      "Description": null
+    },
+    {
+      "ID": 11,
+      "Latency": 5,
+      "Accuracy": 11,
+      "Cost": 1,
+      "Quality": 7,
+      "Tags": "data  sql",
+      "Description": "SQL and data science"
+    }
+  ],
+  "Cases": [
+    {
+      "Prompt": "  O\u00f9 trouver un caf\u00e9? ",
+      "System": "Guide",
+      "Allowed": null,
+      "Named": false,
+      "Threshold": {
+        "Latency": 0,
+        "Accuracy": 0,
+        "Cost": -1024,
+        "Quality": 0
+      },
+      "Expected": [
+        {
+          "ModelID": 9,
+          "Weight": 10.070859709053632,
+          "Priority": 5
+        },
+        {
+          "ModelID": 7,
+          "Weight": 8.599050901501771,
+          "Priority": 5
+        },
+        {
+          "ModelID": 3,
+          "Weight": 7.924533003231449,
+          "Priority": 5
+        },
+        {
+          "ModelID": 11,
+          "Weight": 7.017714087607246,
+          "Priority": 5
+        }
+      ]
+    },
+    {
+      "Prompt": "debug a method",
+      "System": "PYTHON code",
+      "Allowed": [
+        3,
+        11
+      ],
+      "Named": true,
+      "Threshold": {
+        "Latency": 1024,
+        "Accuracy": -1024,
+        "Cost": -1024,
+        "Quality": 1024
+      },
+      "Expected": [
+        {
+          "ModelID": 3,
+          "Weight": 7.366054777431833,
+          "Priority": 5
+        },
+        {
+          "ModelID": 11,
+          "Weight": 4.198035207216057,
+          "Priority": 5
+        }
+      ]
+    },
+    {
+      "Prompt": "select a table",
+      "System": "DATABASE",
+      "Allowed": [
+        3,
+        7,
+        9,
+        11
+      ],
+      "Named": false,
+      "Threshold": {
+        "Latency": -1024,
+        "Accuracy": 1024,
+        "Cost": 12,
+        "Quality": 4
+      },
+      "Expected": [
+        {
+          "ModelID": 9,
+          "Weight": 8.43391516680986,
+          "Priority": 5
+        },
+        {
+          "ModelID": 7,
+          "Weight": 6.610674937322442,
+          "Priority": 5
+        },
+        {
+          "ModelID": 3,
+          "Weight": 6.100467981715211,
+          "Priority": 5
+        }
+      ]
+    },
+    {
+      "Prompt": "",
+      "System": "",
+      "Allowed": [
+        9
+      ],
+      "Named": false,
+      "Threshold": {
+        "Latency": -1024,
+        "Accuracy": 1024,
+        "Cost": 1024,
+        "Quality": -1024
+      },
+      "Expected": [
+        {
+          "ModelID": 9,
+          "Weight": 7.209814682602882,
+          "Priority": 5
+        }
+      ]
+    },
+    {
+      "Prompt": "private request",
+      "System": "",
+      "Allowed": [],
+      "Named": true,
+      "Threshold": {
+        "Latency": 0,
+        "Accuracy": 0,
+        "Cost": 0,
+        "Quality": 0
+      },
+      "Expected": []
+    },
+    {
+      "Prompt": "exceeds our cost",
+      "System": "",
+      "Allowed": null,
+      "Named": true,
+      "Threshold": {
+        "Latency": 0,
+        "Accuracy": 0,
+        "Cost": 100,
+        "Quality": 0
+      },
+      "Expected": []
+    }
+  ]
+}

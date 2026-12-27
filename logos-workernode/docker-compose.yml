@@ -25,6 +25,7 @@ services:
       LOGOS_API_KEY: ${LOGOS_API_KEY:-}
       LOGOS_ALLOW_INSECURE_HTTP: ${LOGOS_ALLOW_INSECURE_HTTP:-}
       HF_TOKEN: ${HF_TOKEN:-}
+      WORKER_PORT: ${WORKER_PORT:-80}
       # MAX_LANES is deprecated — the worker no longer needs an artificial
       # cap. Lane count is bounded naturally by VRAM (the capacity planner
       # decides what can fit) and by the lane port range
@@ -92,12 +93,12 @@ services:
           size: ${TMPFS_SIZE:-0}
     healthcheck:
       test:
-        [
-          "CMD",
-          "python",
-          "-c",
-          "import os,socket; s=socket.create_connection(('127.0.0.1',int(os.environ.get('WORKER_PORT',80))),2); s.close()",
-        ]
+        - CMD
+        - /usr/bin/timeout
+        - "2"
+        - /bin/bash
+        - -ec
+        - 'exec 3<>"/dev/tcp/127.0.0.1/$${WORKER_PORT:-80}"'
       interval: 30s
       timeout: 5s
       retries: 3

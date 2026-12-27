@@ -1,0 +1,66 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+type fakeNodeSettings struct {
+	settings map[string]json.RawMessage
+	err      error
+}
+
+func (f *fakeNodeSettings) Settings(context.Context, int64) (NodeSettings, error) {
+	return NodeSettings{Settings: f.settings}, f.err
+}
+func (f *fakeNodeSettings) ImportSettings(_ context.Context, id int64, m map[string]json.RawMessage) (bool, error) {
+	if id != 3 {
+		return false, errors.New("wrong node")
+	}
+	f.settings = m
+	return true, f.err
+}
+func TestNodeSettingsThroughOwnKey(t *testing.T) {
+	f := &fakeNodeSettings{}
+	a := API{NodeSettings: f, Identities: repository{}, AllowInsecure: true}
+	m := http.NewServeMux()
+	a.Routes(m)
+	check := func(path, body string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		m.ServeHTTP(w, httptest.NewRequest(http.MethodPost, nodePath+path, strings.NewReader(body)))
+		if w.Code != want {
+			t.Fatal(w.Code, w.Body)
+		}
+	}
+	check("node-settings", `{}`, 422)
+	check("node-settings", `{"shared_key":"invalid"}`, 404)
+	check("node-settings/import", `{"shared_key":"worker-key","settings":null}`, 422)
+	check("node-settings/import", `{"shared_key":"worker-key","settings":{"gpu_devices":"all","new_unknown":5,"gpu_poll_interval":7,"global_extra_args":"`+strings.Repeat("ü", 11000)+`"}}`, 200)
+	if len(f.settings) != 2 || string(f.settings["gpu_devices"]) != `"all"` {
+		t.Fatal(f)
+	}
+	check("node-settings", `{"shared_key":"worker-key"}`, 200)
+	f.err = errors.New("offline")
+	check("node-settings", `{"shared_key":"worker-key"}`, 503)
+	check("node-settings/import", `{"shared_key":"worker-key"}`, 503)
+	a.AllowInsecure = false
+	check("node-settings", `{"shared_key":"worker-key"}`, 400)
+}
+func TestPythonSettingsJSONBudget(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		size int
+	}{
+		{`[]`, 2}, {`{}`, 2}, {`[false,null,true]`, 19}, {`{"ä":["𝇛",1]}`, 31}, {`["\u0003","\n"]`, 16}, {`"\u007f"`, 8}, {`1e4`, 7}, {`1.50`, 3}, {`-0`, 1}, {`1e-9`, 5},
+	} {
+		if got := pythonJSONSize(json.RawMessage(tc.raw)); got != tc.size {
+			t.Errorf("%s: got %d want %d", tc.raw, got, tc.size)
+		}
+	}
+}

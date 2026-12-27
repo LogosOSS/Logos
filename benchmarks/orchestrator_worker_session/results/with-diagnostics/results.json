@@ -1,0 +1,194 @@
+{
+  "base": "cfd5f149ea230b58c5611e14ed18e03e98bdb9b6",
+  "images": {
+    "python": "sha256:96884ead0765c48a67ad5fe55cf77a50fccea6c279bc99f6c295986a71d711a6",
+    "go": "sha256:7259839ace3c983492fdd27240a7a7546f9e32c33abc720f874520d7f5a72b08"
+  },
+  "cores": "14,15",
+  "client_cores": "10,11",
+  "median": {
+    "status": {
+      "python": {
+        "p50_ms": 4.557,
+        "p95_ms": 5.554,
+        "p99_ms": 6.468,
+        "requests_per_second": 1364.6140325450676
+      },
+      "go": {
+        "p50_ms": 2.439,
+        "p95_ms": 3.388,
+        "p99_ms": 3.691,
+        "requests_per_second": 2096.7851966671283
+      }
+    },
+    "devices": {
+      "python": {
+        "p50_ms": 4.657,
+        "p95_ms": 6.109,
+        "p99_ms": 7.562,
+        "requests_per_second": 1321.6581085120015
+      },
+      "go": {
+        "p50_ms": 2.499,
+        "p95_ms": 3.453,
+        "p99_ms": 4.597,
+        "requests_per_second": 2081.5059850911102
+      }
+    },
+    "lanes": {
+      "python": {
+        "p50_ms": 4.764,
+        "p95_ms": 6.539,
+        "p99_ms": 7.043,
+        "requests_per_second": 1337.5022862338951
+      },
+      "go": {
+        "p50_ms": 2.431,
+        "p95_ms": 3.388,
+        "p99_ms": 3.726,
+        "requests_per_second": 2100.145193995666
+      }
+    }
+  },
+  "runs": [
+    {
+      "arm": "python",
+      "routes": {
+        "status": {
+          "p50_ms": 4.846,
+          "p95_ms": 5.871,
+          "p99_ms": 6.206,
+          "requests_per_second": 1270.2019794747696
+        },
+        "devices": {
+          "p50_ms": 4.219,
+          "p95_ms": 5.803,
+          "p99_ms": 7.562,
+          "requests_per_second": 1442.1607598288244
+        },
+        "lanes": {
+          "p50_ms": 4.764,
+          "p95_ms": 6.03,
+          "p99_ms": 6.502,
+          "requests_per_second": 1352.8024718838055
+        }
+      }
+    },
+    {
+      "arm": "go",
+      "routes": {
+        "status": {
+          "p50_ms": 2.439,
+          "p95_ms": 3.388,
+          "p99_ms": 3.702,
+          "requests_per_second": 2096.7851966671283
+        },
+        "devices": {
+          "p50_ms": 2.499,
+          "p95_ms": 3.453,
+          "p99_ms": 4.39,
+          "requests_per_second": 2081.5059850911102
+        },
+        "lanes": {
+          "p50_ms": 2.431,
+          "p95_ms": 3.388,
+          "p99_ms": 3.726,
+          "requests_per_second": 2100.145193995666
+        }
+      }
+    },
+    {
+      "arm": "go",
+      "routes": {
+        "status": {
+          "p50_ms": 2.412,
+          "p95_ms": 3.432,
+          "p99_ms": 3.682,
+          "requests_per_second": 2087.3252069689674
+        },
+        "devices": {
+          "p50_ms": 2.506,
+          "p95_ms": 3.563,
+          "p99_ms": 4.597,
+          "requests_per_second": 2051.615636340299
+        },
+        "lanes": {
+          "p50_ms": 2.5,
+          "p95_ms": 3.538,
+          "p99_ms": 3.933,
+          "requests_per_second": 2028.9307617303095
+        }
+      }
+    },
+    {
+      "arm": "python",
+      "routes": {
+        "status": {
+          "p50_ms": 4.368,
+          "p95_ms": 5.467,
+          "p99_ms": 6.701,
+          "requests_per_second": 1366.81192513576
+        },
+        "devices": {
+          "p50_ms": 4.657,
+          "p95_ms": 6.109,
+          "p99_ms": 7.605,
+          "requests_per_second": 1306.354060265039
+        },
+        "lanes": {
+          "p50_ms": 4.49,
+          "p95_ms": 6.693,
+          "p99_ms": 7.676,
+          "requests_per_second": 1337.5022862338951
+        }
+      }
+    },
+    {
+      "arm": "python",
+      "routes": {
+        "status": {
+          "p50_ms": 4.557,
+          "p95_ms": 5.554,
+          "p99_ms": 6.468,
+          "requests_per_second": 1364.6140325450676
+        },
+        "devices": {
+          "p50_ms": 4.743,
+          "p95_ms": 6.363,
+          "p99_ms": 7.127,
+          "requests_per_second": 1321.6581085120015
+        },
+        "lanes": {
+          "p50_ms": 5.085,
+          "p95_ms": 6.539,
+          "p99_ms": 7.043,
+          "requests_per_second": 1247.9317907150566
+        }
+      }
+    },
+    {
+      "arm": "go",
+      "routes": {
+        "status": {
+          "p50_ms": 2.445,
+          "p95_ms": 3.353,
+          "p99_ms": 3.691,
+          "requests_per_second": 2125.95449968877
+        },
+        "devices": {
+          "p50_ms": 2.468,
+          "p95_ms": 3.361,
+          "p99_ms": 4.597,
+          "requests_per_second": 2104.8232219745973
+        },
+        "lanes": {
+          "p50_ms": 2.36,
+          "p95_ms": 3.348,
+          "p99_ms": 3.703,
+          "requests_per_second": 2135.9684418827687
+        }
+      }
+    }
+  ],
+  "regressions": []
+}

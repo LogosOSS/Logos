@@ -320,6 +320,8 @@ results/
 | `throughput_tok_s` | Token/s | Output-Tokens pro Sekunde |
 | `prompt_tokens` | — | Anzahl Input-Tokens |
 | `completion_tokens` | — | Anzahl Output-Tokens |
+| `server_request_id` | — | Wert von `X-Request-ID`, falls der Server den Header sendet. Die ID aus der Workload bleibt in `request_id`. |
+| `total_tokens` | — | Vom Server gemeldete Gesamtzahl der Tokens. Die Spalte bleibt leer, wenn die Angabe fehlt. |
 
 ---
 

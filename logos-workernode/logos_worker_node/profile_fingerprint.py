@@ -20,6 +20,7 @@ from logos_worker_node.gpu_slice import parse_gpu_indices
 from logos_worker_node.metal import is_metal_backend
 from logos_worker_node.models import AppConfig, DeviceInfo, MetalConfig, model_can_sleep
 from logos_worker_node.vllm_compat import DEFAULT_VLLM
+from logos_worker_node.vllm_launch import SELECTION_KEYS
 
 logger = logging.getLogger(__name__)
 
@@ -27,12 +28,6 @@ logger = logging.getLogger(__name__)
 # even on hosts where the process counters turn out to be unreadable.
 _CUDA_KEY_SCHEMA = 2
 _METAL_KEY_SCHEMA = 1
-# The operator's pick inside what the calibration measured; calibration ignores all of them and measures every
-# tensor-parallel size that works, the full KV cache range and the contexts it reaches.
-SELECTION_KEYS = frozenset({"kv_cache_memory_bytes", "max_model_len", "tensor_parallel_size"})
-# A KV size a calibration is pinned to; unlike the pick above, it shapes the
-# measurement and therefore belongs to the key.
-CALIBRATION_KV_KEY = "calibration_kv_cache_memory_bytes"
 # Launch-contract revision for CUDA probes with prefix caching disabled.
 # These profiles are valid only when the negative CLI flag is explicit;
 # unaffected default/true and Metal plans retain their existing keys.
@@ -73,21 +68,6 @@ def config_fingerprint(plan: dict[str, Any]) -> str:
     makes a calibration stale.
     """
     return hashlib.sha256(_canonical(_configured(plan)).encode("utf-8")).hexdigest()
-
-
-def calibration_plan(plan: dict[str, Any], *, keep_tensor_parallel: bool = False) -> dict[str, Any]:
-    """The plan a calibration measures: the full range, whatever the lane is set to.
-
-    A KV size to pin the measurement to comes only from ``CALIBRATION_KV_KEY``.
-    The tensor-parallel search drops the chosen size once, before it starts; each
-    attempt of that search then keeps the size it was given (``keep_tensor_parallel``).
-    """
-    left_out = SELECTION_KEYS - {"tensor_parallel_size"} if keep_tensor_parallel else SELECTION_KEYS
-    measured = {k: v for k, v in plan.items() if k not in left_out and k != CALIBRATION_KV_KEY}
-    pinned = plan.get(CALIBRATION_KV_KEY)
-    if pinned:
-        measured["kv_cache_memory_bytes"] = pinned
-    return measured
 
 
 def gpu_classes(devices: Iterable[DeviceInfo]) -> list[dict[str, Any]]:

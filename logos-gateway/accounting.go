@@ -77,6 +77,7 @@ const settleSQL = `WITH quantities AS MATERIALIZED (
 ), claimed AS (
  UPDATE log_entry SET timestamp_response=$2, timestamp_provider_call=coalesce($3::timestamptz,timestamp_provider_call),
  time_at_first_token=coalesce($4::timestamptz,time_at_first_token),timestamp_provider_response=coalesce($5::timestamptz,timestamp_provider_response),
+ reasoning_effort=coalesce(nullif($16::text,''),reasoning_effort),
  result_status=$6::result_status_enum,service_tier=nullif($7,''),error_message=nullif($8,''),
  response_payload=CASE WHEN privacy_level='FULL' AND pg_input_is_valid($11::text,'jsonb') THEN $11::jsonb ELSE response_payload END,
  cost_finalized=true,(settled_cost_micro_cents,classification_statistics)=(WITH priced AS MATERIALIZED (
@@ -86,12 +87,12 @@ const settleSQL = `WITH quantities AS MATERIALIZED (
         END, CASE WHEN $9::jsonb->'total_tokens'='0'::jsonb THEN 0 END) AS amount)
  SELECT CASE WHEN amount IS NOT NULL THEN amount
              WHEN $6::result_status_enum='success' AND request_id LIKE 'gw-batch-%' THEN NULL
-             WHEN $6::result_status_enum='success' OR $16::boolean THEN
+             WHEN $6::result_status_enum='success' OR $17::boolean THEN
                  CASE WHEN settled_cost_micro_cents>0 THEN settled_cost_micro_cents ELSE $10::bigint END
              WHEN NOT $12 THEN 0 END,
         logos_merge_billing_metadata(classification_statistics,jsonb_build_object(
           'image_tool',CASE WHEN $14::jsonb IS NOT NULL THEN jsonb_build_object('model_id',nullif($13::int,0),'quantities',$14::jsonb) END,
-          'issue',CASE WHEN ($6::result_status_enum='success' OR $16::boolean) AND NOT $15 THEN
+          'issue',CASE WHEN ($6::result_status_enum='success' OR $17::boolean) AND NOT $15 THEN
                      CASE WHEN request_id LIKE 'gw-batch-%' THEN CASE WHEN amount IS NULL THEN 'unknown_price' END
                           WHEN NOT $12 AND $9::jsonb ? 'usage_estimated' THEN 'fallback_missing_usage'
                           WHEN amount IS NULL THEN
@@ -162,7 +163,7 @@ func (g *Gateway) settle(id int, t timing, c capture, failure string) error {
 	if c.image != nil {
 		imageModel = c.image.model
 	}
-	args = append(args, c.image != nil, imageModel, c.image.toolJSON(), c.nothing, c.chargeUnknown)
+	args = append(args, c.image != nil, imageModel, c.image.toolJSON(), c.nothing, c.resentEffort, c.chargeUnknown)
 	var known bool
 	if err = g.db.QueryRowContext(ctx, settleSQL, args...).Scan(&known); err != nil || known {
 		return err

@@ -150,7 +150,7 @@ with the seed command:
 ```
 
 ```bash
-docker exec -i logos-orchestrator python -m logos.answer_reuse.seed --team-id 3 --context shop-a < answers.jsonl
+docker exec -i logos-orchestrator logos-orchestrator seed-answers --team-id 3 --context shop-a < answers.jsonl
 ```
 
 The command can also read a file that you name as the last argument. This file

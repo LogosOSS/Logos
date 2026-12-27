@@ -41,20 +41,25 @@ func batchEndpointPath(endpoint string, azure bool) string {
 }
 
 func batchPath(path string) string {
+	return strings.TrimPrefix(batchRoutePath(path), "v2/")
+}
+
+// Batch management is exposed only through the OpenAI-compatible routes.
+func batchRoutePath(path string) string {
 	path = strings.Trim(path, "/")
-	for _, prefix := range []string{"jobs/", "openai/", "v1/", "v2/"} {
+	for _, prefix := range []string{"jobs/", "openai/", "v1/"} {
 		path = strings.TrimPrefix(path, prefix)
 	}
 	return path
 }
 func isBatchRoute(path string) bool {
-	seg, _, _ := strings.Cut(batchPath(path), "/")
+	seg, _, _ := strings.Cut(batchRoutePath(path), "/")
 	return seg == "files" || seg == "batches"
 }
 func parseBatchRoute(path, method string) (batchRoute, error) {
-	p := strings.Split(batchPath(path), "/")
+	p := strings.Split(batchRoutePath(path), "/")
 	op := batchRoute{resource: p[0]}
-	if len(p) > 3 {
+	if len(p) > 3 || (op.resource != "files" && op.resource != "batches") {
 		return op, batchFail(404, "unknown_batch_route", "Unknown batch route")
 	}
 	if len(p) > 1 {
@@ -88,6 +93,19 @@ type batchUpload struct {
 	models                    []string
 }
 
+// Multipart distinguishes an explicitly empty filename from a text field.
+// Keep unnamed files subject to the same size and single-file checks.
+func batchFilename(part *multipart.Part) string {
+	if name := part.FileName(); name != "" {
+		return name
+	}
+	_, params, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+	if _, present := params["filename"]; err == nil && present {
+		return "batch.jsonl"
+	}
+	return ""
+}
+
 func readUpload(raw []byte, mediaType string) (*batchUpload, error) {
 	mt, params, err := mime.ParseMediaType(mediaType)
 	if err != nil || mt != "multipart/form-data" || params["boundary"] == "" {
@@ -108,16 +126,16 @@ func readUpload(raw []byte, mediaType string) (*batchUpload, error) {
 		if err != nil {
 			return nil, batchFail(400, "invalid_request_error", "Invalid multipart input")
 		}
-		if part.FileName() != "" {
+		if name := batchFilename(part); name != "" {
 			if u.filename != "" || part.FormName() != "file" {
 				return nil, batchFail(400, "invalid_request_error", "Batch uploads accept one file part named file")
 			}
-			u.filename = part.FileName()
+			u.filename = name
 			u.media = part.Header.Get("Content-Type")
 			n := int64(batchSetting("LOGOS_MAX_BATCH_FILE_BYTES", 50<<20))
 			u.content, err = io.ReadAll(io.LimitReader(part, n+1))
 			if err != nil {
-				return nil, err
+				return nil, batchFail(400, "invalid_request_error", "Invalid multipart input")
 			}
 			if int64(len(u.content)) > n {
 				return nil, batchFail(413, "batch_file_too_large", "Batch file exceeds the upload limit")
@@ -129,7 +147,7 @@ func readUpload(raw []byte, mediaType string) (*batchUpload, error) {
 			}
 			v, err := io.ReadAll(io.LimitReader(part, (1<<20)+1))
 			if err != nil {
-				return nil, err
+				return nil, batchFail(400, "invalid_request_error", "Invalid multipart input")
 			}
 			if len(v) > 1<<20 {
 				return nil, batchFail(400, "invalid_request_error", "Batch form field exceeds the limit")
@@ -177,10 +195,21 @@ func (g *Gateway) batchModels(ctx context.Context, k gatewayKey) ([]batchModel, 
 	return ds, rows.Err()
 }
 
+var errBatchCustomID = batchFail(400, "invalid_batch_line", "A custom_id cannot contain a null character")
+
 func inspectBatchLines(content []byte, apply func(object, object, string, string) error) ([]string, error) {
+	return inspectBatchLinesWithLimit(content, 0, apply)
+}
+
+func inspectBatchLinesWithLimit(content []byte, maxLines int, apply func(object, object, string, string) error) ([]string, error) {
+	if maxLines <= 0 {
+		maxLines = batchSetting("LOGOS_MAX_BATCH_REQUESTS", 50000)
+	}
+
 	names := make(map[string]bool)
 	seen := make(map[string]bool)
-	maxLines := batchSetting("LOGOS_MAX_BATCH_REQUESTS", 50000)
+	invalidID := false
+
 	for raw := range bytes.SplitSeq(content, []byte{'\n'}) {
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
@@ -189,7 +218,10 @@ func inspectBatchLines(content []byte, apply func(object, object, string, string
 		body := parseObject(line["body"])
 		name := batchText(body["model"])
 		id := batchText(line["custom_id"])
-		if line == nil || body == nil || id == "" || name == "" || seen[id] {
+		if seen[id] {
+			return nil, batchFail(400, "invalid_batch_line", fmt.Sprintf("Repeated custom_id %.128q", id))
+		}
+		if line == nil || body == nil || id == "" || name == "" {
 			return nil, batchFail(400, "invalid_batch_line", "A batch line needs a unique custom_id, body and model")
 		}
 		if len(seen) >= maxLines {
@@ -203,6 +235,12 @@ func inspectBatchLines(content []byte, apply func(object, object, string, string
 			return nil, batchFail(400, "unsupported_batch_endpoint", "Unsupported operation in batch input")
 		}
 		seen[id] = true
+		// Checkpoint keys are PostgreSQL text. Reject the entire file, but
+		// keep collecting valid IDs in order for recovery of earlier results.
+		if strings.ContainsRune(id, 0) {
+			invalidID = true
+			continue
+		}
 		names[strings.ToLower(name)] = true
 		for _, image := range imageModels(body) {
 			names[strings.ToLower(image)] = true
@@ -212,6 +250,9 @@ func inspectBatchLines(content []byte, apply func(object, object, string, string
 				return nil, err
 			}
 		}
+	}
+	if invalidID {
+		return nil, errBatchCustomID
 	}
 	if len(seen) == 0 {
 		return nil, batchFail(400, "empty_batch_file", "The batch input file holds no request lines")
@@ -267,6 +308,10 @@ func selectBatchTarget(ctx context.Context, g *Gateway, k gatewayKey, h http.Hea
 			candidates = append(candidates, p)
 		}
 	}
+	return chooseBatchProvider(candidates, pin, mode, models, ds)
+}
+
+func chooseBatchProvider(candidates []batchProvider, pin, mode string, models []string, ds []batchModel) (*batchProvider, error) {
 	if len(candidates) == 0 {
 		if mode == "provider" || pin != "" {
 			return nil, batchFail(501, "batch_api_not_supported", "No permitted provider serves the Batch API")
@@ -313,7 +358,7 @@ func rewriteBatch(content []byte, models map[string]batchModel, azure bool) ([]b
 	_, err := inspectBatchLines(content, func(line, body object, name, endpoint string) error {
 		m, ok := models[strings.ToLower(name)]
 		if !ok {
-			return batchFail(403, "model_not_permitted", "Batch model is not permitted")
+			return batchFail(403, "model_not_permitted", fmt.Sprintf("Batch model %.128q is not permitted", name))
 		}
 		target := m.name
 		if azure {

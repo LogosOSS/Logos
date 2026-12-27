@@ -1,0 +1,307 @@
+[
+  {
+    "runtime": {},
+    "model": "Qwen/Qwen3.8-27B",
+    "expected": {
+      "metal_batching": false,
+      "gpus": [],
+      "attention_backend_restrictions": {},
+      "gpu_count": null,
+      "gpu_memory_bytes": null,
+      "current": {},
+      "nightly_vllm_choices": {}
+    }
+  },
+  {
+    "runtime": {
+      "devices": {
+        "nvidia_smi_available": true,
+        "devices": [
+          {
+            "name": "GPU0",
+            "kind": "nvidia",
+            "memory_total_mb": 24576,
+            "extra": {
+              "index": 0,
+              "compute_capability": "8.9"
+            }
+          },
+          {
+            "name": "GPU1",
+            "kind": "nvidia",
+            "memory_total_mb": 12000,
+            "extra": {
+              "index": 1,
+              "compute_capability": "7.0"
+            }
+          }
+        ]
+      },
+      "lanes": [
+        {
+          "lane_id": "warm",
+          "model": "Qwen/Qwen3.8-27B",
+          "runtime_state": "loaded",
+          "lane_config": {
+            "vllm": true,
+            "gpu_devices": "0",
+            "vllm_config": {
+              "dtype": "float16",
+              "kv_cache_memory_bytes": "1G",
+              "extra_args": [
+                "--pipeline-parallel-size=2",
+                "--hf-overrides",
+                "{\"safe\":1,\"api_key\":\"fixture\"}"
+              ],
+              "enable_prefix_caching": true
+            }
+          },
+          "is_static": true,
+          "nightly_vllm_version": "v0.32.0",
+          "nightly_prefix_caching_checked": true,
+          "launch_settings": {
+            "kv_cache_dtype": "fp8_e4m3",
+            "speculative_config": ""
+          },
+          "backend_metrics": {
+            "pipeline_parallel_size": 1
+          }
+        }
+      ]
+    },
+    "model": "Qwen/Qwen3.8-27B",
+    "expected": {
+      "metal_batching": false,
+      "gpus": [
+        {
+          "name": "GPU0",
+          "compute_capability": "8.9"
+        }
+      ],
+      "attention_backend_restrictions": {},
+      "gpu_count": 1,
+      "gpu_memory_bytes": 25769803776,
+      "current": {
+        "dtype": "float16",
+        "enable_prefix_caching": true,
+        "pipeline_parallel_size": 1,
+        "hf_overrides": {
+          "safe": 1
+        },
+        "kv_cache_dtype": "fp8_e4m3",
+        "speculative_config": "",
+        "kv_cache_memory": "1G",
+        "gpu_devices": "0"
+      },
+      "nightly_vllm_choices": {
+        "kv_cache_dtype": [
+          "auto",
+          "fp8"
+        ],
+        "enable_prefix_caching": [
+          false,
+          true
+        ],
+        "speculative_config": [
+          "",
+          "{\"method\":\"mtp\",\"num_speculative_tokens\":3}",
+          "{\"method\":\"ngram\",\"num_speculative_tokens\":3,\"prompt_lookup_min\":2,\"prompt_lookup_max\":5}"
+        ]
+      }
+    }
+  },
+  {
+    "runtime": {
+      "devices": {
+        "nvidia_smi_available": true,
+        "devices": [
+          {
+            "name": "GPU0",
+            "kind": "nvidia",
+            "memory_total_mb": 24576,
+            "extra": {
+              "index": 0,
+              "compute_capability": "8.9"
+            }
+          },
+          {
+            "name": "GPU1",
+            "kind": "nvidia",
+            "memory_total_mb": 12000,
+            "extra": {
+              "index": 1,
+              "compute_capability": "7.0"
+            }
+          }
+        ]
+      },
+      "lanes": [
+        {
+          "lane_id": "warm",
+          "model": "Qwen/Qwen3.8-27B",
+          "runtime_state": "loaded",
+          "lane_config": {
+            "vllm": true,
+            "gpu_devices": "0",
+            "vllm_config": {
+              "dtype": "float16",
+              "kv_cache_memory_bytes": "1G",
+              "extra_args": [
+                "--pipeline-parallel-size=2",
+                "--hf-overrides",
+                "{\"safe\":1,\"api_key\":\"fixture\"}"
+              ],
+              "enable_prefix_caching": true
+            }
+          },
+          "is_static": false,
+          "nightly_vllm_version": "v0.32.0",
+          "nightly_prefix_caching_checked": true,
+          "launch_settings": {
+            "kv_cache_dtype": "fp8_e4m3",
+            "speculative_config": ""
+          },
+          "backend_metrics": {
+            "pipeline_parallel_size": 1
+          }
+        }
+      ],
+      "gpu_devices": "1"
+    },
+    "model": "Qwen/Qwen3.8-27B",
+    "expected": {
+      "metal_batching": false,
+      "gpus": [
+        {
+          "name": "GPU1",
+          "compute_capability": "7.0"
+        }
+      ],
+      "attention_backend_restrictions": {
+        "FLASHINFER": "FLASHINFER requires Ampere or newer (SM 8.0+); GPU1 reports SM 7.0.",
+        "FLASH_ATTN": "FLASH_ATTN requires Ampere or newer (SM 8.0+); GPU1 reports SM 7.0."
+      },
+      "gpu_count": 1,
+      "gpu_memory_bytes": 12582912000,
+      "current": {
+        "dtype": "float16",
+        "enable_prefix_caching": true,
+        "pipeline_parallel_size": 1,
+        "hf_overrides": {
+          "safe": 1
+        },
+        "kv_cache_dtype": "fp8_e4m3",
+        "speculative_config": "",
+        "kv_cache_memory": "1G",
+        "gpu_devices": "0"
+      },
+      "nightly_vllm_choices": {}
+    }
+  },
+  {
+    "runtime": {
+      "devices": {
+        "mode": "metal",
+        "telemetry_available": true,
+        "devices": [
+          {
+            "kind": "metal",
+            "memory_total_mb": 8192
+          }
+        ]
+      }
+    },
+    "model": "Qwen/Qwen3.8-27B",
+    "expected": {
+      "metal_batching": true,
+      "gpus": [],
+      "attention_backend_restrictions": {},
+      "gpu_count": null,
+      "gpu_memory_bytes": null,
+      "current": {},
+      "nightly_vllm_choices": {}
+    }
+  },
+  {
+    "runtime": {
+      "devices": {
+        "nvidia_smi_available": true,
+        "devices": [
+          {
+            "name": "GPU0",
+            "kind": "nvidia",
+            "memory_total_mb": 24576,
+            "extra": {
+              "index": 0,
+              "compute_capability": "8.9"
+            }
+          },
+          {
+            "name": "GPU1",
+            "kind": "nvidia",
+            "memory_total_mb": 12000,
+            "extra": {
+              "index": 1,
+              "compute_capability": "7.0"
+            }
+          }
+        ]
+      },
+      "lanes": [
+        {
+          "lane_id": "warm",
+          "model": "Qwen/Qwen3.8-27B",
+          "runtime_state": "loaded",
+          "lane_config": {
+            "vllm": true,
+            "gpu_devices": "0",
+            "vllm_config": {
+              "dtype": "float16",
+              "kv_cache_memory_bytes": "1G",
+              "extra_args": [
+                "--pipeline-parallel-size=2",
+                "--hf-overrides",
+                "{\"safe\":1,\"api_key\":\"fixture\"}"
+              ],
+              "enable_prefix_caching": true
+            }
+          },
+          "is_static": true,
+          "nightly_vllm_version": "v0.32.0",
+          "nightly_prefix_caching_checked": true,
+          "launch_settings": {
+            "kv_cache_dtype": "fp8_e4m3",
+            "speculative_config": ""
+          },
+          "backend_metrics": {
+            "pipeline_parallel_size": 1
+          },
+          "nightly_blocked_vllm_fields": [
+            "enable_prefix_caching"
+          ]
+        }
+      ],
+      "gpu_devices": "none"
+    },
+    "model": "Qwen/Qwen3.8-27B",
+    "expected": {
+      "metal_batching": false,
+      "gpus": [],
+      "attention_backend_restrictions": {},
+      "gpu_count": 0,
+      "gpu_memory_bytes": null,
+      "current": {
+        "dtype": "float16",
+        "pipeline_parallel_size": 1,
+        "hf_overrides": {
+          "safe": 1
+        },
+        "kv_cache_dtype": "fp8_e4m3",
+        "speculative_config": "",
+        "kv_cache_memory": "1G",
+        "gpu_devices": "0"
+      },
+      "nightly_vllm_choices": {}
+    }
+  }
+]

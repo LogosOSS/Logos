@@ -99,7 +99,7 @@ class GatewayCloudRateLimiterTest {
         try {
             return new YamlPropertySourceLoader()
                 .load("e2e", new ClassPathResource("e2e/docker-compose.e2e.yaml")).stream()
-                .map(source -> source.getProperty("services.logos-redis.image"))
+                .map(source -> source.getProperty("services.logos-valkey.image"))
                 .filter(String.class::isInstance)
                 .map(String.class::cast)
                 .map(DockerImageName::parse)

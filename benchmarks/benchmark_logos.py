@@ -899,6 +899,8 @@ class RequestResult:
     # e.g. finish_reason="length" means the answer was cut off by a token cap.
     response_text: str = ""
     finish_reason: Optional[str] = None
+    server_request_id: Optional[str] = None
+    total_tokens: Optional[int] = None
 
     @property
     def success(self) -> bool:
@@ -1085,6 +1087,8 @@ async def _dispatch(
     ttft_ms: Optional[float] = None
     prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
+    total_tokens: Optional[int] = None
+    server_request_id: Optional[str] = None
     error: Optional[str] = None
     model = str(payload.get("model", ""))
     status_code = 0
@@ -1107,6 +1111,7 @@ async def _dispatch(
     try:
         async with client.stream("POST", url, json=payload, headers=headers) as resp:
             status_code = resp.status_code
+            server_request_id = resp.headers.get("X-Request-ID")
             warmth_state = _parse_int_or_none(resp.headers.get("x-logos-warmth-state"))
             ettft_ms = _parse_float_or_none(resp.headers.get("x-logos-ettft-ms"))
 
@@ -1120,6 +1125,7 @@ async def _dispatch(
                 ttlt_ms = (t_end - t_start) * 1000.0
                 return RequestResult(
                     request_id=entry.request_id,
+                    server_request_id=server_request_id,
                     model=model,
                     mode=entry.mode,
                     priority=entry.priority,
@@ -1188,9 +1194,11 @@ async def _dispatch(
                     if choice.get("finish_reason"):
                         finish_reason = choice["finish_reason"]
 
+                # A later usage event can contain just the total.
                 if usage := chunk.get("usage"):
-                    prompt_tokens = usage.get("prompt_tokens")
-                    completion_tokens = usage.get("completion_tokens")
+                    prompt_tokens = usage.get("prompt_tokens", prompt_tokens)
+                    completion_tokens = usage.get("completion_tokens", completion_tokens)
+                    total_tokens = usage.get("total_tokens", total_tokens)
 
             response_text = "".join(content_parts)
 
@@ -1231,6 +1239,8 @@ async def _dispatch(
         ettft_ms=ettft_ms,
         response_text=response_text,
         finish_reason=finish_reason,
+        server_request_id=server_request_id,
+        total_tokens=total_tokens,
     )
 
 
@@ -1908,6 +1918,8 @@ _DETAIL_COLS = [
     "received_at",
     "error",
     "response_text",
+    "server_request_id",
+    "total_tokens",
 ]
 
 
@@ -1938,6 +1950,8 @@ def write_detailed(path: Path, results: list[RequestResult]) -> None:
                     "prompt_tokens": _f(r.prompt_tokens),
                     "completion_tokens": _f(r.completion_tokens),
                     "finish_reason": r.finish_reason or "",
+                    "server_request_id": r.server_request_id or "",
+                    "total_tokens": _f(r.total_tokens),
                     "sent_at": r.sent_at,
                     "received_at": r.received_at,
                     "error": r.error or "",

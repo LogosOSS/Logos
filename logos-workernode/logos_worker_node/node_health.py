@@ -43,6 +43,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+DEFAULT_POLL_INTERVAL_S = 60.0
+
 logger = logging.getLogger(__name__)
 
 

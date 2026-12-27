@@ -42,7 +42,7 @@ services:
       retries: 30
     networks: [e2e]
 
-  logos-redis:
+  logos-valkey:
     image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
     tmpfs:
       - /data
@@ -104,12 +104,6 @@ services:
       LOGOS_NODE_DEV_ALLOW_INSECURE_HTTP: "true"
       LOGOS_CAPACITY_PLANNER_ENABLED: "true"
       LOGOS_SCHEDULER_ETTFT_ENABLED: "true"
-      # The healthcheck below probes /docs as a "server is up" signal. Docs are
-      # off by default after the API hardening, so without this /docs returns
-      # 404, the container stays unhealthy, and `compose up --wait` aborts
-      # before any test runs. This is an isolated e2e network (no public
-      # exposure), so re-enabling the endpoint map is safe and matches the
-      # dev compose.
       LOGOS_DOCS_ENABLED: "1"
       LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
       LOGOS_INTERNAL_SECRET: "logos-e2e-internal-secret"
@@ -118,7 +112,7 @@ services:
     ports:
       - "${E2E_ORCHESTRATOR_PORT:-18090}:8080"
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/docs > /dev/null"]
+      test: ["CMD", "/usr/local/bin/logos-orchestrator", "--healthcheck"]
       interval: 2s
       timeout: 5s
       retries: 45
@@ -209,7 +203,7 @@ services:
 
   traefik:
     profiles: [ui]
-    image: traefik:v3.8.2
+    image: traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09
     depends_on:
       - traefik-discovery
     command:
@@ -255,12 +249,12 @@ services:
     depends_on:
       seed:
         condition: service_completed_successfully
-      logos-redis:
+      logos-valkey:
         condition: service_healthy
     environment:
       DB_HOST: logos-db
       DB_PASSWORD: root
-      REDIS_HOST: logos-redis
+      REDIS_HOST: logos-valkey
       LOGOS_INTERNAL_SECRET: logos-e2e-internal-secret
       LOGOS_ORCHESTRATOR_URL: http://logos-orchestrator:8080
       LOGOS_REF_CACHE_TTL_S: "${LOGOS_REF_CACHE_TTL_S:-1}"
@@ -284,7 +278,7 @@ services:
         condition: service_completed_successfully
       keycloak:
         condition: service_healthy
-      logos-redis:
+      logos-valkey:
         condition: service_healthy
     environment:
       LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
@@ -293,7 +287,7 @@ services:
       DB_NAME: logosdb
       DB_USER: postgres
       DB_PASSWORD: root
-      REDIS_HOST: logos-redis
+      REDIS_HOST: logos-valkey
       REDIS_PORT: 6379
       LOGOS_ORCHESTRATOR_URL: "http://logos-orchestrator:8080"
       LOGOS_INTERNAL_SECRET: "logos-e2e-internal-secret"

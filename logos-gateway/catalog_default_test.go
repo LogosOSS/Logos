@@ -55,3 +55,14 @@ func TestCatalogMarksTheRecommendedDefault(t *testing.T) {
 		t.Fatalf("anthropic listing marks %v", marked)
 	}
 }
+
+func TestAnthropicCatalogIgnoresMalformedLimit(t *testing.T) {
+	all := []deployment{{model: 1, name: "first"}, {model: 2, name: "last"}}
+	items := []catalogEntry{{deployment: all[0]}, {deployment: all[1]}}
+	for _, limit := range []string{" 1 ", "1.5", "bad"} {
+		page := anthropicCatalog(items, all, url.Values{"limit": {limit}})
+		if len(page["data"].([]map[string]any)) != 2 || page["has_more"] != false {
+			t.Errorf("limit %q truncated the model list: %v", limit, page)
+		}
+	}
+}

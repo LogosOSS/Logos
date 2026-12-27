@@ -29,7 +29,6 @@ jobs:
       LOCK: logos-workernode/requirements.lock
       # Every lock lock-requirements.sh writes; --upgrade refreshes all of them.
       LOCKS: logos-workernode/requirements.lock logos-workernode/requirements-standalone.lock e2e/requirements.lock
-      EFFORT_MODULE: logos-orchestrator/src/logos/pipeline/effort_normalization.py
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -179,25 +178,6 @@ jobs:
             echo "failed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Update reasoning-effort snapshot label
-        if: steps.check.outputs.needed == 'true'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          # VLLM_REASONING_EFFORT_VALUES documents which vLLM release its
-          # Literal was copied from; without this the label drifts behind the
-          # pin. Only the label is bumped — whether the tuple itself gained a
-          # value is a review question, and runtime normalization is
-          # drift-proof either way (unknown values fall back to the learned scale's
-          # default). Non-fatal: a missing label must not block the pin bump.
-          sed -i -E "s|^(# Snapshot of vLLM )[^ ]+('s ChatCompletionRequest\.reasoning_effort Literal,)$|\1$VERSION\2|" "$EFFORT_MODULE"
-          if grep -Fq "# Snapshot of vLLM $VERSION's ChatCompletionRequest" "$EFFORT_MODULE"; then
-            git diff -- "$EFFORT_MODULE"
-          else
-            echo "::warning::Could not update the vLLM snapshot label in $EFFORT_MODULE — update it by hand."
-            git checkout -- "$EFFORT_MODULE"
-          fi
-
       - name: Create branch, commit and pull request
         id: pr
         if: steps.check.outputs.needed == 'true'
@@ -216,7 +196,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH"
           # shellcheck disable=SC2086 # LOCKS is a space-separated path list
-          git add "$DOCKERFILE" "$EFFORT_MODULE" $LOCKS
+          git add "$DOCKERFILE" $LOCKS
           git commit -m "Update vLLM to v$VERSION"
           git push -u origin "$BRANCH"
 
@@ -232,14 +212,13 @@ jobs:
             echo "::warning::Could not fetch vLLM v$VERSION release notes; linking to the release page instead."
             : >"$NOTES_RAW"
           fi
-          DOCKERFILE="$DOCKERFILE" EFFORT_MODULE="$EFFORT_MODULE" VERSION="$VERSION" LOCK="$LOCK" \
+          DOCKERFILE="$DOCKERFILE" VERSION="$VERSION" LOCK="$LOCK" \
           LOCK_FAILED="$LOCK_FAILED" NOTES_RAW="$NOTES_RAW" BODY_FILE="$BODY_FILE" python3 <<'PY'
           import os, pathlib, re, textwrap
 
           version = os.environ["VERSION"]
           dockerfile = os.environ["DOCKERFILE"]
           lock = os.environ["LOCK"]
-          effort_module = os.environ["EFFORT_MODULE"]
           release_url = f"https://github.com/vllm-project/vllm/releases/tag/v{version}"
           notes = pathlib.Path(os.environ["NOTES_RAW"]).read_text(encoding="utf-8").strip()
           if notes:
@@ -278,11 +257,11 @@ jobs:
 
           ## Description
 
-          Bumps the version in the `VLLM_PIP_SPEC` build arg default in `{dockerfile}` to v{version} — extras carried by the pin (e.g. `[audio]`, which the speech-to-text endpoints need) are preserved — and the `VLLM_REASONING_EFFORT_VALUES` snapshot label in `{effort_module}` alongside it.
+          Bumps the version in the `VLLM_PIP_SPEC` build arg default in `{dockerfile}` to v{version} — extras carried by the pin (e.g. `[audio]`, which the speech-to-text endpoints need) are preserved.
 
           {lock_note}
 
-          Please check the release notes for new `ChatCompletionRequest.reasoning_effort` values: only the label is bumped automatically, the tuple is not. A new value must be placed in `EFFORT_LEVELS` (a unit test checks this); runtime normalization is unaffected either way — unknown values fall back to the learned scale's default.
+          Check for changes to supported reasoning effort values and run the gateway protocol tests.
 
           ## Release notes
 

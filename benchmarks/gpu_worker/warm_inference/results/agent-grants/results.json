@@ -1,0 +1,79 @@
+{
+  "base": "cfd5f149ea230b58c5611e14ed18e03e98bdb9b6",
+  "median": {
+    "python": {
+      "p50_ms": 15.5015625,
+      "p95_ms": 30.687560449999985,
+      "p99_ms": 35.41024425,
+      "reads_per_second": 275.5194193346684
+    },
+    "go": {
+      "p50_ms": 4.554125,
+      "p95_ms": 6.541153849999997,
+      "p99_ms": 16.426133669999995,
+      "reads_per_second": 1177.7334753047853
+    }
+  },
+  "runs": [
+    {
+      "arm": "python",
+      "p50_ms": 16.7030835,
+      "p95_ms": 32.80734794999999,
+      "p99_ms": 38.84889533,
+      "reads_per_second": 256.3133857235843,
+      "checked_requests": 400
+    },
+    {
+      "arm": "go",
+      "p50_ms": 4.554125,
+      "p95_ms": 6.541153849999997,
+      "p99_ms": 25.142190739999997,
+      "reads_per_second": 1177.7334753047853,
+      "checked_requests": 400
+    },
+    {
+      "arm": "go",
+      "p50_ms": 4.2974795,
+      "p95_ms": 6.3089374999999945,
+      "p99_ms": 16.426133669999995,
+      "reads_per_second": 1276.1908256236784,
+      "checked_requests": 400
+    },
+    {
+      "arm": "python",
+      "p50_ms": 15.5015625,
+      "p95_ms": 30.687560449999985,
+      "p99_ms": 35.41024425,
+      "reads_per_second": 275.5194193346684,
+      "checked_requests": 400
+    },
+    {
+      "arm": "python",
+      "p50_ms": 12.8869165,
+      "p95_ms": 24.447106299999998,
+      "p99_ms": 26.721701579999984,
+      "reads_per_second": 331.1964263905592,
+      "checked_requests": 400
+    },
+    {
+      "arm": "go",
+      "p50_ms": 4.926313,
+      "p95_ms": 7.971656599999998,
+      "p99_ms": 15.082082079999998,
+      "reads_per_second": 1122.53064971016,
+      "checked_requests": 400
+    }
+  ],
+  "regressions": [],
+  "cpu_sets": {
+    "controller": "12,13",
+    "worker": "6,7",
+    "client": "8,9"
+  },
+  "images": {
+    "python_controller": "sha256:96884ead0765c48a67ad5fe55cf77a50fccea6c279bc99f6c295986a71d711a6",
+    "go_controller": "sha256:e581ff8bcdbeab0ba6bd6862611b573d0141fe7c0f8db605c32f09f897847f37",
+    "worker_fixture": "sha256:08d75c29f0102b87b363a575c59c72a7d2c9ceea0ca9bffc594a96fcb1f93aa7"
+  },
+  "native_worker_sha256": "9d0ebeb801702da013a54c4bac0ed588d57a524cb4fdfc2e8e0c536c38a3f744"
+}
