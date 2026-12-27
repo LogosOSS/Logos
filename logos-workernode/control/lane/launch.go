@@ -176,7 +176,8 @@ func (c Config) Launch(worker settings.Config, port int, profile map[string]any,
 	add("--max-model-len", maxLen)
 	seq := vc.MaxSeqs
 	if seq == 0 {
-		seq = int(num(profile["max_num_seqs"]))
+		// Hybrid models need one Mamba cache block per sequence during CUDA graph capture.
+		seq = int(num(profile["calibration_max_num_seqs"]))
 	}
 	if seq > 0 {
 		add("--max-num-seqs", seq)
