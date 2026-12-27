@@ -6,12 +6,16 @@ Set `HF_HOME` to an existing Hugging Face cache containing the model, tokenizer 
 
 ```sh
 python3 benchmarks/nvidia_startup/compare_text_servers.py \
+  --model "$MODEL_REPO" --revision "$MODEL_COMMIT" --server baseline > baseline.json
+python3 benchmarks/nvidia_startup/compare_text_servers.py \
   --model "$MODEL_REPO" --revision "$MODEL_COMMIT" --server python > python.json
 python3 benchmarks/nvidia_startup/compare_text_servers.py \
   --model "$MODEL_REPO" --revision "$MODEL_COMMIT" --server rust > rust.json
 ```
 
-The two trials use the same engine arguments, including the tokenizer revision, one GPU, eager execution, a 1 GiB KV cache, a 4096-token context, the Triton attention implementation and text-only serving. The program reports the engine arguments and verifies the selected server against its live `/version` response. Both servers receive a media allowlist containing a single reserved, unresolvable domain. The redirect setting is enabled for Rust compatibility. The network-isolated container and text-only workload keep media retrieval outside the measurement.
+The first two trials measure the effect of a default rollout. The baseline uses vLLM 0.36.0's default Python API with the server selector unset. The second explicitly selects Python. Report the third trial separately as the opt-in Rust result. Only the Rust trial adds `--language-model-only`. Use a text checkpoint that passed the calibration preflight. Run the three arms in fresh containers and reverse their order on the next pass.
+
+The trials share a tokenizer revision, one GPU, eager execution, a 1 GiB KV cache, a 4096-token context and Triton attention. The program reports the engine arguments and verifies the selected server against its live `/version` response. Both servers receive a media allowlist containing a single reserved, unresolvable domain. The redirect setting is enabled for Rust compatibility. The network-isolated container and text-only workload keep media retrieval outside the measurement.
 
 To compare local weight loading, use the Python command above as the native baseline. Run both trials in the same image with ModelExpress 0.8.0 and InstantTensor preinstalled, using local safetensors weights. The default `--loader native` uses vLLM's automatic weight format and disables external vLLM plugins. The ModelExpress trial enables only its vLLM loader plugin, sets `MX_P2P_METADATA=0` and `MX_INSTANT_TENSOR=1`, and clears inherited ModelExpress settings, including remote model URIs and discovery endpoints.
 

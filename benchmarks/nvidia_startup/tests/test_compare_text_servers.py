@@ -95,7 +95,12 @@ class TextServerTests(unittest.TestCase):
             snapshot = Path(home, "hub", "models--fixture--text", "snapshots", REVISION)
             snapshot.mkdir(parents=True)
             (snapshot / "config.json").write_text("{}")
-            for server, loader in (("rust", "native"), ("python", "native"), ("python", "modelexpress")):
+            for server, loader in (
+                ("baseline", "native"),
+                ("rust", "native"),
+                ("python", "native"),
+                ("python", "modelexpress"),
+            ):
                 api.events.clear()
                 api.version = VERSION_INFO if server == "rust" else {"version": VERSION}
                 proc = Mock()
@@ -116,6 +121,7 @@ class TextServerTests(unittest.TestCase):
                     patch.dict(
                         os.environ,
                         {
+                            "VLLM_USE_RUST_FRONTEND": "1",
                             "MX_MODEL_URI": "s3://unused",
                             "MX_P2P_METADATA": "1",
                             "MX_METADATA_BACKEND": "k8s-service",
@@ -133,7 +139,9 @@ class TextServerTests(unittest.TestCase):
                 self.assertEqual(command[command.index("--revision") + 1], REVISION)
                 self.assertEqual(command[command.index("--tokenizer-revision") + 1], REVISION)
                 self.assertEqual(command[command.index("--host") + 1], "127.0.0.1")
-                self.assertEqual(command[command.index("--tensor-parallel-size") :], bench.ENGINE_ARGS)
+                flags = command[command.index("--tensor-parallel-size") :]
+                self.assertEqual("--language-model-only" in flags, server == "rust")
+                self.assertEqual([arg for arg in flags if arg != "--language-model-only"], bench.ENGINE_ARGS)
                 env = start.call_args.kwargs["env"]
                 self.assertEqual(env["HF_HUB_OFFLINE"], "1")
                 self.assertEqual(env["VLLM_PLUGINS"], "modelexpress" if loader == "modelexpress" else "")
@@ -159,7 +167,8 @@ class TextServerTests(unittest.TestCase):
                     self.assertNotIn("MX_P2P_METADATA", env)
                     self.assertNotIn("modelexpress", report)
                     self.assertEqual(report["engine_args"][1], "auto")
-                self.assertEqual(env["VLLM_USE_RUST_FRONTEND"], "1" if server == "rust" else "0")
+                self.assertEqual(env.get("VLLM_USE_RUST_FRONTEND"), {"rust": "1", "python": "0"}.get(server))
+                self.assertEqual(env["VLLM_MEDIA_URL_ALLOW_REDIRECTS"], "1" if server == "rust" else "0")
                 self.assertEqual(report["revision"], REVISION)
                 self.assertGreaterEqual(
                     report["process_start"]["first_completion_seconds"], report["process_start"]["ready_seconds"]

@@ -46,7 +46,6 @@ ENGINE_ARGS = [
     "--mm-processor-cache-gb",
     "4",
     "--enforce-eager",
-    "--language-model-only",
     "--allowed-media-domains",
     "logos-media-disabled.invalid",
 ]
@@ -71,8 +70,7 @@ def server_env(server: str, hub: Path, loader: str) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if not key.startswith(("MX_", "MODEL_EXPRESS_"))}
     if loader == "modelexpress":
         env.update(MX_P2P_METADATA="0", MX_INSTANT_TENSOR="1", MODEL_EXPRESS_LOG_LEVEL="INFO")
-    return dict(
-        env,
+    env.update(
         HF_HUB_CACHE=str(hub),
         HUGGINGFACE_HUB_CACHE=str(hub),
         TRANSFORMERS_CACHE=str(hub),
@@ -89,6 +87,9 @@ def server_env(server: str, hub: Path, loader: str) -> dict[str, str]:
         VLLM_USE_RUST_FRONTEND="1" if server == "rust" else "0",
         VLLM_MEDIA_URL_ALLOW_REDIRECTS="1" if server == "rust" else "0",
     )
+    if server == "baseline":
+        env.pop("VLLM_USE_RUST_FRONTEND", None)
+    return env
 
 
 class NoRedirect(request.HTTPRedirectHandler):
@@ -314,6 +315,8 @@ def run(model: str, revision: str, server: str, port: int, timeout: int, loader:
         check.bind((HOST, port))
     installed = version("vllm")
     engine_args = ["--load-format", "modelexpress" if loader == "modelexpress" else "auto", *ENGINE_ARGS]
+    if server == "rust":
+        engine_args.insert(engine_args.index("--allowed-media-domains"), "--language-model-only")
     command = [
         "vllm",
         "serve",
@@ -363,7 +366,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True)
     parser.add_argument("--revision", required=True)
-    parser.add_argument("--server", choices=("python", "rust"), required=True)
+    parser.add_argument("--server", choices=("baseline", "python", "rust"), required=True)
     parser.add_argument("--loader", choices=("native", "modelexpress"), default="native")
     parser.add_argument("--port", type=int, default=11436)
     parser.add_argument("--startup-timeout", type=int, default=210)

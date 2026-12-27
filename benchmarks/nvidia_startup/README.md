@@ -19,9 +19,10 @@ docker run --rm --pull=never --network=none --gpus "device=${BENCH_GPU}" \
 
 The default selectors are `Qwen/Qwen2.5-Coder-7B-Instruct-AWQ` and `Qwen/Qwen2.5-Coder-14B-Instruct-AWQ`. Repeat `--model` to select other shapes. Set `--pairs` for more samples or `--timeout` to allow a longer initial compilation. The default timeout is 300 seconds per helper process.
 
-1. The baseline warms a fresh private cache. The candidate runs on those same kernels to establish its verification receipt. Both setup times appear in `setup_seconds`.
+1. The baseline warms a fresh private cache. The candidate runs on those same kernels to establish its verification receipt. The candidate time under `upgrade_seconds` represents an upgrade with existing kernels.
 2. The benchmark launches three baseline/candidate pairs using that cache. The first pair starts with the baseline, the second with the candidate and the third with the baseline. Baseline samples must report completed kernel counts. The baseline counts a successful single-decode fallback toward its single-prefill total. The candidate writes a receipt only after the actual single-prefill and batch-prefill kernels succeeded. Candidate samples must report a verified cache hit. A skipped CUDA run, incomplete counts, missing receipt or failed helper exits the benchmark with an error.
-3. The JSON report gives every timed sample in execution order, the median for each arm and the difference in seconds. Only the repeated samples count toward the median. The benchmark removes its private cache on exit.
+3. The candidate then warms another empty cache. Compare the two fresh installations in `empty_cache_seconds`. The next start must be a verified hit and appears in `repeat_after_install_seconds`. Both caches are temporary.
+4. Only paired restarts contribute to the median. The JSON report includes every timed sample and `median_seconds_saved` (baseline minus candidate). A negative value means the candidate was slower. Run several comparisons before interpreting a small difference between cold starts.
 
 These times cover Python startup and all work of the FlashInfer helper. Measuring total worker readiness, a cold vLLM load or time to first token requires a separate worker or inference benchmark.
 

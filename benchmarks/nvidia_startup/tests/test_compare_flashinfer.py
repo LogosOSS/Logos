@@ -27,7 +27,7 @@ class ComparisonTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         self.baseline = self.root / "baseline"
         self.candidate = self.root / "candidate"
         self.write_helper(self.baseline, f"print({FULL!r})")
@@ -50,12 +50,36 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(
             [r["arm"] for r in runs], ["baseline", "candidate", "candidate", "baseline", "baseline", "candidate"]
         )
-        self.assertEqual(set(report["setup_seconds"]), {"candidate", "baseline"})
+        self.assertEqual(set(report["empty_cache_seconds"]), {"candidate", "baseline"})
+        self.assertGreater(report["upgrade_seconds"], 0)
+        self.assertGreater(report["repeat_after_install_seconds"], 0)
         self.assertEqual(report["metric"], "flashinfer_helper_wall_seconds")
         for arm in ("candidate", "baseline"):
             times = sorted(r["seconds"] for r in runs if r["arm"] == arm)
             self.assertGreater(times[0], 0)
             self.assertEqual(report["median_seconds"][arm], times[1])
+
+    def test_distinguishes_empty_caches_from_upgrading_existing_kernels(self):
+        def fake(source, cache, models, timeout, arm, expect_hit):
+            calls.append((source, cache, expect_hit))
+            if source == self.candidate and not expect_hit:
+                path = cache / ".cache" / "flashinfer"
+                path.mkdir(parents=True)
+                (path / ".logos-warmup-test.json").touch()
+            return len(calls)
+
+        calls = []
+        with mock.patch.object(bench, "run_helper", side_effect=fake):
+            report = bench.compare(self.baseline, self.candidate, ["test-model"], 1, 5)
+        first, fresh = calls[0][1], calls[4][1]
+        self.assertNotEqual(first, fresh)
+        self.assertEqual(calls[:2], [(self.baseline, first, False), (self.candidate, first, False)])
+        self.assertEqual(calls[4:], [(self.candidate, fresh, False), (self.candidate, fresh, True)])
+        self.assertEqual(report["empty_cache_seconds"], {"baseline": 1, "candidate": 5})
+        self.assertEqual(report["upgrade_seconds"], 2)
+        self.assertEqual(report["repeat_after_install_seconds"], 6)
+        self.assertEqual(report["median_seconds_saved"], -1)
+        self.assertFalse(first.exists() or fresh.exists())
 
     def test_candidate_must_write_receipt_and_then_report_actual_hit(self):
         self.write_helper(self.candidate, f"print({FULL!r})")

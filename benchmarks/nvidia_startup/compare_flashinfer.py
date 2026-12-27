@@ -93,11 +93,18 @@ def compare(baseline: Path, candidate: Path, models: list[str], pairs: int, time
             for arm in order:
                 seconds = run_helper(sources[arm], cache, models, timeout, arm, arm == "candidate")
                 runs.append({"arm": arm, "seconds": seconds})
+    # The upgrade path inherits main's kernels. It cannot represent a fresh installation.
+    with tempfile.TemporaryDirectory(prefix="logos-flashinfer-fresh-") as workspace:
+        fresh = Path(workspace)
+        cold_after = run_helper(sources["candidate"], fresh, models, timeout, "candidate cold", False)
+        first_hit = run_helper(sources["candidate"], fresh, models, timeout, "candidate repeat", True)
     medians = {arm: statistics.median(r["seconds"] for r in runs if r["arm"] == arm) for arm in sources}
     return {
         "metric": "flashinfer_helper_wall_seconds",
         "models": models,
-        "setup_seconds": setup,
+        "empty_cache_seconds": {"baseline": setup["baseline"], "candidate": cold_after},
+        "upgrade_seconds": setup["candidate"],
+        "repeat_after_install_seconds": first_hit,
         "warm_cache_runs": runs,
         "median_seconds": medians,
         "median_seconds_saved": medians["baseline"] - medians["candidate"],
