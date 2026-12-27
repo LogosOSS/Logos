@@ -16,7 +16,15 @@ import { SelectComponent, AppSelectOption } from '../../shared/components/select
 export type AiTool = 'claudecode' | 'opencode';
 export type OsTab = 'mac' | 'linux' | 'windows';
 
-/** Context estimates for the wrapper. Only an explicit pin below the floor blocks setup. */
+/**
+ * Whether a model's context window can carry a Claude Code session.
+ *
+ * `unusable`  the first request of the session comes back as a 400.
+ * `tight`     it runs, but auto-compaction fires from the first message on.
+ * `ok`        room to work before anything is compacted.
+ * `unknown`   Logos reports no window being served, so there is nothing to
+ *             judge — never a reason to block.
+ */
 export type ClaudeCodeFit = 'ok' | 'tight' | 'unusable' | 'unknown';
 
 /** One piece of the finishing confetti. Values are randomised per piece. */
@@ -32,6 +40,15 @@ interface ConfettiPiece {
   spin: number;
   size: number;
   color: string;
+}
+
+/** One row of the step-1 comparison, stated for both tools so they line up. */
+interface ComparisonRow {
+  dimension: string;
+  claudecode: string;
+  opencode: string;
+  /** Which side this row favours, for the ✓/○ marker. 'even' marks neither. */
+  favours: AiTool | 'even';
 }
 
 @Component({
@@ -205,7 +222,64 @@ export class AiTools implements OnInit, OnDestroy {
     if (step === this.LAST_STEP) this.celebrate();
   }
 
-  readonly showOpenClient = signal(false);
+  // ── Step 1: tool comparison ───────────────────────────────────────────────
+  // Same dimensions in the same order on both sides, so the two columns can be
+  // read across rather than as two separate marketing lists.
+  readonly comparison: ComparisonRow[] = [
+    {
+      dimension: 'Interface',
+      claudecode: 'Terminal, plus VS Code and JetBrains extensions',
+      opencode: 'Desktop app and terminal',
+      favours: 'opencode',
+    },
+    {
+      dimension: 'Switching model',
+      claudecode: 'One model per session — restart to change it',
+      opencode: 'Model picker at any time, several providers side by side',
+      favours: 'opencode',
+    },
+    {
+      dimension: 'Context window',
+      claudecode: 'Asked for at every start, so it always matches what Logos can give you today',
+      opencode: 'Written into the config file once, so it can drift from what Logos can give you',
+      favours: 'claudecode',
+    },
+    {
+      dimension: 'Where prompts go',
+      claudecode: 'Always Logos — the wrapper is bound to it',
+      opencode: 'Logos only while a Logos model is selected; other models go to their own clouds',
+      favours: 'claudecode',
+    },
+    {
+      dimension: 'Effect on your setup',
+      claudecode: 'None — `claude` keeps using your Anthropic subscription unchanged',
+      opencode: 'Adds a provider to your opencode.json',
+      favours: 'claudecode',
+    },
+    {
+      // The cells keep the same order as the table: the features both tools
+      // support stand first in each list, in the same order, and the
+      // tool-specific ones follow, so this row can be read across too.
+      dimension: 'Agent features',
+      claudecode: 'MCP, subagents, hooks, skills',
+      opencode: 'MCP, smaller agent toolkit',
+      favours: 'claudecode',
+    },
+  ];
+
+  /** Both tools, in the order the comparison cards are laid out. */
+  readonly toolChoices: readonly AiTool[] = ['claudecode', 'opencode'];
+
+  readonly toolSummaries: Record<AiTool, { headline: string; caveat: string }> = {
+    claudecode: {
+      headline: 'Runs entirely on Logos and sizes each session to the context Logos can give it.',
+      caveat: 'Terminal only, one model per session.',
+    },
+    opencode: {
+      headline: 'Desktop app, and you can switch models mid-session.',
+      caveat: 'Prompts leave Logos as soon as you pick a non-Logos model.',
+    },
+  };
 
   chooseTool(tool: AiTool): void {
     this.activeTool.set(tool);
@@ -234,9 +308,10 @@ export class AiTools implements OnInit, OnDestroy {
   }
 
   // ── URLs ──────────────────────────────────────────────────────────────────
-  // The admin port does not expose inference routes. Preserve other ports for local installations.
+  // /v1 is never routed on the admin entrypoint (:9443) this page is served on in
+  // prod; that port is stripped. In dev, UI and /v1 share one port, so origin is
+  // left untouched.
   baseUrl = computed(() => window.location.origin.replace(/:9443$/, ''));
-  readonly openClientUrl = computed(() => this.baseUrl() + '/openai');
   baseUrlV1 = computed(() => this.baseUrl() + '/v1');
 
   // ── Options ───────────────────────────────────────────────────────────────
@@ -244,7 +319,16 @@ export class AiTools implements OnInit, OnDestroy {
     this.keys().map((k) => ({ value: String(k.id), label: k.team.name })),
   );
 
-  // Keep small models visible with a reason so the filter does not look like a permissions issue.
+  /**
+   * The models, with the ones Claude Code cannot host taken out of reach.
+   *
+   * A disabled option rather than a hidden one: the model *is* accessible to
+   * this key, it just cannot carry a Claude Code session, and a list that
+   * silently omits it reads as a permission problem. The window is named in
+   * the label because a greyed-out row with no reason reads as a bug in the
+   * page. OpenCode is left alone — it is told what to reserve, so a narrow
+   * window costs it reply length, not the whole session.
+   */
   readonly modelOptions = computed<AppSelectOption[]>(() => {
     const forClaudeCode = this.activeTool() === 'claudecode';
     const options = this.models().map((m) => {
@@ -260,7 +344,7 @@ export class AiTools implements OnInit, OnDestroy {
     // Leading blank: leave LOGOS_MODEL unset so Claude Code lists Logos models
     // and the user picks with /model. OpenCode always needs an explicit pin.
     if (forClaudeCode) {
-      return [{ value: '', label: 'Use the Logos default (recommended)' }, ...options];
+      return [{ value: '', label: 'Claude Code picks (recommended)' }, ...options];
     }
     return options;
   });
@@ -314,8 +398,24 @@ export class AiTools implements OnInit, OnDestroy {
   /** The stand-in above, for display when nothing is reported. */
   contextFallback = computed(() => (this.selected()?.provider_type !== 'cloud' ? 32768 : 128000));
 
+  windowUnenforced = computed(() => {
+    const name = (this.selected()?.model_name ?? '').toLowerCase();
+    return name.startsWith('claude-') || name.includes('[1m]');
+  });
+
+  // ── Does Claude Code fit in there at all? ─────────────────────────────────
+  // The numbers below are read by the template, which cannot see module
+  // constants.
+  readonly claudeCodeBasePrompt = CC_BASE_PROMPT_TOKENS;
+  readonly claudeCodeOutputReserve = CC_OUTPUT_RESERVE_TOKENS;
   readonly claudeCodeContextFloor = CLAUDE_CODE_CONTEXT_FLOOR;
   readonly claudeCodeContextComfortable = CLAUDE_CODE_CONTEXT_COMFORTABLE;
+
+  /** The window the selected model is actually served with, 0 when unknown. */
+  readonly selectedContextFloor = computed(() => {
+    const model = this.selected();
+    return model ? servedContextFloorFor(model) : 0;
+  });
 
   /** How the selected model's window measures up to what Claude Code needs. */
   readonly claudeCodeFit = computed<ClaudeCodeFit>(() => {
@@ -323,7 +423,14 @@ export class AiTools implements OnInit, OnDestroy {
     return model ? claudeCodeFitFor(model) : 'unknown';
   });
 
-  // The wizard checks the context estimate only for explicit Claude Code pins.
+  /**
+   * Whether the setup may proceed past the model.
+   *
+   * A model chosen is not the same as a model that works: a window below
+   * `CLAUDE_CODE_CONTEXT_FLOOR` fails on the session's first request, so the
+   * wizard stops here and says why instead of generating an install command
+   * whose first use is an error.
+   */
   readonly modelUsable = computed(() => {
     if (!this.modelChosen()) return false;
     return !(this.activeTool() === 'claudecode' && this.claudeCodeFit() === 'unusable');
@@ -338,7 +445,10 @@ export class AiTools implements OnInit, OnDestroy {
     const modelsMap: Record<string, { name: string; limit: { context: number; output: number } }> =
       Object.create(null);
     for (const m of allModels) {
-      // Prefer the model maximum because this limit stays in the saved config.
+      // The widest this model is ever served with: OpenCode reads its config
+      // once at startup, so a number that tracks what happens to be loaded
+      // right now would be wrong by the time it matters. Long requests are
+      // routed to wherever there is room for them.
       const context = AiTools.configuredContextFor(m);
       modelsMap[m.model_name] = {
         name: m.model_name,
@@ -364,6 +474,15 @@ export class AiTools implements OnInit, OnDestroy {
   }
 
   openCodeConfigJson = computed(() => JSON.stringify(this.buildOpenCodeConfig(true), null, 2));
+  openCodeConfigLines = computed(() => this.openCodeConfigJson().split('\n'));
+
+  readonly openCodeInstallCommands = {
+    mac: 'brew install --cask opencode-desktop',
+    macCli: 'brew install anomalyco/tap/opencode',
+    linuxCli: 'curl -fsSL https://opencode.ai/install | bash',
+    npmCli: 'npm install -g opencode-ai',
+  } as const;
+
   readonly openCodeMergeCommand = computed(() =>
     this.installTab() === 'windows'
       ? this.openCodeWindowsMergeCommand()
@@ -506,6 +625,12 @@ export class AiTools implements OnInit, OnDestroy {
       : '~/.config/claude-logos',
   );
 
+  readonly modelOverrideExample = computed(() =>
+    this.installTab() === 'windows'
+      ? "$env:LOGOS_MODEL='<model>'; claude-logos"
+      : "LOGOS_MODEL='<model>' claude-logos",
+  );
+
   readonly openCodeConfigPath = computed(() =>
     this.installTab() === 'windows'
       ? '%USERPROFILE%\\.config\\opencode\\opencode.json'
@@ -639,11 +764,35 @@ function positive(value: number | null | undefined): number {
   return typeof value === 'number' && value > 0 ? value : 0;
 }
 
-// Estimate the space for a first turn with the wrapper defaults.
-// Client versions, enabled tools and user instructions affect actual usage.
+// ── The window Claude Code needs ────────────────────────────────────────────
+// Claude Code's session arithmetic is fixed, so the smallest window that can
+// host it is arithmetic too, not taste. Four deductions, none of them optional:
+//
+//   * it puts min(CLAUDE_CODE_MAX_OUTPUT_TOKENS, 20000) in `max_tokens` on
+//     every request, and vLLM charges input and output against one budget, so
+//     that reservation comes off the window whether or not the reply uses it;
+//   * its own system prompt and tool definitions are ~13000 tokens before the
+//     user has typed anything, and there is nothing to compact away about them;
+//   * it refuses to send 3000 tokens short of the limit it was told, and
+//     compacts by itself 13000 tokens short of it;
+//   * the claude-logos wrapper takes tokenizer-drift headroom off the top
+//     (2% of the window, floored at 1024).
+//
+// A 32768-token window therefore leaves 12768 tokens for input — one token
+// less than Claude Code's own opening prompt, which is how a fresh install
+// answered its very first message with
+//
+//   "This model's maximum context length is 32768 tokens. However, you
+//    requested 20000 output tokens and your prompt contains at least 12769
+//    input tokens"
+//
+// Nothing inside the session recovers that, so a window below the floor is not
+// offered for Claude Code at all.
+
+/** Claude Code's own prompt before the first user message: system + tool schemas. */
 const CC_BASE_PROMPT_TOKENS = 13_000;
 
-/** Reply budget used for the context estimate. */
+/** What it reserves for a reply, capped there regardless of what it is told. */
 const CC_OUTPUT_RESERVE_TOKENS = 20_000;
 
 /** How far short of the limit it refuses to send and asks for a /compact. */
@@ -655,14 +804,14 @@ const CC_AUTOCOMPACT_TOKENS = 13_000;
 /** The wrapper's tokenizer-drift headroom at its floor (claude-logos.sh). */
 const WRAPPER_HEADROOM_FLOOR_TOKENS = 1_024;
 
-/** Minimum estimated context for an explicit pin. */
+/** Below this a session cannot send its first message at all: 37,024 tokens. */
 export const CLAUDE_CODE_CONTEXT_FLOOR =
   CC_BASE_PROMPT_TOKENS +
   CC_OUTPUT_RESERVE_TOKENS +
   CC_HARD_STOP_TOKENS +
   WRAPPER_HEADROOM_FLOOR_TOKENS;
 
-/** Estimated context with additional space before automatic compaction. */
+/** Below this it starts, but compacts from the first message on: 47,024 tokens. */
 export const CLAUDE_CODE_CONTEXT_COMFORTABLE =
   CC_BASE_PROMPT_TOKENS +
   CC_OUTPUT_RESERVE_TOKENS +

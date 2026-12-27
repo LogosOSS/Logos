@@ -10,6 +10,21 @@ import {
   servedContextFloorFor,
 } from './ai-tools';
 
+/**
+ * Claude Code cannot run in an arbitrarily small context window, and the size
+ * it needs is arithmetic rather than taste: it reserves 20,000 tokens for a
+ * reply on every request whatever it is told, vLLM charges input and output
+ * against the same window, and its own system prompt plus tool definitions is
+ * ~13,000 tokens before the user has typed anything.
+ *
+ * A 32,768-token model therefore leaves 12,768 tokens of input — one token
+ * short of that opening prompt — and a freshly installed wrapper answered its
+ * first message with "maximum context length is 32768 tokens ... you requested
+ * 20000 output tokens and your prompt contains at least 12769 input tokens".
+ * Nothing in the session recovers from that, so the page must not hand out an
+ * install command for such a model in the first place.
+ */
+
 const model = (overrides: Partial<ModelAccess> = {}): ModelAccess => ({
   model_name: 'a-model',
   provider_type: 'logosnode',
@@ -130,7 +145,7 @@ describe('AiTools model gating', () => {
     await build([model({ model_name: 'narrow', context_window_current_min: 32768 })]);
     component.chooseTool('claudecode');
 
-    // The first option leaves the model unpinned.
+    // [0] is the blank "Claude Code picks" option; real models follow.
     const option = component.modelOptions()[1];
     expect(option.disabled).toBe(true);
     expect(option.label).toContain('32,768');
@@ -220,6 +235,37 @@ describe('AiTools model gating', () => {
   });
 });
 
+describe('the tool comparison', () => {
+  const build = async (): Promise<AiTools> => {
+    await TestBed.configureTestingModule({
+      imports: [AiTools],
+      providers: [{ provide: MyKeysService, useValue: new FakeMyKeysService() }],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(AiTools);
+    return fixture.componentInstance;
+  };
+
+  afterEach(() => TestBed.resetTestingModule());
+
+  it('lists the features both tools share first, in the same order, in both columns', async () => {
+    const component = await build();
+    const row = component.comparison.find((r) => r.dimension === 'Agent features');
+    expect(row).toBeDefined();
+
+    const features = (cell: string) => cell.split(',').map((f) => f.trim().toLowerCase());
+    const claudeCode = features(row!.claudecode);
+    const openCode = features(row!.opencode);
+
+    const shared = claudeCode.filter((f) => openCode.includes(f));
+    expect(shared).toContain('mcp');
+    // The shared features must stand first in each list, in the same order, so
+    // the row reads across like the rest of the table rather than as two
+    // separate feature lists that happen to sit next to each other.
+    expect(claudeCode.slice(0, shared.length)).toEqual(shared);
+    expect(openCode.slice(0, shared.length)).toEqual(shared);
+  });
+});
+
 describe('AiTools key and clipboard actions', () => {
   let service: FakeMyKeysService;
   let component: AiTools;
@@ -240,58 +286,6 @@ describe('AiTools key and clipboard actions', () => {
   afterEach(() => {
     TestBed.resetTestingModule();
     vi.unstubAllGlobals();
-  });
-
-  function clickButton(label: string) {
-    const buttons = Array.from(fixture.nativeElement.querySelectorAll('button')) as HTMLButtonElement[];
-    const button = buttons.find(b => b.textContent.trim() === label);
-    expect(button, label).toBeDefined();
-    button!.click();
-    fixture.detectChanges();
-  }
-
-  it('lists coding tools first and separates product links from primary setup actions', () => {
-    const page = fixture.nativeElement as HTMLElement;
-    const links = Array.from(page.querySelectorAll<HTMLAnchorElement>('.tool-card h3 a'));
-    expect(links.map(link => [link.textContent.trim(), link.href])).toEqual([
-      ['Claude Code', 'https://claude.com/claude-code'],
-      ['OpenCode', 'https://opencode.ai/'],
-      ['OpenClient', 'https://apps.apple.com/app/id6761379499'],
-    ]);
-    const actions = page.querySelectorAll('.tool-card button.btn-primary');
-    expect(Array.from(actions, button => button.textContent?.trim())).toEqual([
-      'Choose Claude Code', 'Choose OpenCode', 'Set up OpenClient',
-    ]);
-  });
-
-  it('opens the chat guide without the coding wizard and copies only the OpenClient URL', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    vi.stubGlobal('navigator', { clipboard: { writeText } });
-    const page = fixture.nativeElement as HTMLElement;
-    expect(page.querySelector('.stepper')).toBeNull();
-    clickButton('Set up OpenClient');
-    expect(page.querySelector('.stepper')).toBeNull();
-    expect(page.textContent).toContain('logos-search');
-    expect(page.textContent).not.toContain(KEY.key_value);
-    clickButton('Copy URL');
-    await fixture.whenStable();
-    expect(writeText).toHaveBeenCalledWith(window.location.origin + '/openai');
-    clickButton('All tools');
-    clickButton('Choose Claude Code');
-    expect(page.querySelector('.chat-guide')).toBeNull();
-    expect(page.querySelector('.stepper')).toBeTruthy();
-    expect(component.activeTool()).toBe('claudecode');
-  });
-
-  it('keeps the OpenCode provider on the versioned API and collapses the private configuration', () => {
-    component.models.set([model()]);
-    clickButton('Choose OpenCode');
-    expect(component.step()).toBe(4);
-    clickButton('Continue');
-    expect(JSON.parse(component.openCodeConfigJson()).provider.logos.options.baseURL).toBe(window.location.origin + '/v1');
-    expect(fixture.nativeElement.querySelector('details').open).toBe(false);
-    clickButton('Download config');
-    expect(fixture.nativeElement.querySelector('details').open).toBe(false);
   });
 
   it('loads the models of a key picked by its id', async () => {

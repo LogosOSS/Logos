@@ -20,130 +20,147 @@
     </div>
   }
 
-  <h1 class="page-title">AI Tools</h1>
-  @if (showOpenClient()) {
-    <button class="all-tools" type="button" (click)="showOpenClient.set(false)">
-      <i class="pi pi-arrow-left" aria-hidden="true"></i> All tools
-    </button>
-    <section class="config-section chat-guide" aria-labelledby="openclient-title">
-      <h2 id="openclient-title"><i class="pi pi-comments" aria-hidden="true"></i> OpenClient</h2>
-      <p>Install <a class="ext-link" href="https://apps.apple.com/app/id6761379499" target="_blank" rel="noopener">OpenClient from the App Store</a>.
-        Open <strong>Settings</strong> in the app.</p>
-      <h3>1. Enter the server URL</h3>
-      <div class="server-url">
-        <code>{{ openClientUrl() }}</code>
-        <app-copy-button label="Copy URL" [text]="openClientUrl()" />
-      </div>
-      <p>Paste this address into <strong>Server URL</strong>. Use <code>/openai</code> as the only suffix.
-        OpenClient adds <code>/v1</code> to search requests itself.</p>
-      <h3>2. Connect your team</h3>
-      <p>Open <a class="ext-link" href="/my-workspace" target="_blank" rel="noopener">My Workspace</a>
-        and select <strong>Copy key</strong> for your team. Paste it into <strong>API Key</strong> in OpenClient. Logos requires a key even if the field says “Optional”.
-        Select <strong>Test Connection</strong>, then <strong>Save</strong>. Choose a model and send a short message.</p>
-      <h3>3. Enable web search <span>(optional)</span></h3>
-      <p>In <strong>Settings → Web Search</strong>, select <strong>Load Available Tools</strong> or
-        <strong>Refresh Tools</strong>. Check that <strong>Search Tool</strong> shows <code>logos-search</code>.</p>
-      <p>Choose a model that supports tool calls. In the chat, tap <strong>+</strong> and then the globe.
-        If the globe is red, check the server URL and refresh the search tools.
-        Web search works independently of MCP and the Skills Hub.</p>
-      <p class="tab-note">Logos sends search queries to DuckDuckGo. Keep private data out of searches.</p>
-    </section>
-  } @else if (step() === 1) {
-    <p class="page-subtitle">Choose an app to connect to Logos with your team’s API key.</p>
-    <section aria-labelledby="coding-tools">
-      <h2 class="tool-group" id="coding-tools">Coding tools</h2>
-      <p class="tool-note">Both tools support MCP, subagents and skills. Choose a chat model that supports tool calls.</p>
-      <div class="coding-tools">
-        <div class="tool-card">
-          <h3>
-            <i class="pi pi-sparkles tool-icon" aria-hidden="true"></i>
-            <a class="ext-link" href="https://claude.com/claude-code" target="_blank" rel="noopener noreferrer">
-              Claude Code <i class="pi pi-external-link" aria-hidden="true"></i>
-            </a>
-          </h3>
-          <p>Run <code>claude-logos</code> in your terminal. The wrapper keeps your regular
-            <code>claude</code> setup separate.</p>
-          <p>Switch with <code>/model</code> or use one fixed model. The wrapper checks context limits at startup.</p>
-          <button type="button" class="btn-primary" (click)="chooseTool('claudecode')">
-            Choose Claude Code <i class="pi pi-arrow-right" aria-hidden="true"></i>
-          </button>
-        </div>
-        <div class="tool-card">
-          <h3>
-            <i class="pi pi-code tool-icon" aria-hidden="true"></i>
-            <a class="ext-link" href="https://opencode.ai/" target="_blank" rel="noopener noreferrer">
-              OpenCode <i class="pi pi-external-link" aria-hidden="true"></i>
-            </a>
-          </h3>
-          <p>Use the desktop app or terminal. Add Logos to your OpenCode configuration alongside other providers.</p>
-          <p>Choose a default model or switch in the model picker. The configuration stores a context limit for each model.</p>
-          <button type="button" class="btn-primary" (click)="chooseTool('opencode')">
-            Choose OpenCode <i class="pi pi-arrow-right" aria-hidden="true"></i>
-          </button>
-        </div>
-      </div>
-    </section>
+  <h1 class="page-title">AI Coding Tools</h1>
+  <p class="page-subtitle">
+    {{ visibleSteps().length }} guided steps to a coding assistant that runs on Logos. Pick a
+    tool first — the rest of the setup is generated from what you choose.
+  </p>
 
-    <section aria-labelledby="chat-apps">
-      <h2 class="tool-group" id="chat-apps">Chat apps</h2>
-      <div class="tool-card tool-card--chat">
-        <i class="pi pi-comments tool-icon" aria-hidden="true"></i>
-        <div>
-          <h3>
-            <a class="ext-link" href="https://apps.apple.com/app/id6761379499" target="_blank" rel="noopener noreferrer">
-              OpenClient <i class="pi pi-external-link" aria-hidden="true"></i>
-            </a>
-          </h3>
-          <p>Chat on iPhone, iPad or Mac. Connect with a server URL and API key, then enable web search if you need it.</p>
-        </div>
-        <button type="button" class="btn-primary" (click)="showOpenClient.set(true)">
-          Set up OpenClient <i class="pi pi-arrow-right" aria-hidden="true"></i>
+  <!-- ── Stepper ───────────────────────────────────────────────────────────── -->
+  <ol class="stepper" aria-label="Setup progress">
+    @for (s of visibleSteps(); track s.id; let isLast = $last) {
+      <li class="stepper-item" [class.stepper-item--last]="isLast">
+        <button
+          type="button"
+          class="stepper-btn"
+          [class]="'stepper-btn stepper-btn--' + stepState(s.id)"
+          [disabled]="!canOpen(s.id)"
+          [attr.aria-current]="step() === s.id ? 'step' : null"
+          (click)="goTo(s.id)"
+        >
+          <span class="stepper-num" aria-hidden="true">
+            @if (stepState(s.id) === 'done') {
+              <i class="pi pi-check"></i>
+            } @else if (stepState(s.id) === 'locked') {
+              <i class="pi pi-lock"></i>
+            } @else {
+              {{ s.number }}
+            }
+          </span>
+          <span class="stepper-title">{{ s.title }}</span>
         </button>
+      </li>
+    }
+  </ol>
+
+  <!-- ══════════════ 1 · TOOL ══════════════════════════════════════════════ -->
+  <section class="config-section" [class.config-section--collapsed]="step() !== 1">
+    @if (step() === 1) {
+      <p class="step-label">{{ stepNumber(1) }}. Choose your tool</p>
+      <p class="section-note">
+        Both talk to the same Logos models with the same key. They differ in where they run,
+        how they handle the context window, and what they do to a setup you already have.
+      </p>
+
+      <!-- A real table: the dimension label and both values share one row, so
+           the two tools stay aligned however the text wraps. The rows carry
+           role="row" and are laid out with display:contents, which keeps every
+           cell a grid item of .compare while the semantics stay valid. -->
+      <div class="compare" role="table" aria-label="Claude Code compared with OpenCode">
+        <div class="compare-row" role="row">
+          <div class="compare-corner" role="presentation"></div>
+          @for (tool of toolChoices; track tool) {
+            <div
+              class="compare-col"
+              role="columnheader"
+              [class.compare-col--active]="activeTool() === tool"
+            >
+              <span class="compare-col-head">
+                <i
+                  [class]="tool === 'claudecode' ? 'pi pi-sparkles' : 'pi pi-code'"
+                  aria-hidden="true"
+                ></i>
+                <span class="compare-col-name">{{ toolLabel(tool) }}</span>
+              </span>
+              <span class="compare-col-headline">{{ toolSummaries[tool].headline }}</span>
+              <span class="compare-col-caveat">
+                <i class="pi pi-exclamation-circle" aria-hidden="true"></i>
+                {{ toolSummaries[tool].caveat }}
+              </span>
+            </div>
+          }
+        </div>
+
+        @for (row of comparison; track row.dimension) {
+          <div class="compare-row" role="row">
+            <div class="compare-dim" role="rowheader">{{ row.dimension }}</div>
+            @for (tool of toolChoices; track tool) {
+              <div
+                class="compare-cell"
+                role="cell"
+                [class.compare-cell--active]="activeTool() === tool"
+                [class.compare-cell--plus]="row.favours === tool"
+              >
+                <i
+                  [class]="
+                    row.favours === tool
+                      ? 'pi pi-check-circle compare-icon compare-icon--plus'
+                      : row.favours === 'even'
+                        ? 'pi pi-minus-circle compare-icon compare-icon--even'
+                        : 'pi pi-circle compare-icon compare-icon--minus'
+                  "
+                  aria-hidden="true"
+                ></i>
+                <span>{{ tool === 'claudecode' ? row.claudecode : row.opencode }}</span>
+              </div>
+            }
+          </div>
+        }
+
+        <div class="compare-row" role="row">
+          <div class="compare-corner" role="presentation"></div>
+          @for (tool of toolChoices; track tool) {
+            <div class="compare-cta-cell" role="cell">
+              <button
+                type="button"
+                class="compare-cta"
+                [class.compare-cta--active]="activeTool() === tool"
+                [attr.aria-pressed]="activeTool() === tool"
+                (click)="chooseTool(tool)"
+              >
+                @if (activeTool() === tool) {
+                  <i class="pi pi-check" aria-hidden="true"></i> Selected — continue below
+                } @else {
+                  Choose {{ toolLabel(tool) }}
+                }
+              </button>
+            </div>
+          }
+        </div>
       </div>
-    </section>
-  } @else {
-    <p class="page-subtitle">Connect {{ toolLabel(activeTool()) }} to Logos.</p>
-    <ol class="stepper" aria-label="Setup progress">
-      @for (s of visibleSteps(); track s.id; let isLast = $last) {
-        <li class="stepper-item" [class.stepper-item--last]="isLast">
-          <button
-            type="button"
-            class="stepper-btn"
-            [class]="'stepper-btn stepper-btn--' + stepState(s.id)"
-            [disabled]="!canOpen(s.id)"
-            [attr.aria-label]="s.number + '. ' + s.title"
-            [attr.aria-current]="step() === s.id ? 'step' : null"
-            (click)="goTo(s.id)"
-          >
-            <span class="stepper-num" aria-hidden="true">
-              @if (stepState(s.id) === 'done') {
-                <i class="pi pi-check"></i>
-              } @else if (stepState(s.id) === 'locked') {
-                <i class="pi pi-lock"></i>
-              } @else {
-                {{ s.number }}
-              }
-            </span>
-            <span class="stepper-title">{{ s.title }}</span>
-          </button>
-        </li>
-      }
-    </ol>
-    <section class="config-section config-section--collapsed">
+
+      <p class="tab-note tool-legend">
+        <i class="pi pi-check-circle compare-icon compare-icon--plus" aria-hidden="true"></i>
+        the stronger side of that row —
+        <i class="pi pi-circle compare-icon compare-icon--minus" aria-hidden="true"></i>
+        the weaker one.
+      </p>
+    } @else if (showSummary(1)) {
       <button type="button" class="step-summary" (click)="goTo(1)">
         <span class="step-summary-label">{{ stepNumber(1) }} · Tool</span>
         <span class="step-summary-value">{{ toolLabel(activeTool()) }}</span>
         <i class="pi pi-pencil" aria-hidden="true"></i>
       </button>
-    </section>
-  }
+    }
+  </section>
 
   <!-- ══════════════ 2 · TEAM ══════════════════════════════════════════════ -->
   <section class="config-section" [class.config-section--collapsed]="step() !== 2">
     @if (step() === 2) {
       <p class="step-label">{{ stepNumber(2) }}. Choose your team</p>
       <p class="section-note">
-        Your team’s API key determines model access and billing.
+        Requests are billed to the team whose key you use, and the team decides which models
+        you can reach in the next step.
       </p>
 
       @if (keysLoading()) {
@@ -192,13 +209,17 @@
 
       @if (activeTool() === 'opencode') {
         <p class="section-note">
-          Choose a chat model that supports tools. The generated file uses it as the default.
-          The terminal command keeps an existing default. You can switch models in OpenCode.
+          Sets the default model for the terminal version. The desktop app ignores it — there
+          you pick the model in the model picker after connecting.
         </p>
       } @else {
         <p class="section-note">
-          Keep the default to discover available models and switch with <code class="inline-code">/model</code>.
-          Select a specific model to pin the <code>opus</code>, <code>sonnet</code> and <code>haiku</code> aliases to it.
+          Optional default. Leave it blank and Claude Code discovers Logos models via
+          <code class="inline-code">GET /v1/models</code>, then switch with
+          <code class="inline-code">/model</code>. Pick one here only if you want every
+          alias (<code class="inline-code">opus</code>,
+          <code class="inline-code">sonnet</code>,
+          <code class="inline-code">haiku</code>) pinned to that model.
         </p>
       }
 
@@ -233,7 +254,7 @@
     } @else if (showSummary(3)) {
       <button type="button" class="step-summary" (click)="goTo(3)">
         <span class="step-summary-label">{{ stepNumber(3) }} · Model</span>
-        <span class="step-summary-value">{{ selected()?.model_name ?? (activeTool() === 'claudecode' ? 'Logos default' : '—') }}</span>
+        <span class="step-summary-value">{{ selected()?.model_name ?? (activeTool() === 'claudecode' ? 'Claude Code picks' : '—') }}</span>
         <i class="pi pi-pencil" aria-hidden="true"></i>
       </button>
     }
@@ -243,7 +264,7 @@
   <section class="config-section" [class.config-section--collapsed]="step() !== 4">
     @if (step() === 4) {
       <p class="step-label">{{ stepNumber(4) }}. Install {{ toolLabel(activeTool()) }}</p>
-      <p class="section-note">Select your operating system. If the tool is already installed, continue to Connect.</p>
+      <p class="section-note">Skip this if you already have it.</p>
 
       <div class="os-tabs" role="tablist">
         <button class="os-tab" role="tab" [attr.aria-selected]="installTab() === 'mac'"
@@ -265,8 +286,8 @@
             <app-copy-button label="Copy command" [iconOnly]="true" [text]="claudeCodeInstallCommands.mac" />
           </div>
           <p class="tab-note">
-            Update with Homebrew. For the native installer, use
-            <code class="inline-code">{{ claudeCodeInstallCommands.nativeUnix }}</code>.
+            Homebrew installs do not auto-update. Prefer the self-updating native installer?
+            Use <code class="inline-code">{{ claudeCodeInstallCommands.nativeUnix }}</code> instead.
           </p>
         } @else if (installTab() === 'linux') {
           <div class="terminal-block">
@@ -275,7 +296,10 @@
             <app-copy-button label="Copy command" [iconOnly]="true" [text]="claudeCodeInstallCommands.nativeUnix" />
           </div>
           <p class="tab-note">
-            This command also works in WSL. Run it in your Linux shell.
+            Works on WSL too. Debian, Fedora, RHEL and Alpine can also install via
+            <code class="inline-code">apt</code>, <code class="inline-code">dnf</code> or
+            <code class="inline-code">apk</code>; see
+            <a class="ext-link" href="https://code.claude.com/docs/en/setup" target="_blank" rel="noopener">the setup guide</a>.
           </p>
         } @else {
           <div class="terminal-block">
@@ -284,25 +308,43 @@
             <app-copy-button label="Copy command" [iconOnly]="true" [text]="claudeCodeInstallCommands.windows" />
           </div>
           <p class="tab-note">
-            Run in PowerShell. You can also use <code class="inline-code">{{ claudeCodeInstallCommands.winget }}</code>.
+            Run in PowerShell, not CMD. WinGet works as well
+            (<code class="inline-code">{{ claudeCodeInstallCommands.winget }}</code>), but does not auto-update.
           </p>
         }
-        <p class="apply-hint">
-          Use <code>claude --version</code> to check your installation. Use Claude Code 2.1.257 or later
-          for model discovery. See the
-          <a class="ext-link" href="https://code.claude.com/docs/en/setup" target="_blank" rel="noopener">Claude Code setup guide</a>
-          for updates and prerequisites.
-        </p>
       } @else {
-        <p class="install-hint">
-          <a class="ext-link" href="https://opencode.ai/download" target="_blank" rel="noopener">Download OpenCode Desktop for {{ osLabel() }}</a>
-          or follow the
-          <a class="ext-link" href="https://opencode.ai/docs/" target="_blank" rel="noopener">OpenCode CLI installation guide</a>.
-        </p>
-        <p class="tab-note">
-          The next step uses {{ installTab() === 'windows' ? 'PowerShell' : 'Python 3' }} to merge your settings.
-          You can also download the configuration file.
-        </p>
+        @if (installTab() === 'mac') {
+          <div class="terminal-block">
+            <span class="terminal-prefix" aria-hidden="true">$</span>
+            <code class="terminal-cmd">{{ openCodeInstallCommands.mac }}</code>
+            <app-copy-button label="Copy command" [iconOnly]="true" [text]="openCodeInstallCommands.mac" />
+          </div>
+          <p class="tab-note">
+            Installs the OpenCode desktop app. Prefer the terminal-only version? Use
+            <code class="inline-code">{{ openCodeInstallCommands.macCli }}</code> or
+            <code class="inline-code">{{ openCodeInstallCommands.npmCli }}</code> instead.
+          </p>
+        } @else if (installTab() === 'linux') {
+          <p class="install-hint">
+            Download the OpenCode desktop app (<code class="inline-code">.deb</code> /
+            <code class="inline-code">.rpm</code>) from
+            <a class="ext-link" href="https://opencode.ai/download" target="_blank" rel="noopener">opencode.ai/download</a>.
+          </p>
+          <p class="tab-note">
+            Prefer the terminal-only version? Use
+            <code class="inline-code">{{ openCodeInstallCommands.linuxCli }}</code> or
+            <code class="inline-code">{{ openCodeInstallCommands.npmCli }}</code> instead.
+          </p>
+        } @else {
+          <p class="install-hint">
+            Download the OpenCode desktop installer from
+            <a class="ext-link" href="https://opencode.ai/download" target="_blank" rel="noopener">opencode.ai/download</a>.
+          </p>
+          <p class="tab-note">
+            Prefer the terminal-only version? Use
+            <code class="inline-code">{{ openCodeInstallCommands.npmCli }}</code> instead.
+          </p>
+        }
       }
 
       <div class="step-nav">
@@ -355,32 +397,44 @@
       @if (ready() && activeTool() === 'claudecode') {
         <!-- ── Claude Code: install the wrapper ─────────────────────────────── -->
         <p class="section-note">
-          Start Claude Code with <code class="inline-code">claude-logos</code> to send model requests through Logos.
-          The wrapper leaves your normal <code>claude</code> command and settings in place.
+          This installs <code class="inline-code">claude-logos</code>: a small wrapper on your
+          PATH that points Claude Code at Logos for its own session only. Run it exactly like
+          <code class="inline-code">claude</code> — every argument is passed through unchanged.
         </p>
+
+        <div class="callout callout--good" role="note">
+          <i class="pi pi-shield" aria-hidden="true"></i>
+          <p>
+            <strong>Your existing setup is left alone.</strong> No shell profile, no global
+            environment variable and no change to
+            <code class="inline-code">~/.claude/settings.json</code>: plain
+            <code class="inline-code">claude</code> keeps using your Anthropic subscription, and
+            <code class="inline-code">claude-logos</code> goes to Logos. Both work side by side,
+            with no switching back and forth.
+          </p>
+        </div>
 
         <p class="substep-label">a. Install the wrapper</p>
         <p class="apply-hint">
-          Run the command in {{ installTab() === 'windows' ? 'PowerShell' : 'a terminal with Bash, curl, base64 and Python 3' }}.
-          It installs <a class="ext-link" [href]="wrapperUrl()" target="_blank" rel="noopener">the wrapper</a> at
-          <code class="inline-code">{{ wrapperInstallDir() }}</code> and saves your key in
-          <code class="inline-code">{{ wrapperConfigDir() }}</code>. <strong>The command contains your API key. Keep it private.</strong>
+          Downloads <a class="ext-link" [href]="wrapperUrl()" target="_blank" rel="noopener">the
+          wrapper</a>, writes it to
+          <code class="inline-code">{{ wrapperInstallDir() }}</code>
+          and stores your key (readable by you only) in
+          <code class="inline-code">{{ wrapperConfigDir() }}</code>.
+          Paste the whole block — it contains your key, so treat it as a secret.
         </p>
         <div class="code-header">
           <span class="file-tab">{{ installTab() === 'windows' ? 'PowerShell' : 'Terminal' }}</span>
           <app-copy-button label="Copy command" [text]="claudeCodeInstallCommand()" />
         </div>
-        <details class="secret-preview">
-          <summary>Show install command with encoded key</summary>
-          <div class="code-block">
-            <pre class="code-content">{{ claudeCodeInstallCommand() }}</pre>
-          </div>
-        </details>
+        <div class="code-block" role="region" aria-label="Install command">
+          <pre class="code-content">{{ claudeCodeInstallCommand() }}</pre>
+        </div>
 
         <p class="substep-label">b. Add it to your PATH, if it is not already</p>
         <p class="apply-hint">
-          Follow the installer’s instructions if the command is missing from your PATH.
-          Open a new terminal after you change it.
+          The installer checks and prints the exact line to add when it is needed. Open a new
+          terminal afterwards so the change takes effect.
         </p>
 
         <p class="substep-label">c. Start it</p>
@@ -390,19 +444,25 @@
           <app-copy-button label="Copy command" [iconOnly]="true" [text]="'claude-logos'" />
         </div>
         <p class="tab-note">
-          Resume a session with <code class="inline-code">claude-logos --resume</code>.
-          Without a fixed model, use <code class="inline-code">/model</code> to switch.
+          Anything after it goes to Claude Code:
+          <code class="inline-code">claude-logos -p "explain this repo"</code>,
+          <code class="inline-code">claude-logos --resume</code>.
+          Switch models inside the session with
+          <code class="inline-code">/model</code>.
+          To pin a default for one run, prefix it:
+          <code class="inline-code">{{ modelOverrideExample() }}</code>.
         </p>
         <p class="tab-note">
-          Logos sends web search queries to DuckDuckGo. Keep credentials and private code out of searches.
-        </p>
-      } @else if (ready()) {
+          Web search works too, without an Anthropic account: Logos runs the searches on
+          DuckDuckGo, so they leave from Logos rather than your machine. Keep credentials and
+          private code out of what you ask it to search for.
+        </p>      } @else if (ready()) {
         <!-- ── OpenCode: add the provider ───────────────────────────────────── -->
         <div class="privacy-callout" role="note">
           <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
           <p>
-            <strong>The command and the configuration file contain your API key.</strong>
-            Keep them private. OpenCode routes requests to the provider of the selected model.
+            <strong>Prompts only stay on Logos while a Logos model is selected</strong>;
+            otherwise OpenCode sends them to its built-in cloud models.
           </p>
         </div>
 
@@ -421,27 +481,27 @@
 
         @if (connectMethod() === 'terminal') {
           <p class="apply-hint">
-            Run the command below to add or replace <code>provider.logos</code> in
-            <code class="inline-code">{{ openCodeConfigPath() }}</code>.
-            It keeps other providers and sets a default model only if none exists.
-            Back up the file first. If you use JSONC or already have <code>providers.logos</code>,
-            edit your active configuration manually with the
-            <a class="ext-link" href="https://opencode.ai/docs/migrate-v1/#providers" target="_blank" rel="noopener">provider guide</a>.
+            Run in your terminal; adds only the Logos provider, an existing config is kept:
           </p>
-          <div class="code-header">
-            <span class="file-tab">{{ installTab() === 'windows' ? 'PowerShell' : 'Terminal · Python 3' }}</span>
-            <app-copy-button label="Copy command" [text]="openCodeMergeCommand()" />
+          <div class="terminal-block">
+            <span class="terminal-prefix" aria-hidden="true">{{ shellPrompt() }}</span>
+            <code class="terminal-cmd">{{ openCodeMergeCommand() }}</code>
+            <app-copy-button label="Copy command" [iconOnly]="true" [text]="openCodeMergeCommand()" />
           </div>
-          <details class="secret-preview">
-            <summary>Show merge command with encoded key</summary>
-            <div class="code-block">
-              <pre class="code-content">{{ openCodeMergeCommand() }}</pre>
-            </div>
-          </details>
+          @if (installTab() === 'windows') {
+            <p class="tab-note">Run in PowerShell; uses only built-in cmdlets.</p>
+          } @else if (installTab() === 'mac') {
+            <p class="tab-note">
+              Uses <code class="inline-code">python3</code>, included in the Xcode Command Line
+              Tools (already present if you installed via Homebrew).
+            </p>
+          } @else {
+            <p class="tab-note">Uses the system <code class="inline-code">python3</code>.</p>
+          }
         } @else {
           <p class="apply-hint">
-            For a new configuration, save the file as <code class="inline-code">{{ openCodeConfigPath() }}</code>.
-            Do not overwrite an existing file.
+            Only if you have no <code class="inline-code">opencode.json</code> yet: save it as
+            <code class="inline-code">{{ openCodeConfigPath() }}</code>.
           </p>
           <div class="code-header">
             <span class="file-tab">opencode.json</span>
@@ -449,18 +509,24 @@
               <i class="pi pi-download" aria-hidden="true"></i> Download config
             </button>
           </div>
-          <details class="secret-preview">
-            <summary>Show configuration with API key</summary>
-            <div class="code-block">
-              <pre class="code-content">{{ openCodeConfigJson() }}</pre>
+          <div class="code-block" role="region" aria-label="Generated opencode.json">
+            <div class="line-numbers" aria-hidden="true">
+              @for (line of openCodeConfigLines(); track $index) {
+                <span>{{ $index + 1 }}</span>
+              }
             </div>
-          </details>
+            <pre class="code-content">{{ openCodeConfigJson() }}</pre>
+          </div>
         }
 
         <p class="substep-label">b. Restart OpenCode</p>
+        <p class="apply-hint">The config is only read at startup.</p>
+
+        <p class="substep-label">c. Select a Logos model</p>
         <p class="apply-hint">
-          Choose a model under <strong>Logos LLM Platform</strong> in the model picker.
-          In the terminal, use <code class="inline-code">/models</code>.
+          Open the model picker (or type <code class="inline-code">/models</code>) and pick a
+          model under <strong>Logos LLM Platform</strong>, both in the desktop app and in the
+          terminal.
         </p>
       }
 
@@ -484,13 +550,13 @@
   <!-- ══════════════ 6 · VERIFY ════════════════════════════════════════════ -->
   <section class="config-section" [class.config-section--collapsed]="step() !== 6">
     @if (step() === 6) {
-      <p class="step-label">{{ stepNumber(6) }}. Verify the connection</p>
+      <p class="step-label">{{ stepNumber(6) }}. Verify, and how to undo it</p>
 
       @if (activeTool() === 'claudecode') {
         <p class="substep-label">Check the connection</p>
         <p class="apply-hint">
-          Check the gateway and available models without sending a prompt.
-          For a pinned model, the wrapper also reports its context estimate when available.
+          Prints the gateway, the key it found, the context window this deployment currently
+          serves and how web search is answered:
         </p>
         <div class="terminal-block">
           <span class="terminal-prefix" aria-hidden="true">{{ shellPrompt() }}</span>
@@ -498,19 +564,24 @@
           <app-copy-button label="Copy command" [iconOnly]="true" [text]="claudeCodeVerifyCommand()" />
         </div>
         <p class="tab-note">
-          To test a reply, run <code>claude-logos</code> and send a short prompt.
+          Every normal start prints the same context line, so you can always see how much room
+          the session got — this command just shows it without starting one.
         </p>
 
-        <p class="substep-label">Update the wrapper</p>
+        <p class="substep-label">Staying up to date</p>
         <p class="apply-hint">
-          Run <code class="inline-code">{{ claudeCodeUpdateCommand() }}</code> to update the wrapper.
-          Your saved settings stay in place. Update Claude Code separately.
+          The wrapper never updates itself. It checks once a day whether Logos serves a newer
+          revision and, if so, says so on the next start along with the one command that
+          replaces it — <code class="inline-code">{{ claudeCodeUpdateCommand() }}</code>. That
+          leaves your key, model and settings untouched, so an update is not a re-setup and you
+          do not need to come back to this page for one.
         </p>
 
-        <p class="substep-label">Remove the wrapper</p>
+        <p class="substep-label">Remove it again</p>
         <p class="apply-hint">
-          This command removes the wrapper and its local configuration. Your Logos key remains active.
-          Remove any PATH entries you added separately.
+          Deletes the wrapper, the config and the key, and offers to clean up an older Logos
+          block in <code class="inline-code">~/.claude/settings.json</code> if this page put one
+          there before. Nothing of it is left afterwards:
         </p>
         <div class="terminal-block">
           <span class="terminal-prefix" aria-hidden="true">{{ shellPrompt() }}</span>
@@ -520,15 +591,16 @@
       } @else {
         <p class="substep-label">Check the connection</p>
         <p class="apply-hint">
-          Choose a model under <strong>Logos LLM Platform</strong> and send a short prompt.
-          Check that you receive a reply and that the selected model still belongs to Logos.
+          Open the model picker: the models under <strong>Logos LLM Platform</strong> are the
+          ones this key can reach. Send a short prompt and confirm it appears in
+          <a class="ext-link" href="/statistics">your statistics</a>.
         </p>
 
-        <p class="substep-label">Remove the Logos provider</p>
+        <p class="substep-label">Remove it again</p>
         <p class="apply-hint">
-          Remove the <code class="inline-code">logos</code> entry under
+          Delete the <code class="inline-code">logos</code> entry under
           <code class="inline-code">provider</code> in
-          <code class="inline-code">{{ openCodeConfigPath() }}</code> (and the
+          <code class="inline-code">~/.config/opencode/opencode.json</code> (and the
           <code class="inline-code">model</code> line if it points at
           <code class="inline-code">logos/…</code>), then restart OpenCode.
         </p>
@@ -551,65 +623,117 @@
        the numbers are the point of that step, so skipping the click must not
        also drop the information. -->
   <ng-template #modelContext>
-    <div class="context-grid" role="group" aria-label="Context window in tokens">
-      <div class="context-cell">
-        <span class="context-cell-label">Current minimum</span>
-        <span class="context-cell-value">
-          @if (hasCurrentWindow()) {
-            {{ contextCurrentMin() | number }}
-          } @else {
-            Unknown
-          }
-        </span>
-        <span class="context-cell-note">smallest reported window</span>
-      </div>
-      <div class="context-cell">
-        <span class="context-cell-label">Current maximum</span>
-        <span class="context-cell-value">
-          @if (hasCurrentWindow()) {
-            {{ contextCurrentMax() | number }}
-          } @else {
-            Unknown
-          }
-        </span>
-        <span class="context-cell-note">largest reported window</span>
-      </div>
-      <div class="context-cell context-cell--accent">
-        <span class="context-cell-label">{{ hasOverallWindow() ? 'Model maximum' : 'Estimate' }}</span>
-        <span class="context-cell-value">
-          @if (hasOverallWindow()) {
-            {{ contextOverall() | number }}
-          } @else {
-            {{ contextFallback() | number }}
-          }
-        </span>
-        <span class="context-cell-note">{{ hasOverallWindow() ? 'tokens reported for the model' : 'fallback in tokens' }}</span>
-      </div>
-    </div>
+        <!-- Context windows. Same three numbers whichever tool is selected; the
+             note below them differs because only one of the two can re-read them. -->
+        <div class="context-grid" role="group" aria-label="Context window in tokens">
+          <div class="context-cell">
+            <span class="context-cell-label">Always available</span>
+            <span class="context-cell-value">
+              @if (hasCurrentWindow()) {
+                {{ contextCurrentMin() | number }}
+              } @else {
+                not loaded
+              }
+            </span>
+            <span class="context-cell-note">tokens you get whatever the load</span>
+          </div>
+          <div class="context-cell">
+            <span class="context-cell-label">Available now</span>
+            <span class="context-cell-value">
+              @if (hasCurrentWindow()) {
+                {{ contextCurrentMax() | number }}
+              } @else {
+                not loaded
+              }
+            </span>
+            <span class="context-cell-note">tokens Logos can give you at the moment</span>
+          </div>
+          <div class="context-cell context-cell--accent">
+            <span class="context-cell-label">Model maximum</span>
+            <span class="context-cell-value">
+              @if (hasOverallWindow()) {
+                {{ contextOverall() | number }}
+              } @else {
+                {{ contextFallback() | number }}
+              }
+            </span>
+            <span class="context-cell-note">the most this model can ever offer</span>
+          </div>
+        </div>
 
-    <p class="context-note">
-      Context limits vary by deployment and load. A missing value means Logos has no current measurement.
-      @if (activeTool() === 'claudecode') {
-        The wrapper checks the context window at startup. The client can apply its own limits.
-      } @else {
-        The generated configuration uses the model maximum or an estimate.
-        If a long request fails, shorten the conversation.
-      }
-    </p>
-
-    @if (activeTool() === 'claudecode' && (claudeCodeFit() === 'unusable' || claudeCodeFit() === 'tight')) {
-      <div class="privacy-callout" role="note">
-        <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
-        <p>
-          @if (claudeCodeFit() === 'unusable') {
-            Choose a model with at least {{ claudeCodeContextFloor | number }} tokens for this setup.
+        <p class="context-note">
+          How much context Logos can give a model depends on how much capacity is free, so it
+          is not one fixed number — it moves between the first two figures above. Long
+          requests are sent wherever there is room for them.
+          @if (activeTool() === 'claudecode') {
+            <strong>The wrapper asks Logos at every start and prints what it got,</strong>
+            so you always see the size of the session you are in, and nothing needs changing
+            on your side when it moves.
           } @else {
-            This model leaves little room for long tasks. Consider one with at least
-            {{ claudeCodeContextComfortable | number }} tokens.
+            <strong>OpenCode reads its config once at startup</strong>, so the config below
+            states the model maximum. Very long conversations may be turned down when
+            capacity is tight; start a new one, or use Claude Code, which adjusts by itself.
           }
-          These estimates allow for the initial prompt, tool definitions and a reply.
+          @if (!hasCurrentWindow() && hasOverallWindow()) {
+            <strong>No worker is serving this model at the moment</strong>, which is why the
+            first two figures have no value yet — they only exist while a lane is up. Starting
+            a session tells Logos to bring one up; how wide it comes up is decided then, from
+            the capacity that happens to be free, so it can land well below the maximum on the
+            right.
+          } @else if (!hasOverallWindow()) {
+            Logos reports no size for this model at all, so the figure above is a
+            conservative estimate.
+          }
         </p>
-      </div>
-    }
+
+        <!-- The window against Claude Code's own fixed deductions. Below the
+             floor the session's first request is a 400, so the model is out of
+             reach rather than merely warned about; just above it, it runs but
+             compacts from the first message on. -->
+        @if (activeTool() === 'claudecode' && claudeCodeFit() === 'unusable') {
+          <div class="privacy-callout" role="note">
+            <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
+            <p>
+              <strong>This window is too small for Claude Code, so it cannot be picked.</strong>
+              Logos serves this model at {{ selectedContextFloor() | number }} tokens and Claude
+              Code needs at least {{ claudeCodeContextFloor | number }}: it reserves
+              {{ claudeCodeOutputReserve | number }} tokens for a reply on every request
+              whatever it is told, and its own system prompt and tool definitions take about
+              {{ claudeCodeBasePrompt | number }} more before you have typed anything. Both are
+              charged against the one window, so the session's very first message would come
+              back as <code class="inline-code">maximum context length is
+              {{ selectedContextFloor() | number }} tokens</code> — and no amount of
+              compacting gets under that. Pick a model with a wider window, or use OpenCode,
+              which is told what to reserve and only loses reply length here.
+            </p>
+          </div>
+        } @else if (activeTool() === 'claudecode' && claudeCodeFit() === 'tight') {
+          <div class="privacy-callout" role="note">
+            <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
+            <p>
+              <strong>This window is workable but tight for Claude Code.</strong>
+              After the {{ claudeCodeOutputReserve | number }} tokens it reserves for a reply
+              and the ~{{ claudeCodeBasePrompt | number }} its own system prompt and tools
+              take, a {{ selectedContextFloor() | number }}-token window leaves little room
+              before auto-compaction starts, so long tasks will be summarised repeatedly. From
+              {{ claudeCodeContextComfortable | number }} tokens up that stops being the normal
+              case.
+            </p>
+          </div>
+        }
+
+        @if (activeTool() === 'claudecode' && windowUnenforced()) {
+          <div class="privacy-callout" role="note">
+            <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
+            <p>
+              <strong>Claude Code will ignore the context window for this model.</strong>
+              It resolves ids starting with <code class="inline-code">claude-</code> or
+              containing <code class="inline-code">[1m]</code> to one of its own models and
+              keeps that window instead. The wrapper says so on startup; pick another model,
+              or set <code class="inline-code">DISABLE_COMPACT=1</code> to force the window
+              through (which turns auto-compaction off).
+            </p>
+          </div>
+        }
   </ng-template>
 </div>

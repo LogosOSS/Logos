@@ -142,7 +142,7 @@ Role guides explain **flows**, not a gallery of near-identical full pages.
    it **once** and link other roles to that section. Do **not** keep
    `logos-admin-foo.png` / `app-admin-foo.png` / `app-developer-foo.png` that
    differ only by the sidebar role badge or the API-key dropdown value.
-   Existing examples: AI Tools (tool selection, OpenClient guide and coding wizard), Batches (one page), Team
+   Existing examples: AI Tools (six wizard steps), Batches (one page), Team
    detail (one tab walkthrough + Logos-Admin-only Providers).
 
 2. **Do shoot every meaningful state of a flow.** Prefer depth over
@@ -508,13 +508,11 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `app-developer-my-workspace.png` | `henriette.huhn` | `/my-workspace` | `roles/app-developer.md` |
 | `my-workspace-logging-choice.png` | `henriette.huhn` | `/my-workspace` — **Expand models** on the **Logos** developer key, before a logging choice | `roles/app-developer.md#choose-a-logging-level` |
 | `app-developer-my-workspace-budget.png` | `henriette.huhn` | `/my-workspace` — exhausted cloud budget, available models expanded | `roles/app-developer.md#my-workspace` |
-| `ai-tools-step-tool.png` | any role with a key | `/ai-tools` — chat app and coding tool selection | `roles/app-developer.md#ai-tools` |
-| `ai-tools-openclient.png` | same | `/ai-tools` — **Set up OpenClient** | same |
+| `ai-tools-step-tool.png` | any role with a key | `/ai-tools` — step **Tool** | `roles/app-developer.md#ai-tools` |
 | `ai-tools-step-team.png` | same (needs **>1** API key) | `/ai-tools` — step **Team** | same |
 | `ai-tools-step-model.png` | same | `/ai-tools` — step **Model** | same |
 | `ai-tools-step-install.png` | same | `/ai-tools` — step **Install** | same |
 | `ai-tools-step-connect.png` | same | `/ai-tools` — step **Connect** | same |
-| `ai-tools-opencode-connect.png` | same | `/ai-tools` — OpenCode **Connect** | same |
 | `ai-tools-step-verify.png` | same | `/ai-tools` — step **Verify** | same |
 
 Shared flows (document once, link from other roles):
