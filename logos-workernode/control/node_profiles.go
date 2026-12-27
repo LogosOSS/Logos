@@ -135,6 +135,9 @@ func validateNodeEntries(raw any) []string {
 			}
 		}
 		ov, _ := row["overrides"].(map[string]any)
+		if lane.ModelRustText(caps) && !lane.ModelRustText(ov) {
+			problems = append(problems, name+": Rust selection requires an explicit per-model env_overrides setting")
+		}
 		for _, fields := range []map[string]any{caps, ov} {
 			args, _ := textList(fields["extra_args"])
 			if err := parseModelSource(args).validate(); err != nil {

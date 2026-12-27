@@ -166,3 +166,38 @@ func TestPlacementAccountsForSharedReplicasAndNightlyReserve(t *testing.T) {
 		}
 	}
 }
+
+func TestRustTextLaunchRequiresExplicitPerModelSelection(t *testing.T) {
+	w := settings.Defaults()
+	w.Engines.VLLM.Domains = []string{"media.example"}
+	c := defaults()
+	c.Model = "text-model"
+	c.Engine.Binary = os.Args[0]
+	t.Setenv(rustSelectionEnv, "auto")
+	l, err := c.Launch(w, 8000, nil, 0, "", "")
+	if err != nil || l.Env[rustSelectionEnv] != "0" || l.Env["VLLM_MEDIA_URL_ALLOW_REDIRECTS"] != "0" || slices.Contains(l.Args, "--language-model-only") {
+		t.Fatalf("ordinary lane flags %v, error %v", l.Args, err)
+	}
+	c.Engine.Env[rustSelectionEnv] = "1"
+	if _, err := c.Launch(w, 8000, nil, 0, "", ""); err == nil {
+		t.Fatal("a manual lane opted into Rust without a per-model setting")
+	}
+	w.Engines.VLLM.Overrides = map[string]map[string]any{c.Model: {"env_overrides": map[string]string{rustSelectionEnv: "1"}}}
+	l, err = c.Launch(w, 8000, nil, 0, "", "")
+	if err != nil || l.Env[rustSelectionEnv] != "1" || l.Env["VLLM_MEDIA_URL_ALLOW_REDIRECTS"] != "1" || !slices.Contains(l.Args, "--language-model-only") || slices.Contains(l.Args, "media.example") || !slices.Contains(l.Args, "logos-media-disabled.invalid") {
+		t.Fatalf("Rust lane flags %v, error %v", l.Args, err)
+	}
+	for _, arg := range []string{"--allowed_local_media_path=/", "--allowed_loc=/", "--no_language_model_only", "--config=other", "--uds=/tmp/other", "--por=4040", "--"} {
+		c.Engine.Args = []string{arg}
+		if _, err := c.Launch(w, 8000, nil, 0, "", ""); err == nil {
+			t.Fatalf("accepted %q for Rust text lane", arg)
+		}
+	}
+	c.Engine.Args = nil
+	for _, value := range []string{"auto", "true", "2"} {
+		c.Engine.Env[rustSelectionEnv] = value
+		if _, err := c.Launch(w, 8000, nil, 0, "", ""); err == nil {
+			t.Fatalf("accepted %q for %s", value, rustSelectionEnv)
+		}
+	}
+}

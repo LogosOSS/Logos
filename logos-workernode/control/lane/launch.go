@@ -142,8 +142,43 @@ type Launch struct {
 	Env  map[string]string
 }
 
+const rustSelectionEnv = "VLLM_USE_RUST_FRONTEND"
+
+// ModelRustText reads a model entry from YAML or from the control connection.
+func ModelRustText(overrides map[string]any) bool {
+	switch env := overrides["env_overrides"].(type) {
+	case map[string]string:
+		return env[rustSelectionEnv] == "1"
+	case map[string]any:
+		return env[rustSelectionEnv] == "1"
+	}
+	return false
+}
+
+func (c Config) RustText() bool { return c.Engine.Env[rustSelectionEnv] == "1" }
+
+func managedRustFlag(flag string) bool {
+	if !strings.HasPrefix(flag, "--") {
+		return false
+	}
+	for _, reserved := range []string{"--config", "--uds", "--port", "--no-language-model-only", "--allowed-media-domains", "--allowed-local-media-path"} {
+		if strings.HasPrefix(reserved, flag) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c Config) Launch(worker settings.Config, port int, profile map[string]any, total float64, arch, sharded string) (Launch, error) {
 	vc := c.Engine
+	switch vc.Env[rustSelectionEnv] {
+	case "", "0", "1":
+	default:
+		return Launch{}, fmt.Errorf("%s must be 0 or 1 for a managed lane", rustSelectionEnv)
+	}
+	if c.RustText() != ModelRustText(worker.Engines.VLLM.Overrides[c.Model]) {
+		return Launch{}, fmt.Errorf("Rust selection must match the explicit model_overrides for %q", c.Model)
+	}
 	binary, err := exec.LookPath(vc.Binary)
 	var prefix []string
 	if err == nil {
@@ -262,10 +297,16 @@ func (c Config) Launch(worker settings.Config, port int, profile map[string]any,
 		if strings.HasPrefix(flag, "--allowed-media") || strings.HasPrefix(flag, "--allowed-local-media") {
 			return Launch{}, errors.New("media access flags are controlled by allowed_media_domains")
 		}
+		if c.RustText() && managedRustFlag(flag) {
+			return Launch{}, fmt.Errorf("%s conflicts with the managed Rust text lane", flag)
+		}
 		args = append(args, extra[i])
 	}
 	domains := worker.Engines.VLLM.Domains
-	if len(domains) == 0 {
+	if c.RustText() {
+		args = append(args, "--language-model-only")
+	}
+	if len(domains) == 0 || c.RustText() {
 		domains = []string{"logos-media-disabled.invalid"}
 	}
 	args = append(args, "--allowed-media-domains")
@@ -336,6 +377,14 @@ func (c Config) environment(w settings.Config, root, arch string) map[string]str
 		env["VLLM_SERVER_DEV_MODE"] = "1"
 	}
 	maps.Copy(env, c.Engine.Env)
+	// Parent process settings cannot select an API implementation for a lane.
+	env[rustSelectionEnv] = "0"
 	env["VLLM_MEDIA_URL_ALLOW_REDIRECTS"] = "0"
+	if c.RustText() {
+		env[rustSelectionEnv] = "1"
+		// vLLM 0.36's Rust parser accepts only true. This child has no media
+		// domains and the relay accepts only JSON text generation requests.
+		env["VLLM_MEDIA_URL_ALLOW_REDIRECTS"] = "1"
+	}
 	return env
 }

@@ -32,11 +32,11 @@ func (e *testEngine) Command(ctx context.Context, action string, params map[stri
 	return nil, errors.New("unsupported action")
 }
 func (e *testEngine) Acquire(ctx context.Context, id string) (inferenceLane, error) {
-	if id != "model" {
+	if id != "model" && id != "rust" {
 		return inferenceLane{}, errors.New("unknown lane")
 	}
 	e.active.Add(1)
-	return inferenceLane{Port: e.port}, nil
+	return inferenceLane{Port: e.port, RustText: id == "rust"}, nil
 }
 func (e *testEngine) Release(string) { e.active.Add(-1) }
 func (e *testEngine) Hello(context.Context) map[string]any {
@@ -161,6 +161,28 @@ func TestWorkerSessionRelaysAndCancels(t *testing.T) {
 		if !ok || span["count"] != 1.0 || span["total_ns"].(float64) < 0 {
 			t.Fatal(trace)
 		}
+	}
+	for _, action := range []string{"infer", "infer_stream"} {
+		command("media", action, map[string]any{"lane_id": "rust", "request_path": "v1/audio/speech", "payload": map[string]any{"input": "hello"}})
+		frame := read()
+		result := frame
+		if action == "infer" {
+			result = object(frame["result"])
+		} else if frame["type"] != "stream_end" || frame["success"] != false {
+			t.Fatal(frame)
+		}
+		if result["status_code"] != 400.0 || object(object(result["body"])["error"])["code"] != "invalid_request" || engine.active.Load() != 0 {
+			t.Fatal(frame)
+		}
+	}
+	command("rust-chat", "infer", map[string]any{"lane_id": "rust", "payload": map[string]any{
+		"messages": []any{map[string]any{"role": "user", "content": "Describe an image URL."}},
+		"tools": []any{map[string]any{"type": "function", "function": map[string]any{"name": "describe", "parameters": map[string]any{
+			"type": "object", "properties": map[string]any{"image_url": map[string]any{"type": "string"}},
+		}}}},
+	}})
+	if r := read(); object(r["result"])["status_code"] != 200.0 || engine.active.Load() != 0 {
+		t.Fatal(r)
 	}
 	command("audio", "infer", map[string]any{"lane_id": "model", "request_path": "v1/audio/speech", "payload": map[string]string{"input": "voice"}})
 	audio := read()

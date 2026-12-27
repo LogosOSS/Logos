@@ -83,6 +83,21 @@ func localGet(ctx context.Context, port int, method, endpoint string, timeout ti
 	}
 	return io.ReadAll(io.LimitReader(res.Body, 4<<20))
 }
+func verifyRustVersion(ctx context.Context, port int, expected string) error {
+	raw, err := localGet(ctx, port, http.MethodGet, "/version", 5*time.Second)
+	if err != nil {
+		return fmt.Errorf("verify Rust lane identity: %w", err)
+	}
+	var info struct {
+		Version string `json:"version"`
+		Rust    string `json:"rust_frontend_version"`
+	}
+	if err := json.Unmarshal(raw, &info); err != nil || expected == "" || expected == "unknown" || info.Version != expected || info.Rust != expected {
+		return fmt.Errorf("vLLM /version did not confirm the Rust text API for installed vLLM %q", expected)
+	}
+	return nil
+}
+
 func (e *laneEngine) addEventLocked(l *managedLane, kind, note string) {
 	e.events = append(e.events, map[string]any{"event_id": rand.Text(), "timestamp": time.Now().UTC(), "lane_id": l.config.LaneID(), "model": l.config.Model, "event": kind, "details": note, "port": l.port, "old_port": nil})
 	if len(e.events) > 200 {
@@ -319,6 +334,15 @@ func (e *laneEngine) spawn(ctx context.Context, c laneStart, static bool, budget
 	defer ticker.Stop()
 	for {
 		if _, err := localGet(readiness, l.port, http.MethodGet, "/health", 5*time.Second); err == nil {
+			if l.config.RustText() {
+				if err := verifyRustVersion(readiness, l.port, e.version); err != nil {
+					e.stop(l)
+					e.mu.Lock()
+					abandon()
+					e.mu.Unlock()
+					return nil, err
+				}
+			}
 			e.mu.Lock()
 			if l.exitCode == nil && l.transition != "stopping" {
 				l.state = "loaded"
@@ -571,7 +595,7 @@ func (e *laneEngine) Acquire(ctx context.Context, id string) (inferenceLane, err
 		if e.lanes[id] == l {
 			e.releaseLocked(l)
 		}
-	}, Port: l.port, InferenceEndpoint: "/v1/chat/completions", AllowedMediaDomains: slices.Clone(e.cfg.Engines.VLLM.Domains)}, nil
+	}, RustText: l.config.RustText(), Port: l.port, InferenceEndpoint: "/v1/chat/completions", AllowedMediaDomains: slices.Clone(e.cfg.Engines.VLLM.Domains)}, nil
 }
 func (e *laneEngine) Release(id string) {
 	e.mu.Lock()

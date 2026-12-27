@@ -34,6 +34,9 @@ func TestVLLMChild(t *testing.T) {
 	var sleeping atomic.Bool
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, os.Getenv("LOGOS_TEST_VERSION_RESPONSE"))
+	})
 	mux.HandleFunc("/is_sleeping", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, `{"is_sleeping":%t}`, sleeping.Load()) })
 	mux.HandleFunc("/sleep", func(w http.ResponseWriter, r *http.Request) { sleeping.Store(true) })
 	mux.HandleFunc("/wake_up", func(w http.ResponseWriter, r *http.Request) {
@@ -371,4 +374,33 @@ func TestDynamicLayoutReplansGPUSelection(t *testing.T) {
 	if len(lane.Indices(got.GPUs, nil)) != 1 || got.Engine.TP != 1 || !got.AutoTP || status["restarted"] != true {
 		t.Fatalf("reload did not restore profile placement: %s TP=%d auto=%v", got.GPUs, got.Engine.TP, got.AutoTP)
 	}
+}
+
+func TestRustLaneRequiresMatchingAPIIdentityBeforeRouting(t *testing.T) {
+	e, config := newTestLaneEngine(t)
+	e.version = "0.36.0"
+	e.cfg.Engines.VLLM.Overrides = map[string]map[string]any{config.Model: {
+		"env_overrides": map[string]any{"VLLM_USE_RUST_FRONTEND": "1"},
+	}}
+	for _, response := range []string{
+		`{"version":"0.36.0"}`, `{"version":"0.36.0","rust_frontend_version":"other"}`,
+		`{"version":"other","rust_frontend_version":"other"}`, `invalid`,
+	} {
+		t.Setenv("LOGOS_TEST_VERSION_RESPONSE", response)
+		if _, err := e.add(t.Context(), config, false); err == nil {
+			t.Fatalf("marked lane ready for %s", response)
+		}
+		if _, err := e.Acquire(t.Context(), config.LaneID()); err == nil {
+			t.Fatal("routed a request before Rust identity was verified")
+		}
+	}
+	t.Setenv("LOGOS_TEST_VERSION_RESPONSE", `{"version":"0.36.0","rust_frontend_version":"0.36.0"}`)
+	if _, err := e.add(t.Context(), config, false); err != nil {
+		t.Fatal(err)
+	}
+	leased, err := e.Acquire(t.Context(), config.LaneID())
+	if err != nil || !leased.RustText {
+		t.Fatalf("acquired lane %+v, error %v", leased, err)
+	}
+	leased.release()
 }

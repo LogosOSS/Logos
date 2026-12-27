@@ -31,6 +31,7 @@ type coldProfile struct {
 	SleepL2           *float64          `json:"sleep_l2_transient_host_ram_mb"`
 	HostResidual      float64           `json:"host_ram_residual_mb"`
 	Source            string            `json:"residency_source"`
+	Stale             bool              `json:"calibration_stale"`
 	Engine            string            `json:"engine"`
 	Base              float64           `json:"base_residency_mb"`
 	Loaded            float64           `json:"loaded_vram_mb"`
@@ -179,6 +180,9 @@ func (summary coldDevices) wakePlan(model string, rows []coldLane, profile coldP
 		l := &rows[i]
 		if l.Model != model || l.ID == "" || l.Cold || l.State == "error" || l.State == "starting" || l.Transition != "" || l.Sleep != "sleeping" || signalNumber(l.Active) > 0 {
 			return nil
+		}
+		if profile.Stale && l.environment()["VLLM_USE_RUST_FRONTEND"] == "1" {
+			continue
 		}
 		if summary.canWake(l, profile, required) && (best == nil || compareWakeLane(l, best) < 0) {
 			best = l
@@ -336,14 +340,19 @@ func pinnedKV(raw json.RawMessage) (float64, bool) {
 	return v * scale, err == nil && v > 0 && !math.IsInf(v, 0)
 }
 
+func (l coldLane) environment() map[string]any {
+	config, _ := l.Config["vllm_config"].(map[string]any)
+	env, _ := config["env_overrides"].(map[string]any)
+	return env
+}
+
 // An unresolved launch override makes the configured GPU selector
 // unreliable. Only the final reported occupancy can confirm placement.
 func (l coldLane) unresolvedOverride() bool {
 	if l.Occupied != "" {
 		return false
 	}
-	config, _ := l.Config["vllm_config"].(map[string]any)
-	env, _ := config["env_overrides"].(map[string]any)
+	env := l.environment()
 	_, visible := env["CUDA_VISIBLE_DEVICES"]
 	order, ordered := env["CUDA_DEVICE_ORDER"]
 	return visible || ordered && order != "PCI_BUS_ID"

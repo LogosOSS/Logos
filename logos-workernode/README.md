@@ -43,7 +43,7 @@ entries. Schemes, ports, paths, credentials and wildcards are not allowed in the
 list. The bridge applies this policy to chat content and Responses input items,
 including nested media references. Cloud-provider models are unaffected.
 
-The worker passes the same allowlist to vLLM's `--allowed-media-domains`; with an
+For the Python server the worker passes the same allowlist to vLLM's `--allowed-media-domains`; with an
 empty list it passes the reserved `logos-media-disabled.invalid` hostname to deny
 remote media. Local media access remains disabled (`--allowed-local-media-path`
 is never enabled), and media redirects are disabled with
@@ -51,6 +51,39 @@ is never enabled), and media redirects are disabled with
 list. Media access flags cannot be supplied through vLLM extra arguments.
 See the [vLLM 0.33 serve options](https://docs.vllm.ai/en/v0.33.0/cli/serve/)
 and [media redirect setting](https://docs.vllm.ai/en/v0.33.0/configuration/env_vars/).
+
+## Rust text serving on Linux
+
+The Go worker can run the Rust HTTP server bundled with vLLM 0.36.0 for a
+specific text generation model. Use this only for clients of
+`/v1/completions` and `/v1/chat/completions` that send text or token IDs.
+Keep models used for images, audio, embeddings, Responses or native APIs
+on the default Python server. The worker returns HTTP 400 for an unsupported
+request on a Rust lane. It does not reroute that request to another model.
+
+```yaml
+engines:
+  vllm:
+    model_overrides:
+      Qwen/Qwen2.5-0.5B-Instruct:
+        env_overrides:
+          VLLM_USE_RUST_FRONTEND: "1"
+```
+
+Set the override on the managed model entry, using a quoted string. Drain
+and unload existing lanes of that model when changing the server. Run the
+usual calibration and load the model again. Remove the override and repeat
+these steps to return to Python. The model's existing calibration key covers
+the choice of server. The scheduler checks per-GPU headroom and skips a
+sleeping Rust lane if its measurement is stale. No GPU is permanently reserved.
+
+The calibration probe and serving lane use loopback and
+`--language-model-only`. Both check the engine and Rust versions at
+`/version`. The [Rust media parser](https://github.com/vllm-project/vllm/blob/v0.36.0/rust/src/cmd/src/cli/media.rs)
+requires its redirect setting to be on. For that process the worker passes
+only the reserved domain `logos-media-disabled.invalid` and rejects media
+input at the relay. The ordinary Python server keeps its configured allowlist
+and disables redirects.
 
 ## Custom chat templates
 

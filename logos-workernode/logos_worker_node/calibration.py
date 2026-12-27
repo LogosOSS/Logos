@@ -46,6 +46,7 @@ import urllib.request
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from importlib import metadata
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
@@ -1124,6 +1125,29 @@ def _post_multipart(
 # ---------------------------------------------------------------------------
 
 
+def _rust_text_probe(plan: dict[str, Any]) -> bool:
+    overrides = plan.get("env_overrides")
+    selection = overrides.get("VLLM_USE_RUST_FRONTEND", "") if isinstance(overrides, dict) else ""
+    if selection not in ("", "0", "1"):
+        raise ValueError("VLLM_USE_RUST_FRONTEND must be 0 or 1")
+    return selection == "1"
+
+
+def _verify_rust_probe(base_url: str) -> None:
+    try:
+        version = metadata.version("vllm")
+    except metadata.PackageNotFoundError as error:
+        raise RuntimeError("Cannot verify installed vLLM version") from error
+    status, info = _get(f"{base_url}/version", timeout_s=5.0)
+    if (
+        status != 200
+        or not isinstance(info, dict)
+        or info.get("version") != version
+        or info.get("rust_frontend_version") != version
+    ):
+        raise RuntimeError("Calibration requires the matching Rust text server and vLLM engine")
+
+
 def _build_vllm_cmd(
     plan: dict[str, Any],
     vllm_binary: str,
@@ -1221,7 +1245,24 @@ def _build_vllm_cmd(
         from logos_worker_node.vllm_launch import ATTENTION_BACKEND_FLAG  # noqa: PLC0415
 
         cmd.extend([ATTENTION_BACKEND_FLAG, backend])
-    cmd.extend(strip_host_args(extra_args))
+    extra = strip_host_args(extra_args)
+    rust = _rust_text_probe(plan)
+    if rust:
+        managed = (
+            "--config",
+            "--uds",
+            "--port",
+            "--no-language-model-only",
+            "--allowed-media-domains",
+            "--allowed-local-media-path",
+        )
+        for arg in extra:
+            flag = arg.partition("=")[0].replace("_", "-")
+            if flag.startswith("--") and any(option.startswith(flag) for option in managed):
+                raise ValueError(f"{flag} conflicts with the managed Rust text lane")
+    cmd.extend(extra)
+    if rust:
+        cmd.extend(["--language-model-only", "--allowed-media-domains", "logos-media-disabled.invalid"])
     return cmd
 
 
@@ -1283,6 +1324,12 @@ def spawn_vllm(
     overrides = plan.get("env_overrides") if isinstance(plan.get("env_overrides"), dict) else {}
     for key, value in overrides.items():
         env[str(key)] = str(value)
+
+    # Match the serving process. The Rust text server requires redirects enabled
+    # even with media disabled. The probe only sends locally generated text.
+    rust = _rust_text_probe(plan)
+    env["VLLM_USE_RUST_FRONTEND"] = "1" if rust else "0"
+    env["VLLM_MEDIA_URL_ALLOW_REDIRECTS"] = "1" if rust else "0"
 
     # Expand ``{model_path}`` the same way serving does, with this probe's
     # effective cache, token, and ``--revision`` pin — otherwise LoRA args
@@ -2929,6 +2976,8 @@ def _calibrate_model_probe(
                 cancel_event=cancel_event,
                 watchdog=ProbeWatchdog(proc, log_path, _spawn_log_offset, gpu_indices),
             )
+            if _rust_text_probe(planned):
+                _verify_rust_probe(base_url)
             # This attempt actually came up — anchor the cold-load
             # measurement at ITS spawn, not before the outer call: the
             # retry attempts that recursed into this one each cost a

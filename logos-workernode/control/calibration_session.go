@@ -221,6 +221,10 @@ func (e *laneEngine) calibrate(ctx context.Context, s *activeCalibration, measur
 			continue
 		}
 		plan := e.planLocked(name)
+		if lane.ModelRustText(plan) && !lane.ModelRustText(e.cfg.Engines.VLLM.Overrides[name]) {
+			e.calibrationEventLocked("calibration_model_skipped", name, "Rust selection requires an explicit per-model env_overrides setting")
+			continue
+		}
 		args, ok := textList(plan["extra_args"])
 		if !ok && plan["extra_args"] != nil {
 			e.calibrationEventLocked("calibration_model_skipped", name, "extra_args must be a list of strings")

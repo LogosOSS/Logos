@@ -32,6 +32,7 @@ type bridgeConfig struct {
 }
 
 type inferenceLane struct {
+	RustText            bool
 	release             func()
 	Port                int
 	InferenceEndpoint   string
