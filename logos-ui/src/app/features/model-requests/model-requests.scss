@@ -40,6 +40,49 @@
   gap: 16px;
 }
 
+// The name field wraps its input so the suggestion list can hang under it.
+.name-field {
+  position: relative;
+  max-width: 520px;
+}
+
+.name-suggestions {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 20;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  max-height: 240px;
+  overflow-y: auto;
+  border-radius: 8px;
+  border: 1px solid rgb(var(--color-outline-200) / var(--opacity-strong));
+  background: rgb(var(--color-surface-0));
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.12);
+}
+
+.name-suggestion {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+
+  &:hover,
+  &:focus-visible {
+    background: rgb(var(--color-primary-500) / var(--opacity-soft));
+    color: rgb(var(--color-primary-500));
+  }
+}
+
 .field {
   display: block;
   margin-bottom: 16px;
@@ -271,6 +314,35 @@ table {
     outline: 2px solid rgb(var(--color-text-accent));
     outline-offset: 1px;
     border-radius: 4px;
+  }
+}
+
+// The lifecycle status badge of the request table: yellow while gated or the
+// license is pending, green once accepted (or a calibration run is in
+// progress), red when a calibration run did not succeed.
+.request-status {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+
+  &--gated,
+  &--pending {
+    color: rgb(var(--color-warning));
+    background: rgb(var(--color-warning) / var(--opacity-soft));
+  }
+
+  &--accepted,
+  &--calibration_running {
+    color: rgb(var(--color-success));
+    background: rgb(var(--color-success) / var(--opacity-soft));
+  }
+
+  &--calibration_failed {
+    color: rgb(var(--color-danger-500));
+    background: rgb(var(--color-danger-500) / var(--opacity-soft));
   }
 }
 

@@ -16,14 +16,37 @@
     <div class="request-fields">
       <label class="field">
         <span>Model name</span>
-        <input
-          type="text"
-          [value]="name()"
-          (input)="name.set($any($event.target).value)"
-          (keyup.enter)="submit()"
-          placeholder="e.g. openai/gpt-oss-120b"
-          autocomplete="off"
-        />
+        <div class="name-field">
+          <input
+            type="text"
+            [value]="name()"
+            (input)="onNameInput($any($event.target).value)"
+            (focus)="onNameFocus()"
+            (blur)="closeSuggestions()"
+            (keyup.enter)="submit()"
+            placeholder="e.g. openai/gpt-oss-120b"
+            autocomplete="off"
+            role="combobox"
+            [attr.aria-expanded]="suggestOpen() && suggestions().length > 0"
+            aria-autocomplete="list"
+          />
+          @if (suggestOpen() && suggestions().length > 0) {
+            <ul class="name-suggestions" role="listbox" [attr.aria-label]="'Similar models'">
+              @for (suggestion of suggestions(); track suggestion) {
+                <li role="option" [attr.aria-selected]="false">
+                  <button
+                    type="button"
+                    class="name-suggestion"
+                    (mousedown)="$event.preventDefault()"
+                    (click)="pickSuggestion(suggestion)"
+                  >
+                    {{ suggestion }}
+                  </button>
+                </li>
+              }
+            </ul>
+          }
+        </div>
         <small>
           Please enter the
           <a href="https://huggingface.co" target="_blank" rel="noopener noreferrer" class="hf-link">Hugging Face</a>
@@ -89,6 +112,7 @@
           <tr>
             <th>Model</th>
             <th>Votes</th>
+            <th>Status</th>
             @if (isLogosAdmin()) {
               <th>{{ requireAdminApproval() ? 'License agreement status' : 'License agreement' }}</th>
             }
@@ -115,6 +139,11 @@
               <td>
                 {{ request.request_count }}
                 {{ request.request_count === 1 ? 'vote' : 'votes' }}
+              </td>
+              <td>
+                <span [class]="statusClass(request)" [attr.title]="statusLabel(request)">
+                  {{ statusLabel(request) }}
+                </span>
               </td>
               @if (isLogosAdmin()) {
                 <td class="row-action row-action--license">

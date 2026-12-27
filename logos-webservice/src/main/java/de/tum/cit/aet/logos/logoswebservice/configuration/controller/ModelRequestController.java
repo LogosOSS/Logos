@@ -1,5 +1,7 @@
 package de.tum.cit.aet.logos.logoswebservice.configuration.controller;
 
+import java.util.List;
+
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -57,6 +59,17 @@ public class ModelRequestController {
     public ResponseEntity<ModelRequestsResponse> getModelRequests(
             @RequestAttribute("authContext") AuthContext auth) {
         return ResponseEntity.ok(requestedModelService.list(auth.userId()));
+    }
+
+    /**
+     * Every model name Logos serves, for the request form's name suggestions:
+     * the suggestions should point at a model that already exists even when the
+     * caller's team cannot use it, so this reads the whole catalogue rather
+     * than the caller's own model access.
+     */
+    @PostMapping("/get_model_names")
+    public ResponseEntity<List<String>> getModelNames() {
+        return ResponseEntity.ok(requestedModelService.catalogModelNames());
     }
 
     /**

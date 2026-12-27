@@ -62,6 +62,27 @@ export class ModelRequests implements OnInit {
   notice = signal<string | null>(null);
   name = signal('');
   showHelpImage = signal(false);
+  /** The catalogue model names the name field suggests from. */
+  private catalogNames = signal<string[]>([]);
+  /** Whether the suggestion list under the name field is open. */
+  suggestOpen = signal(false);
+  /**
+   * Model names similar to what is typed — the models Logos serves plus the
+   * current requests — so a caller can see a model already exists or already
+   * was asked for before requesting it again.
+   */
+  readonly suggestions = computed<string[]>(() => {
+    const query = this.name().trim().toLocaleLowerCase();
+    if (query.length === 0) return [];
+    const candidates = new Set<string>([
+      ...this.catalogNames(),
+      ...this.requests().map((request) => request.name),
+    ]);
+    return [...candidates]
+      .filter((name) => name.toLocaleLowerCase().includes(query) && name.toLocaleLowerCase() !== query)
+      .sort((a, b) => a.localeCompare(b))
+      .slice(0, 10);
+  });
   /** The caller's teams — the only ones a request may name. */
   teams = computed(() => this.auth.currentUser()?.teams ?? []);
   /** The team the next request is for; null while none is (or can be) chosen. */
@@ -110,7 +131,36 @@ export class ModelRequests implements OnInit {
     // to make the choice; a member of several can still switch it.
     const first = this.teams()[0];
     if (first) this.teamId.set(first.id);
+    void this.loadCatalogNames();
     await this.refresh();
+  }
+
+  /** The catalogue names behind the suggestions; a failure only drops them. */
+  private async loadCatalogNames(): Promise<void> {
+    try {
+      this.catalogNames.set(await this.service.modelNames());
+    } catch {
+      this.catalogNames.set([]);
+    }
+  }
+
+  onNameInput(value: string): void {
+    this.name.set(value);
+    this.suggestOpen.set(value.trim().length > 0);
+  }
+
+  onNameFocus(): void {
+    this.suggestOpen.set(this.name().trim().length > 0);
+  }
+
+  closeSuggestions(): void {
+    this.suggestOpen.set(false);
+  }
+
+  /** Insert a suggested name into the field (single selection, no toggle). */
+  pickSuggestion(name: string): void {
+    this.name.set(name);
+    this.suggestOpen.set(false);
   }
 
   /**
@@ -239,6 +289,27 @@ export class ModelRequests implements OnInit {
     return request.is_gated
       ? 'The model is gated — its license can only be fetched once Hugging Face grants access'
       : 'The license has not been fetched yet';
+  }
+
+  /** The row's lifecycle status as its badge text. */
+  statusLabel(request: ModelRequest): string {
+    switch (request.status) {
+      case 'gated':
+        return 'Gated';
+      case 'accepted':
+        return 'License accepted';
+      case 'calibration_running':
+        return 'Calibration running';
+      case 'calibration_failed':
+        return 'Calibration failed';
+      default:
+        return 'License pending';
+    }
+  }
+
+  /** The badge class that carries the status colour. */
+  statusClass(request: ModelRequest): string {
+    return 'request-status request-status--' + (request.status ?? 'pending');
   }
 
   /** Open the license dialog for a row and load its stored license. */
