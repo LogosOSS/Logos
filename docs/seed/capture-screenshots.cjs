@@ -354,22 +354,22 @@ async function teamTab(page, ids, label) {
   await settle(page);
 }
 
-// AI Tools wizard up to the step titled `target` (Tool, Team, Model, Install,
-// Connect, Verify). The Team step only appears for users with several keys.
-async function aiTools(page, target, model) {
+// AI Tools offers an OpenClient guide and a coding tool wizard.
+// The Team step only appears for users with several keys.
+async function aiTools(page, target, model, tool = "Claude Code") {
   await page.goto(`${BASE}/ai-tools`);
   await settle(page);
   if (target === "Tool") return;
-  await page.getByRole("button", { name: "Choose Claude Code" }).click();
+  if (target === "OpenClient") {
+    await button(page, "Set up OpenClient").click();
+    await button(page, "Copy URL").waitFor();
+    return;
+  }
+  await page.getByRole("button", { name: "Choose " + tool, exact: true }).click();
   await settle(page, 500);
   const current = () => page.locator('[aria-current="step"] .stepper-title').textContent().then((t) => t.trim());
   for (let i = 0; i < 6; i++) {
-    let step = await current();
-    if (step === "Tool") {
-      await page.locator(".btn-primary", { hasText: "Continue" }).last().click();
-      await settle(page, 600);
-      step = await current();
-    }
+    const step = await current();
     if (step === "Model" && model) await page.locator('select[aria-label="Select model"]').selectOption(model);
     if (step === target) break;
     await page.locator(".btn-primary", { hasText: "Continue" }).last().click();
@@ -1401,13 +1401,15 @@ const SHOTS = [
     full: true,
     go: (p, ids) => teamTab(p, ids, "Cloud Usage"),
   },
-  { file: "roles/ai-tools-step-tool.png", user: APP_ADMIN, go: (p) => aiTools(p, "Tool") },
+  { file: "roles/ai-tools-step-tool.png", user: APP_ADMIN, full: true, go: (p) => aiTools(p, "Tool") },
+  { file: "roles/ai-tools-openclient.png", user: APP_ADMIN, full: true, go: (p) => aiTools(p, "OpenClient") },
   {
     file: "roles/ai-tools-step-team.png",
     user: APP_ADMIN,
+    full: true,
     needs: "a user with more than one API key (the seed gives each user one)", go: (p) => aiTools(p, "Team") },
-  { file: "roles/ai-tools-step-model.png", user: APP_ADMIN, go: (p) => aiTools(p, "Model", "llama-3.1-8b-instruct") },
-  { file: "roles/ai-tools-step-install.png", user: APP_ADMIN, go: (p) => aiTools(p, "Install") },
+  { file: "roles/ai-tools-step-model.png", user: APP_ADMIN, full: true, go: (p) => aiTools(p, "Model", "llama-3.1-8b-instruct") },
+  { file: "roles/ai-tools-step-install.png", user: APP_ADMIN, full: true, go: (p) => aiTools(p, "Install") },
 
   // App Developer
   { file: "roles/app-developer-models.png", user: DEVELOPER, go: (p) => p.goto(BASE + "/models") },
@@ -1559,6 +1561,12 @@ const SHOTS = [
     user: DEVELOPER,
     full: true,
     go: (p) => aiTools(p, "Connect", "mistral-small-3.2-24b"),
+  },
+  {
+    file: "roles/ai-tools-opencode-connect.png",
+    user: DEVELOPER,
+    full: true,
+    go: (p) => aiTools(p, "Connect", undefined, "OpenCode"),
   },
   {
     file: "roles/ai-tools-step-verify.png",

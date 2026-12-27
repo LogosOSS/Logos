@@ -113,59 +113,87 @@ To change the logging level later, select **BILLING** or **FULL** on the key car
 
 ## AI Tools
 
-**AI Coding Tools** is a guided wizard that every role uses. The page does not
-change with the role badge. The wizard helps you to connect a coding
-assistant, Claude Code or OpenCode, to Logos with your own API key. The step
-numbers change to fit your setup. The wizard skips **Team** if you have only
-one key. The wizard skips **Model** if that key can reach only one usable
-model.
+Open **AI Tools** to connect an app to Logos. Under **Chat apps**, select
+**Set up OpenClient** for the connection instructions. Under **Coding tools**,
+select **Choose Claude Code** or **Choose OpenCode** to start the wizard.
 
-### 1. Tool
+![AI Tools — choose a chat app or a coding tool](/img/roles/ai-tools-step-tool.png)
 
-Select Claude Code or OpenCode. The comparison table helps you to decide. Both
-tools use the same Logos models and the same key. They are different in these
-ways: where they run, how they use the context window, and what they do to an
-existing setup.
+### OpenClient
 
-![AI Tools — choose tool](/img/roles/ai-tools-step-tool.png)
+1. In the OpenClient guide, select **Copy URL**.
+2. In OpenClient, open **Settings** and paste the URL into **Server URL**.
+   Keep the `/openai` suffix. OpenClient adds `v1/` to the search paths.
+3. In Logos, open [My Workspace](#my-workspace) and select **Copy key** for your team.
+4. In OpenClient, paste the key into **API Key (Optional)**. Logos requires this key.
+5. Select **Test Connection**. If the test succeeds, select **Save**.
+6. Select a model and send a short message to test the chat.
 
-### 2. Team
+![AI Tools — OpenClient server URL and connection instructions](/img/roles/ai-tools-openclient.png)
 
-Select the team whose key the assistant uses. The billing and the model
-permissions follow that key. The wizard shows this step only if you have more
-than one key.
+To use [web search](../user/api-usage.md#web-search-in-openclient), follow these steps in OpenClient.
+
+1. In **Settings**, under **Web Search**, select **Load Available Tools** or **Refresh Tools**.
+2. Make sure that **Search Tool** shows `logos-search`.
+3. Start a chat with a model that supports function calls.
+4. Select **+** and then the globe to enable web search.
+
+To select a different tool in Logos, select **All tools** in the OpenClient guide.
+
+### Coding tools
+
+The wizard counts the tool selection as step 1. The step numbers change if the wizard skips a step.
+
+#### 2. Team
+
+Select the team whose API key the tool uses. The key controls model access and
+billing. If you have only 1 key, the wizard skips this step.
 
 ![AI Tools — choose team](/img/roles/ai-tools-step-team.png)
 
-### 3. Model
+#### 3. Model
 
-Select the model that the assistant calls. For Claude Code, the wrapper maps
-every alias (`opus` / `sonnet` / `haiku`) to this one model. Thus `/model`
-does not send a request outside Logos.
+For Claude Code 2.1.257 or later, keep **Use the Logos default (recommended)**.
+You can then change models with `/model` during a session.
+To use the same model for all aliases, select that model in the wizard.
+
+For OpenCode, select a default model. The command keeps an
+existing default in `opencode.json`. If the key permits only 1 usable model,
+the wizard skips this step. In the desktop app, select the model after you connect.
 
 ![AI Tools — choose model](/img/roles/ai-tools-step-model.png)
 
-### 4. Install
+#### 4. Install
 
-This step shows the install commands for the tool for each operating system.
-Do not do this step if the tool is already installed. The tabs show macOS,
-Linux and Windows.
+Select **macOS**, **Linux** or **Windows**. If you already have the tool,
+select **Continue**. Otherwise, follow the instructions for your operating system.
 
 ![AI Tools — install](/img/roles/ai-tools-step-install.png)
 
-### 5. Connect
+#### 5. Connect
 
-This step shows generated commands that connect the tool to this Logos
-deployment. For Claude Code, the commands install the `claude-logos` wrapper.
-The wrapper does not change your normal `claude` Anthropic setup. `WebSearch`
-works in these sessions. Logos does the searches on DuckDuckGo, and you do not
-need an Anthropic account.
+The commands and configuration files in this step contain your API key.
+Keep them private.
 
-![AI Tools — connect](/img/roles/ai-tools-step-connect.png)
+For Claude Code, select **Copy command** and run the command in your terminal.
+Use `claude-logos` to start a Logos session. The wrapper leaves your usual
+`claude` configuration unchanged.
 
-### 6. Verify
+![AI Tools — connect Claude Code](/img/roles/ai-tools-step-connect.png)
 
-In this step, you can check the connection (`claude-logos --check`). You can
-also update the wrapper or uninstall it.
+For OpenCode, make a backup of your configuration file.
+Use the **Terminal** command to add or replace the Logos provider in `opencode.json`.
+For JSONC or an existing `providers.logos` entry, edit the configuration file manually.
+To create a new file, select **Download config**. Restart OpenCode after you save the file.
+
+![AI Tools — connect OpenCode](/img/roles/ai-tools-opencode-connect.png)
+
+#### 6. Verify
+
+For Claude Code, run the command under **Check the connection**.
+On macOS and Linux, use `claude-logos --check`. On Windows, use the PowerShell
+command that the wizard shows.
+
+For OpenCode, select a model under **Logos LLM Platform**. Send a short prompt and check the reply.
 
 ![AI Tools — verify](/img/roles/ai-tools-step-verify.png)

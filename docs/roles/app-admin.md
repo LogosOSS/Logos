@@ -427,9 +427,8 @@ one team and one key can use this page.
 
 ## AI Tools
 
-This is the same guided setup as for every other role. Select a coding
-assistant, a team key and a model. Then install the assistant and connect it.
-The page does not change with the role. For the step-by-step procedure, see
+Use **AI Tools** to connect OpenClient, Claude Code or OpenCode to Logos.
+All roles use the same instructions. See
 [App Developer → AI Tools](app-developer.md#ai-tools).
 
 ## Batches
