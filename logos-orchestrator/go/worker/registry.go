@@ -59,7 +59,7 @@ type Registry struct {
 	metrics                      *SchedulerMetrics
 	CalibrationDB                *sql.DB
 	journalHolds                 map[int64]JournalHold
-	manualLoads                  map[coldKey]*manualLoad
+	manualLoads                  map[manualLoadKey]*manualLoad
 	calibrationTickMu            sync.Mutex
 	calibrationWindow            calibrationWindow
 	unloadStamp                  int64
@@ -107,12 +107,15 @@ type session struct {
 	bookedModels         map[string]int
 	metricsText          string
 	restoreWake          chan struct{}
+	restorePending       bool
+	restorePins          map[string]map[string]restorePin
 	demandWake           chan struct{}
 	restoreRetry         map[string]time.Time
 	lockUpdates          map[string]lockRevision
 	extra                *coldProposal
 	residency            residencyState
 	cold                 *coldProposal
+	manualPending        map[string]*coldProposal
 	coldCache            coldCache
 	failedLoads          map[string]string
 	warm                 warmState
@@ -245,6 +248,7 @@ func (r *Registry) attach(ctx context.Context, conn *websocket.Conn, a Admission
 		return nil, err
 	}
 	s.demandWake = make(chan struct{}, 1)
+	_, s.restorePending = r.ColdGuards.(restoreStore)
 	old := r.sessions[a.Provider]
 	r.sessions[a.Provider] = s
 	r.wakeScheduler()
@@ -400,6 +404,9 @@ func (r *Registry) receive(s *session, f Frame) error {
 			s.Runtime = f.Runtime
 			if s.Runtime == nil {
 				s.Runtime = map[string]json.RawMessage{}
+			}
+			if !s.HasStatus && s.restorePending {
+				s.requestRestore()
 			}
 			s.HasStatus = true
 			s.statuses++

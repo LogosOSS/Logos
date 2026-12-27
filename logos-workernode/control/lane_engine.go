@@ -62,6 +62,7 @@ type managedLane struct {
 }
 
 type laneEngine struct {
+	compileLocks                           sync.Map // cache directory -> *sync.RWMutex
 	cacheRecoveries                        map[string]time.Time
 	observing                              *laneRefresh
 	served                                 map[string]int

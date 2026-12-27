@@ -18,7 +18,7 @@ type overlappingLocks struct {
 
 func (f *overlappingLocks) captureLocked(
 	ctx context.Context, _ int64, _ []coldLane, _ map[string]time.Time,
-) (*restoreWork, map[string]lockRevision, error) {
+) (*restoreWork, *lockSnapshot, error) {
 	result := make(chan map[string]lockRevision, 1)
 	select {
 	case f.reads <- result:
@@ -27,7 +27,7 @@ func (f *overlappingLocks) captureLocked(
 	}
 	select {
 	case rows := <-result:
-		return nil, rows, nil
+		return nil, &lockSnapshot{revisions: rows}, nil
 	case <-ctx.Done():
 		return nil, nil, ctx.Err()
 	}

@@ -56,12 +56,19 @@ func (r *Registry) cordonedLocked(id int64) bool {
 	}
 	now := m.now()
 	if !now.Before(l.deadline) || now.Sub(l.last) > m.ttl {
-		delete(m.leases, id)
-		r.wakeScheduler()
+		r.releaseLeaseLocked(id)
 		return false
 	}
 	return true
 }
+func (r *Registry) releaseLeaseLocked(id int64) {
+	delete(r.maintenance.leases, id)
+	if s := r.sessions[id]; s != nil && s.restorePending {
+		s.requestRestore()
+	}
+	r.wakeScheduler()
+}
+
 func (r *Registry) expireLeasesLocked() {
 	for id := range r.maintenance.leases {
 		r.cordonedLocked(id)
@@ -230,8 +237,7 @@ func (r *Registry) maintenanceOp(id int64, deployment, op, busy string) (int, ma
 			return 409, map[string]any{"detail": "The node holds a different deployment lease; refresh the status"}
 		}
 		m.history[id][deployment].revoked = true
-		delete(m.leases, id)
-		r.wakeScheduler()
+		r.releaseLeaseLocked(id)
 		return 200, map[string]any{"released": true, "provider_id": id, "deployment_id": deployment}
 	default:
 		if lease == nil {
@@ -240,8 +246,7 @@ func (r *Registry) maintenanceOp(id int64, deployment, op, busy string) (int, ma
 		if lease.deployment != deployment {
 			return 200, map[string]any{"status": "held_by_other_deployment"}
 		}
-		delete(m.leases, id)
-		r.wakeScheduler()
+		r.releaseLeaseLocked(id)
 		return 200, map[string]any{"status": "released"}
 	}
 }

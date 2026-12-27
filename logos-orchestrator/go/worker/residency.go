@@ -212,7 +212,7 @@ func (r *Registry) residencyLoop(s *session) {
 }
 func (r *Registry) residencyCycle(s *session, now time.Time) {
 	r.applyDemandHint(now)
-	if !r.canPlan(s) || s.cold != nil || s.residency.mutating() {
+	if s.restorePending || !r.canPlan(s) || s.cold != nil || s.residency.mutating() {
 		return
 	}
 	maps.DeleteFunc(r.demand, func(_ string, d *modelDemand) bool {

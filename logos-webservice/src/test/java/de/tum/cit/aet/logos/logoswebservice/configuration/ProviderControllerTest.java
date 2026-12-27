@@ -861,6 +861,38 @@ class ProviderControllerTest {
     }
 
     @Test
+    void addLane_returnsTheAcceptedLoadId() throws Exception {
+        when(workerAdminClient.addLane(6001, Map.of("model", "org/a")))
+            .thenReturn(ResponseEntity.accepted().body(Map.of("status", "accepted", "load_id", "attempt-2")));
+
+        mvc.perform(post("/logosdb/providers/logosnode/lanes/add")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"lane\":{\"model\":\"org/a\"}}"))
+           .andExpect(status().isAccepted())
+           .andExpect(jsonPath("$.load_id").value("attempt-2"));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "attempt-2")
+    void laneLoadStatus_forwardsTheOptionalLoadId(String loadId) throws Exception {
+        when(workerAdminClient.getLaneLoadStatus(6001, "org/a", loadId))
+            .thenReturn(ResponseEntity.ok(Map.of("status", "running")));
+
+        var request = post("/logosdb/providers/logosnode/lanes/load_status")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"model\":\"org/a\"}");
+        if (loadId != null) {
+            request.queryParam("load_id", loadId);
+        }
+        mvc.perform(request)
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.status").value("running"));
+    }
+
+    @Test
     void sleepLane_rejectsNonAdmin() throws Exception {
         mvc.perform(post("/logosdb/providers/logosnode/lanes/sleep")
                 .with(TestJwt.testUser())

@@ -25,7 +25,7 @@ func (r *Registry) admissionFor(s *session, model string, reserved bool, permit 
 		if !reserved && !r.benchmarkAllows(s, model, l.id, permit) {
 			continue
 		}
-		if !s.warm.healthy || s.calibrating || s.residency.blocked(l.id) || (s.cold != nil && s.cold.lane == l.id) {
+		if !s.warm.healthy || s.calibrating || s.residency.blocked(l.id) || s.loadingLane(l.id) {
 			continue
 		}
 		if l.waiting > 0 {

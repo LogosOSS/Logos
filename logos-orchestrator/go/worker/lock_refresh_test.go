@@ -17,11 +17,11 @@ type lockRead struct {
 	err       error
 }
 
-func (f *lockRead) captureLocked(context.Context, int64, []coldLane, map[string]time.Time) (*restoreWork, map[string]lockRevision, error) {
+func (f *lockRead) captureLocked(context.Context, int64, []coldLane, map[string]time.Time) (*restoreWork, *lockSnapshot, error) {
 	if f.during != nil {
 		f.during()
 	}
-	return nil, f.revisions, f.err
+	return nil, &lockSnapshot{revisions: f.revisions}, f.err
 }
 
 func pushLockState(t *testing.T, r *Registry, lane string, revision int, held bool) {
@@ -95,5 +95,22 @@ func TestLockRefreshKeepsNewerPushAndLastGoodState(t *testing.T) {
 	r.reconcileLockedLanes(s)
 	if s.lockUpdates["*"] != (lockRevision{10, true}) {
 		t.Fatal("missed newly committed lock")
+	}
+}
+
+func TestFirstLockReadFailureKeepsNewLoadsBlockedUntilRetry(t *testing.T) {
+	r, s, _ := residentRegistry(t, parallelLoadFixture())
+	s.restorePending = true
+	s.life = t.Context()
+	store := &lockRead{err: errors.New("temporarily unavailable")}
+	r.ColdGuards = store
+	r.reconcileLockedLanes(s)
+	if !s.restorePending || s.requestPlan("resident") != nil || manualPlan(s, "resident", 0) != nil {
+		t.Fatal("scheduler spent capacity without a lock snapshot")
+	}
+	store.err = nil
+	r.reconcileLockedLanes(s)
+	if s.restorePending || s.requestPlan("resident") == nil || manualPlan(s, "resident", 0) == nil {
+		t.Fatal("a successful retry did not release unreserved capacity")
 	}
 }

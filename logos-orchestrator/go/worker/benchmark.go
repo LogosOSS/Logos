@@ -144,8 +144,10 @@ func (b *BenchmarkReservation) WaitDrained(ctx context.Context) error {
 			return ErrBenchmarkOwner
 		}
 		busy := len(s.residency.restarting) > 0 || s.bookedModels[b.model] > 0 || b.model == "*" && len(s.bookedModels) > 0
-		if p := s.cold; p != nil && (b.model == "*" || p.model == b.model || b.lane != "" && p.lane == b.lane) {
-			busy = true
+		for p := range s.pendingLoads {
+			if b.model == "*" || p.model == b.model || b.lane != "" && p.lane == b.lane {
+				busy = true
+			}
 		}
 		if b.waitsForAction(s) {
 			busy = true

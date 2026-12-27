@@ -12,17 +12,19 @@ import (
 // can coexist with the first lane on another worker. Recheck both reservations
 // under the same rules even if the second worker has reserved its lane since.
 func (r *Registry) demandConflict(target, peer *session, model string) bool {
-	if target == peer || peer.cold == nil || peer.cold.model != model {
+	if target == peer || peer.cold == nil {
 		return false
 	}
 	additional := r.servesModel(target, model)
 	if additional && target.extra != nil && target.extra.model == model {
 		return false
 	}
-	if peer.cold != peer.extra {
-		return true
+	for p := range peer.pendingLoads {
+		if p.model == model && (p != peer.extra || r.planner.dedup && (additional || !r.servesModel(peer, model))) {
+			return true
+		}
 	}
-	return r.planner.dedup && (additional || !r.servesModel(peer, model))
+	return false
 }
 
 func (r *Registry) servesModel(s *session, model string) bool {

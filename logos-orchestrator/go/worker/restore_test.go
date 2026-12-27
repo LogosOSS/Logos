@@ -86,12 +86,12 @@ type wantedRestore struct {
 }
 
 func (s wantedRestore) settleRestoreSleep(context.Context, int64, *restoreWork) error { return nil }
-func (s wantedRestore) captureLocked(ctx context.Context, _ int64, _ []coldLane, _ map[string]time.Time) (*restoreWork, map[string]lockRevision, error) {
+func (s wantedRestore) captureLocked(ctx context.Context, _ int64, _ []coldLane, _ map[string]time.Time) (*restoreWork, *lockSnapshot, error) {
 	select {
 	case s.captured <- true:
 	default:
 	}
-	return s.job, nil, nil
+	return s.job, &lockSnapshot{}, nil
 }
 func (s wantedRestore) restoreStillHeld(ctx context.Context, _ int64, _ *restoreWork) (bool, error) {
 	select {
@@ -119,8 +119,11 @@ func TestRestoreDispatchPinsTheOriginalConfigAndWaitsForServingStatus(t *testing
 		}
 		time.Sleep(time.Millisecond)
 	}
-	r.reconcileLockedLanes(s)
-	<-store.captured
+	select {
+	case <-store.captured:
+	case <-ctx.Done():
+		t.Fatal("first status did not start lock restoration")
+	}
 	store.permitted <- false
 	for ctx.Err() == nil {
 		r.mu.Lock()

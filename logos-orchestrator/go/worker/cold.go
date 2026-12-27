@@ -197,7 +197,7 @@ func (r *Registry) runCold(s *session, p *coldProposal) {
 	if s.cold != p {
 		return
 	}
-	s.cold = nil
+	s.releaseLoad(p)
 	if s.extra == p {
 		s.extra = nil
 		s.extraWindow = nil
@@ -275,7 +275,7 @@ func (r *Registry) waitForCold(ctx context.Context, s *session, p *coldProposal)
 	for {
 		r.mu.Lock()
 		ready := slices.ContainsFunc(s.warm.lanes, func(l warmLane) bool { return l.id == p.lane && l.model == p.model })
-		closed := s.cold != p || s.deletedModels[p.model]
+		closed := !s.ownsLoad(p) || s.deletedModels[p.model]
 		l, exists := s.residency.lane(p.lane)
 		failed := exists && l.State == "error"
 		if r.warmChanged == nil {

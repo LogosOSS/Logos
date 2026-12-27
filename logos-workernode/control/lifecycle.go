@@ -243,7 +243,8 @@ func (e *laneEngine) spawn(ctx context.Context, c laneStart, static bool, budget
 		_ = e.waitHeadroom(ctx, l.config)
 	}
 	cacheDir, meta := e.laneCache(l.config)
-	_ = purgeArtifacts(ctx, staleLaneArtifacts(cacheDir, meta))
+	endCompile := e.beginCompile(ctx, cacheDir, meta)
+	defer endCompile()
 	var sharded string
 	if tryShards {
 		sharded, err = e.prepareShards(ctx, l.config, false)
@@ -337,6 +338,7 @@ func (e *laneEngine) spawn(ctx context.Context, c laneStart, static bool, budget
 		}
 		select {
 		case <-l.done:
+			endCompile()
 			e.mu.Lock()
 			abandon()
 			e.mu.Unlock()

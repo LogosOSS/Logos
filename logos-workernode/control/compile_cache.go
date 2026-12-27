@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"logos.local/worker/lane"
@@ -172,12 +173,37 @@ func (e *laneEngine) laneCache(c lane.Config) (string, map[string]string) {
 	return cacheMetadata(c, root, v)
 }
 
+func (e *laneEngine) compileLock(dir string) *sync.RWMutex {
+	lock, _ := e.compileLocks.LoadOrStore(dir, &sync.RWMutex{})
+	return lock.(*sync.RWMutex)
+}
+
+// Until the first replica is ready its new rank directories have no metadata
+// and look stale. Only clean an idle cache, then share it through startup.
+func (e *laneEngine) beginCompile(ctx context.Context, dir string, meta map[string]string) func() {
+	if dir == "" {
+		return func() {}
+	}
+	lock := e.compileLock(dir)
+	if lock.TryLock() {
+		purgeArtifacts(ctx, staleLaneArtifacts(dir, meta))
+		lock.Unlock()
+	}
+	lock.RLock()
+	return sync.OnceFunc(lock.RUnlock)
+}
+
 // A failed launch can implicate a valid cache. Limit reactive purges across
 // replicas and restarts of the same model, independently of version changes.
 func (e *laneEngine) recoverCompileCache(ctx context.Context, model, dir string) bool {
 	if ctx.Err() != nil || dir == "" {
 		return false
 	}
+	lock := e.compileLock(dir)
+	if !lock.TryLock() {
+		return false
+	}
+	defer lock.Unlock()
 	e.mu.Lock()
 	if last, ok := e.cacheRecoveries[model]; ok && (last.IsZero() || time.Since(last) < time.Hour) {
 		e.mu.Unlock()

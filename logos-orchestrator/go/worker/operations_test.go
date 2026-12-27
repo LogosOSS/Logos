@@ -147,8 +147,8 @@ func TestConcurrentOperatorReplacementUsesCompareAndSwap(t *testing.T) {
 	if job, _, e := store.captureLocked(ctx, id, []coldLane{live}, nil); e != nil || job != nil {
 		t.Fatal(job, e)
 	}
-	job, revisions, e := store.captureLocked(ctx, id, nil, nil)
-	if e != nil || job == nil || job.id != "fresh" || !revisions["*"].held || !revisions["l"].held {
+	job, snapshot, e := store.captureLocked(ctx, id, nil, nil)
+	if e != nil || job == nil || job.id != "fresh" || !snapshot.revisions["*"].held || !snapshot.revisions["l"].held {
 		t.Fatal(job, e)
 	}
 	if ok, e := store.restoreStillHeld(ctx, id, job); e != nil || !ok {
@@ -164,7 +164,7 @@ func TestConcurrentOperatorReplacementUsesCompareAndSwap(t *testing.T) {
 		t.Fatal(e)
 	}
 	after, unlocked, e := store.captureLocked(ctx, id, nil, nil)
-	if e != nil || after != nil || len(unlocked) != 2 || unlocked["*"].held || unlocked["l"].held || unlocked["*"].revision <= revisions["*"].revision {
+	if e != nil || after != nil || len(unlocked.revisions) != 2 || unlocked.revisions["*"].held || unlocked.revisions["l"].held || unlocked.revisions["*"].revision <= snapshot.revisions["*"].revision {
 		t.Fatal(after, unlocked, e)
 	}
 }

@@ -92,17 +92,28 @@ func hostFits(runtime map[string]json.RawMessage, required, pending float64) boo
 	return !known || required <= available
 }
 
-// Under Registry.mu a worker has at most one placement in flight. Its cold
-// proposal or locked-lane restore owns the reservation until confirmation.
-// Waiters joining the same load must not count that reservation twice.
+// A waiting request can join one matching load. Every additional copy
+// reserves its own footprint, even when both copies serve the same model.
 func (s *session) pendingHost(model string) float64 {
-	if p := s.cold; p != nil && p.model != model {
-		return p.hostMB
-	}
 	if a := s.residency.action; a != nil && a.model != model {
 		return a.hostMB
 	}
-	return 0
+	for p := range s.pendingLoads {
+		if p.model == model {
+			return s.reservedHostExcept(p)
+		}
+	}
+	return s.reservedHostExcept(nil)
+}
+
+func (s *session) reservedHostExcept(except *coldProposal) float64 {
+	var pending float64
+	for p := range s.pendingLoads {
+		if p != except {
+			pending += p.hostMB
+		}
+	}
+	return pending
 }
 
 // Recheck at dispatch using both the planned footprint and fresh telemetry.
@@ -112,5 +123,5 @@ func (s *session) recheckLoad(plan, current *coldProposal) bool {
 		return false
 	}
 	plan.hostMB = max(plan.hostMB, current.hostMB)
-	return hostFits(s.Runtime, plan.hostMB, 0)
+	return hostFits(s.Runtime, plan.hostMB, s.reservedHostExcept(plan))
 }

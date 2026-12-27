@@ -20,9 +20,9 @@ type queuedWakeStore struct {
 	checked int
 }
 
-func (q *queuedWakeStore) captureLocked(_ context.Context, _ int64, lanes []coldLane, retry map[string]time.Time) (*restoreWork, map[string]lockRevision, error) {
+func (q *queuedWakeStore) captureLocked(_ context.Context, _ int64, lanes []coldLane, retry map[string]time.Time) (*restoreWork, *lockSnapshot, error) {
 	job := prepareLocked(q.held, lanes, nil, retry, time.Now())
-	return job, map[string]lockRevision{"target": {14, true}}, nil
+	return job, &lockSnapshot{held: q.held, revisions: map[string]lockRevision{"target": {14, true}}}, nil
 }
 
 func (q *queuedWakeStore) restoreStillHeld(_ context.Context, provider int64, j *restoreWork) (bool, error) {

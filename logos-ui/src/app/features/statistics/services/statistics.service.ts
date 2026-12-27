@@ -5,6 +5,13 @@ import { NodeInsights } from '../../../shared/models/node-config.model';
 import { RequestItem, VramV2Payload } from '../statistics.models';
 import { RequestLatencyScope, RequestLatencyStats } from './request-latency.models';
 
+export interface LaneLoadResult {
+  load_id?: string;
+  lane_id?: string | null;
+  status?: string;
+  reason?: string | null;
+}
+
 /**
  * Lane-picker view of POST /api/logosdb/get_provider_models. The endpoint also
  * returns `endpoint`/`api_key` to Logos admins; both are deliberately left out
@@ -287,13 +294,9 @@ export class StatisticsService {
     }));
   }
 
-  /**
-   * Manually load a single lane (model) on a worker. The worker loads the
-   * model, which can take minutes — the call simply waits for the server
-   * (Spring gives the orchestrator call a ~185 s budget).
-   */
-  addLane(providerId: number, model: string, kvCacheMib?: number): Promise<unknown> {
-    return firstValueFrom(this.http.post<unknown>('/api/logosdb/providers/logosnode/lanes/add', {
+  /** The worker starts the requested copy in the background after acceptance. */
+  addLane(providerId: number, model: string, kvCacheMib?: number): Promise<LaneLoadResult | null> {
+    return firstValueFrom(this.http.post<LaneLoadResult>('/api/logosdb/providers/logosnode/lanes/add', {
       provider_id: providerId,
       lane: { model, ...(kvCacheMib === undefined ? {} : { kv_cache_mib: kvCacheMib }) },
     }));
@@ -305,22 +308,14 @@ export class StatisticsService {
     }, { params: { laneModel: model } }));
   }
 
-  /**
-   * Recorded outcome of the most recent manual load of a model on a worker.
-   *
-   * `status` is `running | succeeded | failed | unknown`. `unknown` means the
-   * orchestrator holds no recorded outcome (it restarted, or the entry aged
-   * out) — callers must not render that as a failure.
-   */
-  getLaneLoadStatus(
-    providerId: number,
-    model: string,
-  ): Promise<{ status?: string; reason?: string; lane_id?: string }> {
+  /** Older orchestrators identify only the latest load per worker and model. */
+  getLaneLoadStatus(providerId: number, model: string, loadId?: string): Promise<LaneLoadResult> {
     return firstValueFrom(
-      this.http.post<{ status?: string; reason?: string; lane_id?: string }>(
+      this.http.post<LaneLoadResult>(
         '/api/logosdb/providers/logosnode/lanes/load_status',
-        { provider_id: providerId, model }
-      )
+        { provider_id: providerId, model },
+        { params: loadId ? { load_id: loadId } : {} },
+      ),
     );
   }
 
