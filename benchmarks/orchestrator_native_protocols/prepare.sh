@@ -43,12 +43,15 @@ db=$("${compose[@]}" ps -q logos-db)
 docker network create --internal release-replay
 docker network connect --alias logos-db release-replay "$db"
 docker exec "$db" createdb -U postgres --template logosdb logos_migration_inference
+# Keep the replay client and its database driver independent of the measured servers.
+# This is the Python fixture used for native stack coverage, pinned to its published digest.
+client=ghcr.io/logososs/logos-orchestrator@sha256:23f33cd45b7196b1422fc65825415faaa3f0ed5993d2b64d9710eb0ad59253de
 docker run --rm --network release-replay \
   -e LOGOS_DB_URL=postgresql://postgres:root@logos-db:5432/logos_migration_inference \
-  -e PYTHONPATH=/app/src:/fixture -v "$PWD/e2e:/fixture:ro" \
+  -e PYTHONPATH=/fixture -v "$PWD/e2e:/fixture:ro" \
   -v "$PWD/benchmarks/gpu_worker/warm_inference/seed.py:/seed.py:ro" \
-  --entrypoint python reference-controller:test /seed.py
+  --entrypoint python "$client" /seed.py
 printf '%s\n' --base "$BASE" --network release-replay --db-container "$db" --worker-image worker-fixture:test \
-  --orchestrator-image reference-controller:test --candidate "$RUNNER_TEMP/worker" \
+  --orchestrator-image reference-controller:test --client-image "$client" --candidate "$RUNNER_TEMP/worker" \
   --aisim "$RUNNER_TEMP/aisim/logos-aisim-lane" --controller-cpus 0,1 --worker-cpus 2 --client-cpus 3 \
   --native-orchestrator native-controller:test > "$RUNNER_TEMP/release-args"

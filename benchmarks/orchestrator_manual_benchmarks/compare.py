@@ -19,11 +19,11 @@ def summarize_manual(rounds):
         for name in rounds[0]["lifecycle_ns"]:
             key = f"{name}_ms"
             values[key] = statistics.median(row[key] for row in metrics if row["arm"] == arm)
-    if "python" in medians and "go" in medians:
+    if "reference" in medians and "candidate" in medians:
         for name in rounds[0]["lifecycle_ns"]:
             key = f"{name}_ms"
-            reference = medians["python"][key]
-            if medians["go"][key] > max(1.1 * reference, reference + 1):
+            reference = medians["reference"][key]
+            if medians["candidate"][key] > max(1.1 * reference, reference + 1):
                 failures.append(key)
     return metrics, medians, failures
 
