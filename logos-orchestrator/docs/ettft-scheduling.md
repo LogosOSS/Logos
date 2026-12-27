@@ -53,10 +53,16 @@ This handles:
 
 ```
 E[wait] = state_overhead + queue_wait
-queue_wait = (queue_depth / effective_parallel) × generation_time
+queue_wait = (scheduler_depth + engine_waiting + overflow) × generation_time / effective_parallel
 ```
 
 For queue-wait estimation, each loaded/running lane contributes `max(1, num_parallel, requests_running)` to `effective_parallel`. The full-context guarantee supplies a baseline; a higher observed running count shows that short requests already execute concurrently and must not be counted as backlog. `active_requests` includes accepted work that the engine has not started and never raises this divisor. Missing signals fall back to one per ready lane; without a ready lane the estimate uses one. This is a conservative service estimate, not a guaranteed maximum throughput or an admission limit. Sleeping and starting lanes do not add service concurrency before they are ready; the existing state overhead still accounts for waking or loading. The loose in-flight ledger ceiling and stored `providers.parallel_capacity` never enter this queue-wait divisor.
+
+For ready lanes, count the greater of reported active work plus fresh reservations and all outstanding leases on each lane. Fresh means booked since the last worker report. Earlier bookings can already be included in that report. Subtract the engine waiting count from the accepted total before computing overflow, with reported running work as the lower bound. Only work above effective parallelism counts as overflow. The next report clears the fresh count.
+
+For example, a lane guaranteeing one full-context sequence can have eight short sequences running, no waiting requests and no extra bookings. It has zero queue contribution. With four additional requests waiting in the engine, eight concurrent sequences and a 12 s service time, its queue contribution is 6 s. The separate cost to drain this lane for another model still includes running work.
+
+See the [paired scheduler replay](../../benchmarks/residency_simulation/SCHEDULER_REPLAY.md) for measurements and limitations.
 
 ## 4. Infrastructure Tiers
 

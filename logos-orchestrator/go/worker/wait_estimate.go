@@ -93,10 +93,15 @@ func (r *Registry) warmReadiness(s *session, model string, depth int) (Readiness
 		if !r.canUseWarmLane(s, l, model, nil) {
 			continue
 		}
-		load.parallel += l.parallel
+		// The full-context guarantee can be smaller than the batch of
+		// shorter requests already decoding on this lane. Only the
+		// engine's running gauge demonstrates additional concurrency.
+		load.parallel += max(l.parallel, l.engineRunning)
 		load.waiting += l.waiting
 		load.running += l.engineRunning
-		load.accepted += max(l.running, float64(s.warm.active[l.id]))
+		// Fresh leases postdate the report. Older leases overlap its
+		// active count, as in bestWarmLocked.
+		load.accepted += max(l.running+float64(s.warm.fresh[l.id]), float64(s.warm.active[l.id]))
 		load.service = max(load.service, l.service)
 	}
 	if load.parallel == 0 {
