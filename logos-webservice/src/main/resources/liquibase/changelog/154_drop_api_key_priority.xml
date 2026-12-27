@@ -7,10 +7,12 @@
 
     <!-- A key has no priority of its own any more: the queue orders requests by the SLO tier of the workflow step,
          then by the key's environment type, then by the priority of the team. The scope check of the internal agent
-         identity named the column, so it is re-created without it.
+         identity and the auth-cache trigger named the column, so both are re-created without it; the trigger now
+         watches the environment type, which decides the caller rank.
          The rollback restores the column with its old default; the stored values are not restored. -->
     <changeSet id="154-drop-api-key-priority" author="logos">
-        <sql><![CDATA[
+        <sql splitStatements="false"><![CDATA[
+            DROP TRIGGER auth_cache_key_update ON api_keys;
             ALTER TABLE api_keys DROP CONSTRAINT api_keys_internal_service_scope;
             ALTER TABLE api_keys DROP COLUMN default_priority;
             ALTER TABLE api_keys ADD CONSTRAINT api_keys_internal_service_scope CHECK (
@@ -19,9 +21,18 @@
                     AND key_type = 'application' AND use_custom_permissions = true
                 )
             );
+            CREATE TRIGGER auth_cache_key_update AFTER UPDATE ON api_keys
+                FOR EACH ROW WHEN (
+                    (OLD.id, OLD.key_value, OLD.name, OLD.key_type, OLD.team_id, OLD.user_id, OLD.environment,
+                     OLD.log, OLD.settings, OLD.environment_type, OLD.is_active, OLD.use_custom_permissions, OLD.internal_service)
+                    IS DISTINCT FROM
+                    (NEW.id, NEW.key_value, NEW.name, NEW.key_type, NEW.team_id, NEW.user_id, NEW.environment,
+                     NEW.log, NEW.settings, NEW.environment_type, NEW.is_active, NEW.use_custom_permissions, NEW.internal_service))
+                EXECUTE FUNCTION logos_notify_auth_cache_changed();
         ]]></sql>
         <rollback>
-            <sql><![CDATA[
+            <sql splitStatements="false"><![CDATA[
+                DROP TRIGGER auth_cache_key_update ON api_keys;
                 ALTER TABLE api_keys DROP CONSTRAINT api_keys_internal_service_scope;
                 ALTER TABLE api_keys ADD COLUMN default_priority INTEGER NOT NULL DEFAULT 0;
                 UPDATE api_keys SET default_priority = 1 WHERE internal_service = 'agent';
@@ -32,6 +43,14 @@
                         AND use_custom_permissions = true
                     )
                 );
+                CREATE TRIGGER auth_cache_key_update AFTER UPDATE ON api_keys
+                    FOR EACH ROW WHEN (
+                        (OLD.id, OLD.key_value, OLD.name, OLD.key_type, OLD.team_id, OLD.user_id, OLD.environment,
+                         OLD.log, OLD.settings, OLD.default_priority, OLD.is_active, OLD.use_custom_permissions, OLD.internal_service)
+                        IS DISTINCT FROM
+                        (NEW.id, NEW.key_value, NEW.name, NEW.key_type, NEW.team_id, NEW.user_id, NEW.environment,
+                         NEW.log, NEW.settings, NEW.default_priority, NEW.is_active, NEW.use_custom_permissions, NEW.internal_service))
+                    EXECUTE FUNCTION logos_notify_auth_cache_changed();
             ]]></sql>
         </rollback>
     </changeSet>
