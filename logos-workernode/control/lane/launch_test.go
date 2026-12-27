@@ -61,6 +61,46 @@ func TestLaunchKeepsLoopbackMediaAndRankEnvironment(t *testing.T) {
 	}
 }
 
+func TestLaunchSequenceLimit(t *testing.T) {
+	calibrated := map[string]any{"calibration_max_num_seqs": float64(160)}
+	for _, tc := range []struct {
+		name     string
+		profile  map[string]any
+		override int
+		want     string
+	}{
+		{"calibrated limit", calibrated, 0, "160"},
+		{"explicit limit takes precedence", calibrated, 64, "64"},
+		{"no profile", nil, 0, ""},
+		{"no measured limit", map[string]any{"calibration_max_num_seqs": 0}, 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := Decode(map[string]any{
+				"model":       "example/hybrid",
+				"vllm_config": map[string]any{"vllm_binary": os.Args[0], "max_num_seqs": tc.override},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			launch, err := c.Launch(settings.Defaults(), 7843, tc.profile, 48000, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			const flag = "--max-num-seqs"
+			i := slices.Index(launch.Args, flag)
+			if tc.want == "" {
+				if i >= 0 {
+					t.Fatalf("expected vLLM default, got %v", launch.Args)
+				}
+				return
+			}
+			if i < 0 || i+1 >= len(launch.Args) || launch.Args[i+1] != tc.want || slices.Contains(launch.Args[i+1:], flag) {
+				t.Fatalf("expected exactly one %s %s, got %v", flag, tc.want, launch.Args)
+			}
+		})
+	}
+}
+
 func TestLaunchParallelismMemoryAndTemplate(t *testing.T) {
 	c, err := Decode(map[string]any{"model": "a/b", "vllm_config": map[string]any{"tensor_parallel_size": 2, "kv_cache_memory_bytes": "2G", "extra_args": []string{"-pp=2"}}})
 	if err != nil {
