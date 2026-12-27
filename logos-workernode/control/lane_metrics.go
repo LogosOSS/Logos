@@ -28,6 +28,7 @@ type laneEndpoint struct {
 	id, model  string
 	port, pid  int
 	sleep      bool
+	ready      bool
 	generation uint64
 }
 
@@ -40,7 +41,10 @@ func (e *laneEngine) endpoints() []laneEndpoint {
 		if l == nil || l.exitCode != nil || l.process == nil {
 			continue
 		}
-		result = append(result, laneEndpoint{l, id, l.config.Model, l.port, l.process.Process.Pid, l.config.Engine.Sleep, l.sleepGeneration})
+		result = append(result, laneEndpoint{
+			lane: l, id: id, model: l.config.Model, port: l.port, pid: l.process.Process.Pid,
+			sleep: l.config.Engine.Sleep, ready: l.state == "loaded", generation: l.sleepGeneration,
+		})
 	}
 	return result
 }
@@ -251,7 +255,7 @@ func (e *laneEngine) observeLanes(ctx context.Context) {
 			})
 			var sleepProbe error
 			var sleeping *bool
-			if ep.sleep {
+			if ep.ready && ep.sleep {
 				probes.Go(func() {
 					sleeping, sleepProbe = probeSleep(ctx, ep.port)
 				})
@@ -310,9 +314,13 @@ func (e *laneEngine) applyLaneObservation(ep laneEndpoint, obs laneObservation, 
 			obs.metrics["last_prefill_tokens"] = tokens
 		}
 	}
-	e.recordLivenessLocked(l, obs, sleepProbe)
+	// Startup can spend minutes compiling before the HTTP server listens.
+	// Keep memory accounting, but only judge probes begun after readiness.
+	if ep.ready {
+		e.recordLivenessLocked(l, obs, sleepProbe)
+	}
 	l.observation = obs
-	if sleeping != nil && l.transition == "" {
+	if ep.ready && sleeping != nil && l.transition == "" {
 		l.sleeping = "awake"
 		if *sleeping {
 			l.sleeping = "sleeping"
