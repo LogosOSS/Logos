@@ -113,32 +113,11 @@ To change the logging level later, select **BILLING** or **FULL** on the key car
 
 ## AI Tools
 
-Open **AI Tools** to connect an app to Logos. Under **Chat apps**, select
-**Set up OpenClient** for the connection instructions. Under **Coding tools**,
-select **Choose Claude Code** or **Choose OpenCode** to start the wizard.
+Open **AI Tools** to connect an app to Logos. Select the app name to open its product page in a new tab.
+Under **Coding tools**, select **Choose Claude Code** or **Choose OpenCode** to start the wizard.
+Under **Chat apps**, select **Set up OpenClient** for the connection instructions.
 
-![AI Tools — choose a chat app or a coding tool](/img/roles/ai-tools-step-tool.png)
-
-### OpenClient
-
-1. In the OpenClient guide, select **Copy URL**.
-2. In OpenClient, open **Settings** and paste the URL into **Server URL**.
-   Keep the `/openai` suffix. OpenClient adds `v1/` to the search paths.
-3. In Logos, open [My Workspace](#my-workspace) and select **Copy key** for your team.
-4. In OpenClient, paste the key into **API Key (Optional)**. Logos requires this key.
-5. Select **Test Connection**. If the test succeeds, select **Save**.
-6. Select a model and send a short message to test the chat.
-
-![AI Tools — OpenClient server URL and connection instructions](/img/roles/ai-tools-openclient.png)
-
-To use [web search](../user/api-usage.md#web-search-in-openclient), follow these steps in OpenClient.
-
-1. In **Settings**, under **Web Search**, select **Load Available Tools** or **Refresh Tools**.
-2. Make sure that **Search Tool** shows `logos-search`.
-3. Start a chat with a model that supports function calls.
-4. Select **+** and then the globe to enable web search.
-
-To select a different tool in Logos, select **All tools** in the OpenClient guide.
+![AI Tools — choose a coding tool or a chat app](/img/roles/ai-tools-step-tool.png)
 
 ### Coding tools
 
@@ -197,3 +176,24 @@ command that the wizard shows.
 For OpenCode, select a model under **Logos LLM Platform**. Send a short prompt and check the reply.
 
 ![AI Tools — verify](/img/roles/ai-tools-step-verify.png)
+
+### OpenClient
+
+1. In the OpenClient guide, select **Copy URL**.
+2. In OpenClient, open **Settings** and paste the URL into **Server URL**.
+   Keep the `/openai` suffix. OpenClient adds `v1/` to the search paths.
+3. In Logos, open [My Workspace](#my-workspace) and select **Copy key** for your team.
+4. In OpenClient, paste the key into **API Key (Optional)**. Logos requires this key.
+5. Select **Test Connection**. If the test succeeds, select **Save**.
+6. Select a model and send a short message to test the chat.
+
+![AI Tools — OpenClient server URL and connection instructions](/img/roles/ai-tools-openclient.png)
+
+To use [web search](../user/api-usage.md#web-search-in-openclient), follow these steps in OpenClient.
+
+1. In **Settings**, under **Web Search**, select **Load Available Tools** or **Refresh Tools**.
+2. Make sure that **Search Tool** shows `logos-search`.
+3. Start a chat with a model that supports function calls.
+4. Select **+** and then the globe to enable web search.
+
+To select a different tool in Logos, select **All tools** in the OpenClient guide.

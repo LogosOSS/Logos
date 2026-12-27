@@ -50,41 +50,55 @@
     </section>
   } @else if (step() === 1) {
     <p class="page-subtitle">Choose an app to connect to Logos with your team’s API key.</p>
-    <section aria-labelledby="chat-apps">
-      <h2 class="tool-group" id="chat-apps">Chat apps</h2>
-      <div class="tool-card tool-card--chat">
-        <i class="pi pi-comments tool-icon" aria-hidden="true"></i>
-        <div>
-          <h3>OpenClient</h3>
-          <p>Chat on iPhone, iPad or Mac. Connect with a server URL and API key, then enable web search if you need it.</p>
-        </div>
-        <button type="button" class="btn-primary" (click)="showOpenClient.set(true)">
-          Set up OpenClient <i class="pi pi-arrow-right" aria-hidden="true"></i>
-        </button>
-      </div>
-    </section>
-
     <section aria-labelledby="coding-tools">
       <h2 class="tool-group" id="coding-tools">Coding tools</h2>
       <p class="tool-note">Both tools support MCP, subagents and skills. Choose a chat model that supports tool calls.</p>
       <div class="coding-tools">
         <div class="tool-card">
-          <h3><i class="pi pi-sparkles tool-icon" aria-hidden="true"></i> Claude Code</h3>
+          <h3>
+            <i class="pi pi-sparkles tool-icon" aria-hidden="true"></i>
+            <a class="ext-link" href="https://claude.com/claude-code" target="_blank" rel="noopener noreferrer">
+              Claude Code <i class="pi pi-external-link" aria-hidden="true"></i>
+            </a>
+          </h3>
           <p>Run <code>claude-logos</code> in your terminal. The wrapper keeps your regular
             <code>claude</code> setup separate.</p>
           <p>Switch with <code>/model</code> or use one fixed model. The wrapper checks context limits at startup.</p>
-          <button type="button" class="btn-secondary" (click)="chooseTool('claudecode')">
+          <button type="button" class="btn-primary" (click)="chooseTool('claudecode')">
             Choose Claude Code <i class="pi pi-arrow-right" aria-hidden="true"></i>
           </button>
         </div>
         <div class="tool-card">
-          <h3><i class="pi pi-code tool-icon" aria-hidden="true"></i> OpenCode</h3>
+          <h3>
+            <i class="pi pi-code tool-icon" aria-hidden="true"></i>
+            <a class="ext-link" href="https://opencode.ai/" target="_blank" rel="noopener noreferrer">
+              OpenCode <i class="pi pi-external-link" aria-hidden="true"></i>
+            </a>
+          </h3>
           <p>Use the desktop app or terminal. Add Logos to your OpenCode configuration alongside other providers.</p>
           <p>Choose a default model or switch in the model picker. The configuration stores a context limit for each model.</p>
-          <button type="button" class="btn-secondary" (click)="chooseTool('opencode')">
+          <button type="button" class="btn-primary" (click)="chooseTool('opencode')">
             Choose OpenCode <i class="pi pi-arrow-right" aria-hidden="true"></i>
           </button>
         </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="chat-apps">
+      <h2 class="tool-group" id="chat-apps">Chat apps</h2>
+      <div class="tool-card tool-card--chat">
+        <i class="pi pi-comments tool-icon" aria-hidden="true"></i>
+        <div>
+          <h3>
+            <a class="ext-link" href="https://apps.apple.com/app/id6761379499" target="_blank" rel="noopener noreferrer">
+              OpenClient <i class="pi pi-external-link" aria-hidden="true"></i>
+            </a>
+          </h3>
+          <p>Chat on iPhone, iPad or Mac. Connect with a server URL and API key, then enable web search if you need it.</p>
+        </div>
+        <button type="button" class="btn-primary" (click)="showOpenClient.set(true)">
+          Set up OpenClient <i class="pi pi-arrow-right" aria-hidden="true"></i>
+        </button>
       </div>
     </section>
   } @else {

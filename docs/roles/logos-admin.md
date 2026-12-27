@@ -1398,7 +1398,7 @@ one team and one key can use this page.
 
 ## AI Tools
 
-Use **AI Tools** to connect OpenClient, Claude Code or OpenCode to Logos.
+Use **AI Tools** to connect Claude Code, OpenCode or OpenClient to Logos.
 All roles use the same instructions. See
 [App Developer → AI Tools](app-developer.md#ai-tools).
 

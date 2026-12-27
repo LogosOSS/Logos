@@ -250,6 +250,20 @@ describe('AiTools key and clipboard actions', () => {
     fixture.detectChanges();
   }
 
+  it('lists coding tools first and separates product links from primary setup actions', () => {
+    const page = fixture.nativeElement as HTMLElement;
+    const links = Array.from(page.querySelectorAll<HTMLAnchorElement>('.tool-card h3 a'));
+    expect(links.map(link => [link.textContent.trim(), link.href])).toEqual([
+      ['Claude Code', 'https://claude.com/claude-code'],
+      ['OpenCode', 'https://opencode.ai/'],
+      ['OpenClient', 'https://apps.apple.com/app/id6761379499'],
+    ]);
+    const actions = page.querySelectorAll('.tool-card button.btn-primary');
+    expect(Array.from(actions, button => button.textContent?.trim())).toEqual([
+      'Choose Claude Code', 'Choose OpenCode', 'Set up OpenClient',
+    ]);
+  });
+
   it('opens the chat guide without the coding wizard and copies only the OpenClient URL', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
