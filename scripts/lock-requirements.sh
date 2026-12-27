@@ -14,6 +14,10 @@
 #       minor, and FlashInfer's bundled CCCL then rejects every JIT compile
 #       with "CUDA compiler and CUDA toolkit headers are incompatible".
 #
+#   logos-workernode/requirements-modelexpress.lock
+#       The optional Go worker image with the ModelExpress local weight loader.
+#       This delta lock is solved against the pinned worker image.
+#
 #   logos-workernode/requirements-standalone.lock
 #       The worker without vLLM: the macOS worker venv (install-macos.sh) and
 #       CI's worker venvs. Resolved from requirements.txt alone, universally
@@ -127,6 +131,28 @@ if [[ -n "$runtime" ]]; then
   compile "$WORKERNODE/requirements.lock" "$dir" "${image_args[@]}"
 fi
 finish "$WORKERNODE/requirements.lock" "$dir"
+
+# ModelExpress's optional image layer shares the worker's CUDA/torch/vLLM
+# stack. Resolve against every installed base package with protobuf left
+# open: ModelExpress 0.8 requires protobuf <7. Emit only the changes that
+# the opt-in target installs on top of the ordinary image.
+dir="$WORK/modelexpress"
+mkdir -p "$dir"
+cp "$WORKERNODE/requirements-modelexpress.txt" "$dir/"
+cat "$WORK/image/image.in" "$WORK/image/requirements.txt" > "$dir/worker-inputs.txt"
+awk '
+  /^protobuf(==| @ )/ { next }
+  /^[a-zA-Z0-9._-]+==/ { print $1 }
+  /^[a-zA-Z0-9._-]+ @ / { print $1, $2, $3 }
+' "$WORK/image/out.lock" > "$dir/base-constraints.txt"
+omit_base=()
+while read -r pin _; do
+  omit_base+=(--no-emit-package "${pin%%==*}")
+done < "$dir/base-constraints.txt"
+compile "$WORKERNODE/requirements-modelexpress.lock" "$dir" \
+  --python-version 3.12 --python-platform x86_64-manylinux_2_39 \
+  --constraint base-constraints.txt "${omit_base[@]}" worker-inputs.txt requirements-modelexpress.txt
+finish "$WORKERNODE/requirements-modelexpress.lock" "$dir"
 
 # ── Standalone worker (macOS, CI) ─────────────────────────────────────────────
 dir="$WORK/standalone"

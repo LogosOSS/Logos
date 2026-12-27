@@ -6,11 +6,13 @@ import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from importlib.metadata import version
 from pathlib import Path
@@ -19,6 +21,7 @@ from urllib import error, request
 HOST = "127.0.0.1"
 STREAM_TOKENS = 8
 STREAM_COUNT = 10
+MODELEXPRESS_VERSION = "0.8.0"
 ENGINE_ARGS = [
     "--tensor-parallel-size",
     "1",
@@ -64,9 +67,12 @@ def check_cached_model(model: str, revision: str) -> Path:
     return hub
 
 
-def server_env(server: str, hub: Path) -> dict[str, str]:
+def server_env(server: str, hub: Path, loader: str) -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("MX_", "MODEL_EXPRESS_"))}
+    if loader == "modelexpress":
+        env.update(MX_P2P_METADATA="0", MX_INSTANT_TENSOR="1", MODEL_EXPRESS_LOG_LEVEL="INFO")
     return dict(
-        os.environ,
+        env,
         HF_HUB_CACHE=str(hub),
         HUGGINGFACE_HUB_CACHE=str(hub),
         TRANSFORMERS_CACHE=str(hub),
@@ -74,6 +80,8 @@ def server_env(server: str, hub: Path) -> dict[str, str]:
         TRANSFORMERS_OFFLINE="1",
         HF_HUB_DISABLE_TELEMETRY="1",
         VLLM_NO_USAGE_STATS="1",
+        VLLM_LOGGING_LEVEL="INFO",
+        VLLM_PLUGINS="modelexpress" if loader == "modelexpress" else "",
         DO_NOT_TRACK="1",
         RAY_USAGE_STATS_ENABLED="0",
         TOKENIZERS_PARALLELISM="false",
@@ -264,13 +272,48 @@ def stop_server(process: subprocess.Popen):
     process.wait()
 
 
-def run(model: str, revision: str, server: str, port: int, timeout: int) -> dict:
+def check_load_log(log, loader: str) -> float:
+    """Read the vLLM model-runner timer and verify the actual ModelExpress strategy."""
+    seconds = None
+    attempted = applied = False
+    log.seek(0)
+    for raw in log:
+        line = re.sub(r"\x1b\[[0-9;]*m", "", raw).rstrip()
+        if loader == "modelexpress":
+            trial = re.search(r"\[Worker (\d+)\] Trying strategy: (\S+)$", line)
+            if trial:
+                if trial.groups() != ("0", "instant_tensor"):
+                    raise ValueError(f"Unexpected ModelExpress weight loading strategy: {trial.group(2)}")
+                attempted = True
+            if re.search(r"\[Worker \d+\] (?:Strategy .+trying next|InstantTensor .+falling through):", line):
+                raise ValueError("ModelExpress reported a weight loading fallback")
+            if line.endswith("[Worker 0] InstantTensor weight loading complete") and attempted:
+                applied = True
+        timing = re.search(r"Model loading took [\d.]+ GiB(?: memory)? and (\d+(?:\.\d+)?) seconds\b", line)
+        if timing and seconds is None:
+            if loader == "modelexpress" and not applied:
+                raise ValueError(
+                    "ModelExpress did not confirm InstantTensor weight loading before model load completed"
+                )
+            seconds = float(timing.group(1))
+    if seconds is None:
+        raise ValueError("vLLM did not report model loading time")
+    return seconds
+
+
+def run(model: str, revision: str, server: str, port: int, timeout: int, loader: str = "native") -> dict:
+    if loader == "modelexpress":
+        if server != "python":
+            raise ValueError("ModelExpress requires --server python for this comparison")
+        if version("modelexpress") != MODELEXPRESS_VERSION:
+            raise ValueError(f"The comparison requires modelexpress=={MODELEXPRESS_VERSION}")
     hub = check_cached_model(model, revision)
     if not 1 <= port <= 65535 or timeout < 1:
         raise ValueError("Choose a valid port and a positive startup timeout")
     with socket.socket() as check:
         check.bind((HOST, port))
     installed = version("vllm")
+    engine_args = ["--load-format", "modelexpress" if loader == "modelexpress" else "auto", *ENGINE_ARGS]
     command = [
         "vllm",
         "serve",
@@ -283,24 +326,37 @@ def run(model: str, revision: str, server: str, port: int, timeout: int) -> dict
         HOST,
         "--port",
         str(port),
-        *ENGINE_ARGS,
+        *engine_args,
     ]
     api = LocalAPI(port)
-    started = time.perf_counter()
-    process = subprocess.Popen(
-        command,
-        env=server_env(server, hub),
-        start_new_session=True,
-        stdin=subprocess.DEVNULL,
-        stdout=sys.stderr,
-        stderr=sys.stderr,
-    )
-    try:
-        wait_ready(api, process, started + timeout)
-        report = measure(api, model, server, installed, started, time.perf_counter())
-    finally:
-        stop_server(process)
-    return {"server": server, "model": model, "revision": revision, "engine_args": ENGINE_ARGS, **report}
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as log:
+        started = time.perf_counter()
+        process = subprocess.Popen(
+            command,
+            env=server_env(server, hub, loader),
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            wait_ready(api, process, started + timeout)
+            report = measure(api, model, server, installed, started, time.perf_counter())
+        finally:
+            stop_server(process)
+            log.seek(0)
+            shutil.copyfileobj(log, sys.stderr)
+        report["process_start"]["model_loading_seconds"] = check_load_log(log, loader)
+    if loader == "modelexpress":
+        report["modelexpress"] = {"version": MODELEXPRESS_VERSION, "verified_strategy": "instant_tensor"}
+    return {
+        "server": server,
+        "loader": loader,
+        "model": model,
+        "revision": revision,
+        "engine_args": engine_args,
+        **report,
+    }
 
 
 def main():
@@ -308,11 +364,12 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--server", choices=("python", "rust"), required=True)
+    parser.add_argument("--loader", choices=("native", "modelexpress"), default="native")
     parser.add_argument("--port", type=int, default=11436)
     parser.add_argument("--startup-timeout", type=int, default=210)
     args = parser.parse_args()
     try:
-        result = run(args.model, args.revision, args.server, args.port, args.startup_timeout)
+        result = run(args.model, args.revision, args.server, args.port, args.startup_timeout, args.loader)
     except (OSError, ValueError, KeyError, TypeError, ImportError) as exc:
         parser.exit(1, f"Comparison failed: {exc}\n")
     print(json.dumps(result, indent=2))

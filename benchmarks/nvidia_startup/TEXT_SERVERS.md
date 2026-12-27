@@ -2,7 +2,7 @@
 
 Run one command per trial inside a disposable Linux worker container with one idle NVIDIA GPU, an isolated network with loopback only, and the same vLLM installation for both servers. The vLLM 0.36.0 runtime must include its matching Rust executable. The comparison runs one engine process group per invocation. It leaves the model cache contents in place and shuts down the group at the end of the run.
 
-Set `HF_HOME` to an existing Hugging Face cache containing the model, tokenizer and weights at one full model commit. Set `MODEL_REPO` to its `owner/repository` and `MODEL_COMMIT` to that lowercase 40-character revision. Run from the repository root with the worker image's Python interpreter. The program binds the server to loopback, disables Hugging Face online access and uses only generated text prompts. Both JSON reports go to stdout. Server diagnostics go to stderr.
+Set `HF_HOME` to an existing Hugging Face cache containing the model, tokenizer and weights at one full model commit. Set `MODEL_REPO` to its `owner/repository` and `MODEL_COMMIT` to that lowercase 40-character revision. Run from the repository root with the worker image's Python interpreter. The program binds the server to loopback, disables Hugging Face online access and uses only generated text prompts. Each JSON report goes to stdout. Server diagnostics go to stderr when the engine stops.
 
 ```sh
 python3 benchmarks/nvidia_startup/compare_text_servers.py \
@@ -13,9 +13,19 @@ python3 benchmarks/nvidia_startup/compare_text_servers.py \
 
 The two trials use the same engine arguments, including the tokenizer revision, one GPU, eager execution, a 1 GiB KV cache, a 4096-token context, the Triton attention implementation and text-only serving. The program reports the engine arguments and verifies the selected server against its live `/version` response. Both servers receive a media allowlist containing a single reserved, unresolvable domain. The redirect setting is enabled for Rust compatibility. The network-isolated container and text-only workload keep media retrieval outside the measurement.
 
+To compare local weight loading, use the Python command above as the native baseline. Run both trials in the same image with ModelExpress 0.8.0 and InstantTensor preinstalled, using local safetensors weights. The default `--loader native` uses vLLM's automatic weight format and disables external vLLM plugins. The ModelExpress trial enables only its vLLM loader plugin, sets `MX_P2P_METADATA=0` and `MX_INSTANT_TENSOR=1`, and clears inherited ModelExpress settings, including remote model URIs and discovery endpoints.
+
+```sh
+python3 benchmarks/nvidia_startup/compare_text_servers.py \
+  --model "$MODEL_REPO" --revision "$MODEL_COMMIT" --server python --loader modelexpress > modelexpress.json
+```
+
+The ModelExpress result requires its rank-zero worker to select InstantTensor and confirm that it applied the weights before vLLM reports the model-load duration. Any fallback invalidates the run. This trial loads files during process startup. Level-1 sleep offloads weights to host memory, so the subsequent wake measures their restoration from memory.
+
 | JSON field | Measurement |
 | --- | --- |
 | `process_start.ready_seconds` | Process launch until the first successful loopback health check. |
+| `process_start.model_loading_seconds` | vLLM's GPU model-runner load timer for the new process, in seconds. It includes weight loading and the runner's model initialization work. |
 | `process_start.first_completion_seconds` | Process launch through the first validated single-token completion, including health, version and awake-state checks. |
 | `process_start.first_completion_request_seconds` | The single completion request alone. |
 | `warm_before_sleep` | Ten sequential eight-token chat streams after two untimed warmup streams. Each sample records time to the first nonempty text delta and duration through the terminal SSE event, in milliseconds. |

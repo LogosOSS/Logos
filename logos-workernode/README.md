@@ -128,6 +128,38 @@ A missing or changed kernel, software or device configuration triggers the regul
 
 See the [NVIDIA startup benchmarks](../benchmarks/nvidia_startup/README.md) for a reproducible warmup comparison.
 
+## Local ModelExpress weight loading on NVIDIA
+
+Use the optional `worker-modelexpress` image to load a local safetensors checkpoint through ModelExpress 0.8.0 and InstantTensor. The regular Go worker still controls the lane. This path uses one GPU, the existing model cache and the Python vLLM API server. It needs no Kubernetes, ModelExpress server, peer, RDMA or additional listening port. Keep other workers and their model entries unchanged.
+
+Build from the repository root on Linux x86-64. The final default target remains `production` and excludes the optional packages.
+
+```sh
+docker build --target worker-modelexpress --build-arg GIT_SHA="$(git rev-parse HEAD)" \
+  -t "logos-worker-modelexpress:$(git rev-parse --short HEAD)" logos-workernode
+```
+
+Use the optional image only on the chosen worker. With the checkpoint already present, configure the managed model entry as below. Keep the revision pinned to the checkpoint in your cache. Leave ModelExpress server, metadata service and remote storage settings unset. Do not combine this loader with another load format, sharded conversion, or a global loader override.
+
+```yaml
+engines:
+  vllm:
+    model_overrides:
+      Qwen/Qwen2.5-0.5B-Instruct:
+        tensor_parallel_size: 1
+        extra_args:
+          - --revision=7ae557604adf67be50417f59c2c2f167def9a775
+          - --load-format=modelexpress
+        env_overrides:
+          MX_INSTANT_TENSOR: "1"
+          MX_P2P_METADATA: "0"
+          MODEL_EXPRESS_LOG_LEVEL: "INFO"
+```
+
+Drain and unload the model before changing its loader. Run the normal calibration, then load it. The model's calibration key includes these options. Look for `Trying strategy: instant_tensor` followed by `InstantTensor weight loading complete`. ModelExpress may fall back to the native loader, so a healthy endpoint alone cannot confirm the strategy. Use the [paired comparison](../benchmarks/nvidia_startup/TEXT_SERVERS.md) to check startup through the first token with your storage and hardware. Keep the native loader if the end-to-end result is slower.
+
+For rollback, remove the loader argument and MX environment overrides before returning to the regular image. Recalibrate and reload the model.
+
 ## Updating with the node manager
 On a host with `COMPOSE_PROFILES=node-manager` in `.env`, the `logos-node-manager` service replaces the worker
 container: it pulls the new image, starts the new container, checks that it comes up, and starts the previous version

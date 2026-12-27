@@ -17,6 +17,9 @@ MODEL = "fixture/text"
 REVISION = "a" * 40
 VERSION = "0.36.0"
 VERSION_INFO = {"version": VERSION, "rust_frontend_version": VERSION}
+MODEL_TIME = "INFO [model_runner.py:473] Model loading took 3.125 GiB memory and 4.500000 seconds"
+MX_TRY = "INFO [Worker 0] Trying strategy: instant_tensor"
+MX_COMPLETE = "INFO [Worker 0] InstantTensor weight loading complete"
 
 
 def response(data, content_type="application/json"):
@@ -92,19 +95,38 @@ class TextServerTests(unittest.TestCase):
             snapshot = Path(home, "hub", "models--fixture--text", "snapshots", REVISION)
             snapshot.mkdir(parents=True)
             (snapshot / "config.json").write_text("{}")
-            for server in ("rust", "python"):
+            for server, loader in (("rust", "native"), ("python", "native"), ("python", "modelexpress")):
                 api.events.clear()
                 api.version = VERSION_INFO if server == "rust" else {"version": VERSION}
                 proc = Mock()
                 proc.poll.return_value = None
+
+                def launch(command, *, stdout, **kwargs):
+                    lines = [MX_TRY, MX_COMPLETE, MODEL_TIME] if loader == "modelexpress" else [MODEL_TIME]
+                    stdout.write("\n".join(lines))
+                    return proc
+
                 with (
-                    patch.object(bench, "version", return_value=VERSION),
+                    patch.object(bench, "version", side_effect={"vllm": VERSION, "modelexpress": "0.8.0"}.__getitem__),
                     patch.object(bench, "LocalAPI", return_value=api),
                     patch.object(bench.socket, "socket"),
-                    patch.object(bench.subprocess, "Popen", return_value=proc) as start,
+                    patch.object(bench.subprocess, "Popen", side_effect=launch) as start,
                     patch.object(bench, "stop_server") as stop,
+                    patch.object(bench.sys, "stderr", new_callable=io.StringIO),
+                    patch.dict(
+                        os.environ,
+                        {
+                            "MX_MODEL_URI": "s3://unused",
+                            "MX_P2P_METADATA": "1",
+                            "MX_METADATA_BACKEND": "k8s-service",
+                            "MODEL_EXPRESS_URL": "unused",
+                            "MX_SERVER_ADDRESS": "unused",
+                            "MX_LOAD_PLUGIN": "unused",
+                        },
+                    ),
                 ):
-                    report = bench.run(MODEL, REVISION, server, 11436, 20)
+                    args = () if loader == "native" else (loader,)
+                    report = bench.run(MODEL, REVISION, server, 11436, 20, *args)
                 command = start.call_args.args[0]
                 self.assertEqual(start.call_count, 1)
                 stop.assert_called_once_with(proc)
@@ -114,6 +136,29 @@ class TextServerTests(unittest.TestCase):
                 self.assertEqual(command[command.index("--tensor-parallel-size") :], bench.ENGINE_ARGS)
                 env = start.call_args.kwargs["env"]
                 self.assertEqual(env["HF_HUB_OFFLINE"], "1")
+                self.assertEqual(env["VLLM_PLUGINS"], "modelexpress" if loader == "modelexpress" else "")
+                for key in (
+                    "MX_MODEL_URI",
+                    "MX_METADATA_BACKEND",
+                    "MODEL_EXPRESS_URL",
+                    "MX_SERVER_ADDRESS",
+                    "MX_LOAD_PLUGIN",
+                ):
+                    self.assertNotIn(key, env)
+                self.assertEqual(report["loader"], loader)
+                self.assertEqual(report["process_start"]["model_loading_seconds"], 4.5)
+                self.assertEqual(command[command.index("--load-format") :], report["engine_args"])
+                if loader == "modelexpress":
+                    self.assertEqual(env["MX_P2P_METADATA"], "0")
+                    self.assertEqual(env["MX_INSTANT_TENSOR"], "1")
+                    self.assertEqual(
+                        report["modelexpress"], {"version": "0.8.0", "verified_strategy": "instant_tensor"}
+                    )
+                    self.assertEqual(report["engine_args"][1], "modelexpress")
+                else:
+                    self.assertNotIn("MX_P2P_METADATA", env)
+                    self.assertNotIn("modelexpress", report)
+                    self.assertEqual(report["engine_args"][1], "auto")
                 self.assertEqual(env["VLLM_USE_RUST_FRONTEND"], "1" if server == "rust" else "0")
                 self.assertEqual(report["revision"], REVISION)
                 self.assertGreaterEqual(
@@ -136,6 +181,45 @@ class TextServerTests(unittest.TestCase):
                     ],
                 )
                 self.assertEqual(api.events.count("/v1/chat/completions"), 22)
+
+    def test_requires_logged_model_load_and_positive_rank_zero_instanttensor_strategy(self):
+        for lines in (
+            [],
+            [MX_TRY, MX_COMPLETE],
+            [MODEL_TIME],
+            [MX_COMPLETE, MODEL_TIME],
+            [MX_TRY, MODEL_TIME, MX_COMPLETE],
+            [MX_COMPLETE, MX_TRY, MODEL_TIME],
+            [MX_TRY.replace("Worker 0", "Worker 1"), MX_COMPLETE, MODEL_TIME],
+            [MX_TRY, MX_COMPLETE.replace("Worker 0", "Worker 1"), MODEL_TIME],
+            [MX_TRY, "[Worker 0] Trying strategy: default", MX_COMPLETE, MODEL_TIME],
+            [MX_TRY, MX_COMPLETE, MODEL_TIME, "[Worker 0] Trying strategy: server-cache"],
+            [
+                MX_TRY,
+                MX_COMPLETE,
+                "[Worker 0] Strategy instant_tensor raised unexpected error, trying next: error",
+                MODEL_TIME,
+            ],
+            [MX_TRY, MX_COMPLETE, MODEL_TIME, "[Worker 0] Strategy instant_tensor failed, trying next: error"],
+            [MX_TRY, MX_COMPLETE, "[Worker 0] InstantTensor iterator setup failed, falling through: error", MODEL_TIME],
+        ):
+            with self.subTest(lines=lines), self.assertRaises(ValueError):
+                bench.check_load_log(io.StringIO("\n".join(lines)), "modelexpress")
+        with self.assertRaisesRegex(ValueError, "model loading time"):
+            bench.check_load_log(io.StringIO("ready"), "native")
+
+    def test_rejects_rust_or_incorrect_model_express_version_before_start(self):
+        with (
+            patch.object(bench.subprocess, "Popen") as start,
+            patch.object(bench, "version", return_value="0.8.1") as ver,
+        ):
+            with self.assertRaisesRegex(ValueError, "server python"):
+                bench.run(MODEL, REVISION, "rust", 11436, 20, "modelexpress")
+            ver.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "modelexpress==0.8.0"):
+                bench.run(MODEL, REVISION, "python", 11436, 20, "modelexpress")
+            ver.assert_called_once_with("modelexpress")
+            start.assert_not_called()
 
     def test_rejects_unverifiable_results(self):
         for attr, value in [

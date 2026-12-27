@@ -329,4 +329,12 @@ FROM vllm-runtime AS go-worker
 COPY --from=control-build /worker /usr/local/bin/logos-worker
 CMD ["/usr/local/bin/logos-worker"]
 
+# The local weight loader uses the Go control process and the same vLLM runtime as the ordinary worker.
+FROM go-worker AS worker-modelexpress
+RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
+    --mount=type=bind,source=requirements-modelexpress.lock,target=/tmp/requirements-modelexpress.lock \
+    uv pip install --no-cache --no-deps --require-hashes -r /tmp/requirements-modelexpress.lock \
+    && uv pip check
+RUN --network=none /opt/venv/bin/python -c "from modelexpress.engines.vllm.loader import MxModelLoader; assert callable(MxModelLoader.load_model)"
+
 FROM go-worker AS production
