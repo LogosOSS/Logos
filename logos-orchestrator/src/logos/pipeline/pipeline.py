@@ -623,7 +623,9 @@ class RequestPipeline:
 
     def _classify(self, request: PipelineRequest) -> "_ClassificationResult":
         """Run classification to get candidate models."""
-        policy = request.policy or ProxyPolicy()
+        # A request may carry only the thresholds it sets (the privacy limit of its team); the rest stay default.
+        policy = ProxyPolicy()
+        policy.update(request.policy or {})
 
         threshold = policy.get("threshold_privacy", "CLOUD_NOT_IN_EU_BY_US_PROVIDER")
         privacy_deployments = [

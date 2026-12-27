@@ -10,7 +10,7 @@ class _RecordingClassifier:
         self.calls = []
 
     def classify(self, user_prompt, policy, allowed=None, system=None, skip_laura=False):  # noqa: ARG002
-        self.calls.append({"skip_laura": skip_laura, "allowed": list(allowed or [])})
+        self.calls.append({"skip_laura": skip_laura, "allowed": list(allowed or []), "policy": dict(policy)})
         return [(allowed[0], 1.0, 1)] if allowed else []
 
 
@@ -122,6 +122,30 @@ async def test_skip_laura_propagates_to_classifier():
     assert classifier.calls[0]["skip_laura"] is True
     assert classifier.calls[0]["allowed"] == [27]
     assert result.success is True
+
+
+@pytest.mark.asyncio
+async def test_a_policy_with_only_a_privacy_limit_keeps_the_other_thresholds():
+    """The privacy limit of a team arrives alone; the classifier still gets every threshold."""
+    pipeline, classifier, _scheduler, _resolver = _build_pipeline()
+
+    await pipeline.process(
+        PipelineRequest(
+            payload={"messages": [{"role": "user", "content": "hi"}]},
+            headers={},
+            allowed_models=[27, 28],
+            deployments=[
+                {"model_id": 27, "provider_id": 12, "type": "logosnode", "privacy_level": "LOCAL"},
+                {"model_id": 28, "provider_id": 13, "type": "cloud", "privacy_level": "CLOUD_NOT_IN_EU_BY_US_PROVIDER"},
+            ],
+            policy={"threshold_privacy": "LOCAL"},
+        )
+    )
+
+    call = classifier.calls[0]
+    assert call["allowed"] == [27]
+    assert {"threshold_latency", "threshold_accuracy", "threshold_cost", "threshold_quality"} <= set(call["policy"])
+    assert call["policy"]["threshold_privacy"] == "LOCAL"
 
 
 @pytest.mark.asyncio
