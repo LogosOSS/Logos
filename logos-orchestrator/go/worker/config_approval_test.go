@@ -43,6 +43,36 @@ func saveConfig(t *testing.T, pg Postgres, id int64, entry ConfigEntry) ConfigEf
 	return effects
 }
 
+func TestRemoteCodeReviewResolvesUnpinnedSettingsOnEveryUpdatedWorker(t *testing.T) {
+	pg := Postgres{DB: operatorDB(t)}
+	ctx := t.Context()
+	a, b := newOperatorNode(t, pg), newOperatorNode(t, pg)
+	model := "demo/" + randomID()
+	for _, id := range []int64{a, b} {
+		ok, _, err := pg.ImportConfig(ctx, id, []ConfigEntry{modelArgs(model, "--trust_remote_code")})
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	entries, err := pg.RemoteCodeEntries(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for _, entry := range entries {
+		if entry.Model == model {
+			ids = append(ids, entry.ConfigID)
+		}
+	}
+	if len(ids) != 2 || ids[0] <= 0 || ids[1] <= 0 || ids[0] == ids[1] {
+		t.Fatal(ids)
+	}
+	effects := saveConfig(t, pg, a, approvedEntry(model, reviewedCommit))
+	if !slices.Equal(effects.config, []int64{b}) || !slices.Equal(effects.resolve, []coldKey{{a, model}, {b, model}}) {
+		t.Fatal(effects)
+	}
+}
+
 func TestRemoteCodeSaveImportSpreadAndConcurrentWithdrawal(t *testing.T) {
 	pg := Postgres{DB: operatorDB(t)}
 	ctx := t.Context()

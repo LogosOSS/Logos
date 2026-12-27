@@ -14,6 +14,7 @@ import (
 
 type RemoteEntry struct {
 	Provider int64
+	ConfigID int64
 	ConfigEntry
 }
 
@@ -22,7 +23,7 @@ type configReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-const readEntries = `SELECT provider_id, jsonb_build_object('model_name',model_name,'capability',capability,'overrides',overrides)
+const readEntries = `SELECT provider_id, id, jsonb_build_object('model_name',model_name,'capability',capability,'overrides',overrides)
  FROM node_model_config `
 
 func loadEntries(ctx context.Context, db configReader, query string, args ...any) ([]RemoteEntry, error) {
@@ -35,7 +36,7 @@ func loadEntries(ctx context.Context, db configReader, query string, args ...any
 	for rows.Next() {
 		var row RemoteEntry
 		var raw []byte
-		if err := rows.Scan(&row.Provider, &raw); err != nil {
+		if err := rows.Scan(&row.Provider, &row.ConfigID, &raw); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(raw, &row.ConfigEntry); err != nil {
@@ -262,7 +263,7 @@ func (plan ConfigPlan) applyApprovals(ctx context.Context, tx *sql.Tx, id int64,
 	for _, entry := range plan.Entries {
 		delete(removed, entry.Model)
 		old := plan.old[entry.Model]
-		if entry.allowsRemoteCode() && (!old.allowsRemoteCode() || old.pinnedCommit() != entry.pinnedCommit()) {
+		if old.pinnedCommit() != entry.pinnedCommit() || old.allowsRemoteCode() && !entry.allowsRemoteCode() {
 			changes = append(changes, RemoteEntry{Provider: id, ConfigEntry: entry})
 		}
 	}
@@ -273,17 +274,22 @@ func (plan ConfigPlan) applyApprovals(ctx context.Context, tx *sql.Tx, id int64,
 		return cmp.Compare(a.Model, b.Model)
 	})
 	for _, entry := range changes {
-		if entry.allowsRemoteCode() {
-			if err := effects.approve(ctx, tx, entry.Provider, entry.Model); err != nil {
-				return err
-			}
+		if !entry.allowsRemoteCode() {
+			// Removing trust resolves the settings notice without clearing a calibration verdict.
+			effects.resolve = append(effects.resolve, coldKey{entry.Provider, entry.Model})
+			continue
+		}
+		if err := effects.approve(ctx, tx, entry.Provider, entry.Model); err != nil {
+			return err
 		}
 	}
 	for model := range removed {
 		effects.resolve = append(effects.resolve, coldKey{id, model})
 	}
-	for model := range plan.withdrawn {
-		effects.resolve = append(effects.resolve, coldKey{model: model})
+	for model, commit := range plan.withdrawn {
+		if commit != "" {
+			effects.resolve = append(effects.resolve, coldKey{model: model})
+		}
 	}
 	return nil
 }

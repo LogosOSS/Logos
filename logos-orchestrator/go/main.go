@@ -277,6 +277,7 @@ func run(ctx context.Context) error {
 	background.Go(func() { infer.FirstTokens.Run(jobCtx) })
 	background.Go(func() { metrics.LogCluster(jobCtx, log.Default()) })
 	background.Go(func() { discover.Run(jobCtx) })
+	background.Go(func() { updates.RunPinChecks(jobCtx) })
 	background.Go(func() { updates.Run(jobCtx) })
 	background.Go(func() { benchmarks.Run(jobCtx) })
 	defer func() {

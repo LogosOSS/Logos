@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"regexp"
@@ -83,11 +84,14 @@ func approval(args []string) (commit, problem string) {
 }
 
 func (e ConfigEntry) pinnedCommit() string {
-	if commit, _ := approval(extraArgs(e.Overrides)); commit != "" {
-		return commit
+	// Validation covers both argument sources. An invalid one prevents
+	// the worker from launching and must not export approval to peers.
+	override, overrideProblem := approval(extraArgs(e.Overrides))
+	capability, capabilityProblem := approval(extraArgs(e.Capability))
+	if overrideProblem != "" || capabilityProblem != "" {
+		return ""
 	}
-	commit, _ := approval(extraArgs(e.Capability))
-	return commit
+	return cmp.Or(override, capability)
 }
 
 func (e ConfigEntry) pinErrors() []string {
@@ -125,7 +129,8 @@ func withoutApproval(args []string, removePins bool) []string {
 }
 
 func (e ConfigEntry) withdraw(commit string) (ConfigEntry, bool) {
-	if !e.allowsRemoteCode() || commit != "" && e.pinnedCommit() != commit {
+	// An unpinned flag can only withdraw other unpinned flags.
+	if !e.allowsRemoteCode() || e.pinnedCommit() != commit {
 		return e, false
 	}
 	e.Capability, e.Overrides = maps.Clone(e.Capability), maps.Clone(e.Overrides)
