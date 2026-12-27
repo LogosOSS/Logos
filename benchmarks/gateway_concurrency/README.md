@@ -1,52 +1,26 @@
 # Gateway Concurrency & Failover Benchmark
 
-Measures what the design doc for the SLO-restructure work (architecture
-meeting 2026-09-18) asks for before the inference gateway (`logos-webservice`
-`gateway/`) carries PROD traffic: how many streaming requests it can hold
-open concurrently and where that limit comes from, the added latency of the
-gateway hop, its behaviour at the concurrency limit, and whether killing one
-of 2+ replicas under real load is visible to clients.
+Measures concurrent streaming capacity, added request latency, budget admission
+and recovery after the loss of one Go gateway replica. The load generator uses
+the public inference URL through Traefik. A synthetic OpenAI-compatible cloud
+provider supplies repeatable response sizes and timings.
 
-Companion to `../per_request_overhead`, which measures the *local* path
-(orchestrator → workernode) with no concurrency. This benchmark is the
-*cloud* path (webservice gateway → cloud provider) under concurrent
-streaming load. Servlet requests and response callbacks use virtual threads. An optional I/O
-limit bounds requests and detached provider drains; the default is zero
-(no configured gateway cap). GPU capacity is separate.
+## Measurements
 
-## What is measured (and what is not)
-
-- **Measured:** the webservice's own concurrency ceiling under held-open
-  streaming responses (`logos.gateway.max-in-flight` /
-  `LOGOS_GATEWAY_MAX_IN_FLIGHT`, default 0: unlimited), added per-request latency vs. a direct call to
-  the same fake upstream, behaviour once the ceiling is crossed (graceful
-  rejection vs. hangs/crashes), and — with 2+ replicas up — whether
-  killing one is visible to clients under real concurrent load (a heavier,
-  automated version of `../../scripts/gateway-failover-demo.sh`'s light
-  polling check).
-  The ramp's headline number is **peak gateway relay tasks**, not step size.
-  Firing *n* requests at once does not mean *n* were ever concurrent: the
-  fake upstream's completion lasts about a second, so the early streams
-  close before the last ones are even admitted. The barrier that pins
-  completions open lives in the fake upstream (`/_bench/step`,
-  `/_bench/release`); the counter that reports the peak lives in each
-  webservice replica (`GatewayRelayOccupancy` around the
-  `StreamingResponseBody` callback, exposed at
-  `/internal/gateway_relay_stats`). Counting at the upstream would
-  over-count: `GatewayCloudForwarder.forward()` opens the upstream response
-  before that executor task runs, so bytes can sit buffered in the socket
-  before the response callback runs. The report reads the independent limit
-  and executor kind from replica stats; an unavailable live limit is labeled
-  as an environment/default fallback. Old JSON reports remain readable.
-  Without a configured cap, the default ramp measures 8, 64, 256, 512 and
-  1024 held responses. Set `LOGOS_BENCH_GW_STEPS` for another measured range;
-  these steps are test sizes, not deployment limits. A positive configured cap
-  rejects excess requests with HTTP 503 immediately, without a gateway queue.
-  The background task pool retains its own queue. Authentication, routing and
-  waiting for initial upstream headers also use virtual servlet threads.
-  Socket, file descriptor, memory and database pool limits still apply. Each
-  admitted request can retain a body up to 51 MiB; a cloud response pump can
-  buffer up to 8 MiB. Use a positive cap when that memory bound is required.
+- **Concurrent streaming.** The load generator fires a wave of requests. The
+  provider holds each stream open after its first chunk while the generator
+  reads `/internal/gateway_relay_stats` on every replica. The reported peak is
+  the sum of each replica's maximum number of active downstream relays.
+  On a partial or timed-out wave, replica peaks can occur at different times.
+  The report includes the wave size, completed and truncated streams, failures,
+  and the observed relay count.
+  `LOGOS_GATEWAY_MAX_IN_FLIGHT` limits in-flight requests per replica, including
+  detached provider drains. Zero means unlimited. The default ramp tests 8,
+  64, 256, 512 and 1024 streams with this setting. With a positive limit the
+  ramp reaches 1.5 times the combined configured capacity. Excess requests
+  receive HTTP 503. `LOGOS_BENCH_GW_STEPS` selects explicit test sizes.
+  The report records the capacity and executor kind reported by each replica
+  and labels capacity estimates based on the environment.
   A streaming request counts as successful only once its terminal
   `data: [DONE]` event arrives. The status line is written before the
   completion is relayed, so a stream cut off midway — what killing a
@@ -60,15 +34,15 @@ limit bounds requests and detached provider drains; the default is zero
   orchestrator, rate-limit enforcement. The first three legs also leave the
   budget out (`seed.sql` sets it to NULL so it is not what caps
   concurrency there); the budget-admission leg covers it separately.
-- **No PASS/FAIL gate.** This is the first version of this benchmark; there
-  is no baseline yet to set a threshold against (see the CI workflow). The
-  budget-admission leg can *flag* a p99 above an optional threshold.
+- **CI gates.** The workflow checks budget-admission p50 and p99 against the
+  configured thresholds. The failover gate requires successful new requests
+  after the routing allowance. Interrupted streams remain visible in the totals.
 
 ## Components
 
 | File | Role |
 |---|---|
-| `run_benchmark.py` | Director: starts the fake upstream, checks the gateway is reachable, runs all four legs, writes the report. Does **not** start `logos-webservice` itself — see Prerequisites. |
+| `run_benchmark.py` | Director: starts the fake upstream, checks the gateway is reachable, runs all four legs, writes the report. Attaches to the running Compose stack. |
 | `fake_cloud_upstream.py` | FastAPI app imitating an OpenAI-shaped `/v1/chat/completions` (streaming SSE + non-streaming), configurable per-token delay. Holds completions open under `/_bench/*` for the concurrency leg |
 | `gateway_client.py` | Shared async request helpers used by all legs; aggregates per-replica relay stats |
 | `load_generator.py` | Concurrency-ramp leg |
@@ -78,40 +52,30 @@ limit bounds requests and detached provider drains; the default is zero
 | `seed.sql` | Benchmark data (team with **NULL** rate limits/budget, cloud provider pointed at the fake upstream) — idempotent |
 | `seed_budget.sql` | Budget-leg data on top of `seed.sql`: application key **with** a budget limit, prices, and a month of `log_entry` history (default 200,000 rows, half unpriced) — idempotent |
 | `stats.py` / `report.py` | Percentile statistics, JSON + Markdown report |
-| `pr_comment.py` | Posts/updates one PR comment from the report — informational, no gate |
+| `pr_comment.py` | Posts/updates one PR comment from the report |
 
 ## Running locally
 
-Prerequisites: Docker, `uv`, Python 3.13. Same Compose database the
-webservice uses (`logos-db`) — do not seed a separate throwaway Postgres;
-the gateway would not see that data.
+Use Docker Compose, `uv` and Python 3.13. Run the following from the repository
+directory containing `docker-compose.dev.yaml`.
 
 ```bash
-cd logos
+# One webservice migrates the shared schema. Traefik sends inference to two Go replicas.
+docker compose -f docker-compose.dev.yaml up -d --build --scale logos-gateway=2 \
+  traefik logos-rate-gateway logos-db keycloak logos-webservice logos-gateway
 
-# 1. Bring up dependencies + one webservice replica (Liquibase migrates on
-#    startup). Comment out the fixed 127.0.0.1:18082:8081 host publish under
-#    logos-webservice: ports: first when you plan to scale — same caveat as
-#    scripts/gateway-failover-demo.sh.
-docker compose -f docker-compose.dev.yaml up -d --build \
-  traefik logos-rate-gateway logos-db keycloak logos-webservice
+# Wait for both gateway health checks before seeding the database and running the test.
+docker compose -f docker-compose.dev.yaml up -d --wait --scale logos-gateway=2 logos-gateway
 
-# 2. Wait until that replica has finished migrating, then scale to 2.
-#    Starting both against an empty DB races Liquibase's changelog-table
-#    creation; see the CI workflow for the full readiness loop.
-docker compose -f docker-compose.dev.yaml up -d --scale logos-webservice=2 logos-webservice
-
-# 3. Seed the Compose database the webservice is actually using.
-#    seed_budget.sql builds on seed.sql; the row count is a psql variable.
 docker exec -i logos-db psql -U postgres -d logosdb \
   < benchmarks/gateway_concurrency/seed.sql
 docker exec -i logos-db psql -U postgres -d logosdb -v bench_budget_rows=200000 \
   < benchmarks/gateway_concurrency/seed_budget.sql
 
-# 4. Point the benchmark at Traefik
+# Point the benchmark at Traefik
 export LOGOS_BENCH_GW_URL=http://localhost:18081
 
-# 5. Venv + run
+# Install the benchmark and run it
 uv venv benchmarks/gateway_concurrency/.venv
 uv pip install --python benchmarks/gateway_concurrency/.venv/bin/python --no-deps --require-hashes \
   -r benchmarks/gateway_concurrency/requirements.lock

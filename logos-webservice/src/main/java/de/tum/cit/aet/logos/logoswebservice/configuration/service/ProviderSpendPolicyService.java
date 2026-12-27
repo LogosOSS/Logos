@@ -17,7 +17,6 @@ import org.springframework.web.server.ResponseStatusException;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import de.tum.cit.aet.logos.logoswebservice.audit.AuditLogService;
-import de.tum.cit.aet.logos.logoswebservice.gateway.ProviderSpendCapService;
 
 @Service
 public class ProviderSpendPolicyService {
@@ -26,12 +25,10 @@ public class ProviderSpendPolicyService {
 
     private final NamedParameterJdbcTemplate jdbc;
     private final AuditLogService audit;
-    private final ProviderSpendCapService capService;
 
-    public ProviderSpendPolicyService(NamedParameterJdbcTemplate jdbc, AuditLogService audit, ProviderSpendCapService capService) {
+    public ProviderSpendPolicyService(NamedParameterJdbcTemplate jdbc, AuditLogService audit) {
         this.jdbc = jdbc;
         this.audit = audit;
-        this.capService = capService;
     }
 
     public Map<String, Object> get(int providerId) {
@@ -105,7 +102,7 @@ public class ProviderSpendPolicyService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("current", readPolicy(provider, month, false));
         result.put("scheduled", readPolicy(provider, month.plusMonths(1), true));
-        result.put("charged_usd", capService.recordedCosts(provider, month).movePointLeft(8));
+        result.put("charged_usd", recordedCosts(provider, month).movePointLeft(8));
         return result;
     }
 
@@ -145,5 +142,16 @@ public class ProviderSpendPolicyService {
         if (!Boolean.TRUE.equals(exists)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Cloud provider not found");
         }
+    }
+
+    private BigDecimal recordedCosts(int provider, LocalDate month) {
+        return jdbc.queryForObject("""
+            SELECT COALESCE(SUM(settled_cost_micro_cents), 0)
+              FROM log_entry
+             WHERE provider_id = :provider AND timestamp_request >= :start AND timestamp_request < :end
+               AND cost_finalized AND settled_cost_micro_cents > 0
+               AND result_status IN ('success', 'error', 'timeout')
+            """, Map.of("provider", provider, "start", month.atStartOfDay().atOffset(ZoneOffset.UTC),
+                "end", month.plusMonths(1).atStartOfDay().atOffset(ZoneOffset.UTC)), BigDecimal.class);
     }
 }

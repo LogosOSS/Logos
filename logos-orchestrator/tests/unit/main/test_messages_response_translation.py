@@ -79,7 +79,7 @@ async def test_sync_response_is_returned_as_an_anthropic_message(monkeypatch):
     monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
 
     response = await main._sync_response(
-        CLOUD_CONTEXT, MESSAGES_BODY, 70, 12, 27, -1, {"policy": "ok"}, request_path="v1/messages"
+        CLOUD_CONTEXT, MESSAGES_BODY, 70, 12, 27, {"policy": "ok"}, request_path="v1/messages"
     )
     body = json.loads(response.body)
 
@@ -113,7 +113,7 @@ async def test_sync_error_is_returned_in_the_anthropic_error_shape(monkeypatch):
     monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
 
     response = await main._sync_response(
-        CLOUD_CONTEXT, MESSAGES_BODY, 71, 12, 27, -1, {"policy": "ok"}, request_path="v1/messages"
+        CLOUD_CONTEXT, MESSAGES_BODY, 71, 12, 27, {"policy": "ok"}, request_path="v1/messages"
     )
     body = json.loads(response.body)
 
@@ -142,7 +142,7 @@ async def test_streaming_response_is_rewritten_while_the_ledger_sees_openai(monk
     monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
 
     response = await main._streaming_response(
-        CLOUD_CONTEXT, MESSAGES_BODY, 72, 12, 27, -1, {"policy": "ok"}, request_path="v1/messages"
+        CLOUD_CONTEXT, MESSAGES_BODY, 72, 12, 27, {"policy": "ok"}, request_path="v1/messages"
     )
     body = await _read_stream_response(response)
     events = _events(body)
@@ -198,7 +198,7 @@ async def test_midstream_failure_is_reported_as_an_anthropic_error_event(monkeyp
     monkeypatch.setattr(main, "_pipeline", ExplodingPipeline(pipeline), raising=False)
 
     response = await main._streaming_response(
-        CLOUD_CONTEXT, MESSAGES_BODY, 73, 12, 27, -1, {"policy": "ok"}, request_path="v1/messages"
+        CLOUD_CONTEXT, MESSAGES_BODY, 73, 12, 27, {"policy": "ok"}, request_path="v1/messages"
     )
     body = await _read_stream_response(response)
     events = _events(body)
@@ -221,7 +221,7 @@ async def test_pre_stream_error_is_returned_in_the_anthropic_error_shape(monkeyp
     monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
 
     response = await main._streaming_response(
-        CLOUD_CONTEXT, MESSAGES_BODY, 74, 12, 27, -1, {"policy": "ok"}, request_path="v1/messages"
+        CLOUD_CONTEXT, MESSAGES_BODY, 74, 12, 27, {"policy": "ok"}, request_path="v1/messages"
     )
     body = json.loads(response.body)
 

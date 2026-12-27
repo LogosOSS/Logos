@@ -25,6 +25,9 @@ import de.tum.cit.aet.logos.logoswebservice.configuration.ModelNotOnHuggingFaceE
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ModelLicenseResponse;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ModelRequestsResponse;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.RequestedModelResponse;
+import de.tum.cit.aet.logos.logoswebservice.configuration.dto.TeamModelLicenseResponse;
+import de.tum.cit.aet.logos.logoswebservice.configuration.dto.TeamModelRequestsResponse;
+import de.tum.cit.aet.logos.logoswebservice.configuration.dto.TeamRequestedModelResponse;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.ModelLicenseApproval;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.RequestedModel;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.RequestedModelVote;
@@ -34,7 +37,9 @@ import de.tum.cit.aet.logos.logoswebservice.configuration.repository.ModelReposi
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.RequestedModelRepository;
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.RequestedModelVoteRepository;
 import de.tum.cit.aet.logos.logoswebservice.identity.entity.Role;
+import de.tum.cit.aet.logos.logoswebservice.identity.entity.Team;
 import de.tum.cit.aet.logos.logoswebservice.identity.repository.TeamMemberRepository;
+import de.tum.cit.aet.logos.logoswebservice.identity.repository.TeamRepository;
 import de.tum.cit.aet.logos.logoswebservice.notifications.dto.NotificationTargetDTO;
 import de.tum.cit.aet.logos.logoswebservice.notifications.entity.NotificationType;
 import de.tum.cit.aet.logos.logoswebservice.notifications.service.NotificationService;
@@ -77,8 +82,9 @@ import de.tum.cit.aet.logos.logoswebservice.orchestrator.OrchestratorHfReachabil
  * Every vote names the team the model is wanted for; the first team to ask is
  * recorded on the row ({@code first_requesting_team}) and never overwritten —
  * later votes from other teams count toward the total, they just do not
- * change who requested first. That team's app admin is the one who accepts a
- * gated model's license agreement.
+ * change who requested first. That team's app admin is the one who accepts
+ * the license of a non-gated model (see the deployment-setting paragraph
+ * below); gated models stay with the Logos admin.
  *
  * The license itself — the SPDX expression the model's Hugging Face card
  * declares plus the license file's text, and the acceptable-use policy file
@@ -99,11 +105,16 @@ import de.tum.cit.aet.logos.logoswebservice.orchestrator.OrchestratorHfReachabil
  * it.
  *
  * The deployment setting REQUIRE_LOGOS_ADMIN_LICENSE_APPROVAL (an environment
- * variable, true while unset) decides whether that acceptance is part of the
- * flow at all. While it is false, a non-gated model's license is reference
- * material: the listing reports the setting so the user interface can offer
- * the text read-only, and recording an acceptance for such a model is
- * refused. Gated models keep their handling either way.
+ * variable, true while unset) decides who accepts a non-gated model's
+ * license. While it is true, the Logos admin accepts it globally first and
+ * the requesting team's app admin accepts it per team after — the team's
+ * listing reports the setting so the user interface can show the waiting
+ * state until the global acceptance exists. While it is false, the team's
+ * app admin is the only one who accepts it: the Logos admin's listing offers
+ * the text read-only and recording the global acceptance is refused. Gated
+ * models keep their handling either way: the Logos admin grants access on
+ * Hugging Face, and the global acceptance is recorded when the repository
+ * becomes readable.
  */
 @Service
 public class RequestedModelService {
@@ -152,6 +163,7 @@ public class RequestedModelService {
     private final ModelRepository modelRepository;
     private final ModelAliasRepository modelAliasRepository;
     private final TeamMemberRepository teamMemberRepository;
+    private final TeamRepository teamRepository;
     private final ModelLicenseApprovalRepository licenseApprovalRepository;
     private final OrchestratorHfReachabilityClient hfReachabilityClient;
     private final OrchestratorHfLicenseClient hfLicenseClient;
@@ -169,6 +181,7 @@ public class RequestedModelService {
                                  ModelRepository modelRepository,
                                  ModelAliasRepository modelAliasRepository,
                                  TeamMemberRepository teamMemberRepository,
+                                 TeamRepository teamRepository,
                                  ModelLicenseApprovalRepository licenseApprovalRepository,
                                  OrchestratorHfReachabilityClient hfReachabilityClient,
                                  OrchestratorHfLicenseClient hfLicenseClient,
@@ -181,6 +194,7 @@ public class RequestedModelService {
         this.modelRepository = modelRepository;
         this.modelAliasRepository = modelAliasRepository;
         this.teamMemberRepository = teamMemberRepository;
+        this.teamRepository = teamRepository;
         this.licenseApprovalRepository = licenseApprovalRepository;
         this.hfReachabilityClient = hfReachabilityClient;
         this.hfLicenseClient = hfLicenseClient;
@@ -323,10 +337,12 @@ public class RequestedModelService {
                 throw new ModelAlreadyAvailableException("This model is already available in Logos.");
             }
             requestedModelRepository.lockRequestedModelsNamespace(REQUESTED_MODELS_NAMESPACE_LOCK_KEY);
+            final boolean[] created = { false };
             RequestedModel model = requestedModelRepository.findByNameIgnoreCase(normalized).orElseGet(() -> {
-                RequestedModel created = new RequestedModel();
-                created.setName(normalized);
-                return created;
+                created[0] = true;
+                RequestedModel fresh = new RequestedModel();
+                fresh.setName(normalized);
+                return fresh;
             });
             // The precheck just answered: record its gating verdict with the
             // row.
@@ -366,6 +382,15 @@ public class RequestedModelService {
                 // recheck's flagged set, so the recheck would never see this
                 // transition.
                 licenseApprovalRepository.recordGlobalApprovalIfAbsent(model.getId());
+                // The admins' "go request access" task is done: close the
+                // gated-model request notifications for this model for all of
+                // them, not only the voter who just cleared the gate.
+                notificationService.resolveGatedRequests(normalized);
+                // The gate cleared through this vote, so the model is non-gated
+                // now: its requesting team's app admins review the license.
+                if (model.getFirstRequestingTeam() != null) {
+                    publishTeamLicenseReview(normalized, model.getFirstRequestingTeam());
+                }
             }
 
             if (gated && !Boolean.TRUE.equals(previousGated)) {
@@ -379,6 +404,21 @@ public class RequestedModelService {
                     "Gated model " + normalized + " has been requested.",
                     Map.of("model", normalized),
                     List.of(NotificationTargetDTO.role(Role.LOGOS_ADMIN)));
+            }
+            if (!gated && created[0]) {
+                // A new non-gated request: its license is readable now. While the
+                // deployment requires the Logos admin's acceptance they review it
+                // first; otherwise the requesting team's app admins do directly.
+                if (requireAdminLicenseApproval) {
+                    notificationService.publish(
+                        NotificationType.model_license_review,
+                        "License review requested",
+                        "Review and accept the license of " + normalized + ".",
+                        Map.of("model", normalized),
+                        List.of(NotificationTargetDTO.role(Role.LOGOS_ADMIN)));
+                } else {
+                    publishTeamLicenseReview(normalized, teamId);
+                }
             }
 
             if (!voteRepository.existsByRequestedModelIdAndUserId(model.getId(), userId)) {
@@ -422,13 +462,31 @@ public class RequestedModelService {
             .ifPresent(voteRepository::delete);
         if (voteRepository.countByRequestedModelId(model.getId()) == 0) {
             // The row goes, and with it its license acceptance (the foreign
-            // key cascades), so the response reports the row as it was.
+            // key cascades), so the response reports the row as it was. The
+            // license-review notices outlive the row but stop asking: resolve
+            // them while the model is still readable, history preserved.
+            notificationService.resolveLicenseReviewsForModel(model.getName());
             requestedModelRepository.delete(model);
             return new RequestedModelResponse(
                 model.getId(), model.getName(), 0, false, model.getIsGated(), model.getFirstRequestingTeam(),
                 licenseStatusOf(model), false);
         }
         return toResponse(model, (int) voteRepository.countByRequestedModelId(model.getId()), false);
+    }
+
+    /**
+     * Remove the request data of a requested model while keeping its license
+     * record. Once a model is served by Logos the request is obsolete, but the
+     * license text, use policy and the acceptance rows stay as the audit trail
+     * of the agreement, so only the votes go: the registry row — which carries
+     * the license data and is what the acceptances point at — is retained.
+     *
+     * @return the number of votes removed
+     */
+    @Transactional
+    public int deleteRequestData(Integer requestedModelId) {
+        RequestedModel model = requireModel(requestedModelId);
+        return voteRepository.deleteByRequestedModelId(model.getId());
     }
 
     /**
@@ -517,6 +575,16 @@ public class RequestedModelService {
                 // The token can read the repository now, so its license is
                 // readable for the first time — fetch it (best effort).
                 fetchAndStoreLicense(model);
+                // The admins' "go request access" task is done: close the
+                // gated-model request notifications for this model for all of
+                // them, not only the admin whose action cleared the gate.
+                notificationService.resolveGatedRequests(model.getName());
+                // The gate is cleared because the Logos admin's Hugging Face
+                // access took effect, so the model is non-gated now: its
+                // requesting team's app admins review the license.
+                if (model.getFirstRequestingTeam() != null) {
+                    publishTeamLicenseReview(model.getName(), model.getFirstRequestingTeam());
+                }
             }
         }
         return cleared;
@@ -646,6 +714,9 @@ public class RequestedModelService {
     public ModelLicenseResponse approveLicense(Integer modelId, Integer userId) {
         requireUser(userId);
         RequestedModel model = requireModel(modelId);
+        // Hold the model's lock across the team-acceptance check and the
+        // publication below, so a concurrent team acceptance is seen.
+        requestedModelRepository.lockRequestedModel(modelId);
         if (!requireAdminLicenseApproval && !Boolean.TRUE.equals(model.getIsGated())) {
             throw new IllegalArgumentException(
                 "The license agreement of a non-gated model is not accepted in Logos — it is "
@@ -664,6 +735,18 @@ public class RequestedModelService {
         approval.setUserId(userId);
         approval.setApprovedAt(OffsetDateTime.now());
         licenseApprovalRepository.save(approval);
+        if (!Boolean.TRUE.equals(model.getIsGated())) {
+            // The global acceptance is recorded: the admins' review is done, and
+            // the requesting team's app admins can now accept for the team.
+            notificationService.resolveModelLicenseReviews(model.getName());
+            Integer teamId = model.getFirstRequestingTeam();
+            // A repeated acceptance must not re-ask a team that already
+            // accepted; the check and the publication share the model lock.
+            if (teamId != null
+                && !licenseApprovalRepository.existsByRequestedModelIdAndTeamId(modelId, teamId)) {
+                publishTeamLicenseReview(model.getName(), teamId);
+            }
+        }
         return license(modelId);
     }
 
@@ -676,8 +759,201 @@ public class RequestedModelService {
     @Transactional
     public ModelLicenseResponse revokeLicense(Integer modelId) {
         RequestedModel model = requireModel(modelId);
+        // Hold the model's lock across the delete so a concurrent team
+        // acceptance cannot slip a row in after the global one is gone.
+        requestedModelRepository.lockRequestedModel(modelId);
         licenseApprovalRepository.deleteByRequestedModelId(modelId);
         return license(modelId);
+    }
+
+    /**
+     * The requested models the given team asked for first — the ones whose
+     * license that team's app admin handles (see the class javadoc) —
+     * most-voted first, alongside the deployment setting. Each entry carries
+     * the license state, whether the team already accepted it, and whether
+     * the Logos admin's global acceptance exists (while the setting is true,
+     * the gate for the team's acceptance).
+     *
+     * @throws IllegalArgumentException when the caller is not the team's app admin
+     */
+    public TeamModelRequestsResponse listTeamRequests(Integer teamId, Integer userId) {
+        requireTeamAppAdmin(teamId, userId);
+
+        Set<String> available = modelRepository.findAll().stream()
+            .map(model -> model.getName().toLowerCase(Locale.ROOT))
+            .collect(java.util.stream.Collectors.toCollection(HashSet::new));
+        modelAliasRepository.findAll().stream()
+            .map(alias -> alias.getAlias().toLowerCase(Locale.ROOT))
+            .forEach(available::add);
+
+        Map<Integer, Long> voteCounts = new HashMap<>();
+        for (RequestedModelVote vote : voteRepository.findAll()) {
+            voteCounts.merge(vote.getRequestedModelId(), 1L, Long::sum);
+        }
+        // The acceptances from one scan: the Logos admin's global rows
+        // (team_id IS NULL) and, per model, the ids of the accepting teams.
+        List<ModelLicenseApproval> approvals = licenseApprovalRepository.findAll();
+        Set<Integer> globalApprovals = approvals.stream()
+            .filter(approval -> approval.getTeamId() == null)
+            .map(ModelLicenseApproval::getRequestedModelId)
+            .collect(Collectors.toSet());
+        Map<Integer, Set<Integer>> teamApprovalsByModel = approvals.stream()
+            .filter(approval -> approval.getTeamId() != null)
+            .collect(Collectors.groupingBy(ModelLicenseApproval::getRequestedModelId,
+                Collectors.mapping(ModelLicenseApproval::getTeamId, Collectors.toSet())));
+
+        List<TeamRequestedModelResponse> models = requestedModelRepository.findAll().stream()
+            .filter(model -> teamId.equals(model.getFirstRequestingTeam()))
+            .filter(model -> !available.contains(model.getName().toLowerCase(Locale.ROOT)))
+            .map(model -> new TeamRequestedModelResponse(
+                model.getId(),
+                model.getName(),
+                voteCounts.getOrDefault(model.getId(), 0L).intValue(),
+                model.getIsGated(),
+                licenseStatusOf(model),
+                teamApprovalsByModel.getOrDefault(model.getId(), Set.of()).contains(teamId),
+                globalApprovals.contains(model.getId())))
+            .sorted(Comparator
+                .comparingInt(TeamRequestedModelResponse::requestCount).reversed()
+                .thenComparing(TeamRequestedModelResponse::name, String.CASE_INSENSITIVE_ORDER))
+            .toList();
+        return new TeamModelRequestsResponse(models, requireAdminLicenseApproval);
+    }
+
+    /**
+     * The license of a model this team requested, as the team's acceptance
+     * dialog renders it: the agreement text, the team's own acceptance
+     * ({@code approved}/{@code approvedAt}) and whether the Logos admin's
+     * global acceptance exists ({@code adminApproved}).
+     *
+     * @throws IllegalArgumentException when the caller is not the team's app
+     *     admin, or the model is unknown or not the one this team asked for
+     *     first
+     */
+    @Transactional(readOnly = true)
+    public TeamModelLicenseResponse teamLicense(Integer teamId, Integer modelId, Integer userId) {
+        requireTeamAppAdmin(teamId, userId);
+        RequestedModel model = requireTeamModel(teamId, modelId);
+        ModelLicenseApproval approval = licenseApprovalRepository
+            .findByRequestedModelIdAndTeamId(modelId, teamId)
+            .orElse(null);
+        return new TeamModelLicenseResponse(
+            licenseStatusOf(model),
+            model.getLicenseId(),
+            model.getLicenseText(),
+            model.getUsePolicyFile(),
+            model.getUsePolicyText(),
+            approval != null,
+            approval == null ? null : approval.getApprovedAt(),
+            licenseApprovalRepository.existsByRequestedModelIdAndTeamIdIsNull(modelId));
+    }
+
+    /**
+     * Record the team's app-admin acceptance of the model's license — the
+     * per-team row next to the Logos admin's global one.
+     *
+     * Only the team that first requested the model accepts it, and only its
+     * app admin (a team owner): the deployment bypasses the Logos admin
+     * entirely while the setting is false, and — while it is true — the team
+     * accepts only after the Logos admin's global acceptance exists. Gated
+     * models are not accepted by teams at all: the Logos admin handles them.
+     * Only a model whose license exists can be accepted — the dialog offers
+     * the control only then, this is the backstop. Accepting while already
+     * accepted refreshes who and when; the audit trail is the row, not a
+     * flag.
+     *
+     * @throws IllegalArgumentException when the caller is not the team's app
+     *     admin, the model is unknown or not the one this team asked for
+     *     first, it is gated, no license exists to accept, or the Logos
+     *     admin's acceptance is still missing while the deployment requires
+     *     it
+     */
+    @Transactional
+    public TeamModelLicenseResponse approveTeamLicense(Integer teamId, Integer modelId, Integer userId) {
+        requireTeamAppAdmin(teamId, userId);
+        RequestedModel model = requireTeamModel(teamId, modelId);
+        // Hold the model's lock across the check and the write so a concurrent
+        // global revocation cannot remove the acceptance this row depends on
+        // between the two, leaving a team acceptance with no global one.
+        requestedModelRepository.lockRequestedModel(modelId);
+        if (Boolean.TRUE.equals(model.getIsGated())) {
+            throw new IllegalArgumentException(
+                "The license agreement of a gated model is accepted by the Logos admin, not by a team.");
+        }
+        if (requireAdminLicenseApproval
+            && !licenseApprovalRepository.existsByRequestedModelIdAndTeamIdIsNull(modelId)) {
+            throw new IllegalArgumentException(
+                "The license agreement cannot be accepted before the Logos admin's acceptance.");
+        }
+        if (!LICENSE_STATUS_AVAILABLE.equals(licenseStatusOf(model))) {
+            throw new IllegalArgumentException(
+                "The license agreement cannot be accepted: no license information is available for this model yet.");
+        }
+        ModelLicenseApproval approval = licenseApprovalRepository
+            .findByRequestedModelIdAndTeamId(modelId, teamId)
+            .orElseGet(ModelLicenseApproval::new);
+        if (approval.getId() == null) {
+            approval.setRequestedModelId(modelId);
+            approval.setTeamId(teamId);
+        }
+        approval.setUserId(userId);
+        approval.setApprovedAt(OffsetDateTime.now());
+        licenseApprovalRepository.save(approval);
+        // The team's acceptance is recorded: the rest of the team's app admins
+        // no longer need to act, offline included.
+        notificationService.resolveTeamLicenseReviews(model.getName(), teamId);
+        return teamLicense(teamId, modelId, userId);
+    }
+
+    /** Notify the requesting team's app admins that a model's license awaits their acceptance. */
+    private void publishTeamLicenseReview(String modelName, Integer teamId) {
+        List<Integer> owners = teamMemberRepository.findActiveOwnerIds(teamId);
+        if (owners.isEmpty()) {
+            return;
+        }
+        String teamName = teamRepository.findById(teamId).map(Team::getName).orElse(null);
+        String body = teamName == null
+            ? "Review and accept the license of " + modelName + " for your team."
+            : "Review and accept the license of " + modelName + " for your team " + teamName + ".";
+        notificationService.publish(
+            NotificationType.team_model_license_review,
+            "License review requested",
+            body,
+            Map.of("model", modelName, "team_id", teamId),
+            owners.stream().map(NotificationTargetDTO::user).toList());
+    }
+
+    /**
+     * The model a team license call targets: it must exist and be one this
+     * team asked for first — only that team's app admin accepts its license.
+     */
+    private RequestedModel requireTeamModel(Integer teamId, Integer modelId) {
+        RequestedModel model = requireModel(modelId);
+        if (!teamId.equals(model.getFirstRequestingTeam())) {
+            throw new IllegalArgumentException(
+                "Only the team that first requested a model accepts its license.");
+        }
+        return model;
+    }
+
+    /**
+     * A team's license is accepted by its app admin — a team owner. The
+     * deployment deliberately bypasses the Logos admin for this step, so the
+     * check is ownership, not a role: a Logos admin who is not an owner of
+     * the team cannot accept for it.
+     *
+     * @throws IllegalArgumentException when no team is given or the caller is
+     *     not an owner of it
+     */
+    private void requireTeamAppAdmin(Integer teamId, Integer userId) {
+        if (teamId == null) {
+            throw new IllegalArgumentException("A team is required.");
+        }
+        requireUser(userId);
+        if (!teamMemberRepository.isOwner(teamId, userId)) {
+            throw new IllegalArgumentException(
+                "Only the app admin of the requesting team can accept its model licenses.");
+        }
     }
 
     private RequestedModel requireModel(Integer modelId) {

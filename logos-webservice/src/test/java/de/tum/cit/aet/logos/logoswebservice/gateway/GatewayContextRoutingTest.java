@@ -24,24 +24,16 @@ class GatewayContextRoutingTest {
         MockHttpServletRequest request = request();
         request.addHeader(header, "shop-a");
 
-        assertThat(InferenceGatewayController.requiresOrchestratorPolicy(request, "gpt-4o")).isTrue();
+        assertThat(InferenceGatewayController.requiresOrchestrator(request, "gpt-4o")).isTrue();
     }
 
     @Test
     void withoutAContextHeaderACloudModelMayGoDirect() {
-        assertThat(InferenceGatewayController.requiresOrchestratorPolicy(request(), "gpt-4o")).isFalse();
-    }
-
-    @Test
-    void aPolicyHeaderStillKeepsTheRequestOnTheOrchestrator() {
-        MockHttpServletRequest request = request();
-        request.addHeader("policy", "1");
-
-        assertThat(InferenceGatewayController.requiresOrchestratorPolicy(request, "gpt-4o")).isTrue();
+        assertThat(InferenceGatewayController.requiresOrchestrator(request(), "gpt-4o")).isFalse();
     }
 
     @Test
     void logosVModelsStillStayOnTheOrchestrator() {
-        assertThat(InferenceGatewayController.requiresOrchestratorPolicy(request(), "logos-v2")).isTrue();
+        assertThat(InferenceGatewayController.requiresOrchestrator(request(), "logos-v2")).isTrue();
     }
 }

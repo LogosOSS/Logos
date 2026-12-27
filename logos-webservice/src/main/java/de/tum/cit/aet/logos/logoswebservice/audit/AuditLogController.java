@@ -43,4 +43,15 @@ public class AuditLogController {
         }
         return ResponseEntity.ok(service.list(teamId, beforeId, limit));
     }
+
+    /**
+     * The license acceptances (texts, scope, actor, date) for the audit log's
+     * license section. Read-only and Logos-admin only: the license texts and
+     * who accepted them are administrative data.
+     */
+    @GetMapping("/audit-log/licenses")
+    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
+    public ResponseEntity<java.util.List<LicenseAcceptanceRow>> licenses() {
+        return ResponseEntity.ok(service.licenseAcceptances());
+    }
 }

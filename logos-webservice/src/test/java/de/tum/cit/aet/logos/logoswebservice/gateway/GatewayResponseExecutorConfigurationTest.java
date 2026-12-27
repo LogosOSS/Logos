@@ -74,7 +74,7 @@ class GatewayResponseExecutorConfigurationTest {
         when(auth.requireActiveKey(any())).thenAnswer(invocation -> {
             requests.add(Thread.currentThread());
             return new GatewayKey(1, "lg-test", "k", ApiKeyType.developer,
-                1, null, "test", false, null, 0, "BILLING");
+                1, null, "test", false, null, "BILLING");
         });
         ConcurrentLinkedQueue<Thread> callbacks = new ConcurrentLinkedQueue<>();
         doAnswer(invocation -> {
@@ -167,7 +167,7 @@ class GatewayResponseExecutorConfigurationTest {
             headersAtAdmission.add(String.valueOf(response.getHeader("X-Content-Type-Options"))
                 + "|" + response.getHeader("X-Frame-Options"));
             return new GatewayKey(1, "lg-test", "k", ApiKeyType.developer,
-                1, null, "test", false, null, 0, "BILLING");
+                1, null, "test", false, null, "BILLING");
         });
         int port = context.getEnvironment().getRequiredProperty("local.server.port", Integer.class);
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/models"))

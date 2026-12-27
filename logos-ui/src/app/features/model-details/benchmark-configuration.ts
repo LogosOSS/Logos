@@ -179,7 +179,7 @@ export function servingCommand(benchmark: ModelProviderBenchmark): string | null
   return typeof command === 'string' && command.trim() ? command.trim() : null;
 }
 
-function servingConfiguration(configuration: Record<string, unknown>): Record<string, unknown> {
+export function servingConfiguration(configuration: Record<string, unknown>): Record<string, unknown> {
   const value = first(configuration, [
     ['serving'],
     ['serving_configuration'],

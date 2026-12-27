@@ -41,7 +41,7 @@ async def test_retry_selects_current_lane_only_before_any_output(monkeypatch, pa
         raising=False,
     )
     response = await main._streaming_response(
-        _context("logosnode"), dict(PAYLOAD), 42, 12, 27, -1, {}, _scheduling("logosnode")
+        _context("logosnode"), dict(PAYLOAD), 42, 12, 27, {}, _scheduling("logosnode")
     )
     if partial or not available:
         with pytest.raises(LogosNodeCommandError):

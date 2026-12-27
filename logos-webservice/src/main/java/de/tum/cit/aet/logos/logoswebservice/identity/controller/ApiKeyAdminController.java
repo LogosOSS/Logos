@@ -32,17 +32,24 @@ public class ApiKeyAdminController {
         if (Role.APP_ADMIN.matches(auth.role()) && !service.isTeamOwner(teamId, auth.userId())) {
             return ResponseEntity.status(403).body(Map.of("detail", "Team owner access required"));
         }
-        String env = ApiKeyAdminService.normalizeEnvironmentName(body.environment());
+        Optional<ApiKeyEnvironment> type = ApiKeyEnvironment.parse(body.environmentType());
+        if (type.isEmpty()) {
+            return ResponseEntity.status(400).body(Map.of("detail", ApiKeyAdminService.ENVIRONMENT_TYPE_ERROR));
+        }
+        boolean nameGiven = body.environment() != null && !body.environment().isBlank();
+        // An empty name is generated from the type; a given one is used as typed.
+        String env = nameGiven
+            ? ApiKeyAdminService.normalizeEnvironmentName(body.environment())
+            : service.generateEnvironmentName(teamId, type.get());
         if (env == null) {
             return ResponseEntity.status(400).body(Map.of("detail", ApiKeyAdminService.ENVIRONMENT_NAME_ERROR));
         }
-        if (ApiKeyEnvironment.parse(body.environmentType()).isEmpty()) {
-            return ResponseEntity.status(400).body(Map.of("detail", ApiKeyAdminService.ENVIRONMENT_TYPE_ERROR));
-        }
-        if (service.duplicateAppKeyExists(teamId, env)) {
+        if (nameGiven && service.duplicateAppKeyExists(teamId, env)) {
             return ResponseEntity.status(400).body(Map.of("detail",
                 "An active application key for environment '" + env + "' already exists in this team."));
         }
+        body = new CreateAppKeyRequestDTO(body.name(), body.keyType(), env, body.environmentType(), body.log(),
+            body.settings(), body.useCustomPermissions());
         return ResponseEntity.ok(service.createAppKey(teamId, body));
     }
 

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <!-- A lane that does not come back is tried again until an operator unloads
+         it. The orchestrator no longer records a status, a last error or a
+         notification time for it. -->
+    <changeSet id="138-lane-displacement-trim" author="LogosOSS">
+        <sql>
+            ALTER TABLE lane_displacements
+                DROP COLUMN IF EXISTS status,
+                DROP COLUMN IF EXISTS last_error,
+                DROP COLUMN IF EXISTS notified_at;
+        </sql>
+        <rollback>
+            <sql>
+                ALTER TABLE lane_displacements
+                    ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'failed')),
+                    ADD COLUMN IF NOT EXISTS last_error TEXT,
+                    ADD COLUMN IF NOT EXISTS notified_at TIMESTAMPTZ;
+            </sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

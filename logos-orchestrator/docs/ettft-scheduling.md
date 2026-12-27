@@ -4,7 +4,7 @@
 
 Multi-model inference on VRAM-constrained hardware creates a fundamental tension: **classification accuracy** (choosing the right model for the task) and **infrastructure responsiveness** (choosing a model that can serve the request quickly) are competing objectives.
 
-A classification layer scores models by task suitability — policy compliance, token budget matching, pedagogical ranking. But it is **infrastructure-blind**: it cannot know whether the top-ranked model is loaded in GPU memory (0s latency), sleeping with weights retained (2.5s wake), or entirely cold (45s load from disk requiring VRAM eviction).
+A classification layer scores models by task suitability — privacy compliance, token budget matching, pedagogical ranking. But it is **infrastructure-blind**: it cannot know whether the top-ranked model is loaded in GPU memory (0s latency), sleeping with weights retained (2.5s wake), or entirely cold (45s load from disk requiring VRAM eviction).
 
 The naive approach — always serving the classification winner — degrades into pathological behavior under VRAM contention. When 3 models compete for 2 GPU slots, the classifier's top choice is cold ~33% of the time, producing 45-second delays even when an equally-suitable model is already warm.
 

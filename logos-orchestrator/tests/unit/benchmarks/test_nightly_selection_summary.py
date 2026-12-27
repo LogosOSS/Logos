@@ -4,6 +4,7 @@ from unittest.mock import Mock
 import pytest
 
 from logos.benchmarks import nightly_store
+from logos.benchmarks.optimization import SELECTION_POLICY
 
 
 def measurement(identifier, workload, throughput, baseline_id=None):
@@ -55,6 +56,37 @@ def test_selection_summary_has_no_winner_when_no_measurement_is_available(monkey
         "best_eligible": None,
         "comparisons": [],
     }
+
+
+def test_current_winners_follow_latency_and_keep_length_warnings_and_historical_results():
+    legacy = measurement(9, "w", 900, baseline_id=9)
+    baseline = measurement(10, "w", 80, baseline_id=10)
+    faster = measurement(11, "w", None, baseline_id=10)
+    bad_tail = measurement(12, "w", 110, baseline_id=10)
+    for row, median, tail in ((baseline, 500, 1000), (faster, 420, 1000), (bad_tail, 380, 1001)):
+        row["configuration"]["nightly"]["selection_policy"] = SELECTION_POLICY
+        row["metrics"]["request_latency_ms"]["successful"]["percentiles"].update(p50=median, p95=tail)
+    faster["metrics"]["replay_samples"][0]["output_tokens"] = 70
+    summary = nightly_store._summarize([bad_tail, faster, baseline, legacy], "w", 11)
+    assert summary["best_observed"]["benchmark_id"] == 12
+    assert summary["best_observed"]["issues"] == ["p95 request latency increased from 1000 to 1001 ms"]
+    winner = summary["best_eligible"]
+    assert (winner["benchmark_id"], winner["throughput"], winner["issues"]) == (11, None, [])
+    assert winner["length_mismatches"] == 1
+    assert winner["length_changes"] == [
+        {"request_number": 1, "baseline_tokens": 100, "trial_tokens": 70, "change_percent": -30}
+    ]
+    assert winner["median_latency_ms"] == 420 and winner["baseline_median_latency_ms"] == 500
+    assert summary["comparisons"][-1]["issues"] == []
+
+
+@pytest.mark.parametrize("old_issues", [[], ["2 answer lengths differ by more than 20% from baseline"]])
+def test_historical_outcome_survives_its_baseline_leaving_the_recent_results(old_issues):
+    past = measurement(150, "w", 55, baseline_id=10)
+    past["configuration"]["nightly"].update(selection_issues=old_issues, eligible_for_selection=not old_issues)
+    summary = nightly_store._summarize([past], "w", None)
+    assert summary["best_observed"]["issues"] == old_issues
+    assert bool(summary["best_eligible"]) is (not old_issues)
 
 
 def test_several_pairs_are_summarized_from_one_query(monkeypatch):

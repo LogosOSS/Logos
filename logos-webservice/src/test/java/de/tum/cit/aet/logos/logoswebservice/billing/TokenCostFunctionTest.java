@@ -122,6 +122,63 @@ class TokenCostFunctionTest {
     // -------------------------------------------------------- price_usage
 
     @Test
+    void combinesChatAndMeasuredImageModalitiesOnlyWhenBothCanBePriced() {
+        int provider = seedCloudProvider("azure");
+        int chat = seedModel();
+        int image = seedModel();
+        String chatUsage = """
+            {"prompt_tokens":515,"completion_tokens":96}
+            """;
+        String tool = """
+            {"prompt_tokens":57,"completion_tokens":458,"completion_image_tokens":272,"billed_output_images":1}
+            """;
+        String sql = "SELECT logos_price_image_request(?, ?, '2026-01-01'::timestamptz, 'default', ?::jsonb, ?, ?::jsonb)";
+        seedPrice(chat, provider, "billed_input_uncached", "token", 0, "default", 200000, "2025-01-01");
+        seedPrice(chat, provider, "billed_output_text", "token", 0, "default", 800000, "2025-01-01");
+        seedPrice(image, provider, "billed_input_uncached", "token", 0, "default", 500000, "2025-01-01");
+        seedPrice(image, provider, "billed_output_image_tokens", "token", 0, "default", 3200000, "2025-01-01");
+        assertThat(jdbc.queryForObject(sql, Long.class, chat, provider, chatUsage, image, tool)).isNull();
+        seedPrice(image, provider, "billed_output_text", "token", 0, "default", 1000000, "2025-01-01");
+        assertThat(jdbc.queryForObject(sql, Long.class, chat, provider, chatUsage, image, tool)).isEqualTo(1264700L);
+        int unpricedInput = seedModel();
+        seedPrice(unpricedInput, provider, "billed_output_text", "token", 0, "default", 800000, "2025-01-01");
+        String cachedOnly = "{\"prompt_tokens\":100,\"prompt_cached_tokens\":100,\"completion_tokens\":1}";
+        assertThat(jdbc.queryForObject(sql, Long.class, unpricedInput, provider, cachedOnly, image, tool)).isNull();
+    }
+
+    @Test
+    void zeroReportedImageTokensHaveAZeroPriceAndMissingCountsHaveNoPrice() {
+        int image = seedModel();
+        int provider = seedCloudProvider("azure");
+        seedPrice(image, provider, "billed_output_image_tokens", "token", 0, "default", 3200000, "2025-01-01");
+        String sql = "SELECT logos_price_image_request(?, ?, '2026-01-01'::timestamptz, NULL, ?::jsonb, NULL, NULL)";
+        assertThat(jdbc.queryForObject(sql, Long.class, image, provider, "{\"prompt_tokens\":0,\"completion_tokens\":0}"))
+            .isZero();
+        assertThat(jdbc.queryForObject(sql, Long.class, image, provider, "{}")).isNull();
+    }
+
+    @Test
+    void pricesCachedImageInputSeparatelyAndDoesNotGuessItsShareOfAMixedCache() {
+        int provider = seedCloudProvider("azure");
+        int image = seedModel();
+        String sql = "SELECT logos_price_image_request(?, ?, '2026-01-01'::timestamptz, NULL, ?::jsonb, NULL, NULL)";
+        seedPrice(image, provider, "billed_input_uncached", "token", 0, "default", 500000, "2025-01-01");
+        seedPrice(image, provider, "billed_input_cache_read", "token", 0, "default", 125000, "2025-01-01");
+        seedPrice(image, provider, "billed_input_image_tokens", "token", 0, "default", 800000, "2025-01-01");
+        seedPrice(image, provider, "billed_input_image_cache_read", "token", 0, "default", 200000, "2025-01-01");
+        seedPrice(image, provider, "billed_output_image_tokens", "token", 0, "default", 3200000, "2025-01-01");
+        String mixed = """
+            {"prompt_tokens":100,"prompt_image_tokens":50,"prompt_cached_tokens":40,
+             "completion_tokens":30,"completion_image_tokens":30}
+            """;
+        assertThat(jdbc.queryForObject(sql, Long.class, image, provider, mixed)).isNull();
+        String split = mixed.replace("}", ",\"prompt_cache_read_image_tokens\":10}");
+        assertThat(jdbc.queryForObject(sql, Long.class, image, provider, split)).isEqualTo(143750L);
+        String textSplit = split.replace("\"prompt_image_tokens\":50", "\"prompt_text_tokens\":50");
+        assertThat(jdbc.queryForObject(sql, Long.class, image, provider, textSplit)).isEqualTo(143750L);
+    }
+
+    @Test
     void priceUsage_openAiInclusive_appliesCacheDiscountOnce() {
         int model = seedModel();
         int provider = seedCloudProvider("openai");
@@ -592,6 +649,25 @@ class TokenCostFunctionTest {
             Long.class, apiKey);
         assertThat(viaLec).isEqualTo(1000L * 20000 / 1000 + 200L * 120000 / 1000);
         assertThat(viaBudget).isEqualTo(viaLec);
+    }
+
+    @Test
+    void logEntryCost_unfinalizedImageRequestRequiresEveryMeasuredTariff() {
+        int image = seedModel();
+        int provider = seedCloudProvider("azure");
+        int entry = seedLogEntry(seedApiKey(seedTeam()), image, provider, "2026-05-10T12:00:00Z");
+        seedPrice(image, provider, "billed_output_image_tokens", "token", 0, "default", 3200000, "2025-01-01");
+        seedUsageToken(entry, "image_generation_request", 1);
+        seedUsageToken(entry, "prompt_tokens", 10);
+        seedUsageToken(entry, "completion_tokens", 20);
+        seedUsageToken(entry, "completion_image_tokens", 20);
+
+        String query = "SELECT cost_micro_cents FROM log_entry_cost WHERE log_entry_id = ?";
+        assertThat(jdbc.queryForObject(query, Long.class, entry)).isNull();
+        seedPrice(image, provider, "billed_input_uncached", "token", 0, "default", 200000, "2025-01-01");
+        assertThat(jdbc.queryForObject(query, Long.class, entry)).isEqualTo(66000L);
+        jdbc.update("UPDATE log_entry SET result_status = 'timeout' WHERE id = ?", entry);
+        assertThat(jdbc.queryForObject(query, Long.class, entry)).isEqualTo(66000L);
     }
 
     @Test

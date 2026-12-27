@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- A permission change keeps the name of its user, as it keeps the names of the team, the key and the target. The
+         Audit Log used to read the name from `users` when it showed the entry. A configuration import replaces the
+         users and can give an id to another person, so an old change then named the wrong person.
+
+         The name comes from the transaction-local setting `logos.permission_actor_name`, like the id and the role of
+         the user. The application reads it once, before it changes anything. The function must not look the name up
+         in `users` itself: the import fills `users` first and the permission tables after it, so a lookup in the
+         function would find the people of the export.
+
+         A change that was made before this changelog gets the name that its user has when the changelog runs. That
+         is all that is known of it. A change of the system has no user and no name. -->
+    <changeSet id="143-permission-audit-actor-name" author="LogosOSS">
+        <sql splitStatements="false"><![CDATA[
+            ALTER TABLE permission_audit_log ADD COLUMN IF NOT EXISTS actor_name TEXT;
+
+            UPDATE permission_audit_log a
+            SET actor_name = COALESCE(NULLIF(btrim(concat_ws(' ', u.prename, u.name)), ''), u.username)
+            FROM users u
+            WHERE u.id = a.actor_user_id AND a.actor_name IS NULL;
+
+            CREATE OR REPLACE FUNCTION logos_record_permission_change(scope_kind TEXT, target_kind TEXT,
+                                                                      permission JSONB, operation TEXT)
+            RETURNS void LANGUAGE plpgsql AS $function$
+            DECLARE
+                scope_identifier INTEGER;
+                target_identifier INTEGER;
+                owning_team INTEGER;
+                owning_team_name TEXT;
+                scope_label TEXT;
+                target_label TEXT;
+                change_cause TEXT := COALESCE(NULLIF(current_setting('logos.permission_cause', true), ''), 'migration');
+                actor_id INTEGER := NULLIF(current_setting('logos.permission_actor_id', true), '')::INTEGER;
+                actor_role TEXT := COALESCE(NULLIF(current_setting('logos.permission_actor_role', true), ''), 'system');
+                actor_label TEXT := NULLIF(current_setting('logos.permission_actor_name', true), '');
+            BEGIN
+                scope_identifier := (permission ->> (scope_kind || '_id'))::INTEGER;
+                target_identifier := (permission ->> (target_kind || '_id'))::INTEGER;
+                IF scope_kind = 'team' THEN
+                    owning_team := scope_identifier;
+                    SELECT name INTO scope_label FROM teams WHERE id = scope_identifier;
+                ELSE
+                    SELECT team_id, name INTO owning_team, scope_label FROM api_keys WHERE id = scope_identifier;
+                END IF;
+                SELECT name INTO owning_team_name FROM teams WHERE id = owning_team;
+                IF target_kind = 'model' THEN
+                    SELECT name INTO target_label FROM models WHERE id = target_identifier;
+                ELSIF target_kind = 'alias' THEN
+                    SELECT alias INTO target_label FROM model_aliases WHERE id = target_identifier;
+                ELSE
+                    SELECT name INTO target_label FROM providers WHERE id = target_identifier;
+                END IF;
+                -- Parent-delete triggers run while names and ownership still exist.
+                IF pg_trigger_depth() > 1 THEN
+                    change_cause := 'cascade';
+                END IF;
+                IF change_cause IN ('cascade', 'migration') THEN
+                    actor_id := NULL;
+                    actor_role := 'system';
+                    actor_label := NULL;
+                END IF;
+                INSERT INTO permission_audit_log
+                    (actor_user_id, actor_name, actor_role, team_id, team_name, api_key_id,
+                     scope_type, scope_id, scope_name, target_type, target_id, target_name, action, cause)
+                VALUES (actor_id, actor_label, actor_role, owning_team, owning_team_name,
+                        CASE WHEN scope_kind = 'api_key' THEN scope_identifier END,
+                        scope_kind, scope_identifier, scope_label, target_kind, target_identifier,
+                        target_label, operation, change_cause);
+            END;
+            $function$;
+        ]]></sql>
+        <rollback>
+            <sql splitStatements="false"><![CDATA[
+                CREATE OR REPLACE FUNCTION logos_record_permission_change(scope_kind TEXT, target_kind TEXT,
+                                                                          permission JSONB, operation TEXT)
+                RETURNS void LANGUAGE plpgsql AS $function$
+                DECLARE
+                    scope_identifier INTEGER;
+                    target_identifier INTEGER;
+                    owning_team INTEGER;
+                    owning_team_name TEXT;
+                    scope_label TEXT;
+                    target_label TEXT;
+                    change_cause TEXT := COALESCE(NULLIF(current_setting('logos.permission_cause', true), ''), 'migration');
+                    actor_id INTEGER := NULLIF(current_setting('logos.permission_actor_id', true), '')::INTEGER;
+                    actor_role TEXT := COALESCE(NULLIF(current_setting('logos.permission_actor_role', true), ''), 'system');
+                BEGIN
+                    scope_identifier := (permission ->> (scope_kind || '_id'))::INTEGER;
+                    target_identifier := (permission ->> (target_kind || '_id'))::INTEGER;
+                    IF scope_kind = 'team' THEN
+                        owning_team := scope_identifier;
+                        SELECT name INTO scope_label FROM teams WHERE id = scope_identifier;
+                    ELSE
+                        SELECT team_id, name INTO owning_team, scope_label FROM api_keys WHERE id = scope_identifier;
+                    END IF;
+                    SELECT name INTO owning_team_name FROM teams WHERE id = owning_team;
+                    IF target_kind = 'model' THEN
+                        SELECT name INTO target_label FROM models WHERE id = target_identifier;
+                    ELSIF target_kind = 'alias' THEN
+                        SELECT alias INTO target_label FROM model_aliases WHERE id = target_identifier;
+                    ELSE
+                        SELECT name INTO target_label FROM providers WHERE id = target_identifier;
+                    END IF;
+                    -- Parent-delete triggers run while names and ownership still exist.
+                    IF pg_trigger_depth() > 1 THEN
+                        change_cause := 'cascade';
+                    END IF;
+                    IF change_cause IN ('cascade', 'migration') THEN
+                        actor_id := NULL;
+                        actor_role := 'system';
+                    END IF;
+                    INSERT INTO permission_audit_log
+                        (actor_user_id, actor_role, team_id, team_name, api_key_id,
+                         scope_type, scope_id, scope_name, target_type, target_id, target_name, action, cause)
+                    VALUES (actor_id, actor_role, owning_team, owning_team_name,
+                            CASE WHEN scope_kind = 'api_key' THEN scope_identifier END,
+                            scope_kind, scope_identifier, scope_label, target_kind, target_identifier,
+                            target_label, operation, change_cause);
+                END;
+                $function$;
+                ALTER TABLE permission_audit_log DROP COLUMN actor_name;
+            ]]></sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

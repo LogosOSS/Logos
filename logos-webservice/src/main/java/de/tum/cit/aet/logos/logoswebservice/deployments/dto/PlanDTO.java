@@ -35,6 +35,7 @@ public record PlanDTO(
         int position,
         String kind,
         @JsonProperty("deployer_name") String deployerName,
+        @JsonProperty("native_mlx") boolean nativeMlx,
         String status,
         String phase,
         String failure,

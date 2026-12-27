@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Callable, Collection, Mapping
 
 from logos_node_manager.compose_source import ComposeSource
-from logos_node_manager.config import Settings
+from logos_node_manager.config import AGENT_WORKER, Settings
 from logos_node_manager.docker_ops import QUERY_TIMEOUT_S, ContainerInfo, Docker, read_env_value, split_image_ref
 from logos_node_manager.errors import ComposeError, DockerError, Interrupted, StateError
 from logos_node_manager.runner import Runner
@@ -441,7 +441,7 @@ class SelfUpdater(Recorder):
     def enabled(self) -> bool:
         """Whether a deployment that went well starts a self-update. Read from the ``.env`` file each time."""
         raw = read_env_value(self.settings.env_file, SWITCH_NAME)
-        return bool(raw) and raw.strip().lower() in _TRUE
+        return raw.strip().lower() in _TRUE if raw else self.settings.kind == AGENT_WORKER
 
     def describe(self) -> str:
         """One line for the log at start."""

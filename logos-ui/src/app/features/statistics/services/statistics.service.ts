@@ -79,6 +79,13 @@ export interface MaintenanceNode {
   remaining_s: number;
 }
 
+export interface MaintenanceWindow {
+  start: string;
+  end: string;
+  timezone: string;
+  benchmark_start_cutoff: string;
+}
+
 /** What holds the maintenance slot, as `GET /api/logosdb/maintenance` returns it. */
 export interface MaintenanceStatus {
   limit: number;
@@ -132,6 +139,8 @@ export interface RequestFilter {
   userId: number | null;
   teamId: number | null;
   providerId: number | null;
+  /** 'logosnode' or 'cloud' — every provider of one kind, or null for every provider. */
+  providerType?: string | null;
   apiKeyId?: number | null;
   /** Keep only error/timeout outcomes when true. */
   errorsOnly: boolean;
@@ -194,6 +203,8 @@ export class StatisticsService {
       teamId: number | null;
       userId: number | null;
       providerId: number | null;
+      providerType?: string | null;
+      providerIds?: number[];
       apiKeyId?: number | null;
       errorsOnly: boolean;
     },
@@ -204,6 +215,8 @@ export class StatisticsService {
       team_id: scope.teamId,
       user_id: scope.userId,
       provider_id: scope.providerId,
+      provider_type: scope.providerType ?? null,
+      provider_ids: scope.providerIds ?? [],
       api_key_id: scope.apiKeyId ?? null,
       errors_only: scope.errorsOnly || null,
     }));
@@ -255,6 +268,7 @@ export class StatisticsService {
         user_id: filter.userId,
         team_id: filter.teamId,
         provider_id: filter.providerId,
+        provider_type: filter.providerType ?? null,
         api_key_id: filter.apiKeyId ?? null,
         errors_only: filter.errorsOnly || null,
         status: filter.status,
@@ -285,10 +299,10 @@ export class StatisticsService {
     }));
   }
 
-  getLaneKvInsights(providerId: number): Promise<NodeInsights> {
+  getLaneKvInsights(providerId: number, model: string): Promise<NodeInsights> {
     return firstValueFrom(this.http.post<NodeInsights>('/api/logosdb/node_config/insights', {
       provider_id: providerId,
-    }));
+    }, { params: { laneModel: model } }));
   }
 
   /**
@@ -384,6 +398,18 @@ export class StatisticsService {
         provider_id: providerId,
       }
     ));
+  }
+
+  async getMaintenanceWindow(): Promise<MaintenanceWindow> {
+    const response = await firstValueFrom(this.http.get<{ window: MaintenanceWindow }>('/api/logosdb/maintenance/window'));
+    return response.window;
+  }
+
+  async saveMaintenanceWindow(start: string, end: string, expected: MaintenanceWindow): Promise<MaintenanceWindow> {
+    const response = await firstValueFrom(this.http.put<{ window: MaintenanceWindow }>('/api/logosdb/maintenance/window', {
+      start, end, expected_start: expected.start, expected_end: expected.end,
+    }));
+    return response.window;
   }
 
   getMaintenanceStatus(): Promise<MaintenanceStatus> {

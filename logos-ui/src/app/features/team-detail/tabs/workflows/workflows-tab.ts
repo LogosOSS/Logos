@@ -2,6 +2,7 @@ import {
   AfterViewChecked,
   ChangeDetectionStrategy,
   Component,
+  HostListener,
   Input,
   OnChanges,
   effect,
@@ -27,6 +28,7 @@ import {
 import { Model } from '../../../../shared/models/model.model';
 import { KeySlo, SLO_OPTIONS, SloOption, sloLabel } from '../key-slo';
 import { quoteFlowchartLabels } from './mermaid-labels';
+import { linkNodes, mermaidNodeId, numberedSteps, stepKey as buildStepKey } from './step-links';
 
 const OBJECTIVE_KEYS: ObjectiveKey[] = ['latency', 'quality', 'price'];
 
@@ -169,12 +171,16 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
     return repo.workflows ?? [];
   }
 
-  /** The calls of one workflow, pending ones first so the owner sees what is left to review. */
+  /** The calls of one workflow in step order (pending ones are marked in their row). */
   recsForWorkflow(
     repo: TeamWorkflowsResponse['repositories'][number],
     wf: AiWorkflow,
   ): AiLlmCallRecommendation[] {
-    return this.pendingFirst(repo.recommendations.filter((r) => r.workflow_id === wf.id));
+    const numbers = new Map(numberedSteps(wf.steps).map((s) => [s.step.id, s.number]));
+    const order = (r: AiLlmCallRecommendation): number =>
+      r.step_id == null ? Number.MAX_SAFE_INTEGER : (numbers.get(r.step_id) ?? Number.MAX_SAFE_INTEGER);
+    // In step order, so the numbers read 1, 2, 3; a pending call keeps its yellow row.
+    return repo.recommendations.filter((r) => r.workflow_id === wf.id).sort((x, y) => order(x) - order(y) || x.id - y.id);
   }
 
   /** Calls whose workflow is missing or not part of this repository's latest analysis. */
@@ -197,6 +203,90 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
 
   stepName(wf: AiWorkflow | null, rec: AiLlmCallRecommendation): string {
     return this.stepOf(wf, rec)?.name ?? this.fileName(rec.file_path);
+  }
+
+  /** The number of the call's step inside its workflow (1, 2, 3, ...), also shown on its diagram node. */
+  stepNumber(wf: AiWorkflow | null, rec: AiLlmCallRecommendation): number | null {
+    const step = this.stepOf(wf, rec);
+    if (!wf || !step) return null;
+    return numberedSteps(wf.steps).find((s) => s.step.id === step.id)?.number ?? null;
+  }
+
+  /** Ties the call row to its diagram node for the hover highlight. */
+  stepKey(wf: AiWorkflow | null, rec: AiLlmCallRecommendation): string | null {
+    const step = this.stepOf(wf, rec);
+    return wf && step ? buildStepKey(wf.id, step.id) : null;
+  }
+
+  @HostListener('mouseover', ['$event'])
+  onStepHover(event: MouseEvent): void {
+    this.highlightStep(event.target, true);
+  }
+
+  @HostListener('mouseout', ['$event'])
+  onStepLeave(event: MouseEvent): void {
+    this.highlightStep(event.target, false);
+  }
+
+  /** Lights up the call row and the diagram node of one step, and only inside the workflow card they share. */
+  private highlightStep(target: EventTarget | null, on: boolean): void {
+    const hit = (target as Element | null)?.closest?.('[data-step-key]');
+    const key = hit?.getAttribute('data-step-key');
+    const card = hit?.closest('.workflow-card');
+    if (!key || !card) return;
+    card.querySelectorAll(`[data-step-key="${key}"]`).forEach((el) => el.classList.toggle('step-hover', on));
+  }
+
+  /**
+   * Number the diagram nodes that stand for a step. Mermaid draws the SVG after the page, so this runs after each
+   * paint. A node is linked to the step with the same name; other nodes stay as they are.
+   */
+  private linkDiagramSteps(): void {
+    const workflows = new Map<number, AiWorkflow>();
+    for (const repo of this.data()?.repositories ?? []) {
+      for (const wf of repo.workflows ?? []) workflows.set(wf.id, wf);
+    }
+    document.querySelectorAll<HTMLElement>('.workflows-tab .workflow-card[data-workflow-id]').forEach((card) => {
+      const wf = workflows.get(Number(card.getAttribute('data-workflow-id')));
+      if (!wf) return;
+      const steps = numberedSteps(wf.steps);
+      const nodes = Array.from(
+        card.querySelectorAll<SVGGElement>('.mermaid:not(.mermaid--proposal) svg g.node'),
+      );
+      const matches = linkNodes(
+        steps,
+        nodes.map((node) => ({
+          label: node.querySelector('.nodeLabel, .label')?.textContent ?? '',
+          nodeId: mermaidNodeId(node.id),
+        })),
+      );
+      nodes.forEach((node, index) => {
+        node.querySelector('.step-badge')?.remove();
+        const match = matches[index];
+        if (!match) {
+          node.removeAttribute('data-step-key');
+          return;
+        }
+        node.setAttribute('data-step-key', buildStepKey(wf.id, match.step.id));
+        const shape = node.querySelector<SVGGraphicsElement>('rect, polygon, path');
+        if (!shape) return;
+        const box = shape.getBBox();
+        const ns = 'http://www.w3.org/2000/svg';
+        const badge = document.createElementNS(ns, 'g');
+        badge.setAttribute('class', 'step-badge');
+        const circle = document.createElementNS(ns, 'circle');
+        circle.setAttribute('cx', String(box.x + 4));
+        circle.setAttribute('cy', String(box.y + 4));
+        circle.setAttribute('r', '12');
+        const text = document.createElementNS(ns, 'text');
+        text.setAttribute('x', String(box.x + 4));
+        text.setAttribute('y', String(box.y + 4));
+        text.setAttribute('text-anchor', 'middle');
+        text.textContent = String(match.number);
+        badge.append(circle, text);
+        node.append(badge);
+      });
+    });
   }
 
   stepTag(wf: AiWorkflow | null, rec: AiLlmCallRecommendation): string | null {
@@ -529,6 +619,7 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
           }
         }
       }
+      this.linkDiagramSteps();
     } catch {
       // Leave <pre class="mermaid"> source visible if render fails or mermaid is unavailable.
     }

@@ -216,7 +216,7 @@ def test_the_model_embeds_normalized_vectors(monkeypatch):
     calls = []
 
     class _Model:
-        def __init__(self, name):
+        def __init__(self, name, **options):
             calls.append(("load", name))
 
         def encode(self, texts, **options):
@@ -224,6 +224,7 @@ def test_the_model_embeds_normalized_vectors(monkeypatch):
             return [[1.0, 0.0]]
 
     monkeypatch.setitem(sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=_Model))
+    monkeypatch.delenv("LOGOS_CLASSIFIER_MODEL_DIR", raising=False)
 
     assert seed_module._encode_with_model(["query: Where is it?"]) == [[1.0, 0.0]]
     assert calls == [

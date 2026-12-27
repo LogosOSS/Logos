@@ -338,6 +338,33 @@ def test_requests_reach_a_locked_worker_only_through_an_awake_lane():
     assert providers() == {worker_b}
 
 
+def test_requests_skip_a_worker_whose_locked_lanes_leave_the_model_no_room():
+    worker_a, worker_b = 10, 11
+    deployments = [
+        {"model_id": 1, "provider_id": worker_a, "type": "logosnode"},
+        {"model_id": 1, "provider_id": worker_b, "type": "logosnode"},
+    ]
+    logosnode = MockLogosNodeFacade()
+    logosnode.set_view(
+        1, worker_a, _make_view(model_id=1, provider_id=worker_a, best_lane_state="cold", is_loaded=False)
+    )
+    logosnode.set_view(1, worker_b, _make_view(model_id=1, provider_id=worker_b))
+    scheduler = ClassificationCorrectingScheduler(
+        queue_manager=PriorityQueueManager(), logosnode_facade=logosnode, azure_facade=MockAzureFacade()
+    )
+
+    def providers():
+        return {p for _m, p, *_ in scheduler._compute_candidate_scores([(1, 10.0, 1)], deployments, {})}
+
+    assert providers() == {worker_a, worker_b}
+    scheduler.set_locked_lane_block_check(lambda provider_id, _model_name: True)
+    # No lane can be loaded on worker_a; the awake lane on worker_b serves regardless of the answer.
+    assert providers() == {worker_b}
+
+    # With no peer left the blocked worker is not a queue fallback either: the request fails at once.
+    assert scheduler._compute_candidate_scores([(1, 10.0, 1)], deployments[:1], {}) == []
+
+
 # ── Review follow-ups ──────────────────────────────────────────────────────
 
 

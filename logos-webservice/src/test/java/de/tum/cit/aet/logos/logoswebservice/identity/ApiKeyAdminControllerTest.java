@@ -31,9 +31,9 @@ import de.tum.cit.aet.logos.logoswebservice.TestJwt;
     "logos.auth.roles.app-admin=chair-member",
     "logos.auth.sync-debounce-minutes=5"
 })
-@Sql(scripts = {"/sql/seed-identity.sql", "/sql/seed-configuration.sql", "/sql/seed-admin.sql"},
+@Sql(scripts = {"/sql/seed-identity.sql", "/sql/seed-configuration.sql"},
      executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
-@Sql(scripts = {"/sql/cleanup-admin.sql", "/sql/cleanup-configuration.sql", "/sql/cleanup-identity.sql"},
+@Sql(scripts = {"/sql/cleanup-configuration.sql", "/sql/cleanup-identity.sql"},
      executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
 class ApiKeyAdminControllerTest {
 
@@ -122,16 +122,40 @@ class ApiKeyAdminControllerTest {
     }
 
     @Test
-    void createAppKey_rejectsBlankMissingOrTooLongEnvironment() throws Exception {
-        String tooLong = "x".repeat(65);
-        for (String env : new String[] {"", ",\"environment\":\"   \"", ",\"environment\":\"" + tooLong + "\""}) {
+    void createAppKey_rejectsATooLongEnvironment() throws Exception {
+        mvc.perform(post("/admin/teams/2001/api-keys")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content(createBody(",\"environment\":\"" + "x".repeat(65) + "\"", ",\"environment_type\":\"test\"")))
+           .andExpect(status().isBadRequest())
+           .andExpect(jsonPath("$.detail").value("environment must be 1 to 64 characters"));
+    }
+
+    @Test
+    void createAppKey_namesAnEmptyEnvironmentAfterItsTypeAndCountsUp() throws Exception {
+        String[] empty = {"", ",\"environment\":\"   \"", ",\"environment\":\"\""};
+        for (String env : empty) {
             mvc.perform(post("/admin/teams/2001/api-keys")
                     .with(TestJwt.logosAdmin())
                     .contentType("application/json")
                     .content(createBody(env, ",\"environment_type\":\"test\"")))
-               .andExpect(status().isBadRequest())
-               .andExpect(jsonPath("$.detail").value("environment must be 1 to 64 characters"));
+               .andExpect(status().isOk());
         }
+        var names = jdbc.queryForList(
+            "SELECT environment FROM api_keys WHERE name = 'k' AND team_id = 2001 AND environment_type = 'test' "
+                + "ORDER BY id", String.class);
+        org.assertj.core.api.Assertions.assertThat(names).containsExactly("test", "test-2", "test-3");
+    }
+
+    @Test
+    void createAppKey_aGivenNameIsNeverGenerated() throws Exception {
+        mvc.perform(post("/admin/teams/2001/api-keys")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content(createBody(",\"environment\":\"staging-eu\"", ",\"environment_type\":\"test\"")))
+           .andExpect(status().isOk());
+        var row = jdbc.queryForMap("SELECT environment FROM api_keys WHERE name = 'k' AND team_id = 2001");
+        org.assertj.core.api.Assertions.assertThat(row.get("environment")).isEqualTo("staging-eu");
     }
 
     @Test

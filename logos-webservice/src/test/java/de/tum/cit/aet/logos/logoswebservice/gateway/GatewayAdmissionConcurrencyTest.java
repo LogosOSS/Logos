@@ -269,7 +269,7 @@ class GatewayAdmissionConcurrencyTest {
             Integer.class, "lg-" + SEQ.getAndIncrement(), "k-" + SEQ.get(), teamId, keyType.name());
 
         GatewayKey key = new GatewayKey(apiKeyId, "lg-x", "k", keyType,
-            teamId, null, "test", false, null, 0, "BILLING");
+            teamId, null, "test", false, null, "BILLING");
         GatewayDeployment deployment = new GatewayDeployment(modelId, "m", providerId, "p",
             "cloud", "openai", "http://x", "/v1/chat/completions",
             "Authorization", "Bearer %s", "sk-x", "BILLING", null);

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+ logicalFilePath="liquibase/changelog/122_global_maintenance_window.xml"
+ xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+ xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+ <changeSet id="122-global-maintenance-window" author="logos">
+  <sql><![CDATA[
+   CREATE TABLE maintenance_window (
+     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+     window_start time(0),
+     window_end time(0),
+     CHECK ((window_start IS NULL AND window_end IS NULL) OR
+       (window_start IS NOT NULL AND window_end IS NOT NULL AND window_end < time '24:00'
+        AND EXTRACT(SECOND FROM window_start) = 0 AND EXTRACT(SECOND FROM window_end) = 0
+        AND window_end - window_start > interval '10 minutes'))
+   );
+   -- Carry a common explicit window forward. A mixed set of schedules inherits the deployment default.
+   INSERT INTO maintenance_window (window_start, window_end)
+   SELECT CASE WHEN count(*) = 1 THEN min(window_start) END, CASE WHEN count(*) = 1 THEN min(window_end) END
+   FROM (SELECT DISTINCT window_start, window_end FROM nightly_benchmarks WHERE enabled) windows;
+  ]]></sql>
+  <rollback><sql>DROP TABLE maintenance_window;</sql></rollback>
+ </changeSet>
+</databaseChangeLog>

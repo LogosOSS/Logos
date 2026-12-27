@@ -31,6 +31,8 @@ public class Deployer {
     @Column(nullable = false)
     private DeployerKind kind;
 
+    private boolean nativeMlx;
+
     /** The hash of the key of a core deployer. A worker has none. */
     private String keyHash;
 
@@ -58,6 +60,8 @@ public class Deployer {
 
     public void setId(UUID id) { this.id = id; }
     public void setName(String name) { this.name = name; }
+    public boolean isNativeMlx() { return nativeMlx; }
+    public void setNativeMlx(boolean nativeMlx) { this.nativeMlx = nativeMlx; }
     public void setKind(DeployerKind kind) { this.kind = kind; }
     public void setKeyHash(String keyHash) { this.keyHash = keyHash; }
     public void setProviderId(Integer providerId) { this.providerId = providerId; }

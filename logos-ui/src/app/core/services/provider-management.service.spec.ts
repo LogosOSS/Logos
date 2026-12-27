@@ -51,7 +51,7 @@ describe('ProviderManagementService node configuration', () => {
     const result = service.getNodeInsights(4);
     const request = http.expectOne('/api/logosdb/node_config/insights');
     expect(request.request.body).toEqual({ provider_id: 4 });
-    request.flush({ provider_id: 4, worker: { online: true, supports_actions: {}, config_revision: 1 }, gpus: [], models: [] });
+    request.flush({ provider_id: 4, worker: { online: true, calibrating: false, supports_actions: {}, config_revision: 1 }, gpus: [], models: [] });
 
     expect((await result).worker.online).toBe(true);
   });
@@ -63,6 +63,16 @@ describe('ProviderManagementService node configuration', () => {
     request.flush({ message: 'started', count: 1 });
 
     expect(await result).toEqual({ message: 'started', count: 1 });
+  });
+
+  it('calibrates an unsupported model again in one request', async () => {
+    const result = service.retryCalibration(4, 'org/a');
+    const request = http.expectOne('/api/logosdb/node_config/retry_calibration');
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toEqual({ provider_id: 4, model: 'org/a' });
+    request.flush({ message: 'started', count: 1, models: ['org/a'] });
+
+    expect(await result).toEqual({ message: 'started', count: 1, models: ['org/a'] });
   });
 
   it('reads the node-wide settings of a node', async () => {

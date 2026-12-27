@@ -18,9 +18,24 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from logos.benchmarks.configuration import BenchmarkSettings, ServingOverrides, canonical_speculative_config
-from logos.benchmarks.nightly import NIGHTLY_CONTEXT, NIGHTLY_GPU_BUDGET_REASON, PROGRESS, NightlyCapacityDeferred
+from logos.benchmarks.coding_quality import workload_checks
+from logos.benchmarks.configuration import (
+    REPORTED_CACHE_DTYPES,
+    BenchmarkSettings,
+    ServingOverrides,
+    canonical_speculative_config,
+)
+from logos.benchmarks.nightly import (
+    NIGHTLY_CONTEXT,
+    NIGHTLY_GPU_BUDGET_REASON,
+    NIGHTLY_JOB_KIND,
+    P95_RECHECK_JOBS,
+    P95_RECHECK_RESULT,
+    PROGRESS,
+    NightlyCapacityDeferred,
+)
 from logos.benchmarks.nightly_store import write_progress
+from logos.benchmarks.optimization import median_latency, p95_latency
 
 DATASET = "openai/gsm8k"
 _SECRET_KEYS = {"api_key", "apikey", "authorization", "password", "secret", "token"}
@@ -315,8 +330,6 @@ def lane_serving_configuration(lane: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(vllm_config, dict):
         vllm_config = {}
     result = {key: vllm_config[key] for key in SERVING_KEYS if key in vllm_config}
-    if "enable_prefix_caching" in (lane.get("nightly_blocked_vllm_fields") or ()):
-        result.pop("enable_prefix_caching", None)
     extra_args = list(vllm_config.get("extra_args") or [])
     for key, flag in _EXTRA_SERVING_FLAGS.items():
         aliases = (flag, "-pp") if key == "pipeline_parallel_size" else (flag,)
@@ -330,8 +343,22 @@ def lane_serving_configuration(lane: dict[str, Any]) -> dict[str, Any]:
                     result[key] = json.loads(raw)
                 except (ValueError, TypeError):
                     result[key] = raw
-    if "speculative_config" in vllm_config:
+    if isinstance(vllm_config.get("speculative_config"), str):
         result["speculative_config"] = canonical_speculative_config(vllm_config["speculative_config"])
+    for field in lane.get("nightly_blocked_vllm_fields") or []:
+        result.pop(field, None)
+    launch = lane.get("launch_settings")
+    if isinstance(launch, dict):
+        # The launched process is authoritative, even when an opaque override
+        # makes one of its settings unknown. Older workers omit this report.
+        result.pop("kv_cache_dtype", None)
+        result.pop("speculative_config", None)
+        dtype = launch.get("kv_cache_dtype")
+        if isinstance(dtype, str) and dtype in REPORTED_CACHE_DTYPES:
+            result["kv_cache_dtype"] = dtype
+        speculation = launch.get("speculative_config")
+        if isinstance(speculation, str):
+            result["speculative_config"] = canonical_speculative_config(speculation)
     # The worker includes global flags, aliases and lane override precedence.
     # Older workers without this field cannot establish an implicit default.
     backend_metrics = lane.get("backend_metrics")
@@ -559,7 +586,9 @@ async def run_benchmark_job(
                 raise RuntimeError("GuideLLM did not create a benchmark report")
             report = json.loads(report_path.read_text(encoding="utf-8"))
             if serving_configuration_getter is not None:
-                serving_configuration = {**serving_configuration, **serving_configuration_getter()}
+                # Worker preparation can restart the model with different or
+                # opaque overrides. Only the measured lane describes this run.
+                serving_configuration = serving_configuration_getter()
             summary = successful_summary(
                 report,
                 model_provider_id=model_provider_id,
@@ -571,6 +600,8 @@ async def run_benchmark_job(
                 summary["configuration"]["workload"] = {
                     key: snapshot[key] for key in ("id", "name", "provenance", "request_count")
                 }
+                if checks := workload_checks(snapshot):
+                    summary["configuration"]["workload"]["coding_checks"] = checks
                 if snapshot.get("created_at"):
                     created = snapshot["created_at"]
                     summary["configuration"]["workload"]["created_at"] = (
@@ -581,6 +612,23 @@ async def run_benchmark_job(
             settings.serving_overrides.model_dump(exclude_none=True)
         )
         with DBManager() as db:
+            if (kind := NIGHTLY_JOB_KIND.get()) in P95_RECHECK_JOBS:
+                diagnostic = P95_RECHECK_RESULT.get()
+                if diagnostic is None or snapshot is None:
+                    raise RuntimeError("The p95 diagnostic requires its frozen workload and scheduler context")
+                db.update_job_status(
+                    job_id,
+                    JobStatus.SUCCESS.value,
+                    result_payload={
+                        "stage": "completed",
+                        "diagnostic": kind,
+                        "workload_id": snapshot["id"],
+                        "median_latency_ms": median_latency(summary),
+                        "p95_latency_ms": p95_latency(summary),
+                    },
+                )
+                diagnostic.update(summary)
+                return None
             benchmark_id = db.insert_model_provider_benchmark(**summary)
             db.update_job_status(
                 job_id,

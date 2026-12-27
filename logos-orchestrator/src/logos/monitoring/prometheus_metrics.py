@@ -469,6 +469,35 @@ def update_latency_store_metrics(
         _PUBLISHED_LATENCY_STORE_KEYS.update(current)
 
 
+# ---------------------------------------------------------------------------
+# Cloud providers — state tracked by the inference gateway
+# ---------------------------------------------------------------------------
+
+CLOUD_PROVIDER_UP = Gauge(
+    "logos_cloud_provider_up",
+    "1 while the inference gateway counts the cloud provider as serving, 0 while it counts it as down",
+    ["provider"],
+    registry=registry,
+)
+
+
+def update_cloud_provider_metrics(providers: "list[Any] | None") -> None:
+    """Publish one ``logos_cloud_provider_up`` series per configured cloud provider.
+
+    ``providers`` holds objects with ``name`` and ``down`` (see
+    ``logos.monitoring.cloud_health``). A provider without evidence yet counts
+    as up. ``None`` (gateway state unavailable) removes every series, so a
+    stale value never outlives the source and the gap itself is alertable.
+    Providers sharing a name share one series, which is 0 if any of them is down.
+    """
+    values: dict[str, int] = {}
+    for provider in providers or ():
+        values[provider.name] = min(values.get(provider.name, 1), 0 if provider.down else 1)
+    CLOUD_PROVIDER_UP.clear()
+    for name, value in values.items():
+        CLOUD_PROVIDER_UP.labels(provider=name).set(value)
+
+
 class _VLLMForwardedMetricsCollector:
     """Folds every connected worker's forwarded vLLM ``/metrics`` into this
     registry's scrape output.

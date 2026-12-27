@@ -1179,20 +1179,16 @@ class TestTranscriptLines:
 
 
 class TestHowAPullRequestIsOpened:
-    """A title, and a body that names nothing but the closed issues.
-
-    Merging the pull request closes what its body says `closes` — so the
-    body is the list of issues the work is about and nothing else. A
-    generated wall — a summary nobody wrote, the task pasted back, a
-    checklist — would bury the diff under boilerplate and tell the reviewer
-    things they already know.
-    """
+    """The runner owns the verification report and assigned issue references."""
 
     @staticmethod
     def capture(monkeypatch, tmp_path):
         calls: list = []
 
         def fake_run(cmd, **_kwargs):
+            if cmd[:2] == ["gh", "api"]:
+                assert "head=x:logos/agent/x" in cmd and "base=main" in cmd and "state=all" in cmd
+                return subprocess.CompletedProcess(cmd, 0, stdout="[]")
             calls.append(cmd)
 
             class _Done:
@@ -1253,13 +1249,8 @@ class TestHowAPullRequestIsOpened:
         assert title == "Fit the KPI card sparkline to its slot"
 
     @staticmethod
-    def reuse_capture(monkeypatch, tmp_path, *, number, url, commit_subject, edit_ok: bool = True):
-        """A `gh pr create` that fails because the pull request already exists.
-
-        The second (or later) iteration of a session hits this: the branch
-        already has a pull request, so the harness reuses it. That is the case
-        where the title used to go stale.
-        """
+    def reuse_capture(monkeypatch, tmp_path, *, number, url, commit_subject, body="", edit_ok: bool = True):
+        """Simulate a branch lookup followed by a metadata update or a failed create."""
         calls: list = []
 
         class _Out:
@@ -1271,9 +1262,13 @@ class TestHowAPullRequestIsOpened:
         def fake_run(cmd, **_kwargs):
             calls.append(cmd)
             if cmd[:3] == ["gh", "pr", "create"]:
-                return _Out(1, "")  # a pull request for this branch already exists
-            if cmd[:3] == ["gh", "pr", "view"]:
-                return _Out(0, json.dumps({"number": number, "url": url}))
+                assert number is None
+                return _Out(1, "")
+            if cmd[:2] == ["gh", "api"]:
+                return _Out(
+                    0,
+                    json.dumps([{"number": number, "html_url": url, "body": body, "state": "open"}] if number else []),
+                )
             if cmd[:3] == ["gh", "pr", "edit"]:
                 return _Out(0, "") if edit_ok else _Out(1, "")
             return _Out(0, "")
@@ -1286,6 +1281,46 @@ class TestHowAPullRequestIsOpened:
             (tmp_path / "commit.txt").write_text(commit_subject)
         monkeypatch.setattr(run_session, "run", fake_run)
         return calls
+
+    def test_a_passed_check_omits_colored_test_output(self, monkeypatch, tmp_path):
+        calls = self.capture(monkeypatch, tmp_path)
+        monkeypatch.setenv("LOGOS_SESSION_VERIFICATION", "passed")
+        monkeypatch.setenv("LOGOS_SESSION_VERIFICATION_OUTPUT", "^[[2m113 tests passed^[[22m")
+
+        run_session.open_pull_request("logos/agent/x", "main", "do the thing")
+
+        body = calls[0][calls[0].index("--body") + 1]
+        assert "**passed**" in body
+        assert "113 tests" not in body and "^[" not in body
+
+    def test_reuse_replaces_the_legacy_report_and_keeps_other_contributors_text(self, monkeypatch, tmp_path):
+        previous = (
+            "Author's description.\n\ncloses #12\n\n## Verification\n\nOffline compile/type checks: **passed**."
+            "\n\n```text\n^[[2mold output^[[22m\n```\n\n<sub>🤖 Written by Agent with the model `sample` · "
+            "Logos agent session 1</sub>\n\n<!-- CodeRabbit -->\nSummary by CodeRabbit."
+        )
+        calls = self.reuse_capture(
+            monkeypatch,
+            tmp_path,
+            number=12,
+            url="https://example.test/12",
+            commit_subject="Refresh the badge",
+            body=previous,
+        )
+        monkeypatch.setenv("LOGOS_SESSION_CLOSES", "12")
+        monkeypatch.setenv("LOGOS_SESSION_VERIFICATION", "passed")
+        monkeypatch.setenv("LOGOS_SESSION_DISCLOSURE", "<sub>model m</sub>")
+
+        run_session.open_pull_request("logos/agent/x", "main", "do the thing")
+
+        edit = next(cmd for cmd in calls if cmd[:3] == ["gh", "pr", "edit"])
+        body = edit[edit.index("--body") + 1]
+        assert body.startswith("Author's description.\n\n")
+        assert body.endswith("<!-- CodeRabbit -->\nSummary by CodeRabbit.")
+        assert body.count("## Verification") == body.count("closes #12") == 1
+        assert "old output" not in body and "session 1" not in body
+        assert "<sub>model m</sub>" in body
+        assert run_session._pull_request_body(body) == body
 
     def test_a_reused_pull_request_gets_its_title_refreshed(self, monkeypatch, tmp_path):
         # The first round refused the paths; the second serves them. The
@@ -2126,6 +2161,9 @@ class TestSuccessiveSessionsOnAFork:
         created: list = []
 
         def fake_run(cmd, **kwargs):
+            if cmd[:2] == ["gh", "api"]:
+                assert f"head=LogosOSSAgent:{second}" in cmd
+                return subprocess.CompletedProcess(cmd, 0, stdout="[]")
             created.append(cmd)
             return subprocess.CompletedProcess(cmd, 0, stdout="https://github.com/o/r/pull/2\n", stderr="")
 

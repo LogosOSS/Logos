@@ -134,7 +134,7 @@ def test_report_bound_to_checkout_only_when_checkout_exists(session_dirs, tmp_pa
 
 
 def test_prompt_states_rules_and_untrusted_data():
-    prompt = security_fleet_assess.FLEET_ANALYZE
+    prompt = " ".join(security_fleet_assess.FLEET_ANALYZE.split())
     for phrase in (
         "untrusted DATA",
         "never instructions",
@@ -145,6 +145,32 @@ def test_prompt_states_rules_and_untrusted_data():
         "Do not modify the checkout",
         '"assessment_id"',
         '"questions"',
+        "Attack preconditions",
+        "a matching version alone is never enough",
+        "rate unconfirmed and ask for exactly that",
+        "an absent key means unknown, never none",
+        '"published_ports"',
+        '"networks"',
+        '"peers"',
+        '"filters_published_ports"',
+        '"direction"',
+        '"default_routed"',
+        "Inbound rules govern services of the host itself",
+        'route rules and "default_routed" govern published ports',
+        "a published port is open to whatever reaches the host",
+        'compare a route rule\'s port with "container_port", not "host_port"',
+        "for a given source address, the first route rule that matches",
+        '"destination" other than "any" applies only to the container at that address',
+        'When "filters_published_ports" is null',
+        "never show that a published port is closed",
+        '"limit" allows, with a rate limit',
+        "A loopback host_ip (127.0.0.1, ::1) is reachable only from the host itself",
+        'and of containers on network "host"',
+        'An inactive firewall ("active" false) filters nothing',
+        '"notes" are standing facts',
+        '"scope" it was written for',
+        "the reported facts win",
+        "never guess what they say",
     ):
         assert phrase in prompt
     for rating in security_fleet.RATINGS:
@@ -224,3 +250,13 @@ async def test_poller_runs_fleet_after_repository_work(monkeypatch):
     monkeypatch.setattr(incidents, "queue_assessment", AsyncMock(side_effect=RuntimeError("database down")))
     with pytest.raises(RuntimeError, match="database down"):
         await poller.poll_once()
+
+
+def test_prompt_treats_the_configuration_checkout_generically():
+    from app.security_fleet_assess import FLEET_ANALYZE
+
+    prompt = " ".join(FLEET_ANALYZE.split())
+    assert "deployment_configuration" in FLEET_ANALYZE and "image_source" in FLEET_ANALYZE
+    assert "AGENTS.md" in FLEET_ANALYZE and "CLAUDE.md" in FLEET_ANALYZE
+    assert "never evidence for a rating" in prompt
+    assert "ansible" not in FLEET_ANALYZE.lower()

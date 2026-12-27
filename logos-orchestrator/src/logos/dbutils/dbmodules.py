@@ -139,9 +139,9 @@ class ApiKey(Base):
     environment = Column(Text)
     log = Column(Enum(LoggingLevel), default=LoggingLevel.BILLING)
     settings = Column(JSON)
-    default_priority = Column(Integer, nullable=False, default=1)
     is_active = Column(Boolean, nullable=False, default=True)
 
+    all_local_providers = Column(Boolean, nullable=False, server_default="false")
     use_custom_permissions = Column(Boolean, nullable=False, default=False)
     internal_service = Column(Text, unique=True)
 
@@ -159,10 +159,12 @@ class Model(Base):
     weight_quality = Column(Integer)
     tags = Column(Text)
     description = Column(Text)
+    recommended_default = Column(Boolean, nullable=False, server_default="false")
 
 
 class Provider(Base):
     __tablename__ = "providers"
+    cloud_routing_position = Column(BigInteger, nullable=True)
     eu_processing_verified = Column(Boolean, nullable=False, default=False)
     reserved = Column(Boolean, nullable=False, server_default="false")
     id = Column(Integer, primary_key=True)
@@ -200,26 +202,12 @@ class ModelProvider(Base):
     endpoint = Column(Text, nullable=True, default=None)
     azure_synced_endpoint = Column(Text, nullable=True)
     azure_synced_provider_url = Column(Text, nullable=True)
+    cloud_synced_provider_url = Column(Text, nullable=True)
+    cloud_synced_model_name = Column(Text, nullable=True)
     __table_args__ = (UniqueConstraint("model_id", "provider_id", name="uq_model_provider_mapping"),)
 
     provider = relationship("Provider")
     model = relationship("Model")
-
-
-class Policy(Base):
-    __tablename__ = "policies"
-    id = Column(Integer, primary_key=True)
-    name = Column(String, nullable=False)
-    description = Column(Text)
-    threshold_privacy = Column(Enum(ThresholdLevel))
-    threshold_latency = Column(Integer)
-    threshold_accuracy = Column(Integer)
-    threshold_cost = Column(Integer)
-    threshold_quality = Column(Integer)
-    priority = Column(Integer)
-    topic = Column(Text)
-    api_key_id = Column(Integer, ForeignKey("api_keys.id", ondelete="CASCADE"))
-    team_id = Column(Integer, ForeignKey("teams.id", ondelete="CASCADE"))
 
 
 class LogEntry(Base):
@@ -254,7 +242,9 @@ class LogEntry(Base):
     response_payload = Column(JSON)
     provider_id = Column(Integer, ForeignKey("providers.id", ondelete="SET NULL"))
     model_id = Column(Integer, ForeignKey("models.id", ondelete="SET NULL"))
-    policy_id = Column(Integer, ForeignKey("policies.id", ondelete="SET NULL"))
+    # The model name the caller sent, only when it differs case-insensitively
+    # from the canonical name of model_id (for example an alias).
+    requested_model = Column(Text, nullable=True)
 
     classification_statistics = Column(JSON)
     request_id = Column(Text)
@@ -344,7 +334,6 @@ class TeamProviderPermission(Base):
     __tablename__ = "team_provider_permissions"
     team_id = Column(Integer, ForeignKey("teams.id", ondelete="CASCADE"), primary_key=True)
     provider_id = Column(Integer, ForeignKey("providers.id", ondelete="CASCADE"), primary_key=True)
-    auto_azure_models = Column(Boolean, nullable=False, server_default="false")
 
 
 class TeamProviderBudget(Base):
@@ -360,6 +349,7 @@ class ApiKeyProviderPermission(Base):
     __tablename__ = "api_key_provider_permissions"
     api_key_id = Column(Integer, ForeignKey("api_keys.id", ondelete="CASCADE"), primary_key=True)
     provider_id = Column(Integer, ForeignKey("providers.id", ondelete="CASCADE"), primary_key=True)
+    all_synced_models = Column(Boolean, nullable=False, server_default="false")
 
 
 class JobStatus(enum.Enum):
@@ -605,6 +595,7 @@ class PermissionAuditLog(Base):
     id = Column(BigInteger, primary_key=True)
     occurred_at = Column(TIMESTAMP(timezone=True), nullable=False)
     actor_user_id = Column(Integer)
+    actor_name = Column(Text)
     actor_role = Column(Text, nullable=False)
     team_id = Column(Integer)
     team_name = Column(Text)

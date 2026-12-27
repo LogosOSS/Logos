@@ -1,5 +1,20 @@
-from logos.benchmarks.adaptive_plan import options
+from logos.benchmarks.adaptive_plan import midpoint, next_refinement, options
 from logos.benchmarks.configuration import NGRAM_CONFIG, QWEN_MTP_CONFIG
+
+
+def test_refine_a_single_measured_change_with_an_untried_supported_midpoint():
+    current = {"max_num_seqs": 10, "max_num_batched_tokens": 2560}
+    limits = {"current": current, "gpu_count": 1}
+    measured = {"max_num_batched_tokens": 1280}
+    suggested = midpoint(current, measured)
+    assert suggested == {"max_num_batched_tokens": 1920}
+    assert next_refinement(suggested, [{}, measured], limits) == suggested
+    assert next_refinement(suggested, [{}, measured, suggested], limits) is None
+    assert next_refinement({"max_num_batched_tokens": 4}, [], limits) is None
+    assert midpoint(current, {"max_num_seqs": 9}) == {}
+    assert midpoint(current, {**measured, "max_num_seqs": 5}) == {}
+    assert midpoint({}, measured) == {}
+    assert midpoint(current, {"enable_prefix_caching": True}) == {}
 
 
 def test_automatic_limits_start_with_one_explicit_parameter_per_test():

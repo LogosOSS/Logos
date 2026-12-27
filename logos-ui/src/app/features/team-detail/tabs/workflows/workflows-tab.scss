@@ -625,3 +625,98 @@
     align-items: stretch;
   }
 }
+
+// A step's number: on its row here and on its node in the diagram. Hovering either lights up both.
+.step-num {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgb(var(--color-text-accent));
+  color: #fff;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold, 700);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  transition: box-shadow 0.12s;
+}
+
+.call {
+  transition: background 0.12s;
+
+  &.step-hover {
+    background: rgb(var(--color-text-accent) / 0.07);
+    box-shadow: inset 3px 0 0 rgb(var(--color-text-accent));
+
+    .step-num {
+      box-shadow: 0 0 0 4px rgb(var(--color-text-accent) / 0.18);
+    }
+  }
+}
+
+.mermaid ::ng-deep {
+  // A badge sits on the corner of its node, partly outside the drawing.
+  svg {
+    overflow: visible;
+  }
+
+  // Mermaid gives its nodes a shadow and colors them through an id selector, so the badge needs !important.
+  .step-badge {
+    filter: none !important;
+  }
+
+  .step-badge circle {
+    fill: rgb(var(--color-text-accent)) !important;
+    stroke: #fff !important;
+    stroke-width: 2px !important;
+    filter: none !important;
+    transition: stroke-width 0.12s;
+  }
+
+  .step-badge text {
+    fill: #fff !important;
+    stroke: none !important;
+    font: 700 13px sans-serif !important;
+    text-anchor: middle;
+    dominant-baseline: central;
+  }
+
+  // Rounded, softer nodes. Mermaid draws sharp rectangles with a hard shadow.
+  g.node rect {
+    rx: 12px;
+    ry: 12px;
+  }
+
+  g.node:not(.step-hover) rect {
+    stroke-width: 1.2px;
+  }
+
+  g.node {
+    filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.08));
+    transition: filter 0.15s;
+  }
+
+  g.node[data-step-key] {
+    cursor: default;
+
+    &.step-hover {
+      filter: drop-shadow(0 3px 10px rgb(var(--color-text-accent) / 0.18));
+
+      // A light tint and an accent edge: the node stays readable and the badge carries the strong color.
+      rect,
+      polygon,
+      path,
+      ellipse {
+        fill: rgb(var(--color-text-accent) / 0.08) !important;
+        stroke: rgb(var(--color-text-accent) / 0.55) !important;
+        stroke-width: 1.2px !important;
+      }
+
+      .step-badge circle {
+        stroke-width: 3px !important;
+      }
+    }
+  }
+}

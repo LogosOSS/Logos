@@ -3,18 +3,11 @@
 Serves an OpenAI-shaped ``/v1/chat/completions`` (streaming and non-streaming)
 with a configurable per-token delay, so the benchmark measures the gateway's
 own concurrency ceiling and added latency rather than a real cloud provider's
-throttling. The gateway's ``CloudForwardUrlBuilder`` forwards to
-``base_url + inbound path`` when a provider has no per-model absolute
-endpoint (see ``seed.sql``), so this only has to answer plain
-``POST /v1/chat/completions`` — no Azure deployment-path emulation needed.
+throttling. The fixture routes its model to this provider's base URL.
 
-It also pins streaming completions open for the concurrency leg. Opening an
-upstream response happens on the gateway's servlet thread *before*
-``StreamingResponseBody`` runs, so overlap counted here is not executor
-occupancy — that peak comes from ``GatewayRelayOccupancy`` on each webservice
-replica. ``/_bench/*`` only holds completions until the load generator
-releases them (or the hold times out), so the gateway's relay tasks stay
-alive long enough for that counter to observe a real peak.
+For concurrency measurements, ``/_bench/*`` holds completions open until
+the load generator releases them or a timeout expires. The gateway counts
+active downstream relays separately on each replica.
 
 Run: ``uvicorn fake_cloud_upstream:app --host 0.0.0.0 --port <port> --no-access-log``
 
@@ -59,8 +52,8 @@ class _StepGate:
 
     Pins every streaming completion open after its first chunk until the load
     generator releases the gate (or the hold times out). ``active`` /
-    ``peak`` here are diagnostic only — gateway executor occupancy is counted
-    inside each webservice replica.
+    ``peak`` here are diagnostic only — each gateway replica counts its own
+    active response relays.
 
     ``released_at`` is wall clock rather than a monotonic reading because
     the load generator subtracts the barrier from its own latency samples
@@ -133,9 +126,7 @@ async def _held_open(inner: AsyncIterator[str]) -> AsyncIterator[str]:
     Pausing after the first chunk and not before it keeps the client's TTFB
     a measurement of the gateway's admission latency; everything after it is
     the barrier, which the load generator subtracts using ``released_at``.
-    The pause keeps the gateway's ``StreamingResponseBody`` in ``transferTo``
-    so ``GatewayRelayOccupancy`` can observe a real peak; it is not itself
-    that peak.
+    This pause keeps the gateway relay active while the benchmark samples it.
     """
     entered = False
     try:

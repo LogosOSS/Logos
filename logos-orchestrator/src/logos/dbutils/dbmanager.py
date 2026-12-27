@@ -26,7 +26,7 @@ from logos.dbutils.types import (
     normalize_provider_type,
 )
 from logos.model_names import is_safe_model_name
-from logos.model_profile_store import CALIBRATION_FIELDS, base_residency_agrees
+from logos.model_profile_store import CALIBRATION_FIELDS, base_residency_agrees, known_residency_source
 from logos.node_config import selection_covered, selection_of
 
 # Backwards-compatible re-export (temporary; remove once all imports are migrated)
@@ -54,6 +54,31 @@ _METADATA = MetaData()
 _METADATA_REFLECTED = False
 _ENGINE_LOCK = threading.Lock()
 _METADATA_LOCK = threading.Lock()
+
+# Reuse the parameterized statement on the authentication path. Each call reads a fresh row.
+_API_KEY_BY_VALUE = text("""
+    SELECT ak.id,
+           ak.key_value,
+           ak.name,
+           ak.key_type,
+           ak.team_id,
+           ak.user_id,
+           ak.environment,
+           ak.environment_type,
+           ak.log,
+           ak.settings,
+           ak.is_active,
+           ak.use_custom_permissions,
+           u.role,
+           t.priority AS team_priority,
+           t.privacy_scope AS team_privacy_scope
+    FROM api_keys ak
+             LEFT JOIN users u ON u.id = ak.user_id
+             LEFT JOIN teams t ON t.id = ak.team_id
+    WHERE ak.key_value = :kv
+      AND ak.is_active = true
+      AND ak.internal_service IS NULL
+""")
 
 # Effective deployment pairs for one active API key. Keep the agent service
 # key on its own local-only path; team Azure settings never affect it.
@@ -135,6 +160,13 @@ def _init_engine():
                 )
                 _SESSION_FACTORY = sessionmaker(bind=_ENGINE)
     return _ENGINE
+
+
+def open_notification_connection():
+    """Open a dedicated psycopg2 connection using the request pool's configured DSN."""
+    engine = _init_engine()
+    args, kwargs = engine.dialect.create_connect_args(engine.url)
+    return engine.dialect.connect(*args, **kwargs, async_=True)
 
 
 def _ensure_metadata(engine):
@@ -339,7 +371,7 @@ def _model_profile_column_params(data: Dict[str, Any]) -> Dict[str, Any]:
         "kv_per_token_bytes": _number(data.get("kv_per_token_bytes"), int),
         "max_context_length": _number(data.get("max_context_length"), int),
         "max_reported_context_length": derived_reported_context_length(data),
-        "residency_source": _text(data.get("residency_source")),
+        "residency_source": known_residency_source(data.get("residency_source")),
         "measurement_count": _number(data.get("measurement_count"), int) or 0,
         "last_measured_at": _epoch_to_datetime(data.get("last_measured_epoch")),
         "observed_gpu_memory_utilization": _number(data.get("observed_gpu_memory_utilization"), float),
@@ -412,6 +444,19 @@ _PERSIST_CENTRAL_PROFILE_SQL = (
 )
 
 
+# Resolve a tool model only among the deployments of the provider that ran the
+# request. An ambiguous spelling cannot establish a price.
+_IMAGE_TOOL_MODEL_SQL = """
+    SELECT CASE WHEN count(DISTINCT m.id) = 1 THEN min(m.id) END
+    FROM model_provider mp JOIN models m ON m.id = mp.model_id
+    WHERE mp.provider_id = :provider_id AND (
+        lower(m.name) = lower(:image_model) OR EXISTS (
+            SELECT 1 FROM model_aliases a
+            WHERE a.model_id = m.id AND lower(a.alias) = lower(:image_model)
+        )
+    )
+"""
+
 # Snapshot the settled cost of a finalised request into log_entry so a later
 # catalogue refresh cannot rewrite completed budget history. Deliberately carries
 # no ``settled_cost_micro_cents IS NULL`` guard: finalisation is retryable, and a
@@ -420,35 +465,19 @@ _PERSIST_CENTRAL_PROFILE_SQL = (
 # is idempotent for a request whose usage no longer changes.
 _SETTLED_COST_SNAPSHOT_SQL = """
     UPDATE log_entry le
-    SET settled_cost_micro_cents = logos_price_usage(
-        le.model_id, le.provider_id,
-        COALESCE(le.timestamp_response, le.timestamp_request),
-        le.service_tier,
-        CASE WHEN le.result_status IN ('error', 'timeout') THEN
-            (SELECT jsonb_object_agg(tt.name, ut.token_count)
-             FROM usage_tokens ut
-             JOIN token_types tt ON tt.id = ut.type_id
-             WHERE ut.log_entry_id = le.id) - ARRAY[
-                'billed_requests',
-                'billed_input_characters',
-                'billed_input_pixels',
-                'billed_input_images',
-                'billed_input_video_milliseconds',
-                'billed_input_video_milliseconds_above_8s',
-                'billed_input_video_milliseconds_above_15s',
-                'billed_output_images',
-                'billed_output_pixels',
-                'billed_output_milliseconds',
-                'billed_output_milliseconds_1080p',
-                'billed_output_milliseconds_4k'
-            ]
-        ELSE
-            (SELECT jsonb_object_agg(tt.name, ut.token_count)
-             FROM usage_tokens ut
-             JOIN token_types tt ON tt.id = ut.type_id
-             WHERE ut.log_entry_id = le.id)
-        END),
-        cost_finalized = TRUE
+    SET (settled_cost_micro_cents, classification_statistics) = (
+        WITH priced AS MATERIALIZED (
+            SELECT logos_price_recorded_usage(le.id, le.model_id, le.provider_id,
+                       COALESCE(le.timestamp_response, le.timestamp_request),
+                       le.service_tier, CAST(le.result_status AS text)) AS amount
+        )
+        SELECT amount, logos_merge_billing_metadata(le.classification_statistics, jsonb_build_object(
+            'issue', CASE WHEN amount IS NULL AND le.result_status = 'success'
+                          AND EXISTS (SELECT 1 FROM providers p
+                                      WHERE p.id = le.provider_id AND p.provider_type = 'cloud')
+                          THEN 'unknown_price' END))
+        FROM priced
+    ), cost_finalized = TRUE
     WHERE {where_clause}
 """
 
@@ -581,6 +610,7 @@ class DBManager:
             "utilization_at_arrival",
             "queue_wait_ms",
             "reasoning_effort",
+            "requested_model",
             "api_key_id",
             "team_id",
             "user_id",
@@ -722,6 +752,8 @@ class DBManager:
         at startup before the first request is accepted — after that a NULL
         status is a request that is genuinely still running.
 
+        The gateway reconciles its own reservations across gateway replicas.
+
         Returns the number of rows closed.
         """
         sql = text("""
@@ -731,6 +763,7 @@ class DBManager:
                    error_message = COALESCE(error_message, :error_message)
              WHERE result_status IS NULL
                AND timestamp_response IS NULL
+               AND (request_id IS NULL OR request_id NOT LIKE 'gw-%')
             """)
         result = self.session.execute(sql, {"error_message": error_message})
         self.session.commit()
@@ -761,6 +794,8 @@ class DBManager:
         user_id: Optional[int],
         environment: Optional[str],
         status: str = JobStatus.PENDING.value,
+        *,
+        commit: bool = True,
     ) -> int:
         """
         Persist a new async job with profile isolation.
@@ -782,7 +817,8 @@ class DBManager:
                 "env": environment,
             },
         ).fetchone()
-        self.session.commit()
+        if commit:
+            self.session.commit()
         return row.id
 
     def get_model_provider_benchmark_target(self, model_provider_id: int) -> Optional[Dict[str, Any]]:
@@ -1037,24 +1073,6 @@ class DBManager:
         )
 
         return {"result": "Created Provider.", "provider-id": pk}, 200
-
-    def get_policy(self, logos_key: str, policy_id: int):
-        sql = text("""
-                   SELECT p.*
-                   FROM policies p
-                            JOIN api_keys ak ON (
-                       p.api_key_id = ak.id
-                           OR p.team_id = ak.team_id
-                       )
-                   WHERE ak.key_value = :logos_key
-                     AND p.id = :policy_id LIMIT 1
-                   """)
-        result = self.session.execute(sql, {"logos_key": logos_key, "policy_id": int(policy_id)}).mappings().first()
-        if result is None:
-            if self.check_authorization(logos_key):
-                return self.fetch_by_id("policies", policy_id) or {"error": "Not Found"}
-            return {"error": "Not Found"}
-        return dict(result)
 
     def add_token_type(self, name: str, description: str = "", exist_ok=True):
         if token_id := self.get_token_name(name):
@@ -1396,7 +1414,7 @@ class DBManager:
         )
         self.session.commit()
 
-    def sync_cloud_models(self, provider_id: int, model_names: list[str]) -> Dict[str, Any]:
+    def sync_cloud_models(self, provider_id: int, model_names: list[str], *, provider_base_url: str) -> Dict[str, Any]:
         """Mirror a cloud upstream's model list into ``models`` + ``model_provider``.
 
         The generic counterpart to :meth:`sync_azure_deployments`. The
@@ -1407,9 +1425,9 @@ class DBManager:
         whatever endpoint an operator set by hand.
 
         Links for models the upstream no longer lists are pruned, so the
-        catalogue mirrors the upstream. Team permissions are NOT granted
-        automatically — an admin assigns access per team via the models tab, so
-        a discovered model stays invisible to users until then.
+        catalogue mirrors the upstream. Record the URL and model name confirmed
+        by discovery for teams that opt in to automatic access on this provider.
+        Manual model grants are independent of discovery.
 
         Returns ``{"new_models": [...], "new_model_ids": [...], "changed": bool}`` with the same
         meaning as :meth:`sync_azure_deployments`.
@@ -1477,6 +1495,22 @@ class DBManager:
             )
             changed = True
 
+        # Confirm both new and pre-existing links. The listing verifies the
+        # default route only, never an operator's endpoint override. Use the
+        # URL we queried, even if the provider was edited during the fetch.
+        confirmed = self.session.execute(
+            text("""
+                UPDATE model_provider mp
+                SET cloud_synced_provider_url = :url, cloud_synced_model_name = m.name
+                FROM models m
+                WHERE mp.provider_id = :pid AND mp.model_id = m.id AND mp.endpoint IS NULL
+                  AND m.name = ANY(:names)
+                  AND (mp.cloud_synced_provider_url, mp.cloud_synced_model_name)
+                      IS DISTINCT FROM (:url, m.name)
+                """),
+            {"pid": pid, "url": provider_base_url, "names": sorted(desired)},
+        )
+        changed = changed or confirmed.rowcount > 0
         self._queue_discovery_notifications(newly_linked_ids)
         self.session.commit()
         return {"new_models": newly_inserted, "new_model_ids": newly_linked_ids, "changed": changed}
@@ -4183,9 +4217,10 @@ class DBManager:
                 text("""
                 SELECT ak.id, ak.key_value, ak.name, ak.key_type, ak.team_id, ak.user_id,
                        ak.environment, ak.environment_type, ak.log, ak.settings,
-                       ak.default_priority, ak.internal_service,
+                       ak.internal_service,
                        u.role,
-                       t.priority AS team_priority
+                       t.priority AS team_priority,
+                       t.privacy_scope AS team_privacy_scope
                 FROM api_keys ak
                          LEFT JOIN users u ON u.id = ak.user_id
                          LEFT JOIN teams t ON t.id = ak.team_id
@@ -4199,7 +4234,7 @@ class DBManager:
         return dict(row) if row else None
 
     def can_create_batch(self, api_key_id: int) -> bool:
-        """Check the active key owner's current role, without the API key cache."""
+        """Check whether the active key and its owner are eligible to create a batch."""
         return bool(
             self.session.execute(
                 text("""
@@ -4296,6 +4331,15 @@ class DBManager:
                     }
                 )
 
+            # Creating a previously unseen token type commits its own transaction.
+            # Register the types before the idempotent log row and its quantities.
+            for row in chunk:
+                for name, count in (row.get("usage") or {}).items():
+                    if name not in type_ids and type(count) is int and count > 0:
+                        result, _ = self.add_token_type(name, "")
+                        if "error" not in result:
+                            type_ids[name] = result["token-type-id"]
+
             inserted = self.session.execute(
                 text(
                     """
@@ -4310,7 +4354,7 @@ class DBManager:
                     -- committed by an earlier attempt of this same settlement
                     -- (the chunks commit before the batch is marked settled);
                     -- it is skipped, not an error.
-                    ON CONFLICT (request_id) DO NOTHING RETURNING id, request_id"""
+                    ON CONFLICT (request_id) WHERE request_id IS NOT NULL DO NOTHING RETURNING id, request_id"""
                 ),
                 params,
             ).fetchall()
@@ -4332,6 +4376,7 @@ class DBManager:
 
             usage_values = []
             usage_params: Dict[str, Any] = {}
+            image_rows = []
             for index, row in enumerate(chunk):
                 request_id = row.get("request_id")
                 if request_id is not None:
@@ -4344,20 +4389,20 @@ class DBManager:
                     # A row without a request id has no identity to match on;
                     # it takes the next id the insert returned without one.
                     log_id = orphaned_ids.pop(0) if orphaned_ids else log_ids[index]
+                if row.get("image_tool") is not None:
+                    image_rows.append((log_id, row.get("provider_id"), row["image_tool"]))
                 for token_type, token_count in (row.get("usage") or {}).items():
                     if not isinstance(token_count, int) or isinstance(token_count, bool) or token_count <= 0:
                         continue
                     if token_type not in type_ids:
-                        result, _ = self.add_token_type(token_type, "")
-                        if "error" in result:
-                            continue
-                        type_ids[token_type] = result["token-type-id"]
+                        continue
                     slot = len(usage_values)
                     usage_values.append(f"(:log_{slot}, :type_{slot}, :count_{slot})")
                     usage_params[f"log_{slot}"] = log_id
                     usage_params[f"type_{slot}"] = type_ids[token_type]
                     usage_params[f"count_{slot}"] = token_count
 
+            self._store_image_tool_usage(image_rows)
             if usage_values:
                 self.session.execute(
                     text(
@@ -5004,6 +5049,7 @@ class DBManager:
         timestamp_request: Optional[datetime.datetime] = None,
         *,
         benchmark_job_id: Optional[int] = None,
+        requested_model: Optional[str] = None,
     ) -> tuple[dict, int]:
         # Deferred inserts retain arrival time, before scheduling/provider events.
         timestamp = (timestamp_request or datetime.datetime.now(datetime.timezone.utc)).isoformat()
@@ -5014,13 +5060,18 @@ class DBManager:
         # ordinary inserts independent of the newly added benchmark column.
         benchmark_column = ", benchmark_job_id" if benchmark_job_id is not None else ""
         benchmark_value = ", :benchmark_job_id" if benchmark_job_id is not None else ""
+        # Only a deferred row of a request by an alias carries the typed name.
+        requested_column = ", requested_model" if requested_model is not None else ""
+        requested_value = ", :requested_model" if requested_model is not None else ""
         row = self.session.execute(
             text(f"""
                  INSERT INTO log_entry (timestamp_request, api_key_id, team_id, user_id,
                                         environment, client_ip,
-                                        input_payload, headers, privacy_level, request_id, timeout_s{benchmark_column})
+                                        input_payload, headers, privacy_level, request_id,
+                                        timeout_s{benchmark_column}{requested_column})
                  VALUES (:ts, :aki, :tid, :uid, :env,
-                         :ip, :payload, :headers, CAST(:privacy AS logging_enum), :rid, :timeout_s{benchmark_value})
+                         :ip, :payload, :headers, CAST(:privacy AS logging_enum), :rid,
+                         :timeout_s{benchmark_value}{requested_value})
                  RETURNING id
                  """),
             {
@@ -5036,6 +5087,7 @@ class DBManager:
                 "rid": request_id,
                 "timeout_s": timeout_s,
                 **({"benchmark_job_id": benchmark_job_id} if benchmark_job_id is not None else {}),
+                **({"requested_model": requested_model} if requested_model is not None else {}),
             },
         ).fetchone()
         self.session.commit()
@@ -5054,6 +5106,7 @@ class DBManager:
         request_id: Optional[str] = None,
         timeout_s: Optional[float] = None,
         timestamp_request: Optional[datetime.datetime] = None,
+        requested_model: Optional[str] = None,
     ) -> Optional[int]:
         """Insert a log row, or return the id of an existing one for ``request_id``.
 
@@ -5079,6 +5132,7 @@ class DBManager:
                 request_id=request_id,
                 timeout_s=timeout_s,
                 timestamp_request=timestamp_request,
+                requested_model=requested_model,
             )
             return int(result["log-id"]) if status == 200 else None
         except sqlalchemy.exc.IntegrityError as exc:
@@ -5124,16 +5178,18 @@ class DBManager:
         `extract_token_usage` preserves negative integers, and a bare
         truthiness check would upsert them as usage.
         """
-        positive = {
+        retain_zeros = bool(usage and usage.get("image_generation_request"))
+        metered = {
             name: count
             for name, count in (usage or {}).items()
-            if isinstance(count, int) and not isinstance(count, bool) and count > 0
+            if type(count) is int and (count > 0 or retain_zeros and count == 0)
         }
         if not usage:
             return
         # Every reported name registers its type (a metered response can
         # report a quantity as 0 without the type being new); only strictly
-        # positive counts upsert a usage row.
+        # positive counts normally upsert a usage row. Direct images also keep
+        # reported zeroes to distinguish known modality counts from absent ones.
         type_ids = dict()
         names = list(usage)
         type_ids.update(
@@ -5173,14 +5229,14 @@ class DBManager:
                         ).fetchall()
                     }
                 )
-        if not positive:
+        if not metered:
             return
 
         value_clauses = ", ".join(
-            f"(:log_entry_id, :type_id_{index}, :token_count_{index})" for index in range(len(positive))
+            f"(:log_entry_id, :type_id_{index}, :token_count_{index})" for index in range(len(metered))
         )
         usage_params = {"log_entry_id": log_id}
-        for index, (name, count) in enumerate(positive.items()):
+        for index, (name, count) in enumerate(metered.items()):
             usage_params[f"type_id_{index}"] = type_ids[name]
             usage_params[f"token_count_{index}"] = count
         self.session.execute(
@@ -5193,11 +5249,36 @@ class DBManager:
             usage_params,
         )
 
+    def _store_image_tool_usage(self, rows) -> None:
+        """Store only measured quantities and their model in the billing transaction."""
+        params = [
+            {
+                "log_id": log_id,
+                "provider_id": provider_id,
+                "image_model": tool[0],
+                "quantities": _json_for_jsonb(tool[1]),
+            }
+            for log_id, provider_id, tool in rows
+            if tool is not None
+        ]
+        if params:
+            self.session.execute(
+                text(f"""
+                    UPDATE log_entry
+                    SET classification_statistics = logos_merge_billing_metadata(classification_statistics,
+                        jsonb_build_object('image_tool', jsonb_build_object(
+                            'model_id', ({_IMAGE_TOOL_MODEL_SQL}), 'quantities', CAST(:quantities AS jsonb))))
+                    WHERE id = :log_id
+                """),
+                params,
+            )
+
     def finalize_billing_row(
         self,
         log_id: int,
         usage,
         *,
+        image_tool=None,
         model_id=None,
         provider_id=None,
         service_tier=None,
@@ -5230,6 +5311,7 @@ class DBManager:
         if not isinstance(log_id, int):
             return
         self._upsert_usage_tokens(log_id, usage)
+        self._store_image_tool_usage([(log_id, provider_id, image_tool)])
         status_value = result_status.value if isinstance(result_status, ResultStatus) else result_status
         assignments = [
             "model_id            = COALESCE(:model_id, model_id)",
@@ -5265,7 +5347,6 @@ class DBManager:
         log_id: int,
         payload: dict,
         *,
-        policy_id=-1,
         classified=None,
         queue_depth_at_arrival=None,
         utilization_at_arrival=None,
@@ -5273,7 +5354,7 @@ class DBManager:
     ):
         """Non-billing half of the terminal response write :
         the response payload JSONB (privacy-gated) plus the classification /
-        policy / queue-metric side columns. Safe to run off the event loop
+        queue-metric side columns. Safe to run off the event loop
         after `finalize_billing_row` has committed — neither the ledger nor
         the settled cost snapshot reads these columns.
 
@@ -5289,8 +5370,8 @@ class DBManager:
         """
         if not isinstance(log_id, int):
             return
-        if classified is None:
-            classified = dict()
+        if not isinstance(classified, dict):
+            classified = {}
         result = self.session.execute(
             text("SELECT privacy_level FROM log_entry WHERE id = :log_id"),
             {"log_id": log_id},
@@ -5302,9 +5383,8 @@ class DBManager:
         sql = text("""
                    UPDATE log_entry
                    SET response_payload          = :payload,
-                       policy_id                 = COALESCE(:policy_id, policy_id),
                        classification_statistics = COALESCE(classification_statistics, '{}'::jsonb)
-                           || CAST(:classification_statistics AS jsonb),
+                           || (CAST(:classification_statistics AS jsonb) - 'billing'),
                        queue_depth_at_arrival    = COALESCE(:queue_depth, queue_depth_at_arrival),
                        utilization_at_arrival    = COALESCE(:utilization, utilization_at_arrival)
                    WHERE id = :log_id
@@ -5314,7 +5394,6 @@ class DBManager:
             {
                 "payload": _json_for_jsonb(payload) if payload else None,
                 "log_id": log_id,
-                "policy_id": policy_id if policy_id != -1 else None,
                 "classification_statistics": _json_for_jsonb(classified),
                 "queue_depth": queue_depth_at_arrival,
                 "utilization": utilization_at_arrival,
@@ -5331,15 +5410,14 @@ class DBManager:
         provider_id=None,
         model_id=None,
         usage=None,
-        policy_id=-1,
         classified=None,
         service_tier=None,
         set_first_token: bool = False,
         **kwargs,
     ):
         # Hole Privacy-Level
-        if classified is None:
-            classified = dict()
+        if not isinstance(classified, dict):
+            classified = {}
         if usage is None:
             usage = dict()
         if not isinstance(log_id, int):
@@ -5356,6 +5434,7 @@ class DBManager:
             payload = None
 
         self._upsert_usage_tokens(log_id, usage)
+        self._store_image_tool_usage([(log_id, provider_id, kwargs.get("image_tool"))])
 
         sql = text("""
                    UPDATE log_entry
@@ -5363,9 +5442,8 @@ class DBManager:
                        provider_id      = COALESCE(:provider_id, provider_id),
                        model_id         = COALESCE(:model_id, model_id),
                        timestamp_response = :timestamp,
-                       policy_id        = COALESCE(:policy_id, policy_id),
                        classification_statistics = COALESCE(classification_statistics, '{}'::jsonb)
-                           || CAST(:classification_statistics AS jsonb),
+                           || (CAST(:classification_statistics AS jsonb) - 'billing'),
                        request_id = COALESCE(:request_id, request_id),
                        queue_depth_at_arrival = COALESCE(:queue_depth, queue_depth_at_arrival),
                        utilization_at_arrival = COALESCE(:utilization, utilization_at_arrival),
@@ -5381,7 +5459,6 @@ class DBManager:
                 "model_id": model_id,
                 "timestamp": datetime.datetime.now(datetime.timezone.utc),
                 "log_id": log_id,
-                "policy_id": policy_id if policy_id != -1 else None,
                 "classification_statistics": _json_for_jsonb(classified),
                 "request_id": kwargs.get("request_id"),
                 "queue_depth": kwargs.get("queue_depth_at_arrival"),
@@ -5400,6 +5477,7 @@ class DBManager:
         usage: Dict[str, int],
         response_at: datetime.datetime,
         service_tier: Optional[str] = None,
+        image_tool: Optional[Tuple[Optional[str], Dict[str, int]]] = None,
     ) -> Optional[int]:
         """Return the configured cloud cost for one response in micro-cents.
 
@@ -5422,21 +5500,23 @@ class DBManager:
         if not billable_usage:
             return None
 
-        row = self.session.execute(
-            text("""
-                SELECT logos_price_usage(
-                    :model_id, :provider_id, :response_at, :service_tier,
-                    CAST(:usage AS JSONB)
-                ) AS cost_micro_cents
-                """),
-            {
-                "model_id": int(model_id),
-                "provider_id": int(provider_id),
-                "response_at": response_at,
-                "service_tier": service_tier,
-                "usage": _json_for_jsonb(billable_usage),
-            },
-        ).fetchone()
+        params = {
+            "model_id": int(model_id),
+            "provider_id": int(provider_id),
+            "response_at": response_at,
+            "service_tier": service_tier,
+            "usage": _json_for_jsonb(billable_usage),
+        }
+        args = ":model_id, :provider_id, :response_at, :service_tier, CAST(:usage AS JSONB)"
+        if image_tool is not None:
+            model, quantities = image_tool
+            params.update(image_model=model, image_usage=_json_for_jsonb(quantities))
+            price = f"logos_price_image_request({args}, ({_IMAGE_TOOL_MODEL_SQL}), CAST(:image_usage AS jsonb))"
+        elif "image_generation_request" in billable_usage:
+            price = f"logos_price_image_request({args}, NULL, NULL)"
+        else:
+            price = f"logos_price_usage({args})"
+        row = self.session.execute(text(f"SELECT {price} AS cost_micro_cents"), params).fetchone()
         if row is None or row.cost_micro_cents is None:
             return None
         return int(row.cost_micro_cents)
@@ -5648,28 +5728,7 @@ class DBManager:
 
     def get_api_key_by_value(self, key_value: str) -> Optional[Dict[str, Any]]:
         row = self.session.execute(
-            text("""
-                 SELECT ak.id,
-                        ak.key_value,
-                        ak.name,
-                        ak.key_type,
-                        ak.team_id,
-                        ak.user_id,
-                        ak.environment,
-                        ak.environment_type,
-                        ak.log,
-                        ak.settings,
-                        ak.is_active,
-                        ak.use_custom_permissions,
-                        u.role,
-                        t.priority AS team_priority
-                 FROM api_keys ak
-                          LEFT JOIN users u ON u.id = ak.user_id
-                          LEFT JOIN teams t ON t.id = ak.team_id
-                 WHERE ak.key_value = :kv
-                   AND ak.is_active = true
-                   AND ak.internal_service IS NULL
-                 """),
+            _API_KEY_BY_VALUE,
             {"kv": key_value},
         ).fetchone()
 
@@ -5719,20 +5778,6 @@ class DBManager:
         limit = row._mapping["monthly_budget_micro_cents"]
         return True, (int(limit) if limit is not None else None)
 
-    def get_active_provider_spend_policy_ids(self) -> frozenset[int]:
-        """Return providers whose latest policy for the current UTC month has a cap."""
-        self.session.execute(text("SET LOCAL statement_timeout = '1s'"))
-        rows = self.session.execute(text("""
-                SELECT provider_id FROM (
-                    SELECT DISTINCT ON (provider_id) provider_id, limit_micro_cents
-                    FROM provider_spend_policies
-                    WHERE effective_month <= date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date
-                    ORDER BY provider_id, effective_month DESC
-                ) current_policies
-                WHERE limit_micro_cents IS NOT NULL
-                """))
-        return frozenset(rows.scalars())
-
     def get_team_default_budget_usage(self, team_id: int, month_start: str) -> int:
         """Developer-key spend that still draws from the team's default monthly budget."""
         row = self.session.execute(
@@ -5780,7 +5825,6 @@ class DBManager:
         environment: Optional[str],
         log: str,
         settings: Optional[dict],
-        default_priority: int = 1,
         use_custom_permissions: bool = False,
     ) -> Dict[str, Any]:
 
@@ -5820,7 +5864,7 @@ class DBManager:
             text("""
                  INSERT INTO api_keys
                  (key_value, name, key_type, team_id, user_id,
-                  environment, log, settings, default_priority, is_active, use_custom_permissions)
+                  environment, log, settings, is_active, use_custom_permissions)
                  VALUES (:kv,
                          :name,
                          CAST(:kt AS api_key_type_enum),
@@ -5829,7 +5873,6 @@ class DBManager:
                          :env,
                          CAST(:log AS logging_enum),
                          CAST(:settings AS jsonb),
-                         :dprio,
                          true,
                          :custom) RETURNING id, key_value
                  """),
@@ -5842,7 +5885,6 @@ class DBManager:
                 "env": environment,
                 "log": log,
                 "settings": _json_for_jsonb(settings) if settings else None,
-                "dprio": default_priority,
                 "custom": use_custom_permissions,
             },
         ).fetchone()

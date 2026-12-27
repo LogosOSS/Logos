@@ -74,7 +74,7 @@ SYNC_ENABLED = os.getenv("LOGOS_CLOUD_MODEL_SYNC_ENABLED", "true").lower() == "t
 REQUEST_TIMEOUT_S = _env_number("LOGOS_CLOUD_MODEL_SYNC_TIMEOUT_S", 30.0, minimum=0.1)
 
 # Context-window fields, in the order they are consulted. The first three are
-# what a Logos upstream publishes (see ``_model_context_fields`` in main.py);
+# what a Logos upstream publishes (see ``model_context_fields`` in context_windows.py);
 # the rest are what other OpenAI-shaped upstreams call the same number, so a
 # vLLM or gateway upstream contributes a window too.
 _CURRENT_MIN_KEYS = (
@@ -425,7 +425,7 @@ class CloudModelSyncService:
 
         try:
             with DBManager() as db:
-                result = db.sync_cloud_models(pid, model_names)
+                result = db.sync_cloud_models(pid, model_names, provider_base_url=provider["base_url"])
                 context_changed = db.replace_cloud_model_context(pid, contexts)
                 self._note_logos_upstream(db, provider, looks_like_logos)
                 try:

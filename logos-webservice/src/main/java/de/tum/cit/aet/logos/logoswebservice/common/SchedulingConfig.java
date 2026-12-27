@@ -25,20 +25,11 @@ public class SchedulingConfig {
         return scheduler;
     }
 
-    /** Spend freshness must not depend on unrelated maintenance jobs completing. */
+    /** Amortize billing notices outside the inference path and its accounting sweeps. */
     @Bean(defaultCandidate = false, destroyMethod = "shutdown")
-    public ThreadPoolTaskScheduler providerSpendScheduler() {
+    public ThreadPoolTaskScheduler billingNoticeScheduler() {
         ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
-        scheduler.setPoolSize(1);
-        scheduler.setThreadNamePrefix("provider-spend-");
-        return scheduler;
-    }
-    /** Cancel stale agent streams independently of gateway accounting refresh. */
-    @Bean(defaultCandidate = false, destroyMethod = "shutdown")
-    public ThreadPoolTaskScheduler agentInferenceRelayScheduler() {
-        ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
-        scheduler.setPoolSize(1);
-        scheduler.setThreadNamePrefix("agent-inference-relay-");
+        scheduler.setThreadNamePrefix("billing-notices-");
         return scheduler;
     }
 }

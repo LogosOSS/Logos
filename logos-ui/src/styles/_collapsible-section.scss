@@ -1,0 +1,27 @@
+tumaet-ui-accordion-panel.collapsible-section {
+  .tumaet-ui-accordion-header {
+    justify-content: flex-start;
+    gap: 8px;
+    min-height: 44px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    font-weight: var(--font-weight-medium);
+
+    &:hover:not([aria-disabled='true']) {
+      background: rgb(var(--color-background-200));
+    }
+  }
+
+  .tumaet-ui-accordion-content {
+    padding: 0 12px 12px;
+  }
+
+  .tumaet-ui-accordion-icon {
+    order: -1;
+    transform: rotate(-90deg);
+  }
+
+  &[data-expanded='true'] .tumaet-ui-accordion-icon {
+    transform: rotate(0);
+  }
+}

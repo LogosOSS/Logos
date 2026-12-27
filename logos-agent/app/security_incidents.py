@@ -6,13 +6,12 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import httpx
 from sqlalchemy import text
 
 from . import db, github, security_feeds, security_store
-from .artifacts import read_artifact
+from .artifacts import assessment_evidence, fetch_assessment
 from .asyncio_tasks import cancel_and_wait
 from .config import settings
 from .security_models import AssessmentReport, RepositoryReference
@@ -212,11 +211,11 @@ async def queue_assessment(row: dict) -> None:
         await conn.commit()
 
 
-def read_report(session_id: int) -> AssessmentReport:
-    raw = read_artifact(Path(settings.artifact_root) / str(session_id), "security-assessment.json", limit=128_000)
-    report = AssessmentReport.model_validate_json(raw)
-    baseline = json.loads((Path(settings.state_root) / str(session_id) / "checkout_baseline.json").read_text())
-    if report.commit_sha != baseline["checkout_sha"]:
+def read_report(session_id: int, evidence: dict | None = None) -> AssessmentReport:
+    if evidence is None:
+        evidence = assessment_evidence(session_id, "incident", True, settings)
+    report = AssessmentReport.model_validate(evidence["document"])
+    if report.commit_sha != evidence["checkout_sha"]:
         raise ValueError("Assessment does not describe the trusted checkout commit")
     return report
 
@@ -230,7 +229,7 @@ async def reconcile() -> None:
                 for r in (
                     await conn.execute(
                         text("""
-            SELECT a.*, s.status AS session_status, s.error AS session_error, s.pr_url AS session_pr_url,
+            SELECT a.*, s.status AS session_status, s.error AS session_error, s.pr_url AS session_pr_url, s.worker_id,
                    r.repo_slug FROM security_assessments a
             LEFT JOIN agent_sessions s ON s.id=a.session_id
             JOIN security_repositories r ON r.id=a.repository_id
@@ -278,7 +277,9 @@ async def reconcile_one(row: dict) -> None:
         error = None if pr_url else "No remediation PR was produced; inspect the session and recheck"
     else:
         try:
-            parsed = read_report(int(row["session_id"]))
+            sid = int(row["session_id"])
+            evidence = await fetch_assessment(row["worker_id"], sid, "incident", True) if row.get("worker_id") else None
+            parsed = read_report(sid, evidence)
             report = parsed.model_dump()
             target = parsed.outcome
             delay = timedelta(days=1) if target == "not_affected" else timedelta(hours=6)

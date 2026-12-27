@@ -67,6 +67,10 @@ def _with_cold_marks(provider_id: int, runtime: Dict[str, Any]) -> Dict[str, Any
     return {**runtime, "lanes": marked}
 
 
+class ProfileDeliveryError(RuntimeError):
+    """A worker did not confirm the profiles that a strict push sent it."""
+
+
 class ModelProfileSyncService:
     def __init__(self) -> None:
         self.write_cache = ProfileWriteCache()
@@ -371,9 +375,18 @@ class ModelProfileSyncService:
         calibration_key_hashes: Dict[str, str] | None = None,
         slice_gpu_counts: Dict[str, int] | None = None,
         config_fingerprints: Dict[str, str] | None = None,
+        *,
+        strict: bool = False,
     ) -> None:
-        """Send the stored profiles to a worker that syncs with the database."""
+        """Send the stored profiles to a worker that syncs with the database.
+
+        Best effort: a failed push is logged, and the next hello pushes again.
+        With ``strict``, a caller that relies on the worker having the profiles
+        gets a ProfileDeliveryError instead.
+        """
         if not _main._logosnode_registry.supports_action(provider_id, SYNC_MODEL_PROFILES_ACTION):
+            if strict:
+                raise ProfileDeliveryError("the worker does not accept profiles from Logos")
             return
         try:
             if calibration_key_hashes:
@@ -391,7 +404,9 @@ class ModelProfileSyncService:
                 params={"profiles": profiles},
                 timeout_seconds=30,
             )
-        except Exception:
+        except Exception as exc:
+            if strict:
+                raise ProfileDeliveryError(str(exc) or type(exc).__name__) from exc
             # The worker keeps its current profiles; the next hello pushes again.
             logger.warning(
                 "Failed to push model profiles to provider %s",

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- A recommendation is reviewed by accepting or overriding it; there is no reject action any more.
+         A recommendation rejected earlier goes back to pending so the owner can decide it again.
+         The rollback restores only the constraint; the rejections themselves are not restored. -->
+    <changeSet id="149-recommendation-review-status-drop-rejected" author="logos">
+        <sql><![CDATA[
+            UPDATE ai_llm_call_recommendations
+            SET review_status = 'pending', confirmed_slo = NULL, confirmed_objective_priority = NULL,
+                reviewed_by = NULL, reviewed_at = NULL, review_carried_over = FALSE
+            WHERE review_status = 'rejected';
+
+            ALTER TABLE ai_llm_call_recommendations
+                DROP CONSTRAINT IF EXISTS ai_llm_call_recommendations_review_status_check;
+            ALTER TABLE ai_llm_call_recommendations
+                ADD CONSTRAINT ai_llm_call_recommendations_review_status_check
+                CHECK (review_status IN ('pending', 'accepted', 'overridden'));
+        ]]></sql>
+        <rollback>
+            <sql><![CDATA[
+                ALTER TABLE ai_llm_call_recommendations
+                    DROP CONSTRAINT IF EXISTS ai_llm_call_recommendations_review_status_check;
+                ALTER TABLE ai_llm_call_recommendations
+                    ADD CONSTRAINT ai_llm_call_recommendations_review_status_check
+                    CHECK (review_status IN ('pending', 'accepted', 'overridden', 'rejected'));
+            ]]></sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

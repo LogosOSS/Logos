@@ -455,3 +455,14 @@ async def test_metal_batching_is_admitted_through_internal_benchmark_route(monke
         NIGHTLY_CONTEXT.reset(token)
         benchmark_reservations.release(-31)
     assert runner.await_args.kwargs["settings"].serving_overrides.max_num_seqs == 20
+
+
+def test_readable_raw_launch_override_is_still_blocked_for_tuning():
+    status = nightly_snapshot(blocked=["speculative_config"])
+    status["runtime"]["lanes"][0]["launch_settings"] = {"kv_cache_dtype": "auto", "speculative_config": NGRAM_CONFIG}
+    limits = worker_limits(status, QWEN_MTP_MODEL)
+    assert limits["current"]["speculative_config"] == NGRAM_CONFIG
+    assert "speculative_config" not in nightly_variation_values(limits)
+    # A previous trial's launch must not override a baseline supplied for planning.
+    projected = worker_limits(status, QWEN_MTP_MODEL, baseline_config={"kv_cache_dtype": "fp8"})
+    assert projected["current"]["kv_cache_dtype"] == "fp8"

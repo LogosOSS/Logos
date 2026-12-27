@@ -269,7 +269,7 @@ describe('WorkflowsTabComponent review actions', () => {
     );
   });
 
-  it('groups the calls under their workflow, pending first, and keeps the rest apart', async () => {
+  it('groups the calls under their workflow and keeps the rest apart', async () => {
     const component = setup();
     await component.load();
     const repo = component.data()!.repositories[0];
@@ -279,8 +279,23 @@ describe('WorkflowsTabComponent review actions', () => {
     const elsewhere = { ...pending, id: 59, workflow_id: 99 };
     repo.recommendations = [reviewed, waiting, loose, elsewhere];
     const chat = repo.workflows[0];
-    expect(component.recsForWorkflow(repo, chat).map((r) => r.id)).toEqual([57, 56]);
+    expect(component.recsForWorkflow(repo, chat).map((r) => r.id)).toEqual([56, 57]);
     expect(component.unassignedRecs(repo).map((r) => r.id)).toEqual([58, 59]);
+  });
+
+  it('lists the calls of a workflow in step order, calls without a step last', async () => {
+    const component = setup();
+    await component.load();
+    const repo = component.data()!.repositories[0];
+    const chat = repo.workflows[0];
+    chat.steps = [
+      { id: 11, name: 'First', sort_order: 0, tag: null },
+      { id: 12, name: 'Second', sort_order: 1, tag: null },
+      { id: 13, name: 'Third', sort_order: 2, tag: null },
+    ];
+    const call = (id: number, step_id: number | null) => ({ ...pending, id, workflow_id: 1, step_id });
+    repo.recommendations = [call(1, 12), call(2, null), call(3, 13), call(4, 11)];
+    expect(component.recsForWorkflow(repo, chat).map((r) => r.id)).toEqual([4, 1, 3, 2]);
   });
 
   it('saves a picked SLO: the proposed one as an accept, any other as an override', async () => {

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -364,6 +365,25 @@ class PriceUpdaterServiceTest {
             new SavedPrice("billed_input_uncached", "token", 0, "batch", Math.round(1.0e-7 * 1e11)),
             new SavedPrice("billed_output_text", "token", 0, "batch", Math.round(6.0e-7 * 1e11))
         );
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void loadsProviderSpecificImagePricesFromOneCatalogSnapshot() throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        HttpResponse<String> response = mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(200);
+        when(response.body()).thenReturn("""
+            {"azure/example-image":{"cache_read_input_image_token_cost":0.000002,
+                                    "output_cost_per_image_token":0.000032},
+             "example-image":{"output_cost_per_image_token":0.000099}}
+            """);
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
+        assertThat(ingest(service.fetchModelData(client, "azure/example-image"))).containsExactlyInAnyOrder(
+            new SavedPrice("billed_input_image_cache_read", "token", 0, "default", 200000),
+            new SavedPrice("billed_output_image_tokens", "token", 0, "default", 3200000));
+        assertThat(service.fetchModelData(client, "missing-model")).isNull();
+        verify(client).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
     }
 
     @Test

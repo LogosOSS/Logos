@@ -18,11 +18,11 @@ import de.tum.cit.aet.logos.logoswebservice.common.ForbiddenException;
 import de.tum.cit.aet.logos.logoswebservice.common.NotFoundException;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.ApiKeyModelPermission;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.ApiKeyProviderPermission;
-import de.tum.cit.aet.logos.logoswebservice.configuration.entity.CloudProviderType;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.ProviderType;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.TeamModelPermission;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.TeamProviderPermission;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.TeamProviderPermissionId;
+import de.tum.cit.aet.logos.logoswebservice.configuration.repository.AliasPermissionRepository;
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.ApiKeyModelPermissionRepository;
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.ApiKeyProviderPermissionRepository;
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.PermissionCatalogProjection;
@@ -43,7 +43,7 @@ public class PermissionService {
 
     /**
      * Advisory-lock key serializing one team's provider-permission mutations.
-     * All mutation paths (full-set PUT, atomic add/remove, Azure opt-in) acquire
+     * All mutation paths (full-set PUT, atomic add/remove, cloud opt-in) acquire
      * {@code pg_advisory_xact_lock} with this key first, so under READ
      * COMMITTED a concurrent mutation cannot commit between another
      * mutation's targeted row write and its model-grant cascade.
@@ -76,6 +76,7 @@ public class PermissionService {
     private final PermissionAuditContext audit;
     private final AuditLogService settingsAudit;
     private final ApiKeyRepository apiKeyRepository;
+    private final AliasPermissionRepository aliasPermissionRepo;
 
     public PermissionService(ApiKeyModelPermissionRepository apiKeyModelRepo,
                              ApiKeyProviderPermissionRepository apiKeyProviderRepo,
@@ -83,7 +84,9 @@ public class PermissionService {
                              TeamProviderPermissionRepository teamProviderRepo,
                              ProviderRepository providerRepo,
                              PermissionAuditContext audit, AuditLogService settingsAudit,
-                             ApiKeyRepository apiKeyRepository) {
+                             ApiKeyRepository apiKeyRepository,
+                             AliasPermissionRepository aliasPermissionRepo) {
+        this.aliasPermissionRepo = aliasPermissionRepo;
         this.audit = audit;
         this.settingsAudit = settingsAudit;
         this.apiKeyRepository = apiKeyRepository;
@@ -129,6 +132,8 @@ public class PermissionService {
                 p.put("id", id);
                 p.put("name", row.getProviderName());
                 p.put("reserved", row.getReserved());
+                p.put("cloud", row.getCloud());
+                p.put("shared_local", row.getSharedLocal());
                 p.put("models", new ArrayList<Map<String, Object>>());
                 return p;
             });
@@ -202,6 +207,77 @@ public class PermissionService {
         audit.withCause("direct", () -> changeGrant(teamModelRepo, grant, grant.getId(), granted));
     }
 
+    /**
+     * Every alias with its current target model. {@code in_scope} is false
+     * when the target lies outside the team's privacy scope: such an alias
+     * cannot be granted, and an existing grant gives no access until the
+     * alias moves to a model inside the scope.
+     */
+    public List<Map<String, Object>> getAliasCatalog(Integer teamId) {
+        Set<Integer> eligible = eligibleIds(teamId, true);
+        return aliasPermissionRepo.findAliasTargets().stream().map(row -> {
+            Map<String, Object> alias = new LinkedHashMap<>();
+            alias.put("alias_id", row.getAliasId());
+            alias.put("alias", row.getAlias());
+            alias.put("model_id", row.getModelId());
+            alias.put("model_name", row.getModelName());
+            alias.put("in_scope", eligible.contains(row.getModelId()));
+            return alias;
+        }).toList();
+    }
+
+    public List<Integer> getTeamAliasPermissions(int teamId) {
+        return aliasPermissionRepo.findTeamAliasIds(teamId);
+    }
+
+    public List<Integer> getApiKeyAliasPermissions(int keyId) {
+        return aliasPermissionRepo.findKeyAliasIds(keyId);
+    }
+
+    /**
+     * Grants or revokes one alias for a team. Takes the team permission lock
+     * like a model grant. A grant requires the current target of the alias to
+     * be inside the team's privacy scope.
+     */
+    @Transactional
+    public void setSingleTeamAliasGrant(int teamId, int aliasId, boolean granted) {
+        teamProviderRepo.lockTeamProviderPermissions(teamProviderPermsLockKey(teamId));
+        if (granted) {
+            checkScope(teamId, true, List.of(aliasTarget(aliasId)));
+        }
+        audit.withCause("direct", () -> {
+            if (granted) {
+                aliasPermissionRepo.grantTeam(teamId, aliasId);
+            } else {
+                aliasPermissionRepo.revokeTeam(teamId, aliasId);
+            }
+        });
+    }
+
+    /** Grants or revokes one alias for a key with custom permissions. */
+    @Transactional
+    public void setSingleKeyAliasGrant(int keyId, int aliasId, boolean granted) {
+        apiKeyProviderRepo.lockApiKeyPermissions(apiKeyPermsLockKey(keyId));
+        if (!apiKeyRepository.isEditableCustomKey(keyId)) {
+            throw new NotFoundException("Custom-permission key not found.");
+        }
+        if (granted) {
+            checkScope(teamForKey(keyId), true, List.of(aliasTarget(aliasId)));
+        }
+        audit.withCause("direct", () -> {
+            if (granted) {
+                aliasPermissionRepo.grantKey(keyId, aliasId);
+            } else {
+                aliasPermissionRepo.revokeKey(keyId, aliasId);
+            }
+        });
+    }
+
+    private int aliasTarget(int aliasId) {
+        return aliasPermissionRepo.findTargetModelId(aliasId)
+            .orElseThrow(() -> new NotFoundException("Alias not found."));
+    }
+
     public boolean getTeamAllLocalProviders(int teamId) {
         return teamProviderRepo.findAllLocalProviders(teamId)
             .orElseThrow(() -> new NotFoundException("Team not found."));
@@ -225,6 +301,79 @@ public class PermissionService {
         } else if (!enabled && exists) {
             repository.deleteById(id);
             repository.flush();
+        }
+    }
+
+    public record CustomKeyPermissions(List<Integer> providerIds, List<Integer> modelIds,
+                                       Boolean allLocalProviders, List<Integer> allSyncedModelProviderIds) {
+        public CustomKeyPermissions {
+            if (providerIds == null || modelIds == null || allLocalProviders == null || allSyncedModelProviderIds == null) {
+                throw new IllegalArgumentException("The complete set of custom permissions is required.");
+            }
+        }
+    }
+
+    private boolean keyAllLocalProviders(int keyId) {
+        return apiKeyProviderRepo.findAllLocalProviders(keyId)
+            .orElseThrow(() -> new NotFoundException("API key not found."));
+    }
+
+    @Transactional(readOnly = true)
+    public CustomKeyPermissions getCustomKeyPermissions(int keyId) {
+        boolean locals = keyAllLocalProviders(keyId);
+        Set<Integer> eligible = providerRepo.keyEligibleProviders(teamForKey(keyId));
+        var grants = apiKeyProviderRepo.findById_ApiKeyId(keyId).stream()
+            .filter(g -> eligible.contains(g.getId().getProviderId())).toList();
+        return new CustomKeyPermissions(grants.stream().map(g -> g.getId().getProviderId()).toList(),
+            getApiKeyModelPermissions(keyId), locals, syncedProviderIds(grants));
+    }
+
+    private static List<Integer> syncedProviderIds(List<ApiKeyProviderPermission> grants) {
+        return grants.stream().filter(ApiKeyProviderPermission::isAllSyncedModels)
+            .map(g -> g.getId().getProviderId()).sorted().toList();
+    }
+
+    /** Save the provider and model selections together so a cascade cannot race a model write. */
+    @Transactional
+    public void setCustomKeyPermissions(int keyId, CustomKeyPermissions request) {
+        apiKeyProviderRepo.lockApiKeyPermissions(apiKeyPermsLockKey(keyId));
+        boolean previousLocal = keyAllLocalProviders(keyId);
+        Integer teamId = teamForKey(keyId);
+        Set<Integer> eligible = checkKeyProviderScope(teamId, request.providerIds());
+        Set<Integer> selected = Set.copyOf(request.providerIds());
+        Set<Integer> synced = Set.copyOf(request.allSyncedModelProviderIds());
+        if (!selected.containsAll(synced) || providerRepo.findAllById(synced).stream()
+                .anyMatch(p -> p.getProviderType() != ProviderType.cloud)) {
+            throw new IllegalArgumentException("Choose a granted cloud provider for automatic model access.");
+        }
+
+        var current = apiKeyProviderRepo.findById_ApiKeyId(keyId);
+        var previousSynced = syncedProviderIds(current);
+        if (previousLocal != request.allLocalProviders()) {
+            apiKeyProviderRepo.setAllLocalProviders(keyId, request.allLocalProviders());
+            settingsAudit.record("api_key.all_local_providers_changed", "api_key", keyId, teamId,
+                Map.of("all_local_providers", previousLocal), Map.of("all_local_providers", request.allLocalProviders()));
+        }
+        boolean revoked = current.stream().map(g -> g.getId().getProviderId())
+            .anyMatch(id -> eligible.contains(id) && !selected.contains(id));
+        audit.withCause("direct", () -> {
+            replaceGrants(apiKeyProviderRepo, current, request.providerIds(), eligible,
+                g -> g.getId().getProviderId(), id -> new ApiKeyProviderPermission(keyId, id));
+            apiKeyProviderRepo.flush();
+        });
+        var grants = apiKeyProviderRepo.findById_ApiKeyId(keyId);
+        for (var grant : grants) {
+            int id = grant.getId().getProviderId();
+            if (eligible.contains(id)) grant.setAllSyncedModels(synced.contains(id));
+        }
+        var updatedSynced = syncedProviderIds(grants);
+        if (!previousSynced.equals(updatedSynced)) {
+            settingsAudit.record("api_key.cloud_model_auto_access_changed", "api_key", keyId, teamId,
+                Map.of("provider_ids", previousSynced), Map.of("provider_ids", updatedSynced));
+        }
+        setApiKeyModelPermissions(keyId, request.modelIds());
+        if (revoked) {
+            audit.withCause("cascade", () -> apiKeyModelRepo.deleteCascadeForApiKey(keyId));
         }
     }
 
@@ -327,13 +476,13 @@ public class PermissionService {
     public record EffectiveModelDeployment(
         int modelId, String modelName, int providerId, String providerName, String providerType) {}
 
-    public List<Integer> getTeamAzureAutoAccess(int teamId) {
+    public List<Integer> getTeamCloudAutoAccess(int teamId) {
         Set<Integer> allowed = eligibleIds(teamId, false);
-        return teamProviderRepo.findAzureAutoAccess(teamId).stream().filter(allowed::contains).toList();
+        return teamProviderRepo.findCloudAutoAccess(teamId).stream().filter(allowed::contains).toList();
     }
 
     @Transactional
-    public void setTeamAzureAutoAccess(int teamId, int providerId, boolean enabled) {
+    public void setTeamCloudAutoAccess(int teamId, int providerId, boolean enabled) {
         teamProviderRepo.lockTeamProviderPermissions(teamProviderPermsLockKey(teamId));
         if (!teamProviderRepo.existsById(new TeamProviderPermissionId(teamId, providerId))) {
             throw new NotFoundException("The team does not have a grant for this provider.");
@@ -342,16 +491,16 @@ public class PermissionService {
             checkScope(teamId, false, List.of(providerId));
             var provider = providerRepo.findById(providerId)
                 .orElseThrow(() -> new NotFoundException("Provider not found."));
-            if (provider.getProviderType() != ProviderType.cloud || provider.getCloudProviderType() != CloudProviderType.azure) {
-                throw new IllegalArgumentException("Automatic model access is available only for Azure providers.");
+            if (provider.getProviderType() != ProviderType.cloud) {
+                throw new IllegalArgumentException("Automatic model access is available only for cloud providers.");
             }
         }
         int changed = enabled
-            ? teamProviderRepo.enableAzureAutoAccess(teamId, providerId)
-            : teamProviderRepo.disableAzureAutoAccess(teamId, providerId);
+            ? teamProviderRepo.enableCloudAutoAccess(teamId, providerId)
+            : teamProviderRepo.disableCloudAutoAccess(teamId, providerId);
         if (changed > 0) {
-            settingsAudit.record("team.azure_model_auto_access_changed", "provider", providerId, teamId,
-                Map.of("auto_azure_models", !enabled), Map.of("auto_azure_models", enabled));
+            settingsAudit.record("team.cloud_model_auto_access_changed", "provider", providerId, teamId,
+                Map.of("auto_cloud_models", !enabled), Map.of("auto_cloud_models", enabled));
         }
     }
 

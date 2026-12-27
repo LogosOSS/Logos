@@ -1,7 +1,9 @@
 {
   "extends": "@docusaurus/tsconfig",
   "compilerOptions": {
-    "baseUrl": "."
+    "baseUrl": null,
+    "paths": { "@site/*": ["./*"] },
+    "types": ["@docusaurus/module-type-aliases"]
   },
   "include": ["src/"]
 }

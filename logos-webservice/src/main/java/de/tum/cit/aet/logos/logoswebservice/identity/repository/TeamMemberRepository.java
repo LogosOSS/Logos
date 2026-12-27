@@ -30,6 +30,14 @@ public interface TeamMemberRepository extends JpaRepository<TeamMember, TeamMemb
     @Query("SELECT COUNT(tm) > 0 FROM TeamMember tm WHERE tm.id.teamId = :teamId AND tm.id.userId = :userId AND tm.isOwner = true")
     boolean isOwner(@Param("teamId") Integer teamId, @Param("userId") Integer userId);
 
+    /** The user ids of a team's owners whose accounts are still active. */
+    @Query("""
+        SELECT tm.id.userId FROM TeamMember tm
+        JOIN User u ON u.id = tm.id.userId
+        WHERE tm.id.teamId = :teamId AND tm.isOwner = true AND u.isActive = true
+        """)
+    List<Integer> findActiveOwnerIds(@Param("teamId") Integer teamId);
+
     List<TeamMember> findById_UserIdAndSource(Integer userId, TeamMemberSource source);
 
     List<TeamMember> findById_TeamIdAndSource(Integer teamId, TeamMemberSource source);

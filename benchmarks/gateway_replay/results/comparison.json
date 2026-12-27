@@ -1,0 +1,752 @@
+{
+  "peak": {
+    "java": {
+      "requests": 570,
+      "verified_cloud_rows": 498,
+      "percentiles_ms": {
+        "e2e_ms": [
+          523.172,
+          6323.9,
+          7820.533
+        ],
+        "overhead_ms": [
+          20.226,
+          26.39,
+          39.425
+        ],
+        "first_ms": [
+          522.831,
+          6323.9,
+          7820.533
+        ]
+      },
+      "cpu_s_per_1000": 32.464,
+      "median_rss_mib": 524.08,
+      "rounds": [
+        {
+          "round": 1,
+          "percentiles_ms": {
+            "e2e_ms": [
+              524.932917,
+              6323.23217,
+              7836.608087
+            ],
+            "overhead_ms": [
+              21.002583000000413,
+              26.445126000000016,
+              34.95074999999997
+            ],
+            "dispatch_ms": [
+              1.815068,
+              4.901413,
+              5.236281
+            ],
+            "first_ms": [
+              524.703625,
+              6323.23217,
+              7836.608087
+            ]
+          },
+          "cloud_phases_ms": {
+            "successes_with_ordered_timestamps": 166,
+            "arrival_to_forward_ms": [
+              4.371,
+              5.69,
+              9.245
+            ],
+            "forward_to_provider_ms": [
+              3.169,
+              5.472,
+              6.4
+            ],
+            "provider_end_to_response_ms": [
+              2.709,
+              4.395,
+              4.892
+            ],
+            "outside_provider_ms": [
+              10.241,
+              14.209,
+              18.186
+            ]
+          },
+          "cloud_rows": 166,
+          "cpu_s_per_1000": 37.87342105263158,
+          "rss_mib": 524.08203125
+        },
+        {
+          "round": 2,
+          "percentiles_ms": {
+            "e2e_ms": [
+              521.433208,
+              6323.900336,
+              7823.744379
+            ],
+            "overhead_ms": [
+              20.32533400000011,
+              30.677374999999984,
+              46.48420799999985
+            ],
+            "dispatch_ms": [
+              2.462865,
+              5.350525,
+              28.328499
+            ],
+            "first_ms": [
+              520.063584,
+              6323.900336,
+              7823.744379
+            ]
+          },
+          "cloud_phases_ms": {
+            "successes_with_ordered_timestamps": 166,
+            "arrival_to_forward_ms": [
+              4.16,
+              5.522,
+              20.51
+            ],
+            "forward_to_provider_ms": [
+              3.009,
+              4.648,
+              8.051
+            ],
+            "provider_end_to_response_ms": [
+              2.642,
+              4.71,
+              8.751
+            ],
+            "outside_provider_ms": [
+              10.054,
+              13.32,
+              24.65
+            ]
+          },
+          "cloud_rows": 166,
+          "cpu_s_per_1000": 30.664784210526317,
+          "rss_mib": 564.296875
+        },
+        {
+          "round": 3,
+          "percentiles_ms": {
+            "e2e_ms": [
+              521.987,
+              6337.143336,
+              7820.533045
+            ],
+            "overhead_ms": [
+              18.025333000000046,
+              24.808373999999986,
+              30.409000000000106
+            ],
+            "dispatch_ms": [
+              2.171485,
+              4.968009,
+              5.201583
+            ],
+            "first_ms": [
+              521.987,
+              6337.143336,
+              7820.533045
+            ]
+          },
+          "cloud_phases_ms": {
+            "successes_with_ordered_timestamps": 166,
+            "arrival_to_forward_ms": [
+              4.18,
+              5.58,
+              8.03
+            ],
+            "forward_to_provider_ms": [
+              2.756,
+              4.47,
+              11.989
+            ],
+            "provider_end_to_response_ms": [
+              2.401,
+              4.342,
+              5.499
+            ],
+            "outside_provider_ms": [
+              9.554,
+              12.941,
+              19.964
+            ]
+          },
+          "cloud_rows": 166,
+          "cpu_s_per_1000": 28.854063157894736,
+          "rss_mib": 496.40234375
+        }
+      ]
+    },
+    "go": {
+      "requests": 570,
+      "verified_cloud_rows": 498,
+      "percentiles_ms": {
+        "e2e_ms": [
+          516.293,
+          6318.533,
+          7813.284
+        ],
+        "overhead_ms": [
+          12.865,
+          16.439,
+          19.646
+        ],
+        "first_ms": [
+          515.169,
+          6318.533,
+          7813.284
+        ]
+      },
+      "cpu_s_per_1000": 14.918,
+      "median_rss_mib": 17.82,
+      "rounds": [
+        {
+          "round": 1,
+          "percentiles_ms": {
+            "e2e_ms": [
+              516.412167,
+              6319.646253,
+              7816.098129
+            ],
+            "overhead_ms": [
+              13.165084000000007,
+              16.334498999999994,
+              27.929792000000816
+            ],
+            "dispatch_ms": [
+              2.468357,
+              5.138489,
+              6.262062
+            ],
+            "first_ms": [
+              515.156584,
+              6319.646253,
+              7816.098129
+            ]
+          },
+          "cloud_phases_ms": {
+            "successes_with_ordered_timestamps": 166,
+            "arrival_to_forward_ms": [
+              2.944,
+              4.08,
+              4.96
+            ],
+            "forward_to_provider_ms": [
+              2.68,
+              3.435,
+              3.857
+            ],
+            "provider_end_to_response_ms": [
+              2.141,
+              2.975,
+              3.426
+            ],
+            "outside_provider_ms": [
+              7.861,
+              9.711,
+              11.851
+            ]
+          },
+          "cloud_rows": 166,
+          "cpu_s_per_1000": 15.57441052631579,
+          "rss_mib": 18.98828125
+        },
+        {
+          "round": 2,
+          "percentiles_ms": {
+            "e2e_ms": [
+              516.377834,
+              6317.770003,
+              7818.674212
+            ],
+            "overhead_ms": [
+              13.110458999999992,
+              16.973792000000003,
+              19.645542000000034
+            ],
+            "dispatch_ms": [
+              2.408803,
+              5.212869,
+              6.846222
+            ],
+            "first_ms": [
+              515.388209,
+              6317.770003,
+              7818.674212
+            ]
+          },
+          "cloud_phases_ms": {
+            "successes_with_ordered_timestamps": 166,
+            "arrival_to_forward_ms": [
+              2.976,
+              4.003,
+              4.486
+            ],
+            "forward_to_provider_ms": [
+              2.54,
+              3.653,
+              5.804
+            ],
+            "provider_end_to_response_ms": [
+              2.176,
+              3.134,
+              3.668
+            ],
+            "outside_provider_ms": [
+              7.792,
+              9.944,
+              12.052
+            ]
+          },
+          "cloud_rows": 166,
+          "cpu_s_per_1000": 14.827036842105263,
+          "rss_mib": 17.8203125
+        },
+        {
+          "round": 3,
+          "percentiles_ms": {
+            "e2e_ms": [
+              515.302584,
+              6318.533294,
+              7813.284337
+            ],
+            "overhead_ms": [
+              11.83324900000025,
+              15.719208999999978,
+              19.157707999999985
+            ],
+            "dispatch_ms": [
+              2.328606,
+              5.050712,
+              5.362393
+            ],
+            "first_ms": [
+              513.703167,
+              6318.533294,
+              7813.284337
+            ]
+          },
+          "cloud_phases_ms": {
+            "successes_with_ordered_timestamps": 166,
+            "arrival_to_forward_ms": [
+              2.716,
+              3.723,
+              5.498
+            ],
+            "forward_to_provider_ms": [
+              2.352,
+              3.543,
+              5.651
+            ],
+            "provider_end_to_response_ms": [
+              1.873,
+              3.095,
+              6.286
+            ],
+            "outside_provider_ms": [
+              7.022,
+              9.572,
+              11.475
+            ]
+          },
+          "cloud_rows": 166,
+          "cpu_s_per_1000": 14.352973684210527,
+          "rss_mib": 17.046875
+        }
+      ]
+    },
+    "paired_go_minus_java_ms": {
+      "e2e_ms": [
+        -6.285,
+        1.26,
+        6.586
+      ],
+      "overhead_ms": [
+        -6.685,
+        0.079,
+        5.1
+      ],
+      "first_ms": [
+        -5.76,
+        1.086,
+        5.054
+      ]
+    }
+  },
+  "stress": {
+    "java": {
+      "requests": 4560,
+      "verified_cloud_rows": 3984,
+      "percentiles_ms": {
+        "e2e_ms": [
+          4.603,
+          8.792,
+          16.829
+        ],
+        "overhead_ms": [
+          4.511,
+          8.674,
+          16.761
+        ],
+        "first_ms": [
+          3.859,
+          8.118,
+          15.557
+        ]
+      },
+      "cpu_s_per_1000": 6.169,
+      "median_rss_mib": 525.08,
+      "rounds": [
+        {
+          "round": 1,
+          "percentiles_ms": {
+            "e2e_ms": [
+              4.574417,
+              10.378917,
+              22.149833
+            ],
+            "overhead_ms": [
+              4.4845,
+              10.337416,
+              21.965833
+            ],
+            "dispatch_ms": [
+              0.494322,
+              1.428283,
+              3.527686
+            ],
+            "first_ms": [
+              3.855125,
+              9.307,
+              19.585792
+            ]
+          },
+          "cloud_phases_ms": {
+            "successes_with_ordered_timestamps": 1328,
+            "arrival_to_forward_ms": [
+              1.044,
+              2.113,
+              8.145
+            ],
+            "forward_to_provider_ms": [
+              0.682,
+              1.414,
+              4.62
+            ],
+            "provider_end_to_response_ms": [
+              0.553,
+              1.04,
+              2.529
+            ],
+            "outside_provider_ms": [
+              2.342,
+              4.609,
+              12.851
+            ]
+          },
+          "cloud_rows": 1328,
+          "cpu_s_per_1000": 6.316650657894737,
+          "rss_mib": 525.08203125
+        },
+        {
+          "round": 2,
+          "percentiles_ms": {
+            "e2e_ms": [
+              4.666959,
+              8.587,
+              14.77425
+            ],
+            "overhead_ms": [
+              4.562083,
+              8.4165,
+              14.769458
+            ],
+            "dispatch_ms": [
+              0.494945,
+              1.357532,
+              3.54038
+            ],
+            "first_ms": [
+              3.845625,
+              7.780542,
+              13.2905
+            ]
+          },
+          "cloud_phases_ms": {
+            "successes_with_ordered_timestamps": 1328,
+            "arrival_to_forward_ms": [
+              1.039,
+              1.826,
+              4.555
+            ],
+            "forward_to_provider_ms": [
+              0.697,
+              1.405,
+              2.969
+            ],
+            "provider_end_to_response_ms": [
+              0.546,
+              1.092,
+              1.683
+            ],
+            "outside_provider_ms": [
+              2.347,
+              4.356,
+              8.779
+            ]
+          },
+          "cloud_rows": 1328,
+          "cpu_s_per_1000": 5.99492697368421,
+          "rss_mib": 573.03515625
+        },
+        {
+          "round": 3,
+          "percentiles_ms": {
+            "e2e_ms": [
+              4.599583,
+              8.445416,
+              12.397792
+            ],
+            "overhead_ms": [
+              4.483917,
+              8.389374,
+              12.394626
+            ],
+            "dispatch_ms": [
+              0.48201,
+              1.265172,
+              2.597026
+            ],
+            "first_ms": [
+              3.876667,
+              7.872542,
+              10.265666
+            ]
+          },
+          "cloud_phases_ms": {
+            "successes_with_ordered_timestamps": 1328,
+            "arrival_to_forward_ms": [
+              1.058,
+              1.989,
+              3.733
+            ],
+            "forward_to_provider_ms": [
+              0.688,
+              1.384,
+              2.002
+            ],
+            "provider_end_to_response_ms": [
+              0.544,
+              1.102,
+              1.621
+            ],
+            "outside_provider_ms": [
+              2.36,
+              4.22,
+              6.816
+            ]
+          },
+          "cloud_rows": 1328,
+          "cpu_s_per_1000": 6.195501973684211,
+          "rss_mib": 497.9140625
+        }
+      ]
+    },
+    "go": {
+      "requests": 4560,
+      "verified_cloud_rows": 3984,
+      "percentiles_ms": {
+        "e2e_ms": [
+          3.269,
+          6.75,
+          19.443
+        ],
+        "overhead_ms": [
+          3.142,
+          6.661,
+          18.149
+        ],
+        "first_ms": [
+          2.555,
+          6.012,
+          15.138
+        ]
+      },
+      "cpu_s_per_1000": 3.03,
+      "median_rss_mib": 17.33,
+      "rounds": [
+        {
+          "round": 1,
+          "percentiles_ms": {
+            "e2e_ms": [
+              3.068666,
+              5.521125,
+              8.764542
+            ],
+            "overhead_ms": [
+              2.952375,
+              5.326792,
+              8.176834
+            ],
+            "dispatch_ms": [
+              0.504563,
+              1.809294,
+              3.76651
+            ],
+            "first_ms": [
+              2.419875,
+              4.825917,
+              6.924792
+            ]
+          },
+          "cloud_phases_ms": {
+            "successes_with_ordered_timestamps": 1328,
+            "arrival_to_forward_ms": [
+              0.717,
+              1.251,
+              1.841
+            ],
+            "forward_to_provider_ms": [
+              0.628,
+              1.239,
+              2.14
+            ],
+            "provider_end_to_response_ms": [
+              0.488,
+              1.003,
+              1.331
+            ],
+            "outside_provider_ms": [
+              1.846,
+              3.256,
+              4.838
+            ]
+          },
+          "cloud_rows": 1328,
+          "cpu_s_per_1000": 2.718743421052632,
+          "rss_mib": 19.32421875
+        },
+        {
+          "round": 2,
+          "percentiles_ms": {
+            "e2e_ms": [
+              3.31425,
+              6.693167,
+              15.309667
+            ],
+            "overhead_ms": [
+              3.175959,
+              6.662584000000001,
+              14.926416999999999
+            ],
+            "dispatch_ms": [
+              0.522269,
+              1.906026,
+              3.873504
+            ],
+            "first_ms": [
+              2.607125,
+              6.235292,
+              13.509375
+            ]
+          },
+          "cloud_phases_ms": {
+            "successes_with_ordered_timestamps": 1328,
+            "arrival_to_forward_ms": [
+              0.787,
+              1.591,
+              5.209
+            ],
+            "forward_to_provider_ms": [
+              0.688,
+              1.659,
+              4.37
+            ],
+            "provider_end_to_response_ms": [
+              0.521,
+              1.097,
+              1.757
+            ],
+            "outside_provider_ms": [
+              2.008,
+              4.4,
+              11.531
+            ]
+          },
+          "cloud_rows": 1328,
+          "cpu_s_per_1000": 3.0727039473684212,
+          "rss_mib": 17.328125
+        },
+        {
+          "round": 3,
+          "percentiles_ms": {
+            "e2e_ms": [
+              3.476833,
+              8.885,
+              34.603834
+            ],
+            "overhead_ms": [
+              3.331709,
+              8.772249,
+              34.511917
+            ],
+            "dispatch_ms": [
+              0.491004,
+              1.807224,
+              3.816637
+            ],
+            "first_ms": [
+              2.689084,
+              7.635166,
+              27.345583
+            ]
+          },
+          "cloud_phases_ms": {
+            "successes_with_ordered_timestamps": 1328,
+            "arrival_to_forward_ms": [
+              0.785,
+              2.397,
+              10.181
+            ],
+            "forward_to_provider_ms": [
+              0.713,
+              1.955,
+              8.424
+            ],
+            "provider_end_to_response_ms": [
+              0.526,
+              1.45,
+              3.921
+            ],
+            "outside_provider_ms": [
+              2.066,
+              5.955,
+              21.69
+            ]
+          },
+          "cloud_rows": 1328,
+          "cpu_s_per_1000": 3.2977388157894736,
+          "rss_mib": 17.0
+        }
+      ]
+    },
+    "paired_go_minus_java_ms": {
+      "e2e_ms": [
+        -1.2,
+        1.374,
+        14.434
+      ],
+      "overhead_ms": [
+        -1.215,
+        1.211,
+        12.845
+      ],
+      "first_ms": [
+        -1.097,
+        0.896,
+        10.889
+      ]
+    }
+  }
+}

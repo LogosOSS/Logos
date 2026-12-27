@@ -49,7 +49,7 @@ Environment (all optional, defaults in parentheses):
   LOGOS_BENCH_GW_BUDGET_LOGOS_P99_MAX_MS  (unset)  threshold on the p99 time in Logos
   LOGOS_BENCH_GW_BUDGET_FAIL_ON_THRESHOLD  (unset)  "1" = exit non-zero on a flag
   LOGOS_BENCH_GW_DB_CONTAINER          (logos-db)  Postgres container for the query timing
-  LOGOS_GATEWAY_BUDGET_CACHE_TTL_SECONDS  (15)  informational; must match the webservice
+  LOGOS_GATEWAY_BUDGET_CACHE_TTL_SECONDS  (15)  informational; must match the gateway
 """
 
 from __future__ import annotations

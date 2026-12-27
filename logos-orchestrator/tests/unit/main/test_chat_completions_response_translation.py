@@ -78,7 +78,7 @@ async def test_sync_response_is_returned_as_a_chat_completion(monkeypatch):
     monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
 
     response = await main._sync_response(
-        CLAUDE_CONTEXT, CHAT_BODY, 80, 12, 27, -1, {"policy": "ok"}, request_path="v1/chat/completions"
+        CLAUDE_CONTEXT, CHAT_BODY, 80, 12, 27, {"policy": "ok"}, request_path="v1/chat/completions"
     )
     body = json.loads(response.body)
 
@@ -123,7 +123,7 @@ async def test_sync_error_is_returned_in_the_openai_error_shape(monkeypatch):
     monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
 
     response = await main._sync_response(
-        CLAUDE_CONTEXT, CHAT_BODY, 81, 12, 27, -1, {"policy": "ok"}, request_path="v1/chat/completions"
+        CLAUDE_CONTEXT, CHAT_BODY, 81, 12, 27, {"policy": "ok"}, request_path="v1/chat/completions"
     )
     body = json.loads(response.body)
 
@@ -161,7 +161,7 @@ async def test_streaming_response_is_rewritten_while_the_ledger_sees_anthropic(m
     monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
 
     response = await main._streaming_response(
-        CLAUDE_CONTEXT, CHAT_BODY, 82, 12, 27, -1, {"policy": "ok"}, request_path="v1/chat/completions"
+        CLAUDE_CONTEXT, CHAT_BODY, 82, 12, 27, {"policy": "ok"}, request_path="v1/chat/completions"
     )
     body = await _read_stream_response(response)
     frames = _frames(body)
@@ -213,7 +213,7 @@ async def test_midstream_failure_is_reported_as_an_openai_error_frame(monkeypatc
     monkeypatch.setattr(main, "_pipeline", ExplodingPipeline(pipeline), raising=False)
 
     response = await main._streaming_response(
-        CLAUDE_CONTEXT, CHAT_BODY, 83, 12, 27, -1, {"policy": "ok"}, request_path="v1/chat/completions"
+        CLAUDE_CONTEXT, CHAT_BODY, 83, 12, 27, {"policy": "ok"}, request_path="v1/chat/completions"
     )
     frames = _frames(await _read_stream_response(response))
 
@@ -237,7 +237,7 @@ async def test_pre_stream_error_keeps_the_openai_error_shape(monkeypatch):
     monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
 
     response = await main._streaming_response(
-        CLAUDE_CONTEXT, CHAT_BODY, 84, 12, 27, -1, {"policy": "ok"}, request_path="v1/chat/completions"
+        CLAUDE_CONTEXT, CHAT_BODY, 84, 12, 27, {"policy": "ok"}, request_path="v1/chat/completions"
     )
     body = json.loads(response.body)
 
@@ -271,7 +271,7 @@ async def test_a_silent_terminal_failure_is_not_closed_as_a_complete_answer(monk
     monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
 
     response = await main._streaming_response(
-        CLAUDE_CONTEXT, CHAT_BODY, 85, 12, 27, -1, {"policy": "ok"}, request_path="v1/chat/completions"
+        CLAUDE_CONTEXT, CHAT_BODY, 85, 12, 27, {"policy": "ok"}, request_path="v1/chat/completions"
     )
     frames = _frames(await _read_stream_response(response))
 

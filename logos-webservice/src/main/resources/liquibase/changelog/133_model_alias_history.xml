@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="133-model-alias-history" author="LogosOSS">
+        <sql splitStatements="false"><![CDATA[
+            CREATE FUNCTION logos_record_alias_binding(binding model_aliases, assigned boolean)
+            RETURNS void LANGUAGE plpgsql AS $$
+            DECLARE
+                actor_id integer := nullif(current_setting('logos.permission_actor_id', true), '')::integer;
+                binding_state jsonb := jsonb_build_object('alias', binding.alias, 'model_id', binding.model_id,
+                    'model_name', (SELECT name FROM models WHERE id = binding.model_id));
+            BEGIN
+                INSERT INTO audit_log (actor_user_id, actor_username, actor_role, action,
+                                       target_type, target_id, before_state, after_state)
+                VALUES (actor_id, (SELECT username FROM users WHERE id = actor_id),
+                        coalesce(nullif(current_setting('logos.permission_actor_role', true), ''), 'system'),
+                        CASE WHEN assigned THEN 'model.alias_assigned' ELSE 'model.alias_removed' END,
+                        'model_alias', binding.id::text, CASE WHEN NOT assigned THEN binding_state END,
+                        CASE WHEN assigned THEN binding_state END);
+            END;
+            $$;
+
+            CREATE FUNCTION logos_audit_alias_binding() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF TG_OP = 'INSERT' THEN
+                    PERFORM logos_record_alias_binding(NEW, true);
+                ELSIF TG_OP = 'DELETE' THEN
+                    PERFORM logos_record_alias_binding(OLD, false);
+                ELSE
+                    PERFORM logos_record_alias_binding(a, false) FROM model_aliases a;
+                END IF;
+                RETURN NULL;
+            END;
+            $$;
+            CREATE TRIGGER model_alias_binding AFTER INSERT OR DELETE ON model_aliases
+                FOR EACH ROW EXECUTE FUNCTION logos_audit_alias_binding();
+            CREATE TRIGGER model_alias_truncate BEFORE TRUNCATE ON model_aliases
+                FOR EACH STATEMENT EXECUTE FUNCTION logos_audit_alias_binding();
+
+            -- Remove the same rows as the FK cascade while their model name is still readable.
+            CREATE FUNCTION logos_remove_model_aliases() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                DELETE FROM model_aliases WHERE model_id = OLD.id;
+                RETURN OLD;
+            END;
+            $$;
+            CREATE TRIGGER model_alias_parent_delete BEFORE DELETE ON models
+                FOR EACH ROW EXECUTE FUNCTION logos_remove_model_aliases();
+        ]]></sql>
+        <rollback><sql>
+            DROP TRIGGER model_alias_parent_delete ON models;
+            DROP FUNCTION logos_remove_model_aliases();
+            DROP TRIGGER model_alias_truncate ON model_aliases;
+            DROP TRIGGER model_alias_binding ON model_aliases;
+            DROP FUNCTION logos_audit_alias_binding();
+            DROP FUNCTION logos_record_alias_binding(model_aliases, boolean);
+        </sql></rollback>
+    </changeSet>
+</databaseChangeLog>

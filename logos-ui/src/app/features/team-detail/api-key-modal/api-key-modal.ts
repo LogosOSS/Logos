@@ -13,7 +13,11 @@ import {
 import { FormsModule } from '@angular/forms';
 import { ModalFormComponent } from '../../../shared/components/modal/modal-form/modal-form';
 import { TeamApiKey, TeamDetail, ApiKeyUpdatePayload } from '../../../shared/models/team.model';
-import { TeamManagementService } from '../../../core/services/team-management.service';
+import {
+  AliasCatalogEntry,
+  PermissionCatalogProvider,
+  TeamManagementService,
+} from '../../../core/services/team-management.service';
 import { SearchInputComponent } from '../../../shared/components/search-input/search-input';
 import { ErrorMessageComponent } from '../../../shared/components/error-message/error-message';
 import {
@@ -21,6 +25,7 @@ import {
   KEY_ENVIRONMENT_OPTIONS,
   keyEnvironmentOf,
 } from '../tabs/key-environment';
+import { CopyButton } from '../../../shared/components/copy-button/copy-button';
 
 const MICRO = 100_000_000;
 
@@ -30,19 +35,19 @@ function mcToDollars(mc: number | null | undefined): string {
 }
 
 function dollarsToMc(s: string): number | null {
-  const v = parseFloat(s.trim().replace(',', '.'));
-  return isNaN(v) || v < 0 ? null : Math.round(v * MICRO);
+  const v = Number.parseFloat(s.trim().replace(',', '.'));
+  return Number.isNaN(v) || v < 0 ? null : Math.round(v * MICRO);
 }
 
 function intOrMinus1(s: string): number {
-  const v = parseInt(s.trim(), 10);
-  return isNaN(v) || v <= 0 ? -1 : v;
+  const v = Number.parseInt(s.trim(), 10);
+  return Number.isNaN(v) || v <= 0 ? -1 : v;
 }
 
 @Component({
   selector: 'app-api-key-modal',
   standalone: true,
-  imports: [FormsModule, ModalFormComponent, SearchInputComponent, ErrorMessageComponent],
+  imports: [CopyButton, FormsModule, ModalFormComponent, SearchInputComponent, ErrorMessageComponent],
   templateUrl: './api-key-modal.html',
   changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './api-key-modal.scss',
@@ -71,7 +76,18 @@ export class ApiKeyModalComponent implements OnChanges {
   fCustom = signal(false);
 
   // ── data ──────────────────────────────────────────────────────────────────
-  allProviders = signal<{ id: number; name: string }[]>([]);
+  allProviders = signal<PermissionCatalogProvider[]>([]);
+  allLocalProviders = signal(false);
+  syncedProviders = signal<Set<number>>(new Set());
+  permsFailed = signal(false);
+  private loadVersion = 0;
+  readonly effectiveProviders = computed(() => {
+    const ids = new Set(this.selectedProviderIds());
+    if (this.allLocalProviders()) {
+      for (const p of this.allProviders()) if (p.shared_local) ids.add(p.id);
+    }
+    return ids;
+  });
   providerModelMap = signal<Record<string, number[]>>({});
   allModels = signal<{ id: number; name: string }[]>([]);
 
@@ -79,6 +95,23 @@ export class ApiKeyModalComponent implements OnChanges {
   selectedModelIds = signal<Set<number>>(new Set());
   teamProviderIds = signal<Set<number>>(new Set());
   teamModelIds = signal<Set<number>>(new Set());
+  teamAliasIds = signal<Set<number>>(new Set());
+
+  /** Aliases the key can be granted; a grant follows the alias to its current model. */
+  allAliases = signal<AliasCatalogEntry[]>([]);
+  selectedAliasIds = signal<Set<number>>(new Set());
+  /** Alias grants stored for the key when the dialog opened, to save only the difference. */
+  private initialAliasIds = new Set<number>();
+  /** True when the stored alias grants must be read again before the next save. */
+  private aliasBaselineStale = false;
+  aliasSearch = signal('');
+
+  filteredAliases = computed(() => {
+    const q = this.aliasSearch().toLowerCase();
+    return this.allAliases().filter(
+      (a) => a.alias.toLowerCase().includes(q) || a.model_name.toLowerCase().includes(q),
+    );
+  });
 
   modelSearch = signal('');
   providerSearch = signal('');
@@ -91,7 +124,7 @@ export class ApiKeyModalComponent implements OnChanges {
 
   filteredModels = computed(() => {
     const q = this.modelSearch().toLowerCase();
-    const activeProviders = this.fCustom() ? this.selectedProviderIds() : this.teamProviderIds();
+    const activeProviders = this.fCustom() ? this.effectiveProviders() : this.teamProviderIds();
     const allowedModelIds = new Set<number>();
     for (const pid of activeProviders) {
       (this.providerModelMap()[pid] ?? []).forEach((mid) => allowedModelIds.add(mid));
@@ -104,7 +137,6 @@ export class ApiKeyModalComponent implements OnChanges {
   // ── save / copy / rotate ─────────────────────────────────────────────────
   saveLoading = signal(false);
   saveError = signal('');
-  copied = signal(false);
   rotateConfirm = signal(false);
   rotateLoading = signal(false);
   rotateError = signal('');
@@ -114,7 +146,7 @@ export class ApiKeyModalComponent implements OnChanges {
   }
 
   ngOnChanges(changes: SimpleChanges): void {
-    if (changes['visible']?.currentValue && this.key) {
+    if (this.visible && this.key && (changes['visible'] || changes['key'])) {
       this.initForm(this.key);
       void this.loadPermissions(this.key.id);
     }
@@ -132,13 +164,18 @@ export class ApiKeyModalComponent implements OnChanges {
     this.fLog.set(key.log ?? 'BILLING');
     this.fCustom.set(!!key.use_custom_permissions);
     this.saveError.set('');
-    this.copied.set(false);
     this.rotateConfirm.set(false);
     this.rotateError.set('');
   }
 
   private async loadPermissions(keyId: number): Promise<void> {
+    const version = ++this.loadVersion;
     this.permsLoading.set(true);
+    this.permsFailed.set(false);
+    this.syncedProviders.set(new Set());
+    this.allLocalProviders.set(false);
+    this.providerSearch.set('');
+    this.modelSearch.set('');
     this.allProviders.set([]);
     this.allModels.set([]);
     this.providerModelMap.set({});
@@ -146,19 +183,36 @@ export class ApiKeyModalComponent implements OnChanges {
     this.selectedModelIds.set(new Set());
     this.teamProviderIds.set(new Set());
     this.teamModelIds.set(new Set());
+    this.teamAliasIds.set(new Set());
+    this.allAliases.set([]);
+    this.selectedAliasIds.set(new Set());
+    this.initialAliasIds = new Set();
+    this.aliasBaselineStale = false;
+    this.aliasSearch.set('');
 
     try {
-      const [catalog, keyProviderIds, keyModelIds, teamProviderIds, teamModelIds] = await Promise.all([
-        this.svc.getApiKeyPermissionCatalog(keyId),
-        this.svc.getApiKeyProviderPermissions(keyId),
-        this.svc.getApiKeyModelPermissions(keyId),
-        this.svc.getTeamProviderPermissions(this.teamId, true),
-        this.svc.getTeamModelPermissions(this.teamId),
-      ]);
+      const [catalog, permissions, teamProviderIds, teamModelIds, aliases, keyAliasIds, teamAliasIds] =
+        await Promise.all([
+          this.svc.getApiKeyPermissionCatalog(keyId),
+          this.svc.getCustomKeyPermissions(keyId),
+          this.svc.getTeamProviderPermissions(this.teamId, true),
+          this.svc.getTeamModelPermissions(this.teamId),
+          this.svc.getApiKeyAliasCatalog(keyId),
+          this.svc.getApiKeyAliasPermissions(keyId),
+          this.svc.getTeamAliasPermissions(this.teamId),
+        ]);
 
-      this.allProviders.set(catalog.map((p) => ({ id: p.id, name: p.name })));
-      this.selectedProviderIds.set(new Set(keyProviderIds));
-      this.selectedModelIds.set(new Set(keyModelIds));
+      if (version !== this.loadVersion) return;
+      this.allAliases.set(aliases);
+      this.initialAliasIds = new Set(keyAliasIds);
+      this.selectedAliasIds.set(new Set(keyAliasIds));
+      this.teamAliasIds.set(new Set(teamAliasIds));
+
+      this.allProviders.set(catalog);
+      this.selectedProviderIds.set(new Set(permissions.provider_ids));
+      this.selectedModelIds.set(new Set(permissions.model_ids));
+      this.allLocalProviders.set(permissions.all_local_providers);
+      this.syncedProviders.set(new Set(permissions.all_synced_model_provider_ids));
       this.teamProviderIds.set(new Set(teamProviderIds));
       this.teamModelIds.set(new Set(teamModelIds));
 
@@ -176,9 +230,9 @@ export class ApiKeyModalComponent implements OnChanges {
       this.providerModelMap.set(map);
       this.allModels.set([...modelById.entries()].map(([id, name]) => ({ id, name })));
     } catch {
-      // permsLoading cleared in finally
+      if (version === this.loadVersion) this.permsFailed.set(true);
     } finally {
-      this.permsLoading.set(false);
+      if (version === this.loadVersion) this.permsLoading.set(false);
     }
   }
 
@@ -192,22 +246,38 @@ export class ApiKeyModalComponent implements OnChanges {
     const s = new Set(this.selectedProviderIds());
     s.has(id) ? s.delete(id) : s.add(id);
     this.selectedProviderIds.set(s);
+    if (!s.has(id) && this.syncedProviders().has(id)) this.toggleSyncedModels(id);
+  }
+
+  toggleSyncedModels(id: number): void {
+    const ids = new Set(this.syncedProviders());
+    ids.has(id) ? ids.delete(id) : ids.add(id);
+    this.syncedProviders.set(ids);
+  }
+
+  toggleAlias(entry: AliasCatalogEntry): void {
+    if (!this.canToggleAlias(entry)) return;
+    const s = new Set(this.selectedAliasIds());
+    s.has(entry.alias_id) ? s.delete(entry.alias_id) : s.add(entry.alias_id);
+    this.selectedAliasIds.set(s);
+  }
+
+  isAliasSelected(id: number): boolean {
+    return this.selectedAliasIds().has(id);
+  }
+
+  /** An alias whose model is outside the team's privacy scope can only be removed. */
+  canToggleAlias(entry: AliasCatalogEntry): boolean {
+    return entry.in_scope || this.isAliasSelected(entry.alias_id);
   }
 
   isModelSelected(id: number): boolean {
     return this.selectedModelIds().has(id);
   }
   isProviderSelected(id: number): boolean {
-    return this.selectedProviderIds().has(id);
+    return this.effectiveProviders().has(id);
   }
 
-  async copyKey(): Promise<void> {
-    const v = this.effectiveKeyValue();
-    if (!v) return;
-    await navigator.clipboard.writeText(v);
-    this.copied.set(true);
-    setTimeout(() => this.copied.set(false), 2000);
-  }
 
   maskedKey(): string {
     const v = this.effectiveKeyValue();
@@ -246,6 +316,46 @@ export class ApiKeyModalComponent implements OnChanges {
     }
   }
 
+  /**
+   * Writes the difference between the selected and the stored alias grants.
+   * All writes settle before the method returns. The baseline takes every
+   * write that succeeded; after a failure it is read again from the server,
+   * so a retry compares against the stored grants. If that read also fails,
+   * the next save reads the stored grants before it computes the difference.
+   */
+  private async saveAliasGrants(keyId: number): Promise<void> {
+    if (this.aliasBaselineStale) {
+      this.initialAliasIds = new Set(await this.svc.getApiKeyAliasPermissions(keyId));
+      this.aliasBaselineStale = false;
+    }
+    const selected = this.selectedAliasIds();
+    const changes: { id: number; enabled: boolean }[] = [];
+    for (const id of selected) {
+      if (!this.initialAliasIds.has(id)) changes.push({ id, enabled: true });
+    }
+    for (const id of this.initialAliasIds) {
+      if (!selected.has(id)) changes.push({ id, enabled: false });
+    }
+    const results = await Promise.allSettled(
+      changes.map((change) => this.svc.setApiKeyAliasGrant(keyId, change.id, change.enabled)),
+    );
+    const baseline = new Set(this.initialAliasIds);
+    results.forEach((result, i) => {
+      if (result.status !== 'fulfilled') return;
+      if (changes[i].enabled) baseline.add(changes[i].id);
+      else baseline.delete(changes[i].id);
+    });
+    this.initialAliasIds = baseline;
+    if (results.some((result) => result.status === 'rejected')) {
+      try {
+        this.initialAliasIds = new Set(await this.svc.getApiKeyAliasPermissions(keyId));
+      } catch {
+        this.aliasBaselineStale = true;
+      }
+      throw new Error('Not every alias grant was saved.');
+    }
+  }
+
   formatDollars(mc: number | null | undefined): string {
     if (mc == null) return '-';
     if (mc < 0) return 'Unlimited';
@@ -281,10 +391,17 @@ export class ApiKeyModalComponent implements OnChanges {
     this.closed.emit();
   }
 
+  saveDisabled(): boolean {
+    return (
+      this.saveLoading() ||
+      (this.key?.key_type !== 'developer' && !this.fEnv().trim()) ||
+      (this.fCustom() && (this.permsLoading() || this.permsFailed()))
+    );
+  }
+
   async save(): Promise<void> {
     const key = this.key;
-    if (!key || this.saveLoading()) return;
-    if (key.key_type !== 'developer' && !this.fEnv().trim()) return;
+    if (!key || this.saveDisabled()) return;
 
     this.saveLoading.set(true);
     this.saveError.set('');
@@ -301,15 +418,20 @@ export class ApiKeyModalComponent implements OnChanges {
       local_tpm_limit: intOrMinus1(this.fLocalTpm()),
     };
 
-    const ops: Promise<unknown>[] = [this.svc.updateApiKey(key.id, payload)];
-
-    if (this.fCustom()) {
-      ops.push(this.svc.setApiKeyProviderPermissions(key.id, [...this.selectedProviderIds()]));
-      ops.push(this.svc.setApiKeyModelPermissions(key.id, [...this.selectedModelIds()]));
-    }
-
     try {
-      await Promise.all(ops);
+      if (this.fCustom()) {
+        // Prepare the grants before activating a previously inherited key.
+        await this.svc.setCustomKeyPermissions(key.id, {
+          provider_ids: [...this.selectedProviderIds()],
+          model_ids: [...this.selectedModelIds()],
+          all_local_providers: this.allLocalProviders(),
+          all_synced_model_provider_ids: [...this.syncedProviders()],
+        });
+      }
+      await this.svc.updateApiKey(key.id, payload);
+      // Alias grants exist only per key with custom permissions, so they are
+      // saved after the key switched to custom permissions above.
+      if (this.fCustom()) await this.saveAliasGrants(key.id);
       this.saved.emit();
       this.closed.emit();
     } catch {

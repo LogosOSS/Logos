@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="130-fleet-notes" author="logos">
+        <sql><![CDATA[
+            CREATE TABLE security_fleet_notes (
+                id BIGSERIAL PRIMARY KEY,
+                host_key TEXT,
+                group_name TEXT,
+                group_value TEXT,
+                compose_project TEXT,
+                compose_service TEXT,
+                image TEXT,
+                fact TEXT NOT NULL,
+                created_by TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_by TEXT NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                CONSTRAINT ck_security_fleet_notes_scope
+                    CHECK (num_nonnulls(host_key, group_name, compose_project, image) > 0),
+                CONSTRAINT ck_security_fleet_notes_group CHECK ((group_name IS NULL) = (group_value IS NULL)),
+                CONSTRAINT ck_security_fleet_notes_service
+                    CHECK (compose_service IS NULL OR compose_project IS NOT NULL)
+            )
+        ]]></sql>
+        <rollback>
+            <dropTable tableName="security_fleet_notes"/>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

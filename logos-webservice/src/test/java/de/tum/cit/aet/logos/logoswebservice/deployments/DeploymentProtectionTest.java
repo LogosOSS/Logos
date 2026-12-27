@@ -1,17 +1,23 @@
 package de.tum.cit.aet.logos.logoswebservice.deployments;
 
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -23,11 +29,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import de.tum.cit.aet.logos.logoswebservice.TestContainersConfig;
 import de.tum.cit.aet.logos.logoswebservice.TestJwt;
+import de.tum.cit.aet.logos.logoswebservice.deployments.service.GitHubBuildSource;
 
 /**
- * A Logos that nobody configured is protected (Prod): its page asks for a confirmation, and it accepts only
- * {@code latest} and release versions. The test does not set {@code logos.deployments.protect}, so it also pins that
- * default. Dev and Test switch the protection off.
+ * A Logos that nobody configured is protected (Prod): its page asks for a confirmation, it accepts only builds of main
+ * and release versions, and it refuses a build that lacks a database change. The test does not set
+ * {@code logos.deployments.protect}, so it also pins that default. Dev and Test switch the protection off. GitHub and
+ * the registry are stand-ins.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -51,12 +59,17 @@ class DeploymentProtectionTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @MockitoBean JwtDecoder jwtDecoder;
+    @MockitoBean GitHubBuildSource github;
 
     private ResultActions rawStart(String tag) throws Exception {
         return mvc.perform(post("/deployments/plans")
             .with(TestJwt.logosAdmin())
             .contentType("application/json")
             .content(json.writeValueAsString(Map.of("tag", tag))));
+    }
+
+    private ResultActions rawCheck(String tag) throws Exception {
+        return mvc.perform(get("/deployments/check").param("tag", tag).with(TestJwt.logosAdmin()));
     }
 
     /** A core deployer that was seen just now, so that nothing but the protection can refuse a start. */
@@ -82,14 +95,49 @@ class DeploymentProtectionTest {
     }
 
     @Test
-    void aProtectedLogosAcceptsOnlyLatestAndReleaseVersions() throws Exception {
+    void aProtectedLogosAcceptsOnlyBuildsOfMainAndReleaseVersions() throws Exception {
         onlineCoreDeployer();
 
-        rawStart("pr-93")
+        rawStart("latest")
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.error")
-                .value("This Logos accepts only 'latest' and release versions like '1.0.2', not 'pr-93'."));
-        rawStart("main").andExpect(status().isBadRequest());
+            .andExpect(jsonPath("$.error").value("This Logos accepts only builds of main (the full commit hash) and "
+                + "release versions like '1.0.2', not 'latest'."));
+        rawStart("pr-93").andExpect(status().isBadRequest());
+        rawCheck("pr-93").andExpect(status().isBadRequest());
         rawStart("1.0.2").andExpect(status().isCreated());
+    }
+
+    @Test
+    void aProtectedLogosRefusesABuildThatLacksADatabaseChange() throws Exception {
+        onlineCoreDeployer();
+        // The build lacks the last change of this version.
+        String changelog = new ClassPathResource("liquibase/changelog/master.xml")
+            .getContentAsString(StandardCharsets.UTF_8);
+        int last = changelog.lastIndexOf("<include ");
+        String older = changelog.substring(0, last) + changelog.substring(changelog.indexOf("/>", last) + 2);
+        String sha = "a".repeat(40);
+        when(github.file(sha, "logos-webservice/src/main/resources/liquibase/changelog/master.xml"))
+            .thenReturn(Optional.of(older));
+
+        rawCheck(sha)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.tag").value(sha))
+            .andExpect(jsonPath("$.refusal").value(containsString("lacks database changes")));
+        rawStart(sha)
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.detail").value(containsString("lacks database changes")));
+        mvc.perform(get("/deployments/plans").with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$").isEmpty());
+    }
+
+    @Test
+    void aBuildThatCannotBeComparedStartsWithAWarning() throws Exception {
+        onlineCoreDeployer();
+
+        rawCheck("1.0.3")
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.refusal").value(nullValue()))
+            .andExpect(jsonPath("$.warnings[0]").value(containsString("could not compare this build")));
+        rawStart("1.0.3").andExpect(status().isCreated());
     }
 }

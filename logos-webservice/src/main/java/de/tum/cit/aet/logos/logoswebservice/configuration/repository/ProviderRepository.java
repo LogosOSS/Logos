@@ -38,7 +38,7 @@ public interface ProviderRepository extends JpaRepository<Provider, Integer> {
     @Query(value = """
         SELECT id, name, base_url, api_key, provider_type::text, cloud_provider_type::text,
                privacy_level::text, eu_processing_verified, reserved, auth_name, auth_format
-        FROM providers ORDER BY name ASC, id ASC
+        FROM providers ORDER BY cloud_routing_position NULLS LAST, name ASC, id ASC
         """, nativeQuery = true)
     List<ProviderProjection> findAllForAdmin();
 
@@ -54,11 +54,11 @@ public interface ProviderRepository extends JpaRepository<Provider, Integer> {
             JOIN api_keys ak ON akpp.api_key_id = ak.id
             WHERE ak.user_id = :userId AND ak.is_active = true AND ak.use_custom_permissions = true
         )
-        SELECT DISTINCT p.id, p.name, p.base_url, NULL::text AS api_key, p.provider_type::text,
+        SELECT p.id, p.name, p.base_url, NULL::text AS api_key, p.provider_type::text,
                p.cloud_provider_type::text, p.privacy_level::text, p.eu_processing_verified, p.reserved, p.auth_name, p.auth_format
         FROM providers p
         JOIN effective_provider_ids ep ON p.id = ep.id
-        ORDER BY p.name ASC
+        ORDER BY p.cloud_routing_position NULLS LAST, p.name ASC, p.id ASC
         """, nativeQuery = true)
     List<ProviderProjection> findAllForUser(@Param("userId") Integer userId);
 
@@ -67,7 +67,9 @@ public interface ProviderRepository extends JpaRepository<Provider, Integer> {
      * permissions of an API key. Selects names and ids only.
      */
     @Query(value = """
-        SELECT p.id AS provider_id, p.name AS provider_name, p.reserved, m.id AS model_id, m.name AS model_name
+        SELECT p.id AS provider_id, p.name AS provider_name, p.reserved, m.id AS model_id, m.name AS model_name,
+               p.provider_type = 'cloud' AS cloud,
+               (p.provider_type = 'logosnode' AND p.privacy_level = 'LOCAL' AND NOT p.reserved) AS shared_local
         FROM providers p
         LEFT JOIN model_provider mp ON mp.provider_id = p.id
         LEFT JOIN models m ON m.id = mp.model_id

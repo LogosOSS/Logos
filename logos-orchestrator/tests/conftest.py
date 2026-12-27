@@ -247,7 +247,8 @@ _make_submodule(sa_ext, "declarative", {"declarative_base": lambda **_: _DummyBa
 # 8. psycopg2  (PostgreSQL driver — loaded by SQLAlchemy at runtime)
 # ---------------------------------------------------------------------------
 
-_make_module("psycopg2")
+psycopg2 = _make_module("psycopg2", {"Error": OSError, "OperationalError": ConnectionError})
+_make_submodule(psycopg2, "extensions", {"POLL_OK": 0, "POLL_READ": 1, "POLL_WRITE": 2})
 _make_module("psycopg2.extras")
 
 # ---------------------------------------------------------------------------
@@ -363,8 +364,12 @@ def _sync_write_queue():
 
 
 @pytest.fixture(autouse=True)
-def _uncapped_cloud_by_default(monkeypatch):
-    """Cloud tests without a Java service start with a healthy uncapped lease."""
+def _uncapped_cloud_by_default(monkeypatch, request):
+    """Isolate pipeline tests from the real gateway admission service."""
+    if request.path.name == "test_provider_spend.py":
+        return
+    from unittest.mock import AsyncMock
+
     from logos.billing import provider_spend
 
-    monkeypatch.setattr(provider_spend, "_snapshot", provider_spend.SpendSnapshot(frozenset(), float("inf")))
+    monkeypatch.setattr(provider_spend, "check", AsyncMock(return_value=None))

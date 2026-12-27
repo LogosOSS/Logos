@@ -253,7 +253,9 @@ def test_responses_terminal_event_returns_eur_cost(monkeypatch):
         def __exit__(self, exc_type, exc, tb):
             return False
 
-        def get_usage_cost_micro_cents(self, model_id, provider_id, usage, response_at, service_tier=None):
+        def get_usage_cost_micro_cents(
+            self, model_id, provider_id, usage, response_at, service_tier=None, image_tool=None
+        ):
             assert (model_id, provider_id) == (27, 12)
             assert usage == {
                 "prompt_tokens": 4,

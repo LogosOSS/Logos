@@ -122,7 +122,7 @@ class GatewayServletLifecycleTest {
                 int keyId = jdbc.queryForObject("INSERT INTO api_keys (key_value, name, team_id, log) "
                     + "VALUES (?, 'shutdown-key', ?, 'BILLING') RETURNING id", Integer.class, "lg-shutdown-" + bodyStarted, team);
                 GatewayKey key = new GatewayKey(keyId, "lg-shutdown", "shutdown-key", ApiKeyType.developer,
-                    team, null, "test", false, null, 0, "BILLING");
+                    team, null, "test", false, null, "BILLING");
                 GatewayDeployment deployment = new GatewayDeployment(model, "shutdown-model", upstream, "shutdown-provider",
                     "cloud", "openai", baseUrl, null, "Authorization", "Bearer %s", "fake-key",
                     "CLOUD_NOT_IN_EU_BY_US_PROVIDER", null);

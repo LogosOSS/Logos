@@ -19,7 +19,6 @@ const BASE = process.env.LOGOS_UI_URL || "http://localhost:4300";
 
 // [file name, route, full page, optional action before the shot]
 const SHOTS = [
-  ["policies", "/policies", false],
   ["models", "/models", true],
   ["statistics", "/statistics?tab=requests", true],
   ["billing", "/billing", false, (page) => page.getByText("Last 30 Days").first().click()],

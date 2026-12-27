@@ -37,7 +37,6 @@ public class LogEntry {
 
     private Integer providerId;
     private Integer modelId;
-    private Integer policyId;
     private String requestId;
     private String priority;
     private String initialPriority;
@@ -76,7 +75,6 @@ public class LogEntry {
     public LogLevel getPrivacyLevel() { return privacyLevel; }
     public Integer getProviderId() { return providerId; }
     public Integer getModelId() { return modelId; }
-    public Integer getPolicyId() { return policyId; }
     public String getRequestId() { return requestId; }
     public String getPriority() { return priority; }
     public String getInitialPriority() { return initialPriority; }

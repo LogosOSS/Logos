@@ -1,6 +1,8 @@
 package de.tum.cit.aet.logos.logoswebservice.deployments;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -8,12 +10,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -33,6 +39,7 @@ import de.tum.cit.aet.logos.logoswebservice.TestContainersConfig;
 import de.tum.cit.aet.logos.logoswebservice.TestJwt;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.DeploymentReportService;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.DeployerService;
+import de.tum.cit.aet.logos.logoswebservice.deployments.service.GitHubBuildSource;
 import de.tum.cit.aet.logos.logoswebservice.deployments.repository.DeployerRepository;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -57,6 +64,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 })
 @Sql(scripts = "/sql/seed-identity.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
 @Sql(statements = {
+    "DELETE FROM agent_worker_registry",
     "DELETE FROM deployment_steps",
     "DELETE FROM deployment_plans",
     "DELETE FROM deployers",
@@ -78,6 +86,8 @@ class DeploymentFlowTest {
     @Autowired DeployerRepository deployerRepository;
     @Autowired TransactionTemplate transactions;
     @MockitoBean JwtDecoder jwtDecoder;
+    /** GitHub and the registry. Without a stubbed run, a moving tag has no build and is deployed as it is. */
+    @MockitoBean GitHubBuildSource github;
 
     // ------------------------------------------------------------------ helpers
 
@@ -115,6 +125,21 @@ class DeploymentFlowTest {
         item.put("finished_at", outcome == null ? null : "2026-11-07T10:03:00Z");
         item.put("events", List.of(Map.of("at", "2026-11-07T10:00:01Z", "phase", phase, "note", "a note")));
         return item;
+    }
+
+    /** The report of a step that failed after it went through the given phases, as a deployer lists them in its events. */
+    private Map<String, Object> failedAfter(String id, String failure, String... phases) {
+        Map<String, Object> item = snapshot(id, "done", "failed", "it failed: " + failure);
+        item.put("failure", failure);
+        item.put("events", Arrays.stream(phases)
+            .map(phase -> Map.of("at", "2026-11-07T10:00:01Z", "phase", phase, "note", "")).toList());
+        return item;
+    }
+
+    /** The deployments that the Audit Log lists. */
+    private JsonNode auditedDeployments() throws Exception {
+        return body(mvc.perform(get("/admin/audit-events").param("type", "deployment").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk())).get("events");
     }
 
     private JsonNode report(String key, Map<String, Object>... items) throws Exception {
@@ -181,6 +206,9 @@ class DeploymentFlowTest {
     void onlyLogosAdminsUseThePage() throws Exception {
         mvc.perform(get("/deployments/overview").with(TestJwt.adminUser())).andExpect(status().isForbidden());
         mvc.perform(get("/deployments/plans").with(TestJwt.testUser())).andExpect(status().isForbidden());
+        mvc.perform(get("/deployments/builds").with(TestJwt.adminUser())).andExpect(status().isForbidden());
+        mvc.perform(get("/deployments/check").param("tag", "latest").with(TestJwt.adminUser()))
+            .andExpect(status().isForbidden());
     }
 
     @Test
@@ -192,6 +220,84 @@ class DeploymentFlowTest {
                 .contentType("application/json")
                 .content("{\"name\":\"x\",\"kind\":\"banana\"}"))
             .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void oneAgentWorkerUsesItsOwnRotatableKeyAndNoProvider() throws Exception {
+        JsonNode created = createDeployer("agent-host", "agent_worker");
+        JsonNode deployer = created.get("deployer");
+        String oldKey = created.get("key").asText();
+        assertThat(deployer.get("kind").asText()).isEqualTo("agent_worker");
+        assertThat(deployer.has("key")).isFalse();
+        assertThat(jdbc.queryForObject("SELECT provider_id FROM deployers WHERE id = ?::uuid",
+            Integer.class, deployer.get("id").asText())).isNull();
+        poll(oldKey);
+        mvc.perform(post("/deployments/deployers").with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"name\":\"second-agent\",\"kind\":\"agent_worker\"}"))
+            .andExpect(status().isConflict());
+
+        String path = "/deployments/deployers/" + deployer.get("id").asText();
+        String newKey = body(mvc.perform(post(path + "/key").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk())).get("key").asText();
+        rawPoll(oldKey).andExpect(status().isUnauthorized());
+        poll(newKey);
+        mvc.perform(delete(path).with(TestJwt.logosAdmin())).andExpect(status().isNoContent());
+        rawPoll(newKey).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void agentExecutionHostRequiresAnOnlineDeployerBeforeTheCoreChanges() throws Exception {
+        String core = createDeployer("core-host", "core").get("key").asText();
+        poll(core);
+        jdbc.update("""
+            INSERT INTO agent_worker_registry(environment, worker_id, installation_id, last_contact, ready, resources)
+            VALUES ('dev', 'agent-host', gen_random_uuid(), now(), true, '{}')
+            """);
+        mvc.perform(get("/deployments/overview").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.can_start").value(false));
+        rawStart("1.0.2").andExpect(status().isConflict())
+            .andExpect(jsonPath("$.detail").value("The dedicated agent worker requires an agent-worker deployer. Add it on the Deployments page."));
+
+        String agent = createDeployer("agent-host", "agent_worker").get("key").asText();
+        rawStart("1.0.2").andExpect(status().isConflict())
+            .andExpect(jsonPath("$.detail").value("The agent-worker deployer agent-host has not connected yet."));
+        poll(agent);
+        jdbc.update("UPDATE deployers SET last_seen_at = now() - interval '1 hour' WHERE kind = 'agent_worker'");
+        rawStart("1.0.2").andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deployment_plans", Integer.class)).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"succeeded", "failed"})
+    void theAgentWorkerReportsItsOwnStepAfterTheCoreAndThePlanRecordsItsResult(String result) throws Exception {
+        String core = createDeployer("core-host", "core").get("key").asText();
+        String agent = createDeployer("agent-host", "agent_worker").get("key").asText();
+        poll(core);
+        poll(agent);
+        JsonNode started = body(rawStart("1.0.2").andExpect(status().isCreated()));
+        String planId = started.get("id").asText();
+        String coreStep = step(started, "core-host").get("id").asText();
+        JsonNode agentStep = step(started, "agent-host");
+        String agentId = agentStep.get("id").asText();
+        assertThat(agentStep.get("kind").asText()).isEqualTo("agent_worker");
+        assertThat(agentStep.get("status").asText()).isEqualTo("waiting");
+        assertThat(poll(agent).get("orders")).isEmpty();
+        report(agent, snapshot(coreStep, "done", "succeeded", "wrong host"));
+        assertThat(step(plan(planId), "core-host").get("status").asText()).isEqualTo("ordered");
+        report(core, snapshot(coreStep, "done", "succeeded", "core ready"));
+
+        JsonNode order = poll(agent).get("orders").get(0);
+        assertThat(order.get("id").asText()).isEqualTo(agentId);
+        assertThat(order.get("tag").asText()).isEqualTo("1.0.2");
+        assertThat(poll(agent).get("orders").get(0)).isEqualTo(order);
+        report(agent, snapshot(agentId, "pulling", null, "pulling the selected build"));
+        assertThat(poll(agent).get("orders")).isEmpty();
+        Map<String, Object> terminal = snapshot(agentId, "done", result, "worker readiness result");
+        report(agent, terminal);
+        report(agent, terminal);
+        JsonNode ended = plan(planId);
+        assertThat(ended.get("status").asText()).isEqualTo(result);
+        assertThat(step(ended, "agent-host").get("message").asText()).isEqualTo("worker readiness result");
     }
 
     @Test
@@ -245,6 +351,30 @@ class DeploymentFlowTest {
     }
 
     // ------------------------------------------------------------------ workers
+
+    @Test
+    void nativeMlxIsWorkerOnlyAndPlansKeepTheMethodAfterAChangeOfInstaller() throws Exception {
+        String[] keys = coreAndWorker();
+        for (String key : keys) {
+            mvc.perform(post("/deployments/deployer/poll").header("Authorization", "Bearer " + key)
+                    .contentType("application/json").content("""
+                        {"kind":"worker","native_mlx":true,"wait_s":0,"version":"test-build"}
+                        """)).andExpect(status().isOk());
+        }
+        mvc.perform(get("/deployments/deployers").with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$[0].native_mlx").value(false))
+            .andExpect(jsonPath("$[1].native_mlx").value(true))
+            .andExpect(jsonPath("$[1].version").value("test-build"));
+        JsonNode started = body(rawStart("1.0.2").andExpect(status().isCreated()));
+        JsonNode worker = step(started, "dev-worker");
+        assertThat(worker.get("kind").asText()).isEqualTo("worker");
+        assertThat(worker.get("native_mlx").asBoolean()).isTrue();
+        assertThat(worker.get("status").asText()).isEqualTo("waiting");
+        poll(WORKER_KEY);
+        mvc.perform(get("/deployments/deployers").with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$[1].native_mlx").value(false));
+        assertThat(step(plan(started.get("id").asText()), "dev-worker").get("native_mlx").asBoolean()).isTrue();
+    }
 
     @Test
     void aWorkerNeedsNoKeyOfItsOwnAndItsRowIsMadeAtTheFirstContact() throws Exception {
@@ -387,6 +517,63 @@ class DeploymentFlowTest {
     }
 
     @Test
+    void aDeploymentIsInTheAuditLogWithItsAdminOnceItChangedSomething() throws Exception {
+        String[] keys = coreAndWorker();
+        JsonNode plan = body(rawStart("pr-93").andExpect(status().isCreated()));
+
+        // Started, but nothing has changed yet: the log lists only what changed.
+        assertThat(auditedDeployments()).isEmpty();
+
+        // The core got the new version. The workers are still to come, so the deployment has no outcome yet.
+        report(keys[0], snapshot(step(plan, "dev-core").get("id").asText(), "done", "succeeded", "now running tag pr-93"));
+
+        JsonNode events = auditedDeployments();
+        assertThat(events).hasSize(1);
+        assertThat(events.get(0).get("deployment").get("id").asText()).isEqualTo(plan.get("id").asText());
+        assertThat(events.get(0).get("deployment").get("tag").asText()).isEqualTo("pr-93");
+        assertThat(events.get(0).get("deployment").get("status").asText()).isEqualTo("running");
+        assertThat(events.get(0).get("deployment").get("build").get("kind").asText()).isEqualTo("moving");
+        assertThat(events.get(0).get("actor").get("user_id").asInt()).isEqualTo(1003);
+        assertThat(events.get(0).get("actor").get("name").asText()).isEqualTo(plan.get("initiator").asText());
+    }
+
+    @Test
+    void aDeploymentThatFoundNothingToReplaceIsNotInTheAuditLog() throws Exception {
+        String[] keys = coreAndWorker();
+        JsonNode plan = body(rawStart("pr-93").andExpect(status().isCreated()));
+
+        report(keys[0], snapshot(step(plan, "dev-core").get("id").asText(), "done", "unchanged",
+            "every service already runs this version"));
+        report(keys[1], snapshot(step(plan, "dev-worker").get("id").asText(), "done", "unchanged",
+            "the container already runs pr-93"));
+
+        // The deployment ended well and the page Deployments lists it, but nothing was replaced.
+        assertThat(plan(plan.get("id").asText()).get("status").asText()).isEqualTo("succeeded");
+        assertThat(auditedDeployments()).isEmpty();
+    }
+
+    @Test
+    void aFailedDeploymentIsInTheAuditLogOnlyIfItGotAsFarAsTheSwap() throws Exception {
+        String[] keys = coreAndWorker();
+
+        // The pull failed: the running containers were not touched.
+        JsonNode pull = body(rawStart("pr-93").andExpect(status().isCreated()));
+        report(keys[0], failedAfter(step(pull, "dev-core").get("id").asText(), "pull_failed", "pulling", "done"));
+
+        assertThat(plan(pull.get("id").asText()).get("status").asText()).isEqualTo("failed");
+        assertThat(auditedDeployments()).isEmpty();
+
+        // The swap failed: a container may have been replaced.
+        JsonNode swap = body(rawStart("pr-94").andExpect(status().isCreated()));
+        report(keys[0], failedAfter(step(swap, "dev-core").get("id").asText(), "swap_failed", "pulling", "swapping", "done"));
+
+        JsonNode events = auditedDeployments();
+        assertThat(events).hasSize(1);
+        assertThat(events.get(0).get("deployment").get("id").asText()).isEqualTo(swap.get("id").asText());
+        assertThat(events.get(0).get("deployment").get("failure").asText()).isEqualTo("swap_failed");
+    }
+
+    @Test
     void theWorkersStartWhenTheCoreSucceededAndThePlanEndsWithTheLastStep() throws Exception {
         String[] keys = coreAndWorker();
         JsonNode plan = body(rawStart("pr-93").andExpect(status().isCreated()));
@@ -414,8 +601,13 @@ class DeploymentFlowTest {
         assertThat(ended.get("status").asText()).isEqualTo("succeeded");
         assertThat(ended.get("finished_at").isNull()).isFalse();
         assertThat(step(ended, "dev-core").get("events")).hasSize(1);
+        // One notification for the whole deployment, not one for each deployer.
         assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications WHERE type = 'deployment'", Integer.class))
-            .isEqualTo(2);
+            .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT body FROM notifications WHERE type = 'deployment'", String.class))
+            .isEqualTo("Now runs pr-93 · 2/2 deployers updated");
+        assertThat(jdbc.queryForObject("SELECT payload->>'plan_id' FROM notifications WHERE type = 'deployment'", String.class))
+            .isEqualTo(planId);
     }
 
     @Test
@@ -433,6 +625,22 @@ class DeploymentFlowTest {
         assertThat(poll(keys[1]).get("orders")).isEmpty();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications WHERE type = 'deployment_failed'", Integer.class))
             .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT body FROM notifications WHERE type = 'deployment_failed'", String.class))
+            .isEqualTo("0/2 deployers updated · dev-core: docker compose up failed: port is already allocated");
+    }
+
+    @Test
+    void anAbandonedDeploymentSendsOneFailedNotification() throws Exception {
+        coreAndWorker();
+        JsonNode plan = body(rawStart("pr-93").andExpect(status().isCreated()));
+
+        mvc.perform(post("/deployments/plans/" + plan.get("id").asText() + "/abandon").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk());
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications WHERE type = 'deployment_failed'", Integer.class))
+            .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT title FROM notifications WHERE type = 'deployment_failed'", String.class))
+            .isEqualTo("Deployment #" + plan.get("number").asLong() + " abandoned");
     }
 
     @Test
@@ -740,8 +948,40 @@ class DeploymentFlowTest {
         }
 
         assertThat(tags).containsExactly("pr-94", "pr-93");
-        mvc.perform(get("/deployments/overview").with(TestJwt.logosAdmin()))
-            .andExpect(jsonPath("$.suggested_tags[0]").value("latest"))
-            .andExpect(jsonPath("$.suggested_tags[1]").value("pr-94"));
+    }
+
+    // ------------------------------------------------------------------ builds
+
+    @Test
+    void theBuildListNamesTheCommitsOfTheBuilds() throws Exception {
+        String sha = "c".repeat(40);
+        when(github.mainRuns()).thenReturn(List.of(new GitHubBuildSource.Run(
+            sha, "Tune the cache", Instant.parse("2026-11-28T08:00:00Z"), Instant.parse("2026-11-28T08:00:05Z"),
+            List.of())));
+        when(github.imageExists(sha)).thenReturn(true);
+
+        mvc.perform(get("/deployments/builds").param("refresh", "true").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.builds[0].tag").value(sha))
+            .andExpect(jsonPath("$.builds[0].sha").value(sha))
+            .andExpect(jsonPath("$.builds[0].title").value("Tune the cache"))
+            .andExpect(jsonPath("$.builds[0].committed_at").value("2026-11-28T08:00:00Z"))
+            .andExpect(jsonPath("$.builds[0].pull_request").value(nullValue()))
+            .andExpect(jsonPath("$.error").value(nullValue()));
+    }
+
+    @Test
+    void aPlanForAMovingTagDeploysTheCommitOfItsNewestBuild() throws Exception {
+        String[] keys = coreAndWorker();
+        String sha = "d".repeat(40);
+        when(github.pullRequestRuns()).thenReturn(List.of(new GitHubBuildSource.Run(
+            sha, "Draw the picker", Instant.parse("2026-11-28T09:00:00Z"), Instant.parse("2026-11-28T09:00:05Z"),
+            List.of(95))));
+        when(github.imageExists("pr-95-" + sha)).thenReturn(true);
+
+        JsonNode plan = body(rawStart("pr-95").andExpect(status().isCreated()));
+
+        assertThat(plan.get("tag").asText()).isEqualTo("pr-95-" + sha);
+        assertThat(poll(keys[0]).get("orders").get(0).get("tag").asText()).isEqualTo("pr-95-" + sha);
     }
 }

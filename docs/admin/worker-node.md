@@ -54,5 +54,6 @@ docker build -t "$REGISTRY/logos-workernode-vllm:$IMAGE_TAG" .
 
 [The detailed worker setup](https://github.com/LogosOSS/Logos/blob/main/logos-orchestrator/docs/node-provider-setup.md)
 describes registration requests, lane configuration, and troubleshooting.
-Apple Silicon nodes use the native MLX setup. `logos-workernode/MACOS.md`
+Apple Silicon nodes use the native MLX setup.
+[`logos-workernode/MACOS.md`](https://github.com/LogosOSS/Logos/blob/main/logos-workernode/MACOS.md)
 describes this setup.

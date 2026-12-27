@@ -195,6 +195,22 @@ async def test_supervision_uses_configured_window_end(monkeypatch):
         )
 
 
+async def test_supervision_applies_a_shortened_global_window_to_a_running_measurement(monkeypatch):
+    monkeypatch.setattr(nightly, "POLL_SECONDS", 0)
+    monkeypatch.setattr(nightly, "local_now", lambda: datetime.fromisoformat("2026-10-20T07:30:00+02:00"))
+    began = asyncio.Event()
+
+    async def execute():
+        began.set()
+        await asyncio.Event().wait()
+
+    task = asyncio.create_task(nightly.supervise(execute, nightly.RunProgress(10, measuring=True), lambda: True))
+    await began.wait()
+    monkeypatch.setenv("LOGOS_MAINTENANCE_WINDOW_END", "07:15")
+    with pytest.raises(nightly.NightlyStopped, match="window_closed_below_half"):
+        await task
+
+
 @pytest.mark.parametrize("split", [False, True])
 async def test_terminal_sse_is_counted_before_consumer_closes_iterator(split):
     progress = nightly.RunProgress(50, measuring=True)

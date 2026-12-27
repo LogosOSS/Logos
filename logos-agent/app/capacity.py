@@ -20,12 +20,14 @@ so the runner does not pause itself for its own work.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
 import httpx
 
+from . import memory_budget, worker_runtime
 from .config import settings
 from .live_capacity import prepare as prepare_live_capacity
 
@@ -65,6 +67,7 @@ class Reading:
     # The same observation can answer admission and ownership-adjusted
     # yielding without another HTTP request between those decisions.
     snapshot: dict | None = field(default=None, repr=False, compare=False)
+    timed_out: bool = False
 
     @property
     def saturated(self) -> bool:
@@ -105,7 +108,7 @@ async def read_load(
     not. ``discount_own=False`` still reports ``own_slots`` but leaves the
     load figure as measured — admission must not subtract our share.
     """
-    if not settings.internal_secret:
+    if not settings.internal_secret and not worker_runtime.active():
         return Reading(
             load=1.0,
             busy_slots=0,
@@ -117,26 +120,35 @@ async def read_load(
 
     url = f"{settings.orchestrator_url.rstrip('/')}/logosdb/scheduler_state"
     try:
-        async with httpx.AsyncClient(
-            timeout=timeout_s if timeout_s is not None else settings.capacity_timeout_s
-        ) as client:
-            response = await client.get(url, headers={"Authorization": f"Bearer {settings.internal_secret}"})
-        if response.status_code != 200:
-            return Reading(
-                load=1.0,
-                busy_slots=0,
-                total_slots=0,
-                queue_total=0,
-                ok=False,
-                detail=f"scheduler_state returned {response.status_code}",
-            )
-        payload = response.json()
+        if worker_runtime.active():
+            from . import worker_client
+
+            # Admission needs a fresh reading; an unavailable Core yields UNKNOWN.
+            async with asyncio.timeout(timeout_s if timeout_s is not None else settings.capacity_timeout_s):
+                payload = await worker_client.post("capacity/snapshot", {})
+        else:
+            async with httpx.AsyncClient(
+                timeout=timeout_s if timeout_s is not None else settings.capacity_timeout_s
+            ) as client:
+                response = await client.get(url, headers={"Authorization": f"Bearer {settings.internal_secret}"})
+            if response.status_code != 200:
+                return Reading(
+                    load=1.0,
+                    busy_slots=0,
+                    total_slots=0,
+                    queue_total=0,
+                    ok=False,
+                    detail=f"scheduler_state returned {response.status_code}",
+                )
+            payload = response.json()
     except Exception as exc:  # network, JSON, anything
         # Named, not just stringified: a timeout and a refused connection
         # both carry an empty message, and "capacity read failed: " with
         # nothing after it is a log line that costs a reader more than it
         # tells them.
         logger.warning("capacity read failed: %s", _describe(exc))
+        if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+            return replace(UNKNOWN, timed_out=True)
         return UNKNOWN
 
     return replace(
@@ -154,6 +166,16 @@ async def read_load(
 async def read_load_pair(*, lane=None, ours=None, own_api_key_id=None) -> tuple[Reading, Reading]:
     """Read once, then attribute the same observation to this runner."""
     measured = await read_load(lane=lane)
+    if measured.timed_out and ours:
+        # A transient snapshot timeout otherwise tears down every running request.
+        # Confirm with one bounded live read. Never reuse a previous observation.
+        try:
+            async with asyncio.timeout(min(0.5, settings.capacity_timeout_s)):
+                retry = await read_load(lane=lane)
+        except TimeoutError:
+            return measured, measured
+        if retry.dynamic and retry.ok:
+            measured = retry
     if not measured.ok:
         return measured, measured
     if measured.snapshot is None:
@@ -645,7 +667,7 @@ def start_decision(reading: Reading, *, running: int, paused: int, max_parallel:
     decision takes it as an argument rather than reading the configured
     value here.
     """
-    ceiling = settings.max_parallel_sessions if max_parallel is None else max_parallel
+    ceiling = memory_budget.parallel_ceiling(settings.session_memory_mb) if max_parallel is None else max_parallel
     if not reading.ok:
         return False, f"capacity unknown ({reading.detail})"
     if not reading.reclaimable:

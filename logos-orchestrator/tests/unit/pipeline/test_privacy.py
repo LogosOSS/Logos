@@ -6,7 +6,7 @@ misrouting but an over-routing — a deployment receiving more confidential
 data than the caller asked to keep away from it.
 """
 
-from unittest.mock import MagicMock
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,24 +26,44 @@ def test_order_is_trust_descending_and_complete() -> None:
     assert PRIVACY_ORDER[-1] == "THIRD_PARTY_HARDWARE"
 
 
+def _auth(scope):
+    return SimpleNamespace(team_privacy_scope=scope)
+
+
 @pytest.mark.parametrize(
-    ("stored", "requested", "effective"),
+    ("scope", "expected"),
     [
-        ("LOCAL", "CLOUD_NOT_IN_EU_BY_US_PROVIDER", "LOCAL"),
-        ("CLOUD_IN_EU_BY_US_PROVIDER", "LOCAL", "LOCAL"),
-        ("CLOUD_IN_EU_BY_EU_PROVIDER", "CLOUD_IN_EU_BY_US_PROVIDER", "CLOUD_IN_EU_BY_EU_PROVIDER"),
-        (None, "CLOUD_IN_EU_BY_US_PROVIDER", "CLOUD_IN_EU_BY_US_PROVIDER"),
+        ("LOCAL", "LOCAL"),
+        ("EU", "CLOUD_IN_EU_BY_US_PROVIDER"),
+        ("WORLDWIDE", "THIRD_PARTY_HARDWARE"),
+        ("SOMEWHERE", "LOCAL"),
     ],
 )
-def test_model_string_can_only_tighten_selected_profile(monkeypatch, stored, requested, effective):
-    db = MagicMock()
-    selected = {"threshold_privacy": stored, "name": "routing profile"}
-    db.return_value.__enter__.return_value.get_policy.return_value = selected
-    monkeypatch.setattr(main, "DBManager", db)
+def test_team_scope_sets_the_privacy_threshold(scope, expected):
+    assert main._extract_policy(_auth(scope), {"model": "gpt-x"}) == {"threshold_privacy": expected}
+
+
+def test_key_without_a_team_gets_the_default_threshold():
+    assert main._extract_policy(_auth(None), {"model": "gpt-x"}) is None
+
+
+@pytest.mark.parametrize(
+    ("scope", "requested", "effective"),
+    [
+        ("WORLDWIDE", "LOCAL", "LOCAL"),
+        ("EU", "LOCAL", "LOCAL"),
+        ("LOCAL", "CLOUD_NOT_IN_EU_BY_US_PROVIDER", "LOCAL"),
+        ("EU", "CLOUD_NOT_IN_EU_BY_US_PROVIDER", "CLOUD_IN_EU_BY_US_PROVIDER"),
+    ],
+)
+def test_model_string_can_only_tighten_the_team_scope(scope, requested, effective):
     body = {"model": f"logos-v1.0__policy_default=false__policy_privacy={requested}"}
-    policy = main._extract_policy({"policy": "17"}, "key", body)
-    assert policy == {"threshold_privacy": effective, "name": "routing profile"}
-    db.return_value.__enter__.return_value.get_policy.assert_called_once_with("key", 17)
+    assert main._extract_policy(_auth(scope), body) == {"threshold_privacy": effective}
+
+
+def test_unknown_privacy_level_in_a_model_string_changes_nothing():
+    body = {"model": "logos-v1.0__policy_default=false__policy_privacy=NOWHERE"}
+    assert main._extract_policy(_auth("EU"), body) == {"threshold_privacy": "CLOUD_IN_EU_BY_US_PROVIDER"}
 
 
 def test_local_threshold_is_datacentre_only() -> None:

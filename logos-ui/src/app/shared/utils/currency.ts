@@ -1,3 +1,5 @@
+import { trimEndChar } from './text';
+
 /**
  * Costs are stored as micro-cents (`cost_micro_cents`) throughout the schema:
  * one currency unit = 100 cents = 1e8 micro-cents. Keep every conversion going
@@ -37,7 +39,8 @@ export function formatUsdDollars(dollars: number): string {
  * other unit (request, image, page, query, session, …) per single item.
  */
 function trimTrailingZeros(text: string): string {
-  return text.replace(/0+$/, '').replace(/\.$/, '');
+  const withoutZeros = trimEndChar(text, '0');
+  return withoutZeros.endsWith('.') ? withoutZeros.slice(0, -1) : withoutZeros;
 }
 
 /**

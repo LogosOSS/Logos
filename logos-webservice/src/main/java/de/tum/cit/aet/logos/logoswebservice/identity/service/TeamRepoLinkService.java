@@ -14,6 +14,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
 
 import de.tum.cit.aet.logos.logoswebservice.identity.dto.CreateTeamRepoLinkRequestDTO;
@@ -376,7 +377,7 @@ public class TeamRepoLinkService {
             if (path == null) {
                 continue;
             }
-            String trimmed = path.trim().replaceAll("^/+", "").replaceAll("/+$", "");
+            String trimmed = StringUtils.trimTrailingCharacter(StringUtils.trimLeadingCharacter(path.trim(), '/'), '/');
             if (trimmed.isEmpty() || trimmed.contains("..")) {
                 continue;
             }

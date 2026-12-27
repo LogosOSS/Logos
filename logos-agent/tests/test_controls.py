@@ -7,10 +7,8 @@ sessions.
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import pytest
-from app import capacity, controls
+from app import capacity, controls, memory_budget
 
 
 @pytest.fixture(autouse=True)
@@ -28,7 +26,7 @@ def stored(monkeypatch, **row):
 
 
 class TestReading:
-    async def test_an_untouched_runner_uses_its_configuration(self, monkeypatch):
+    async def test_an_untouched_runner_without_a_budget_uses_the_fallback(self, monkeypatch):
         async def nothing():
             return None
 
@@ -37,7 +35,7 @@ class TestReading:
         state = await controls.current()
 
         assert not state.paused
-        assert state.max_parallel == controls.settings.max_parallel_sessions
+        assert state.max_parallel == memory_budget.UNBUDGETED_PARALLEL
         assert state.admission_block() == ""
 
     async def test_a_pause_is_read_with_its_reason(self, monkeypatch):
@@ -202,8 +200,8 @@ class TestAdmission:
 
         assert not may_start and "zero" in why
 
-    def test_without_an_override_the_configuration_applies(self, monkeypatch):
-        monkeypatch.setattr(capacity, "settings", replace(capacity.settings, max_parallel_sessions=3))
+    def test_without_an_override_the_memory_budget_applies(self):
+        memory_budget.set_for_tests(memory_budget.Budget(3 * capacity.settings.session_memory_mb, None, "test"))
         reading = capacity.Reading(load=0.0, busy_slots=0, total_slots=10, queue_total=0, ok=True)
 
         assert capacity.start_decision(reading, running=3, paused=0)[0] is False

@@ -1,0 +1,71 @@
+name: logos-gateway-replay
+services:
+  client:
+    image: python:3.13-slim
+    command: ["python", "-c", "import time; time.sleep(86400)"]
+    ports: ["127.0.0.1:35440:25439"]
+    cpus: 2
+    volumes:
+      - .:/bench:ro
+      - ${GATEWAY_REPLAY_BIN:?Set the directory with Linux binaries}:/binbench:ro
+    working_dir: /bench
+  db:
+    image: postgres:17.11
+    network_mode: service:client
+    cpus: 2
+    mem_limit: 2300m
+    environment:
+      POSTGRES_DB: logosdb
+      POSTGRES_PASSWORD: bench
+    command: ["-p", "25439"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+  valkey:
+    image: valkey/valkey:9.2.1-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742
+    network_mode: service:client
+    cpus: 1
+    mem_limit: 256m
+    command: ["valkey-server", "--port", "26379", "--save", "", "--appendonly", "no"]
+  upstream:
+    image: debian:bookworm-slim
+    network_mode: service:client
+    volumes: ["${GATEWAY_REPLAY_BIN}:/binbench:ro"]
+    command: ["/binbench/upstream"]
+    cpus: 2
+    mem_limit: 512m
+  java:
+    image: ${GATEWAY_REPLAY_JRE:-eclipse-temurin:25-jre}
+    network_mode: service:client
+    cpus: 2
+    mem_limit: 2g
+    volumes:
+      - ${GATEWAY_REPLAY_WAR:?Set the path to the reference WAR}:/app.war:ro
+    environment:
+      DB_PORT: 25439
+      DB_PASSWORD: bench
+      REDIS_PORT: 26379
+      LOGOS_INTERNAL_SECRET: evaluation-only
+      LOGOS_NOTIFICATIONS_FANOUT: local
+      LOGOS_ORCHESTRATOR_URL: http://127.0.0.1:29100
+    entrypoint: ["java"]
+    command: ["-jar", "/app.war", "--server.port=28081", "--server.address=127.0.0.1"]
+  go:
+    image: debian:bookworm-slim
+    network_mode: service:client
+    cpus: 2
+    mem_limit: 2g
+    volumes: ["${GATEWAY_REPLAY_BIN}:/binbench:ro"]
+    command: ["/binbench/${GATEWAY_REPLAY_BINARY:-gateway}"]
+    environment:
+      GO_GATEWAY_LISTEN: 127.0.0.1:28082
+      DB_HOST: 127.0.0.1
+      DB_PORT: 25439
+      DB_NAME: logosdb
+      DB_USER: postgres
+      DB_PASSWORD: bench
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 26379
+      LOGOS_INTERNAL_SECRET: evaluation-only
+      LOGOS_ORCHESTRATOR_URL: http://127.0.0.1:29100
+volumes:
+  pgdata:

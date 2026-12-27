@@ -89,6 +89,44 @@ describe('TeamManagement', () => {
     });
   }
 
+  describe('sorting', () => {
+    const teams = [
+      team({ id: 1, name: 'beta', priority: 3, member_count: 9, model_count: 1 }),
+      team({ id: 2, name: 'alpha', priority: null, member_count: 2, model_count: 5 }),
+      team({ id: 3, name: 'gamma', priority: 10, member_count: 4, model_count: 3 }),
+      team({ id: 4, name: 'delta', priority: 5, member_count: 1, model_count: 2 }),
+    ];
+    const names = () => component.filteredTeams().map((t) => t.name);
+
+    beforeEach(async () => {
+      await createFor('logos_admin');
+      component.teams.set(teams);
+    });
+
+    it('sorts by priority, highest first, by default; an unset priority counts as 5', () => {
+      expect(names()).toEqual(['gamma', 'alpha', 'delta', 'beta']);
+    });
+
+    it('toggles the direction when the same column is clicked again', () => {
+      component.toggleSort(4);
+      expect(names()).toEqual(['beta', 'alpha', 'delta', 'gamma']);
+    });
+
+    it('sorts by name A to Z on the first click of TEAM', () => {
+      component.toggleSort(0);
+      expect(names()).toEqual(['alpha', 'beta', 'delta', 'gamma']);
+      component.toggleSort(0);
+      expect(names()).toEqual(['gamma', 'delta', 'beta', 'alpha']);
+    });
+
+    it('sorts by members and models, highest first', () => {
+      component.toggleSort(2);
+      expect(names()).toEqual(['beta', 'gamma', 'alpha', 'delta']);
+      component.toggleSort(3);
+      expect(names()).toEqual(['alpha', 'gamma', 'delta', 'beta']);
+    });
+  });
+
   it('labels the priority values, with Default for unset teams', async () => {
     await createFor('logos_admin');
     expect(component.priorityLabel(team({ priority: null }))).toBe('Default (5)');
@@ -296,6 +334,6 @@ describe('Team permission history navigation', () => {
     ] });
     const component = TestBed.runInInjectionContext(() => new TeamManagement());
     component.viewPermissionHistory(42);
-    expect(navigate).toHaveBeenCalledWith(['/permission-audit-log'], { queryParams: { team_id: 42 } });
+    expect(navigate).toHaveBeenCalledWith(['/audit-log'], { queryParams: { team_id: 42 } });
   });
 });

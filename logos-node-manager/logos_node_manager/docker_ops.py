@@ -5,8 +5,9 @@ container with ``docker compose up`` and never rebuilds that definition through 
 
 Two rules hold for everything in this module:
 
-* ``docker compose config`` prints the resolved environment, secrets included. It is only called with ``--images``
-  and ``--hash``, which print image names and a hash, and no output of it is logged.
+* ``docker compose config`` prints the resolved environment, secrets included. It is called with ``--images`` and
+  ``--hash``, which print image names and a hash, and with ``--format json`` for the check of the bind mounts, whose
+  output is read in memory for the mounts and images only. No output of it is logged or stored.
 * The requested image tag reaches Compose as the ``IMAGE_TAG`` process variable. A variable in the process environment
   beats the same variable in the ``.env`` file, so a later rewrite of that file cannot change what an earlier request
   deploys.
@@ -16,6 +17,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import uuid
+from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -35,6 +39,14 @@ CONFIG_HASH_LABEL = "com.docker.compose.config-hash"
 PROJECT_LABEL = "com.docker.compose.project"
 SERVICE_LABEL = "com.docker.compose.service"
 CONFIG_FILES_LABEL = "com.docker.compose.project.config_files"
+# The local tag under which a core deployment keeps the images that ran before it, for its rollback. The images stay
+# until the prune after the next deployment that succeeds.
+ROLLBACK_TAG = "node-manager-rollback"
+# What the engine says when the source of a bind mount does not exist.
+_BIND_SOURCE_MISSING = "bind source path does not exist"
+_NO_SUCH_IMAGE = re.compile(r"No such image|Unable to find image", re.IGNORECASE)
+# Where the check of a bind mount mounts the source, in a container that is never started.
+_BIND_CHECK_TARGET = "/node-manager-bind-check"
 # The registry and namespace that the images come from when the ``.env`` file names none: the GHCR namespace of Logos.
 # Its packages are public, so a pull needs no login.
 DEFAULT_REGISTRY = "ghcr.io/logososs"
@@ -61,6 +73,8 @@ class ContainerInfo:
     project: str | None = None
     service: str | None = None
     config_files: str | None = None
+    # Only an older core with a local session runner still needs this image after a prune.
+    workspace_image: str = ""
 
 
 def split_image_ref(ref: str) -> tuple[str, str | None]:
@@ -94,6 +108,10 @@ def _container_from_inspect(raw: dict) -> ContainerInfo:
         project=str(labels[PROJECT_LABEL]) if labels.get(PROJECT_LABEL) else None,
         service=str(labels[SERVICE_LABEL]) if labels.get(SERVICE_LABEL) else None,
         config_files=str(labels[CONFIG_FILES_LABEL]) if labels.get(CONFIG_FILES_LABEL) else None,
+        workspace_image=next(
+            (v.partition("=")[2] for v in config.get("Env") or [] if v.startswith("LOGOS_AGENT_WORKSPACE_IMAGE=")),
+            "",
+        ),
     )
 
 
@@ -301,8 +319,8 @@ class ProjectContainer:
 def read_env_value(path: Path, name: str) -> str | None:
     """The value of ``name`` in a ``.env`` file, or None. The last assignment wins, as it does for Compose.
 
-    A value in double quotes is read as JSON, which is how the deploy workflows write it. Anything else is taken as it
-    stands, without surrounding quotes. The file is read, never run: a value is data, not a shell command.
+    A value in double quotes is read as JSON. Anything else is taken as it stands, without surrounding quotes. The file
+    is read, never run: a value is data, not a shell command.
     """
     try:
         text = path.read_text(encoding="utf-8")
@@ -344,24 +362,31 @@ class ProjectDocker(Docker):
             args += ["--scale", f"{self._settings.scale_service}={replicas}"]
         return self._runner.run(self._compose(*args), timeout_s=self._settings.swap_timeout_s, env=self._tag_env(tag))
 
-    def replicas(self) -> int:
-        """How many copies of the scaled service the ``.env`` file asks for. One if it is missing or not a number."""
-        raw = read_env_value(self._settings.env_file, self._settings.replicas_variable)
+    def replicas(self, service: str | None = None) -> int:
+        """Expected number of running copies of a core Compose service."""
+        variable = self._settings.replicas_variable
+        if service is not None and service != self._settings.scale_service:
+            if service != "logos-gateway":
+                return 1
+            variable = "LOGOS_GATEWAY_REPLICAS"
+        raw = read_env_value(self._settings.env_file, variable)
         if raw is None or not raw.strip():
             return 1
         try:
             count = int(raw.strip())
         except ValueError:
-            logger.warning("%s is not a whole number; using 1", self._settings.replicas_variable)
+            logger.warning("%s is not a whole number; using 1", variable)
             return 1
         if count < 1:
-            logger.warning("%s must be at least 1; using 1", self._settings.replicas_variable)
+            logger.warning("%s must be at least 1; using 1", variable)
             return 1
         return count
 
     def services(self) -> list[str]:
         """The services of the project that should run: those of the active profiles."""
-        result = self._runner.run(self._compose("config", "--services"), timeout_s=CONFIG_TIMEOUT_S)
+        result = self._runner.run(
+            self._compose("config", "--services"), timeout_s=CONFIG_TIMEOUT_S, env=self._tag_env(None)
+        )
         if not result.ok:
             raise DockerError(f"docker compose config failed: {result.tail()}")
         return [line.strip() for line in result.stdout.splitlines() if line.strip()]
@@ -407,7 +432,9 @@ class ProjectDocker(Docker):
         if not services:
             return ""
         result = self._runner.run(
-            self._compose("logs", "--no-color", "--tail", str(lines), *services), timeout_s=QUERY_TIMEOUT_S
+            self._compose("logs", "--no-color", "--tail", str(lines), *services),
+            timeout_s=QUERY_TIMEOUT_S,
+            env=self._tag_env(None),
         )
         return "\n".join(part for part in (result.stdout.rstrip(), result.stderr.rstrip()) if part)
 
@@ -418,3 +445,187 @@ class ProjectDocker(Docker):
     def pull_image(self, reference: str) -> CommandResult:
         """Download one image by name. For an image that is not a service of the project."""
         return self._runner.run(["docker", "pull", reference], timeout_s=self._settings.pull_timeout_s)
+
+    # ------------------------------------------------------------------ Rollback and checks
+
+    def keep_for_rollback(self, containers: list[ProjectContainer]) -> str | None:
+        """Tag the image of every container under ``ROLLBACK_TAG`` and return the tag that most of them ran.
+
+        With ``IMAGE_TAG`` set to ``ROLLBACK_TAG``, the compose file that ran before then names exactly these images,
+        also when the tag they ran under has moved on since (``latest``). An image of a service that does not use
+        ``IMAGE_TAG`` gets the tag too, which changes nothing for it. A container that already runs under
+        ``ROLLBACK_TAG`` was started by a rollback. The tag its release ran under is gone from the host, and the tags
+        of the services outside ``IMAGE_TAG`` name no release, so the result is then ``None``. Raises ``DockerError``
+        if an image cannot be tagged.
+        """
+        tagged: dict[str, str] = {}
+        ran_tags: Counter[str] = Counter()
+        started_by_rollback = False
+        for container in containers:
+            info = container.info
+            name, ran_tag = split_image_ref(info.image_ref)
+            if not name or not info.image_id:
+                continue
+            if ran_tag == ROLLBACK_TAG:
+                started_by_rollback = True
+            elif ran_tag:
+                ran_tags[ran_tag] += 1
+            if tagged.get(name, info.image_id) != info.image_id:
+                logger.warning("Two containers of %s run different images; the rollback keeps the last one", name)
+            if tagged.get(name) == info.image_id:
+                continue
+            result = self._runner.run(
+                ["docker", "tag", info.image_id, f"{name}:{ROLLBACK_TAG}"], timeout_s=QUERY_TIMEOUT_S
+            )
+            if not result.ok:
+                raise DockerError(f"the image {info.image_ref} could not be kept for a rollback: {result.tail()}")
+            tagged[name] = info.image_id
+        if started_by_rollback or not ran_tags:
+            return None
+        return ran_tags.most_common(1)[0][0]
+
+    def rollback_tag(self, previous_tag: str) -> str:
+        """The tag that names the kept images for a rollback: ``previous_tag`` if it still does, else ``ROLLBACK_TAG``.
+
+        With the tag the services ran under, Compose finds the containers that the failed deployment did not replace
+        unchanged and leaves them alone, and a later deployment of that tag has nothing to replace. That holds only
+        while the tag names the kept images for every service of the compose file in use. A tag that has moved on
+        since (``latest``), or any doubt, means ``ROLLBACK_TAG``, under which Compose makes every service anew.
+        """
+        if not previous_tag or previous_tag == ROLLBACK_TAG:
+            return ROLLBACK_TAG
+        try:
+            kept = self._image_ids(ROLLBACK_TAG)
+            if kept and None not in kept.values() and kept == self._image_ids(previous_tag):
+                return previous_tag
+        except DockerError as exc:
+            logger.warning("The rollback uses the tag %s: %s", ROLLBACK_TAG, exc)
+        return ROLLBACK_TAG
+
+    def _image_ids(self, tag: str) -> dict[str, str | None]:
+        """The local image that each image name of the project stands for with ``tag``."""
+        result = self._runner.run(
+            self._compose("config", "--images"), timeout_s=CONFIG_TIMEOUT_S, env=self._tag_env(tag)
+        )
+        if not result.ok:
+            raise DockerError(f"docker compose config failed: {result.tail()}")
+        refs = dict.fromkeys(line.strip() for line in result.stdout.splitlines() if line.strip())
+        return {split_image_ref(ref)[0]: self.image_id(ref) for ref in refs}
+
+    def missing_bind_sources(self, tag: str) -> list[str]:
+        """The bind mounts of the project whose source Docker would refuse, as ``service: source``.
+
+        Docker creates the missing source of a bind mount, except for one that says ``create_host_path: false``. It
+        refuses such a container only when Compose creates it, after Compose has already stopped the old one.
+        Each such source is checked with a container that is created from the image of its service and never started,
+        so the check sees the host as Docker does. Raises ``DockerError`` if a source cannot be checked.
+        """
+        result = self._runner.run(
+            self._compose("config", "--format", "json"), timeout_s=CONFIG_TIMEOUT_S, env=self._tag_env(tag)
+        )
+        if not result.ok:
+            raise DockerError(f"docker compose config failed: {result.tail()}")
+        try:
+            services = json.loads(result.stdout).get("services") or {}
+        except (ValueError, AttributeError) as exc:
+            raise DockerError(f"docker compose config returned unexpected output: {exc}") from exc
+        checked: dict[str, bool] = {}
+        missing: list[str] = []
+        for service, definition in services.items():
+            image = str((definition or {}).get("image") or "")
+            for volume in (definition or {}).get("volumes") or []:
+                if not isinstance(volume, dict) or volume.get("type") != "bind":
+                    continue
+                if (volume.get("bind") or {}).get("create_host_path") is not False:
+                    continue
+                source = str(volume.get("source") or "")
+                if not source or not image:
+                    continue
+                if source not in checked:
+                    checked[source] = self._bind_source_exists(source, image)
+                if not checked[source]:
+                    missing.append(f"{service}: {source}")
+        return missing
+
+    def _bind_source_exists(self, source: str, image: str) -> bool:
+        name = f"nm-bind-check-{uuid.uuid4().hex[:12]}"
+        created = self._runner.run(
+            [
+                "docker",
+                "create",
+                "--pull",
+                "never",
+                "--network",
+                "none",
+                "--name",
+                name,
+                "--mount",
+                f"type=bind,source={source},target={_BIND_CHECK_TARGET},readonly",
+                image,
+                # Never run: a command only spares the check an image without one.
+                "true",
+            ],
+            timeout_s=QUERY_TIMEOUT_S,
+        )
+        if created.ok:
+            removed = self._runner.run(["docker", "rm", "-f", name], timeout_s=QUERY_TIMEOUT_S)
+            if not removed.ok:
+                logger.warning("The container %s of the bind mount check was not removed: %s", name, removed.tail(2))
+            return True
+        answer = f"{created.stdout}\n{created.stderr}"
+        if _BIND_SOURCE_MISSING in answer:
+            return False
+        if _NO_SUCH_IMAGE.search(answer):
+            # The service is not pulled on this host, so Compose does not create it either.
+            logger.warning("The bind mount %s was not checked: the image %s is not on the host", source, image)
+            return True
+        raise DockerError(f"the bind mount {source} could not be checked: {created.tail()}")
+
+
+class AgentWorkerDocker(ProjectDocker):
+    """Apply the runner and workspace digests of the ordered build to every Compose command, also after a restart."""
+
+    def __init__(self, settings: Settings, runner: Runner) -> None:
+        super().__init__(settings, runner)
+        self._release_env: dict[str, str] = {}
+
+    def use_release(self, image_env: dict[str, str]) -> None:
+        self._release_env = image_env
+
+    def _tag_env(self, tag: str | None) -> dict[str, str]:
+        return {**(super()._tag_env(tag) or {}), **self._release_env}
+
+    def resolve_images(self, tag: str) -> dict[str, str]:
+        registry = read_env_value(self._settings.env_file, "REGISTRY") or DEFAULT_REGISTRY
+        return {
+            "REGISTRY": registry,
+            "LOGOS_AGENT_IMAGE_SHA256": self._digest(f"{registry}/logos-agent", tag),
+            "LOGOS_AGENT_WORKSPACE_IMAGE_SHA256": self._digest(f"{registry}/logos-agent-workspace", tag),
+        }
+
+    def _digest(self, repository: str, tag: str) -> str:
+        reference = f"{repository}:{tag}"
+        result = self.pull_image(reference)
+        if not result.ok:
+            raise DockerError(f"could not pull {reference}: {result.tail(4)}")
+        # Docker reports the distribution manifest digest for the requested tag. A local image can have several
+        # RepoDigests (including several indexes pointing at the same platform image).
+        match = re.search(r"^Digest: sha256:([a-f0-9]{64})$", result.stdout, re.MULTILINE)
+        if match:
+            return match.group(1)
+        inspected = self._runner.run(
+            ["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", reference], timeout_s=QUERY_TIMEOUT_S
+        )
+        if inspected.ok:
+            try:
+                refs = json.loads(inspected.stdout)
+            except ValueError:
+                refs = None
+            if isinstance(refs, list):
+                prefix = f"{repository}@sha256:"
+                digests = {ref[len(prefix) :] for ref in refs if isinstance(ref, str) and ref.startswith(prefix)}
+                if len(digests) == 1:
+                    digest = digests.pop()
+                    if re.fullmatch(r"[a-f0-9]{64}", digest):
+                        return digest
+        raise DockerError(f"could not determine the manifest digest of {reference}")

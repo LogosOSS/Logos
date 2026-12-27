@@ -128,6 +128,8 @@ _TOOL_PARSER_RULES: tuple[tuple[str, str], ...] = (
     # through to the generic ("qwen", "hermes") catch-all — hermes then failed
     # to parse the XML and vLLM returned the raw markup as assistant text.
     ("qwen3.", "qwen3_coder"),
+    # Qwen4 has its own tool-call dialect and parser.
+    ("qwen4", "qwen4"),
     # Qwen3 (dot-free, e.g. Qwen3-32B) still emits hermes-style JSON.
     ("qwen3-", "hermes"),
     ("qwen3_", "hermes"),
@@ -184,6 +186,8 @@ _REASONING_PARSER_RULES: tuple[tuple[str, str], ...] = (
     # reasoning_content, so clients render it as the answer.  Only the dotted
     # releases are mapped: dot-free Qwen3 predates the parser.
     ("qwen3.", "qwen3"),
+    # Qwen4 thinks by default as well and has its own parser.
+    ("qwen4", "qwen4"),
 )
 
 # Model-name → default --default-chat-template-kwargs mapping.  Applied as a
@@ -419,7 +423,7 @@ _VLLM_MAX_MODEL_LEN_CONFIG_RE = re.compile(r"max_model_len\s*[=:]\s*(\d+)")
 # "... the model's max seq len (131072), 8.94 GiB KV cache is needed ..." — the
 # KV required to serve the model's FULL context. With the max seq len this gives
 # the KV→context rate, letting the sweep COMPUTE the curve instead of crawling.
-_VLLM_KV_GIB_NEEDED_RE = re.compile(r"([\d.]+)\s*GiB KV cache is needed")
+_VLLM_KV_GIB_NEEDED_RE = re.compile(r"(?<![\d.])([\d.]+)\s*GiB KV cache is needed")
 
 
 def _extract_vllm_kv_gib_needed_for_full(log_tail: str) -> float | None:
@@ -605,6 +609,17 @@ _VLLM_METRIC_SPEC_DRAFT_TOKENS = (
 _VLLM_METRIC_SPEC_ACCEPTED_TOKENS = (
     "spec_decode_num_accepted_tokens",
     "spec_decode_num_accepted_tokens_total",
+)
+# Number of draft rounds, and accepted tokens per draft position (label
+# ``position``, 0-based). Position i's acceptance rate is its accepted count
+# divided by the number of drafts.
+_VLLM_METRIC_SPEC_DRAFTS = (
+    "spec_decode_num_drafts",
+    "spec_decode_num_drafts_total",
+)
+_VLLM_METRIC_SPEC_ACCEPTED_PER_POS = (
+    "spec_decode_num_accepted_tokens_per_pos",
+    "spec_decode_num_accepted_tokens_per_pos_total",
 )
 _VLLM_METRIC_PROMPT_TOKENS_TOTAL = "prompt_tokens_total"
 _VLLM_METRIC_GENERATION_TOKENS_TOTAL = "generation_tokens_total"

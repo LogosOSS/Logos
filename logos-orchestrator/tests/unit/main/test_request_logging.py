@@ -44,6 +44,7 @@ def _make_dummy_db(cost_micro_cents=None):
             request_id=None,
             result_status=None,
             error_message=None,
+            image_tool=None,
         ):
             self.finalize_calls.append(
                 {
@@ -64,7 +65,6 @@ def _make_dummy_db(cost_micro_cents=None):
             log_id,
             payload,
             *,
-            policy_id=-1,
             classified=None,
             queue_depth_at_arrival=None,
             utilization_at_arrival=None,
@@ -74,7 +74,6 @@ def _make_dummy_db(cost_micro_cents=None):
                 {
                     "log_id": log_id,
                     "payload": payload,
-                    "policy_id": policy_id,
                     "classified": classified,
                     "queue_depth_at_arrival": queue_depth_at_arrival,
                     "utilization_at_arrival": utilization_at_arrival,
@@ -89,7 +88,6 @@ def _make_dummy_db(cost_micro_cents=None):
             provider_id=None,
             model_id=None,
             usage=None,
-            policy_id=-1,
             classified=None,
             **kwargs,
         ):
@@ -100,7 +98,6 @@ def _make_dummy_db(cost_micro_cents=None):
                     "provider_id": provider_id,
                     "model_id": model_id,
                     "usage": usage,
-                    "policy_id": policy_id,
                     "classified": classified,
                     "kwargs": kwargs,
                 }
@@ -110,7 +107,7 @@ def _make_dummy_db(cost_micro_cents=None):
             self.metric_calls.append(kwargs)
 
         def get_usage_cost_micro_cents(
-            self, model_id, provider_id, usage, response_at, service_tier=None
+            self, model_id, provider_id, usage, response_at, service_tier=None, image_tool=None
         ):  # noqa: ARG002
             return cost_micro_cents
 
@@ -266,7 +263,8 @@ def _make_pipeline(
 
 
 @pytest.mark.asyncio
-async def test_streaming_response_logs_usage_when_sse_events_are_split(monkeypatch):
+@pytest.mark.parametrize("provider_type", ["logosnode", "cloud"])
+async def test_streaming_response_logs_usage_when_sse_events_are_split(monkeypatch, provider_type):
     dummy_db = _make_dummy_db()
     monkeypatch.setattr(main, "DBManager", dummy_db)
     monkeypatch.setattr(
@@ -276,14 +274,15 @@ async def test_streaming_response_logs_usage_when_sse_events_are_split(monkeypat
         raising=False,
     )
 
+    chunks = [
+        b'data: {"id":"chunk-1","choices":[{"delta":{"content":"hel',
+        b'lo"}}]}\n\n',
+        b'data: {"id":"chunk-1","choices":[],"usage":{"prompt_tokens":3',
+        b',"completion_tokens":5,"total_tokens":8}}\n\n',
+        b"data: [DONE]\n\n",
+    ]
+
     async def fake_send_stream_command(**kwargs):  # noqa: ARG001
-        chunks = [
-            b'data: {"id":"chunk-1","choices":[{"delta":{"content":"hel',
-            b'lo"}}]}\n\n',
-            b'data: {"id":"chunk-1","choices":[],"usage":{"prompt_tokens":3',
-            b',"completion_tokens":5,"total_tokens":8}}\n\n',
-            b"data: [DONE]\n\n",
-        ]
         for chunk in chunks:
             yield chunk
 
@@ -294,20 +293,25 @@ async def test_streaming_response_logs_usage_when_sse_events_are_split(monkeypat
         raising=False,
     )
 
-    pipeline, completion_calls, release_calls = _make_pipeline()
+    pipeline, completion_calls, release_calls = _make_pipeline(stream_chunks=chunks)
     monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
 
     response = await main._streaming_response(
-        SimpleNamespace(provider_type="logosnode", lane_id="lane-1", anthropic_dialect=None, messages_upstream=False),
+        SimpleNamespace(
+            provider_type=provider_type,
+            forward_url="https://provider.test/v1/chat/completions",
+            lane_id="lane-1",
+            anthropic_dialect=None,
+            messages_upstream=False,
+        ),
         {"messages": [{"role": "user", "content": "hi"}]},
         42,
         12,
         27,
-        -1,
         {"policy": "ok"},
         {
             "request_id": "req-stream",
-            "provider_type": "logosnode",
+            "provider_type": provider_type,
             "queue_depth_at_arrival": 0,
             "utilization_at_arrival": 1,
             "is_cold_start": False,
@@ -343,7 +347,7 @@ async def test_streaming_response_logs_usage_when_sse_events_are_split(monkeypat
             },
         }
     ]
-    assert release_calls == [(27, 12, "logosnode", "req-stream")]
+    assert release_calls == [(27, 12, provider_type, "req-stream")]
 
 
 @pytest.mark.asyncio
@@ -386,7 +390,6 @@ async def test_a_stream_read_to_the_end_stamps_the_last_chunk_arrival(monkeypatc
         42,
         12,
         27,
-        -1,
         {"policy": "ok"},
         {
             "request_id": "req-stamp",
@@ -454,7 +457,6 @@ async def test_a_stream_that_fails_stamps_the_failure_instant_not_the_last_chunk
         42,
         12,
         27,
-        -1,
         {"policy": "ok"},
         {
             "request_id": "req-stamp-fail",
@@ -538,7 +540,6 @@ async def test_logosnode_sync_stamps_the_response_before_post_provider_processin
         58,
         12,
         27,
-        -1,
         {"policy": "ok"},
         {
             "request_id": "req-sync",
@@ -630,7 +631,6 @@ async def test_logosnode_sync_error_records_the_upstream_message(
         58,
         12,
         27,
-        -1,
         {"policy": "ok"},
         {
             "request_id": "req-sync-error",
@@ -692,7 +692,6 @@ async def test_cloud_sync_stamps_the_instants_the_executor_captured(monkeypatch)
         None,
         12,
         27,
-        -1,
         {"policy": "ok"},
         {
             "request_id": "req-sync-cloud",
@@ -748,7 +747,6 @@ async def test_cloud_sync_preparation_failure_stamps_no_call(monkeypatch):
         None,
         12,
         27,
-        -1,
         {"policy": "ok"},
         {
             "request_id": "req-sync-prep-fail",
@@ -805,7 +803,6 @@ async def test_cloud_streaming_stamps_the_call_from_the_executor_dispatch_instan
         None,
         12,
         27,
-        -1,
         {"policy": "ok"},
         {
             "request_id": "req-stream-cloud",
@@ -857,7 +854,6 @@ async def test_cloud_streaming_closing_after_done_preserves_the_response_stamp(m
         42,
         12,
         27,
-        -1,
         {"policy": "ok"},
         {
             "request_id": "req-close-after-done",
@@ -930,7 +926,6 @@ async def test_streaming_local_response_logs_cached_token_details(monkeypatch):
         43,
         12,
         27,
-        -1,
         {"policy": "ok"},
         {
             "request_id": "req-cached",
@@ -1006,7 +1001,6 @@ async def test_sync_local_response_keeps_cached_token_details(monkeypatch):
         44,
         12,
         27,
-        -1,
         {"classified": True},
         scheduling_stats={
             "request_id": "req-sync-cached",
@@ -1059,7 +1053,6 @@ async def test_sync_response_settles_cost_on_the_queued_write(monkeypatch):
         45,
         12,
         27,
-        -1,
         {"classified": True},
         scheduling_stats={
             "request_id": "req-sync-settle",
@@ -1106,7 +1099,6 @@ async def test_cloud_streaming_response_returns_eur_cost_in_terminal_usage(monke
         62,
         12,
         27,
-        -1,
         {"policy": "ok"},
     )
 
@@ -1156,7 +1148,6 @@ async def test_cloud_streaming_delta_frames_get_no_interim_cost(monkeypatch):
         62,
         12,
         27,
-        -1,
         {"policy": "ok"},
     )
 
@@ -1207,7 +1198,6 @@ async def test_cloud_sync_response_returns_eur_cost(monkeypatch):
         63,
         12,
         27,
-        -1,
         {"policy": "ok"},
     )
 
@@ -1261,7 +1251,6 @@ async def test_cloud_sync_duration_only_response_still_prices_live(monkeypatch):
         64,
         12,
         27,
-        -1,
         {"policy": "ok"},
     )
 
@@ -1317,7 +1306,6 @@ async def test_pre_stream_error_records_failure_and_releases_scheduler(
         58,
         12,
         27,
-        -1,
         {"policy": "ok"},
         {
             "request_id": "req-pre-stream-error",
@@ -1365,56 +1353,6 @@ async def test_pre_stream_error_records_failure_and_releases_scheduler(
 
 
 @pytest.mark.asyncio
-async def test_proxy_streaming_response_logs_usage_and_status(monkeypatch):
-    dummy_db = _make_dummy_db()
-    monkeypatch.setattr(main, "DBManager", dummy_db)
-
-    pipeline, _, _ = _make_pipeline(
-        stream_chunks=[
-            b'data: {"id":"proxy-1","choices":[{"delta":{"content":"pro',
-            b'xy"}}]}\n\n',
-            b'data: {"id":"proxy-1","choices":[],"usage":{"prompt_tokens":2',
-            b',"completion_tokens":4,"total_tokens":6}}\n\n',
-            b"data: [DONE]\n\n",
-        ]
-    )
-    monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
-
-    response = main._proxy_streaming_response(
-        "http://proxy",
-        {"Authorization": "Bearer x"},
-        {"stream": True},
-        43,
-        7,
-        9,
-        -1,
-        {"classified": True},
-        request_id="req-proxy-stream",
-    )
-    body = await _read_stream_response(response)
-
-    assert "data: [DONE]" in body
-    assert response.headers["x-request-id"] == "req-proxy-stream"
-    assert dummy_db.ttft_calls == [43]
-    assert dummy_db.payload_calls[0]["usage"] == {
-        "prompt_tokens": 2,
-        "completion_tokens": 4,
-        "total_tokens": 6,
-        "billed_requests": 1,
-        "billed_output_characters": 5,
-    }
-    assert dummy_db.metric_calls == [
-        {
-            "log_id": 43,
-            "provider_id": 7,
-            "model_id": 9,
-            "result_status": "success",
-            "error_message": None,
-        }
-    ]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("terminal_error", ["connection reset", ""], ids=["message", "empty-message"])
 async def test_http_streaming_terminal_error_is_recorded(monkeypatch, terminal_error):
     dummy_db = _make_dummy_db()
@@ -1445,7 +1383,6 @@ async def test_http_streaming_terminal_error_is_recorded(monkeypatch, terminal_e
         59,
         12,
         27,
-        -1,
         {"policy": "ok"},
         {
             "request_id": "req-mid-stream-error",
@@ -1519,7 +1456,6 @@ async def test_http_ndjson_response_preserves_content_type_and_does_not_append_s
         60,
         12,
         27,
-        -1,
         {"policy": "ok"},
     )
     body = await _read_stream_response(response)
@@ -1575,7 +1511,6 @@ async def test_http_sse_response_delimits_recovery_after_partial_first_chunk(mon
         61,
         12,
         27,
-        -1,
         {"policy": "ok"},
     )
     body = await _read_stream_response(response)
@@ -1597,41 +1532,6 @@ async def test_http_sse_response_delimits_recovery_after_partial_first_chunk(mon
             "provider_id": 12,
             "result_status": "error",
             "error_message": "failed to record first token",
-        }
-    ]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("terminal_error", ["connection reset", ""], ids=["message", "empty-message"])
-async def test_proxy_streaming_terminal_error_is_recorded(monkeypatch, terminal_error):
-    dummy_db = _make_dummy_db()
-    monkeypatch.setattr(main, "DBManager", dummy_db)
-
-    pipeline, _, _ = _make_pipeline(
-        stream_chunks=[b'{"message":{"content":"partial"}}\n'],
-        terminal_status_error=terminal_error,
-    )
-    monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
-
-    response = main._proxy_streaming_response(
-        "http://proxy",
-        {"Authorization": "Bearer x"},
-        {"stream": True},
-        44,
-        7,
-        9,
-        -1,
-        {"classified": True},
-    )
-    await _read_stream_response(response)
-
-    assert dummy_db.metric_calls == [
-        {
-            "log_id": 44,
-            "provider_id": 7,
-            "model_id": 9,
-            "result_status": "error",
-            "error_message": terminal_error,
         }
     ]
 
@@ -1667,7 +1567,6 @@ async def test_sync_response_error_skips_ttft_and_records_error(monkeypatch):
         55,
         1,
         10,
-        -1,
         {"classified": True},
         {
             "request_id": "req-sync-error",
@@ -1741,7 +1640,6 @@ async def test_sync_response_async_job_success_logs_usage(monkeypatch):
         56,
         1,
         10,
-        -1,
         {"classified": True},
         {
             "request_id": "req-job",
@@ -1819,7 +1717,6 @@ async def test_sync_response_async_job_base64_encodes_binary_body(monkeypatch):
         58,
         1,
         10,
-        -1,
         {"classified": True},
         is_async_job=True,
         request_path="v1/audio/transcriptions",
@@ -1882,7 +1779,6 @@ async def test_sync_response_async_job_preserves_binary_logosnode_body(monkeypat
         59,
         12,
         10,
-        -1,
         {"classified": True},
         is_async_job=True,
         request_path="v1/audio/transcriptions",
@@ -1945,7 +1841,6 @@ async def test_sync_response_rejects_invalid_logosnode_binary_metadata(monkeypat
         60,
         12,
         10,
-        -1,
         {"classified": True},
         is_async_job=True,
         request_path="v1/audio/transcriptions",
@@ -2003,7 +1898,6 @@ async def test_sync_local_worker_translation_does_not_add_stream_field(monkeypat
         61,
         12,
         10,
-        -1,
         {"classified": True},
         is_async_job=True,
         request_path="v1/audio/translations",
@@ -2062,7 +1956,6 @@ async def test_sync_whisper_text_uses_metered_verbose_response(monkeypatch, is_a
         57,
         1,
         10,
-        -1,
         {"classified": True},
         is_async_job=is_async_job,
         request_path="v1/audio/transcriptions",
@@ -2122,7 +2015,6 @@ async def test_sync_whisper_json_uses_metered_verbose_response(monkeypatch, is_a
         57,
         1,
         10,
-        -1,
         {"classified": True},
         is_async_job=is_async_job,
         request_path="v1/audio/transcriptions",
@@ -2176,57 +2068,12 @@ async def test_sync_whisper_rejects_unmetered_raw_upstream_response(monkeypatch)
         None,
         1,
         10,
-        -1,
         {"classified": True},
         request_path="v1/audio/transcriptions",
     )
 
     assert response.status_code == 502
     assert "Expected a verbose JSON transcription response" in json.loads(response.body)["error"]["message"]
-
-
-@pytest.mark.asyncio
-async def test_proxy_sync_response_logs_status_and_skips_ttft_on_error(monkeypatch):
-    dummy_db = _make_dummy_db()
-    monkeypatch.setattr(main, "DBManager", dummy_db)
-
-    pipeline, _, _ = _make_pipeline(
-        sync_result=ExecutionResult(
-            success=False,
-            response={"error": "proxy failed"},
-            error="proxy failed",
-            usage={},
-            is_streaming=False,
-            headers=None,
-        )
-    )
-    monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
-
-    response = await main._proxy_sync_response(
-        "http://proxy",
-        {"Authorization": "Bearer x"},
-        {"messages": [{"role": "user", "content": "x"}]},
-        57,
-        7,
-        9,
-        -1,
-        {"classified": True},
-        is_async_job=False,
-        request_id="req-proxy-sync",
-    )
-
-    assert response.status_code == 500
-    assert response.headers["x-request-id"] == "req-proxy-sync"
-    assert dummy_db.ttft_calls == []
-    assert dummy_db.metric_calls == [
-        {
-            "log_id": 57,
-            "provider_id": 7,
-            "model_id": 9,
-            "result_status": "error",
-            "error_message": "proxy failed",
-        }
-    ]
 
 
 # ---------------------------------------------------------------------------
@@ -2336,11 +2183,11 @@ async def test_provider_spend_denial_never_dispatches(monkeypatch, stream, statu
         "max_tokens": 10,
     }
     if stream:
-        response = await main._streaming_response(context, payload, None, 12, 27, -1, {}, {})
+        response = await main._streaming_response(context, payload, None, 12, 27, {}, {})
         assert response.status_code == status
     else:
         with pytest.raises(HTTPException, match="Provider spend admission refused") as exc:
-            await main._sync_response(context, payload, None, 12, 27, -1, {}, {})
+            await main._sync_response(context, payload, None, 12, 27, {}, {})
         assert exc.value.status_code == status
     assert attempts == [12]
     assert not upstream_calls

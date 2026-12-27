@@ -14,19 +14,7 @@
   line-height: 1.4;
   overflow-wrap: anywhere;
 
-  header, summary strong { font-weight: var(--font-weight-semibold); }
-  summary { cursor: pointer; }
-  summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-  summary strong { margin-inline-end: 0.5em; }
-  .message-preview {
-    display: inline-block;
-    max-width: min(65ch, 58%);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    vertical-align: bottom;
-    white-space: nowrap;
-    color: rgb(var(--color-typography-700));
-  }
+  header { font-weight: var(--font-weight-semibold); }
   p, ul, ol, pre { margin: 0.25rem 0 0; max-width: 82ch; }
   p, li { white-space: pre-wrap; font: inherit; color: inherit; }
   ul, ol { padding-inline-start: 1.6rem; }

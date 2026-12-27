@@ -1,0 +1,49 @@
+<section class="schedule-card" aria-labelledby="maintenance-window-title">
+  <h2 id="maintenance-window-title">Maintenance window</h2>
+  @if (window(); as current) {
+    <p class="schedule-hint" id="maintenance-timezone">Daily · {{ current.timezone }}</p>
+    <form (submit)="save($event)" aria-labelledby="maintenance-window-title">
+      <div class="schedule-fields">
+        <label>Start time
+          <input #startField type="time" required [value]="start()" [disabled]="saving()"
+            [attr.aria-invalid]="changed() && !valid()" aria-describedby="maintenance-timezone maintenance-validation"
+            (input)="start.set(startField.value); saved.set(false)" />
+        </label>
+        <label>End time
+          <input #endField type="time" required [value]="end()" [disabled]="saving()"
+            [attr.aria-invalid]="changed() && !valid()" aria-describedby="maintenance-timezone maintenance-validation"
+            (input)="end.set(endField.value); saved.set(false)" />
+        </label>
+        <button type="submit" class="btn-primary" [disabled]="!changed() || !valid() || saving()">
+          {{ saving() ? 'Saving…' : 'Save window' }}
+        </button>
+      </div>
+      <div id="maintenance-validation" aria-live="polite">
+        @if (changed() && !valid()) {
+          <p class="schedule-error">End time must be on the same day, more than 10 minutes after the start.</p>
+        } @else if (saved() && !changed()) {
+          <p class="schedule-notice">Maintenance window saved.</p>
+        }
+      </div>
+    </form>
+  } @else if (!windowError()) {
+    <p class="schedule-hint" role="status">Loading maintenance window…</p>
+  }
+  @if (windowError()) {
+    <p class="schedule-error" role="alert">{{ windowError() }}</p>
+    @if (!window()) { <button type="button" class="btn-secondary" (click)="loadWindow()">Retry</button> }
+  }
+</section>
+
+<section class="schedule-card" aria-labelledby="maintenance-load-title">
+  <h2 id="maintenance-load-title">Typical hourly request load</h2>
+  <p class="schedule-hint">Local requests across all teams, averaged by hour in Europe/Berlin. Last 30 days, with a 24-hour reporting delay.</p>
+  @switch (loadState()) {
+    @case ('ready') { <app-public-stats-hourly [load]="hourlyLoad()" /> }
+    @case ('error') {
+      <p class="schedule-error" role="alert">Could not load hourly requests.</p>
+      <button type="button" class="btn-secondary" (click)="loadHourly()">Retry</button>
+    }
+    @default { <p class="schedule-hint" role="status">Loading hourly requests…</p> }
+  }
+</section>

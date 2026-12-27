@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import stat
@@ -73,3 +74,28 @@ def read_artifact_text(directory: Path, relative: str | Path, *, limit: int | No
     except UnicodeDecodeError as exc:
         logger.warning("unreadable UTF-8 artifact %s/%r", directory, str(relative))
         raise OSError("artifact is not valid UTF-8") from exc
+
+
+def assessment_evidence(session_id: int, kind: str, checkout: bool, config) -> dict:
+    filename, limit = {
+        "incident": ("security-assessment.json", 128_000),
+        "fleet": ("fleet-assessment.json", 256_000),
+    }[kind]
+    document = json.loads(read_artifact(Path(config.artifact_root) / str(session_id), filename, limit=limit))
+    sha = None
+    if checkout:
+        proof = read_artifact(Path(config.state_root) / str(session_id), "checkout_baseline.json", limit=64 * 1024)
+        sha = json.loads(proof)["checkout_sha"]
+        if not isinstance(sha, str) or not sha:
+            raise ValueError("Missing trusted checkout commit")
+    return {"document": document, "checkout_sha": sha}
+
+
+async def fetch_assessment(owner: str, session_id: int, kind: str, checkout: bool) -> dict:
+    from . import worker_control
+
+    data = await worker_control.call(owner, "assessment", session_id=session_id, kind=kind, checkout=checkout)
+    evidence = json.loads(data)
+    if "error" in evidence:
+        raise ValueError(evidence["error"])
+    return evidence

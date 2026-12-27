@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    logicalFilePath="liquibase/changelog/134_model_license_approvals_user_set_null.xml"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- model_license_approvals.user_id becomes ON DELETE SET NULL instead of
+         ON DELETE CASCADE. The user column is the audit record of who accepted
+         a license, not ownership of the acceptance: deleting the approving
+         user must not delete the acceptance they recorded. With CASCADE,
+         deleting the user behind the global acceptance removed that row while
+         the team acceptances that depend on it survived, leaving team
+         acceptances with no global one; SET NULL keeps every acceptance row
+         and only anonymises the user. -->
+    <changeSet id="134-model-license-approvals-user-set-null" author="maltebai">
+        <dropForeignKeyConstraint baseTableName="model_license_approvals"
+                                  constraintName="fk_model_license_approvals_user"/>
+        <addForeignKeyConstraint baseTableName="model_license_approvals"
+                                 baseColumnNames="user_id"
+                                 referencedTableName="users"
+                                 referencedColumnNames="id"
+                                 constraintName="fk_model_license_approvals_user"
+                                 onDelete="SET NULL"/>
+        <rollback>
+            <dropForeignKeyConstraint baseTableName="model_license_approvals"
+                                      constraintName="fk_model_license_approvals_user"/>
+            <addForeignKeyConstraint baseTableName="model_license_approvals"
+                                     baseColumnNames="user_id"
+                                     referencedTableName="users"
+                                     referencedColumnNames="id"
+                                     constraintName="fk_model_license_approvals_user"
+                                     onDelete="CASCADE"/>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

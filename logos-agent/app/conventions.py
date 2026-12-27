@@ -17,8 +17,22 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import db, repository_context
+from .config import REPLY_FILE, REVIEW_COMMENTS_FILE, REVIEW_FINDING_CHARS
 
 logger = logging.getLogger(__name__)
+
+REVIEW_OUTPUT = (
+    f"After completing the review, write exactly one word to `$LOGOS_ARTIFACT_DIR/{REPLY_FILE}`. "
+    "Use `Accepted` to approve if there are no blocking issues. Skip nits and optional suggestions. "
+    "Use `Rejected` to request changes if the diff introduces a concrete problem that must be fixed "
+    "before merging. If you cannot review the diff, leave the verdict file absent. "
+    "Keep summaries and checks in your private final message.\n\n"
+    f"Only for `Rejected`, write the blocking findings to `$LOGOS_ARTIFACT_DIR/{REVIEW_COMMENTS_FILE}` "
+    'as a nonempty JSON list of `{"path": ..., "line": ..., "body": ...}` objects. '
+    "Use a repository-relative path and a changed line number on the new side of the diff. "
+    "Explain the impact and required fix in one or two short sentences per finding "
+    f"({REVIEW_FINDING_CHARS} characters maximum)."
+)
 
 # Conventions every session is held to, whatever kind of work it is.
 HOUSE_RULES = """
@@ -53,12 +67,11 @@ Writing on GitHub:
 - Everything you write is in English — the final message, the commit
   subject, the reply, the pull request — whatever language the task was
   given in and whatever language the model drifts towards.
-- Changing nothing is a legitimate outcome and never a silent one. If you
-  finish without touching a file, write why into the reply file: what you
-  looked at, what you would need, what you would change if you were sure.
-  Somebody asked for this and is waiting to hear something.
-- Answer the point that was made. State what you changed and how you
-  verified it, or why it needed no change — not a summary of your process.
+- For requested pull request reviews, follow the verdict format in the
+  task. Keep your verification notes in the final message.
+- For other tasks, answer the point that was made. State what you changed
+  and how you verified it. If you changed nothing, explain why in the
+  reply file and say what you checked or what you still need.
 
 Working within the sandbox:
 - You have no network beyond the model gateway, and no GitHub credential.

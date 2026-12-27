@@ -11,7 +11,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 import httpx
@@ -1391,15 +1391,21 @@ async def reply_to_review_comment(number: int, comment_id: int, body: str, *, fo
 
 
 async def create_pull_review(
-    number: int, body: str, comments: list[dict[str, Any]], *, commit_id: str, footer: str
+    number: int,
+    body: str,
+    comments: list[dict[str, Any]],
+    *,
+    event: Literal["APPROVE", "REQUEST_CHANGES"],
+    commit_id: str,
+    footer: str,
 ) -> str:
-    """Post a review that only comments: a summary and its inline comments.
+    """Submit a verdict and any inline findings against the reviewed commit.
 
     Each comment is ``{"path", "line", "body"}`` on the new side of the
     diff of ``commit_id`` — the commit that was read, not whatever the head
     is by now. GitHub refuses the whole review (422) when one of them is not on a
-    line of the diff; the status is kept on the error so the caller can say
-    the same things as plain text instead. Returns the review url.
+    line of the diff. Keep the status so the caller can retry without line
+    anchors. Returns the review URL.
     """
     async with httpx.AsyncClient(timeout=30.0) as client:
         response = await client.post(
@@ -1407,7 +1413,7 @@ async def create_pull_review(
             headers=_headers(),
             json={
                 "commit_id": commit_id,
-                "event": "COMMENT",
+                "event": event,
                 "body": disclosure.disclose(body, footer),
                 # Each inline comment is read on its own in the diff view, so
                 # each one names the model too.

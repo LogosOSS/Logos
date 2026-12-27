@@ -15,10 +15,10 @@ export interface FieldGroup {
 export const FIELD_GROUPS: FieldGroup[] = [
   { id: 'placement', title: 'Placement', top: true },
   { id: 'engine', title: 'Engine', top: true },
+  { id: 'arguments', title: 'Arguments', top: true },
   { id: 'memory', title: 'Memory and precision', top: false },
   { id: 'performance', title: 'Performance and stability', top: false },
   { id: 'serving', title: 'Serving', top: false },
-  { id: 'arguments', title: 'Arguments', top: false },
 ];
 
 export interface FieldOption {
@@ -126,8 +126,8 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       key: 'kv_cache_dtype',
       label: 'KV cache data type',
       kind: 'select',
-      options: choices({ value: 'auto', label: 'Auto' }, 'fp8', 'fp8_e4m3', 'fp8_e5m2'),
-      help: 'fp8 shrinks the KV cache on supported GPUs.',
+      options: choices({ value: 'auto', label: 'Auto' }, 'fp8', 'fp8_e4m3', 'fp8_e5m2', 'nvfp4'),
+      help: 'fp8 shrinks the KV cache on supported GPUs. nvfp4 shrinks it further, only for models whose attention supports it.',
     },
     {
       key: 'cpu_offload_gb',
@@ -188,6 +188,13 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       label: 'Disable custom all-reduce',
       kind: 'tri',
       help: 'On turns the custom all-reduce kernel off. Use it when multi-GPU runs hang.',
+    },
+    {
+      key: 'speculative_config',
+      label: 'Speculative decoding',
+      kind: 'text',
+      placeholder: 'Off',
+      help: 'The vLLM speculative config as JSON, for example {"method":"mtp","num_speculative_tokens":2}.',
     },
   ]),
   ...fieldsOf('serving', 'overrides', [

@@ -18,7 +18,8 @@
 # LOGOS_MODEL is optional. When set, every Claude Code model slot is pinned to it
 # (previous behaviour). When unset, Claude Code discovers Logos models via
 # GET /v1/models (Anthropic shape) and can switch with /model; the session starts on
-# LOGOS_DEFAULT_MODEL (or the first chat model Logos lists), and every model slot
+# LOGOS_DEFAULT_MODEL, else the model a Logos admin marked as the default, else the
+# first chat model Logos lists, and every model slot
 # Claude Code uses on its own — session titles, haiku/sonnet/opus aliases, subagents —
 # points at that Logos model too, so no request ever names a model Logos does not serve.
 #   claude-logos --install            install to ~/.local/bin (reads config from stdin)
@@ -44,7 +45,7 @@ set -euo pipefail
 # version string: the comparison is a single `-gt` that cannot misread anything,
 # where sorting "1.10" against "1.9" needs care to get right. The date is here for
 # people; only the number is compared.
-CLAUDE_LOGOS_VERSION=8          # 2026-11-14
+CLAUDE_LOGOS_VERSION=9          # 2026-12-09
 
 CONFIG_DIR="${LOGOS_CONFIG_DIR:-$HOME/.config/claude-logos}"
 CONFIG_FILE="$CONFIG_DIR/config"
@@ -522,7 +523,9 @@ for entry in data.get("data", []):
 # The model an unpinned session starts on, as the id Logos advertises to Claude
 # Code (the Anthropic listing, where every id carries the "claude-" prefix Claude
 # Code needs to show it). LOGOS_DEFAULT_MODEL wins when Logos lists it, by either
-# spelling (the exact one first); otherwise the first model a coding session can
+# spelling (the exact one first). Next comes the model a Logos admin marked as the
+# recommended default, which the listing carries as "logos_default": true, if the
+# key can use it and its window fits; otherwise the first model a coding session can
 # talk to — embedding, reranking, speech and image models are skipped, and so is
 # a model whose advertised window cannot hold the opening prompt plus the reply
 # reservation, as long as a wider one is listed. Prints nothing when Logos lists
@@ -582,6 +585,10 @@ def fits(entry):
     return window <= 0 or window >= needed
 
 
+recommended = next((m for m in entries if m.get("logos_default") is True and fits(m)), None)
+if recommended is not None:
+    print(recommended["id"])
+    sys.exit(0)
 chat = [m for m in entries if not not_chat.search(str(m["id"]))]
 chosen = next((m for m in chat if fits(m)), chat[0] if chat else None)
 if chosen is not None:
@@ -900,6 +907,17 @@ export DISABLE_ERROR_REPORTING=1
 export DISABLE_AUTOUPDATER=1
 export DISABLE_FEEDBACK_COMMAND=1
 export ENABLE_CLAUDEAI_MCP_SERVERS=false
+# Auto mode reviews each action Claude wants to run. Through a gateway, Claude Code
+# asks the API to do that review inside the model request itself (the
+# dangerous-tool-use anthropic-beta and the safeguards body field) and reads the
+# verdict from safeguard_results in the response. A Logos model answers without
+# that field. With feature-flag fetching off, which
+# CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC above implies, Claude Code then has no
+# fallback: auto mode reports that it "can't check actions in this session" and
+# refuses every action that needs the review. Set to 0, Claude Code stops asking
+# the server and sends its own classifier request instead, to
+# ANTHROPIC_DEFAULT_SONNET_MODEL, which is a Logos model.
+export CLAUDE_CODE_AUTO_MODE_SERVER=0
 
 # ── --check ─────────────────────────────────────────────────────────────────────
 # Everything the startup line prints, plus which key and effort are in play. It

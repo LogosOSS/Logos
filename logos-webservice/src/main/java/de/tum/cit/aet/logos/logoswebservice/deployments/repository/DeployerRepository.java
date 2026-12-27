@@ -36,20 +36,26 @@ public interface DeployerRepository extends JpaRepository<Deployer, UUID> {
     @Query("update Deployer d set d.name = :name where d.id = :id")
     int rename(@Param("id") UUID id, @Param("name") String name);
 
-    /** The core deployer first: {@code core} sorts before {@code worker}. */
-    List<Deployer> findAllByOrderByKindAscNameAsc();
+    /** The first rollout stage stays at the top of the overview. */
+    @Query(value = "SELECT * FROM deployers ORDER BY (kind = 'core') DESC, kind, name", nativeQuery = true)
+    List<Deployer> findInDeploymentOrder();
+
+    @Query(value = "SELECT EXISTS (SELECT 1 FROM agent_worker_registry)", nativeQuery = true)
+    boolean hasRegisteredAgentWorker();
 
     /**
      * The heartbeat writes its own columns and no others. Loading the row and saving it would write the key hash as
      * well, and could undo a new key that was made in between.
      */
     @Modifying
-    @Query("update Deployer d set d.lastSeenAt = :seenAt where d.id = :id")
-    int markSeen(@Param("id") UUID id, @Param("seenAt") Instant seenAt);
-
-    @Modifying
-    @Query("update Deployer d set d.lastSeenAt = :seenAt, d.version = :version where d.id = :id")
-    int markSeenWithVersion(@Param("id") UUID id, @Param("seenAt") Instant seenAt, @Param("version") String version);
+    @Query("""
+        update Deployer d set d.lastSeenAt = :seenAt,
+            d.version = coalesce(:version, d.version),
+            d.nativeMlx = coalesce(:nativeMlx, d.nativeMlx)
+        where d.id = :id
+        """)
+    int markSeen(@Param("id") UUID id, @Param("seenAt") Instant seenAt, @Param("version") String version,
+                 @Param("nativeMlx") Boolean nativeMlx);
 
     boolean existsByNameIgnoreCase(String name);
 }

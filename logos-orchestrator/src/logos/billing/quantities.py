@@ -8,7 +8,7 @@ from typing import Any
 
 IMAGE_TYPES = {"image_url", "image", "input_image"}
 VIDEO_TYPES = {"video_url", "video", "input_video"}
-IMAGE_SIZE = re.compile(r"(\d+)\s*[xX]\s*(\d+)")
+IMAGE_SIZE = re.compile(r"(?<!\d)(\d+)\s*[xX]\s*(\d+)")
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
 GUARDRAIL_COUNTERS = (
     "automatedReasoningPolicyUnits",

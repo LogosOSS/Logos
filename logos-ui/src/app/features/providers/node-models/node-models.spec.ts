@@ -1,4 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { OverlayContainer } from '@angular/cdk/overlay';
 import { provideRouter } from '@angular/router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -20,9 +21,9 @@ const model = (overrides: Partial<NodeModelInsight> = {}): NodeModelInsight => (
   ...overrides,
 });
 
-const insights = (models: NodeModelInsight[], online = true): NodeInsights => ({
+const insights = (models: NodeModelInsight[], online = true, calibrating = false): NodeInsights => ({
   provider_id: 4,
-  worker: { online, supports_actions: {}, config_revision: 3 },
+  worker: { online, calibrating, supports_actions: {}, config_revision: 3 },
   gpus: [],
   models,
 });
@@ -112,6 +113,16 @@ describe('NodeModels', () => {
     expect(cells[2].getAttribute('title')).toBe('Needs more memory.');
   });
 
+  it('says that a model with only an old calibration is not configured on the node', async () => {
+    await create(insights([model({ model_name: 'org/old', row: false, reported: false, configured: false, placement: null })]));
+
+    const root = fixture.nativeElement as HTMLElement;
+    const place = root.querySelector('[data-label="Placement"] .status')!;
+    expect(place.textContent?.replace(/\s+/g, ' ').trim()).toBe('Not configured');
+    expect(place.getAttribute('title')).toContain('does not list the model');
+    expect(root.querySelector('[data-label="Calibration"] .status')!.getAttribute('title')).toContain('Measured earlier');
+  });
+
   it('shows whether the worker is online', async () => {
     await create(insights([model()], false));
     expect(text()).toContain('Worker offline');
@@ -119,6 +130,25 @@ describe('NodeModels', () => {
     TestBed.resetTestingModule();
     await create(insights([model()], true));
     expect(text()).toContain('Worker online');
+  });
+
+  it('says the worker calibrates, and marks only the model that is calibrated', async () => {
+    await create(
+      insights(
+        [
+          model({ model_name: 'org/a', calibrating: true, calibration: { status: 'not_calibrated', reason: null, results: [] } }),
+          model({ model_name: 'org/b', calibration: { status: 'not_calibrated', reason: null, results: [] } }),
+        ],
+        true,
+        true,
+      ),
+    );
+    expect(text()).toContain('Worker calibrating');
+    const labels = [...fixture.nativeElement.querySelectorAll('[data-label="Calibration"] .status')].map(
+      (el) => (el as HTMLElement).textContent ?? '',
+    );
+    expect(labels[0]).toContain('Calibrating');
+    expect(labels[1]).not.toContain('Calibrating');
   });
 
   it('says so when the node has no models', async () => {
@@ -181,6 +211,62 @@ describe('NodeModels', () => {
       expect(component.connectOpen()).toBe(true);
       expect(component.connectOptions().map((o) => o.value)).toEqual(['org/m', 'org/z']);
       expect(component.catalogLoading()).toBe(false);
+    });
+
+    it('offers a model again that only an old calibration keeps in the list', async () => {
+      await create(insights([model(), model({ model_name: 'org/z', row: false, reported: false, configured: false })]));
+
+      await component.openConnect();
+
+      expect(component.connectOptions().map((o) => o.value)).toEqual(['org/m', 'org/z']);
+    });
+
+    it('finds a catalog model by any part of its name, ignoring case', async () => {
+      await create(insights([model()]));
+      getModels.mockResolvedValue([
+        { name: 'Qwen/Qwen4-35B-A3B' },
+        { name: 'example-org/Llama-9-8B-Instruct' },
+        { name: 'example-org/Qwen3-Coder' },
+      ]);
+      await component.openConnect();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      const overlay = TestBed.inject(OverlayContainer).getContainerElement();
+      const trigger = overlay.querySelector<HTMLButtonElement>('.searchable-select-trigger')!;
+      expect(trigger.getAttribute('aria-label')).toBe('Model: Select model…');
+      trigger.click();
+      fixture.detectChanges();
+
+      const search = overlay.querySelector<HTMLInputElement>('input[type="search"]')!;
+      const shown = (): string[] =>
+        Array.from(overlay.querySelectorAll('.searchable-select-option')).map((o) => o.textContent!.trim());
+      expect(shown()).toEqual(['Qwen/Qwen4-35B-A3B', 'example-org/Llama-9-8B-Instruct', 'example-org/Qwen3-Coder']);
+
+      search.value = 'qwen4';
+      search.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(shown()).toEqual(['Qwen/Qwen4-35B-A3B']);
+
+      search.value = 'QWEN';
+      search.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(shown()).toEqual(['Qwen/Qwen4-35B-A3B', 'example-org/Qwen3-Coder']);
+
+      search.value = 'mistral';
+      search.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(shown()).toEqual([]);
+      expect(overlay.textContent).toContain('No matching models.');
+
+      search.value = 'qwen4';
+      search.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      overlay.querySelector<HTMLButtonElement>('.searchable-select-option')!.click();
+      fixture.detectChanges();
+      expect(component.connectChoice()).toBe('Qwen/Qwen4-35B-A3B');
+      expect(trigger.textContent).toContain('Qwen/Qwen4-35B-A3B');
     });
 
     it('adds the model without a placement and shows the new list', async () => {

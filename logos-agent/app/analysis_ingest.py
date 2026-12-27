@@ -19,7 +19,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from . import db
+from . import db, worker_rpc
 from .analysis_cadence import commit_sha, link_scope
 from .artifacts import read_artifact
 from .config import settings
@@ -103,6 +103,22 @@ async def ingest_session(session: dict[str, Any], *, trusted_sha: str | None = N
         logger.warning("analysis.json for session %s is not an object; skipping", session_id)
         await mark_analysis_failed(session_id, "analysis.json is not an object")
         return
+    if worker_rpc.enabled:
+        await submit_analysis(session_id, payload, trusted_sha)
+    else:
+        await ingest_document(session, payload, trusted_sha)
+
+
+@worker_rpc.write
+async def submit_analysis(session_id: int, payload: dict[str, Any], trusted_sha: str | None) -> None:
+    session = await db.get_session(session_id)
+    if session is None or session.get("trigger_kind") != "analysis" or not session.get("no_push"):
+        raise ValueError("session does not own a read-only analysis")
+    await ingest_document(session, payload, trusted_sha)
+
+
+async def ingest_document(session: dict[str, Any], payload: dict[str, Any], trusted_sha: str | None) -> None:
+    session_id = int(session["id"])
     team_repository_id = session.get("team_repository_id")
     if team_repository_id is None:
         logger.warning("analysis session %s has no team_repository_id; skipping ingest", session_id)
@@ -189,6 +205,7 @@ class ObsoleteLinkError(ValueError):
     """Session analysed a repository the link no longer points at."""
 
 
+@worker_rpc.write
 async def mark_analysis_failed(session_id: int, error: str) -> None:
     """Persist a failed terminal state for the analysis linked to ``session_id``."""
     async with db.sessionmaker()() as conn:
@@ -394,6 +411,7 @@ async def upsert_analysis(
                     # for this ingest.
                     "workflow_id": workflow_ids.get(workflow_name) if workflow_name else None,
                     "step_name": _step_name(raw.get("step")) or _step_name(raw.get("step_name")),
+                    "node_id": _node_id(raw.get("node")) or _node_id(raw.get("node_id")),
                     "start_line": _int_or_none(raw.get("start_line")),
                     "end_line": _int_or_none(raw.get("end_line")),
                     "code_url": _str_or_none(raw.get("code_url")),
@@ -570,9 +588,9 @@ async def _insert_workflow_steps(
             await conn.execute(
                 text("""
                     INSERT INTO ai_workflow_steps
-                        (workflow_id, team_id, name, sort_order, tag, recommended_slo, confirmed_slo)
+                        (workflow_id, team_id, name, sort_order, tag, recommended_slo, confirmed_slo, node_id)
                     VALUES
-                        (:workflow_id, :team_id, :name, :sort_order, :tag, :recommended_slo, :confirmed_slo)
+                        (:workflow_id, :team_id, :name, :sort_order, :tag, :recommended_slo, :confirmed_slo, :node_id)
                     RETURNING id
                     """),
                 {
@@ -583,6 +601,7 @@ async def _insert_workflow_steps(
                     "tag": tag,
                     "recommended_slo": step["recommended_slo"],
                     "confirmed_slo": confirmed_slo,
+                    "node_id": step.get("node_id"),
                 },
             )
         ).scalar_one()
@@ -631,6 +650,7 @@ async def _insert_steps_for_workflows(
                 "recommended_slo": parsed[index]["slo"],
                 "previous": previous_steps.get(names[index]),
                 "own": (own_steps or {}).pop((workflow_key, names[index]), None) if workflow_key is not None else None,
+                "node_id": parsed[index]["node_id"],
                 "seed_slo": _seed_slo(reviews[index]) if reviews is not None else None,
             }
             for index in ordered
@@ -663,6 +683,12 @@ def _unique_step_name(name: str, used: set[str]) -> str:
 def _seed_slo(review: dict[str, Any]) -> str | None:
     """The confirmed SLO a carried review hands to its step; a pending one hands none."""
     return review["confirmed_slo"] if review["review_status"] in ("accepted", "overridden") else None
+
+
+def _node_id(value: Any) -> str | None:
+    """A Mermaid node id: letters, digits and underscores only (anything else cannot be an id), or None."""
+    text_value = _str_or_none(value)
+    return text_value if text_value and re.fullmatch(r"[A-Za-z0-9_]{1,64}", text_value) else None
 
 
 def _step_name(value: Any) -> str | None:
@@ -1026,9 +1052,9 @@ def carried_review(previous: dict[str, Any] | None, *, slo: str, priority: list[
     """Review fields for a new recommendation, given the last reviewed decision it inherits.
 
     A re-analysis proposes; it never overwrites a decision. When the new
-    proposal is what the owner already confirmed (or already rejected), that
-    review carries over unchanged. Anything else is pending, and the UI shows
-    it next to the previous decision.
+    proposal is what the owner already confirmed, that review carries over
+    unchanged. Anything else is pending, and the UI shows it next to the
+    previous decision.
     """
     pending: dict[str, Any] = {
         "review_status": "pending",
@@ -1053,16 +1079,6 @@ def carried_review(previous: dict[str, Any] | None, *, slo: str, priority: list[
             "confirmed_slo": confirmed_slo,
             "confirmed_priority": json.dumps(confirmed),
             "api_key_id": previous["api_key_id"],
-            "reviewed_by": previous["reviewed_by"],
-            "reviewed_at": previous["reviewed_at"],
-        }
-    if status == "rejected":
-        rejected_slo = previous["recommended_slo"]
-        if (slo, priority) != (rejected_slo, _priority_list(previous["objective_priority"], slo=rejected_slo)):
-            return pending
-        return {
-            **pending,
-            "review_status": "rejected",
             "reviewed_by": previous["reviewed_by"],
             "reviewed_at": previous["reviewed_at"],
         }

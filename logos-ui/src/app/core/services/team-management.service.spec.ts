@@ -25,6 +25,19 @@ describe('TeamManagementService grant endpoints', () => {
     await pending;
   });
 
+  it('reads cloud opt-ins and saves one provider at a time', async () => {
+    const path = '/api/admin/teams/3/cloud-model-auto-access';
+    const current = service.getTeamCloudAutoAccess(3);
+    http.expectOne({ method: 'GET', url: path }).flush([7]);
+    expect(await current).toEqual([7]);
+
+    const pending = service.setTeamCloudAutoAccess(3, 8, true);
+    const request = http.expectOne({ method: 'PUT', url: path + '/8' });
+    expect(request.request.body).toEqual({ enabled: true });
+    request.flush(null);
+    await pending;
+  });
+
   it('reads and updates the independent all-local-provider switch', async () => {
     const current = service.getTeamAllLocalProviders(3);
     http.expectOne({ method: 'GET', url: '/api/admin/teams/3/all-local-providers' }).flush({ enabled: false });

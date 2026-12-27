@@ -57,6 +57,12 @@ def orchestrator_url() -> str:
     return f"http://localhost:{orchestrator_port()}"
 
 
+def gateway_url() -> str:
+    """Published loopback address for this project's public inference service."""
+    address = _compose("port", "logos-gateway", "8081", capture=True).stdout.strip()
+    return f"http://{address}"
+
+
 def ui_port() -> int:
     return int(os.environ.get("E2E_UI_PORT", "18091"))
 

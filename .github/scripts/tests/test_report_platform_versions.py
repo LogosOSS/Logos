@@ -24,7 +24,10 @@ def test_platform_report_uses_matching_release_lines_and_package_repositories(tm
         "logos-workernode/Dockerfile": (
             "FROM ghcr.io/astral-sh/uv:0.9.1 AS uv\nFROM ubuntu\nRUN apt-get install git=3\n"
         ),
-        "logos-workernode/requirements.lock": "torch==2.1\nnvidia-cuda-nvcc==13.1\nother==1\n",
+        "logos-workernode/requirements.lock": (
+            "torch==2.1\nnvidia-cuda-nvcc==13.1\nother==1\n"
+            "vllm @ https://example.org/w/vllm-0.35.0rc1.dev9%2Bgabc1234-cp38-abi3-linux.whl \\\n"
+        ),
     }
     for name, content in files.items():
         path = Path(name)
@@ -75,6 +78,7 @@ def test_platform_report_uses_matching_release_lines_and_package_repositories(tm
         "| curl | 1.2 | 1.3 |",
         "- torch 2.1",
         "- nvidia-cuda-nvcc 13.1",
+        "- vllm 0.35.0rc1.dev9+gabc1234 (direct wheel)",
     ):
         assert row in output
     assert "Dependabot opens update PRs for workspace npm packages" in output

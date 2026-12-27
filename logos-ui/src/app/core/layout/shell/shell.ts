@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal, ChangeDetectionStrategy } from '@angular/core';
+import { Component, computed, inject, signal, ChangeDetectionStrategy, OnInit } from '@angular/core';
 import { Router, RouterModule } from '@angular/router';
 import { A11yModule } from '@angular/cdk/a11y';
 import { AuthService } from '../../auth/services/auth.service';
@@ -25,7 +25,7 @@ interface NavSection {
   changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './shell.scss',
 })
-export class Shell {
+export class Shell implements OnInit {
   auth = inject(AuthService);
   private router = inject(Router);
   private keysService = inject(MyKeysService);
@@ -56,6 +56,9 @@ export class Shell {
     this.router.events.subscribe(() => {
       this.closeSidebar();
     });
+  }
+
+  ngOnInit(): void {
     void this.probeAgent();
   }
 

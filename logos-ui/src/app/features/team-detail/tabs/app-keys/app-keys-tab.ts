@@ -114,13 +114,13 @@ export class AppKeysTabComponent {
   });
 
   private parseMc(s: string): number | null {
-    const v = parseFloat(s.trim().replace(',', '.'));
-    return isNaN(v) || v < 0 ? null : Math.round(v * this.MICRO);
+    const v = Number.parseFloat(s.trim().replace(',', '.'));
+    return Number.isNaN(v) || v < 0 ? null : Math.round(v * this.MICRO);
   }
 
   private parseLimit(s: string): number | null {
-    const v = parseInt(s.trim(), 10);
-    return isNaN(v) || v <= 0 ? null : v;
+    const v = Number.parseInt(s.trim(), 10);
+    return Number.isNaN(v) || v <= 0 ? null : v;
   }
 
   resetCreate(): void {
@@ -136,12 +136,13 @@ export class AppKeysTabComponent {
 
   async submitCreate(): Promise<void> {
     const env = this.cEnv().trim();
-    if (!env || this.createLoading()) return;
+    if (this.createLoading()) return;
     this.createLoading.set(true);
     this.createError.set('');
 
     const payload: CreateApiKeyPayload = {
-      name: `${this.team?.name ?? 'team'}-${env}`,
+      // An empty environment name is generated from the type by the server, which also names the key.
+      ...(env ? { name: `${this.team?.name ?? 'team'}-${env}` } : {}),
       key_type: 'application',
       environment: env,
       environment_type: this.cEnvType(),
@@ -156,15 +157,15 @@ export class AppKeysTabComponent {
     };
 
     try {
-      const { id, key_value } = await this.svc.createApiKey(this.teamId, payload);
+      const { id, key_value, name, environment } = await this.svc.createApiKey(this.teamId, payload);
       this.createOpen.set(false);
       this.resetCreate();
       this.openModal({
         id,
         key_value,
-        name: payload.name,
+        name,
         key_type: payload.key_type,
-        environment: payload.environment,
+        environment,
         environment_type: payload.environment_type,
         log: payload.log,
         monthly_budget_micro_cents: payload.settings.budget_limit_micro_cents,

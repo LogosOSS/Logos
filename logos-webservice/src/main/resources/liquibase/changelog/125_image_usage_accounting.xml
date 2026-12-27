@@ -1,0 +1,236 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="125-billing-metadata" author="logos">
+        <sql splitStatements="false"><![CDATA[
+            -- Settlement and notification delivery own separate keys on the same request.
+            CREATE FUNCTION logos_merge_billing_metadata(stats jsonb, patch jsonb)
+            RETURNS jsonb LANGUAGE sql IMMUTABLE AS $fn$
+                WITH current_billing AS (
+                    SELECT CASE WHEN jsonb_typeof(stats->'billing') = 'object' THEN stats->'billing' ELSE '{}'::jsonb END AS billing
+                ), merged AS (
+                    SELECT billing, jsonb_strip_nulls(
+                        (CASE WHEN patch->>'issue' IS NOT NULL AND patch->>'issue' IS DISTINCT FROM billing->>'issue'
+                              THEN billing - 'notice_id' ELSE billing END) || patch
+                    ) AS updated
+                    FROM current_billing
+                )
+                SELECT CASE WHEN updated = billing THEN stats
+                            WHEN updated = '{}'::jsonb THEN stats - 'billing'
+                            ELSE jsonb_set(CASE WHEN jsonb_typeof(stats) = 'object' THEN stats ELSE '{}'::jsonb END,
+                                           '{billing}', updated) END
+                FROM merged;
+            $fn$;
+        ]]></sql>
+        <rollback><sql>DROP FUNCTION logos_merge_billing_metadata(jsonb,jsonb)</sql></rollback>
+    </changeSet>
+    <changeSet id="125-compute-image-charge" author="logos">
+        <sql splitStatements="false"><![CDATA[
+            -- The image model has separate text, image and cached input rates.
+            -- Every positive quantity needs a matching tariff for the total to be known.
+            CREATE OR REPLACE FUNCTION logos_price_image_request(
+                main_model_id integer, serving_provider_id integer, valid_at timestamptz, tier text,
+                main_usage jsonb, image_model_id integer, image_usage jsonb
+            ) RETURNS bigint LANGUAGE plpgsql STABLE SET search_path = public, pg_catalog AS $fn$
+            DECLARE
+                image_id integer := CASE WHEN image_usage IS NULL THEN main_model_id ELSE image_model_id END;
+                u jsonb := COALESCE(image_usage, main_usage);
+                rates jsonb;
+                input_count bigint := (u->>'prompt_tokens')::bigint;
+                output_count bigint := (u->>'completion_tokens')::bigint;
+                image_in bigint := COALESCE((u->>'prompt_image_tokens')::bigint, input_count-(u->>'prompt_text_tokens')::bigint);
+                image_out bigint := COALESCE((u->>'completion_image_tokens')::bigint, output_count-(u->>'completion_text_tokens')::bigint);
+                cached bigint := COALESCE((u->>'prompt_cached_tokens')::bigint, 0);
+                cached_image bigint := (u->>'prompt_cache_read_image_tokens')::bigint;
+                delivered bigint := COALESCE((u->>'billed_output_images')::bigint, 0);
+                quantities jsonb;
+                chat_cost bigint := 0;
+                image_cost numeric;
+            BEGIN
+                IF image_id IS NULL OR u IS NULL OR NOT EXISTS (
+                    SELECT FROM providers WHERE id=serving_provider_id AND provider_type='cloud'
+                ) THEN RETURN NULL; END IF;
+
+                SELECT jsonb_object_agg(name, price_per_k_unit) INTO rates FROM (
+                    SELECT DISTINCT ON (tt.name) tt.name, tp.price_per_k_unit
+                    FROM token_prices tp JOIN token_types tt ON tt.id=tp.type_id
+                    WHERE (tp.provider_id=serving_provider_id OR tp.provider_id IS NULL)
+                      AND (tp.model_id=image_id OR tp.model_id IS NULL)
+                      AND tp.valid_from <= valid_at AND tp.min_context_tokens <= COALESCE(input_count,0)
+                      AND tp.service_tier IN (COALESCE(tier,'default'), 'default')
+                      AND ((tp.unit='token' AND tt.name IN ('billed_input_uncached','billed_input_image_tokens',
+                               'billed_input_cache_read','billed_input_image_cache_read','billed_output_text',
+                               'billed_output_image_tokens')) OR
+                           (tp.unit='image' AND tt.name='billed_output_images') OR
+                           (tp.unit='pixel' AND tt.name='billed_output_pixels'))
+                    ORDER BY tt.name, (tp.model_id=image_id) DESC NULLS LAST,
+                             (tp.provider_id=serving_provider_id) DESC NULLS LAST,
+                             (tp.service_tier=COALESCE(tier,'default')) DESC,
+                             tp.min_context_tokens DESC, tp.valid_from DESC, tp.id DESC
+                ) matches;
+                IF rates IS NULL THEN RETURN NULL; END IF;
+
+                IF rates ? 'billed_output_image_tokens' THEN
+                    IF output_count = 0 AND image_out IS NULL THEN image_out := 0; END IF;
+                    IF image_in IS NULL AND (input_count=0 OR NOT rates ? 'billed_input_image_tokens') THEN
+                        image_in := 0;
+                    END IF;
+                    IF input_count IS NULL OR output_count IS NULL OR image_out IS NULL
+                       OR image_in IS NULL OR image_in NOT BETWEEN 0 AND input_count
+                       OR image_out NOT BETWEEN 0 AND output_count OR input_count < cached
+                       OR (delivered > 0 AND image_out = 0)
+                    THEN RETURN NULL; END IF;
+                    IF cached_image IS NULL THEN
+                        cached_image := CASE
+                            WHEN u ? 'prompt_cache_read_text_tokens' THEN cached - (u->>'prompt_cache_read_text_tokens')::bigint
+                            WHEN image_in=0 OR cached=0 THEN 0
+                            WHEN image_in=input_count THEN cached
+                            ELSE NULL END;
+                    END IF;
+                    IF cached_image IS NULL OR cached_image NOT BETWEEN 0 AND LEAST(cached,image_in)
+                       OR cached-cached_image > input_count-image_in THEN RETURN NULL; END IF;
+                    quantities := jsonb_build_object(
+                        'billed_input_uncached', input_count-image_in-(cached-cached_image),
+                        'billed_input_image_tokens', image_in-cached_image,
+                        'billed_input_cache_read', cached-cached_image,
+                        'billed_input_image_cache_read', cached_image,
+                        'billed_output_text', output_count-image_out,
+                        'billed_output_image_tokens', image_out);
+                ELSIF rates ? 'billed_output_pixels' AND (u->>'billed_output_pixels')::bigint > 0 THEN
+                    quantities := jsonb_build_object('billed_output_pixels', (u->>'billed_output_pixels')::bigint);
+                ELSIF rates ? 'billed_output_images' AND delivered > 0 THEN
+                    quantities := jsonb_build_object('billed_output_images', delivered);
+                ELSE
+                    RETURN NULL;
+                END IF;
+                SELECT CASE WHEN count(*) = 0 THEN 0
+                            WHEN bool_and(rates ? part.key)
+                            THEN sum(part.value::numeric * (rates->>part.key)::numeric / 1000) END
+                INTO image_cost FROM jsonb_each_text(quantities) part WHERE part.value::numeric > 0;
+                IF image_cost IS NULL THEN RETURN NULL; END IF;
+
+                IF image_usage IS NOT NULL THEN
+                    chat_cost := logos_price_usage(main_model_id, serving_provider_id, valid_at, tier, main_usage);
+                    -- The general pricer can return a subtotal if only one direction has a rate.
+                    IF (COALESCE((main_usage->>'prompt_tokens')::bigint,0) > COALESCE((main_usage->>'prompt_cached_tokens')::bigint,0)
+                        AND logos_resolve_unit_price('billed_input_uncached', main_model_id, serving_provider_id,
+                                valid_at, (main_usage->>'prompt_tokens')::bigint, tier) IS NULL)
+                       OR (COALESCE((main_usage->>'completion_tokens')::bigint,0) > 0
+                        AND logos_resolve_unit_price('billed_output_text', main_model_id, serving_provider_id,
+                                valid_at, (main_usage->>'prompt_tokens')::bigint, tier) IS NULL)
+                       OR (COALESCE((main_usage->>'prompt_cached_tokens')::bigint,0) > 0
+                        AND logos_resolve_unit_price('billed_input_cache_read', main_model_id, serving_provider_id,
+                                valid_at, (main_usage->>'prompt_tokens')::bigint, tier) IS NULL)
+                    THEN RETURN NULL; END IF;
+                END IF;
+                RETURN chat_cost + round(image_cost)::bigint;
+            END;
+            $fn$;
+        ]]></sql>
+        <rollback><sql>DROP FUNCTION logos_price_image_request(integer,integer,timestamptz,text,jsonb,integer,jsonb)</sql></rollback>
+    </changeSet>
+    <changeSet id="125-image-aware-cost-from-metadata" author="logos">
+        <sql splitStatements="false"><![CDATA[
+            CREATE OR REPLACE FUNCTION logos_price_recorded_usage(
+                entry_id integer, main_model integer, provider integer, at_time timestamptz, tier text, status text
+            ) RETURNS bigint LANGUAGE sql STABLE SET search_path = public, pg_catalog AS $fn$
+                WITH quantities AS (
+                    SELECT jsonb_object_agg(tt.name, ut.token_count) AS tokens
+                    FROM usage_tokens ut JOIN token_types tt ON tt.id = ut.type_id
+                    WHERE ut.log_entry_id = entry_id
+                ), billable AS (
+                    SELECT CASE WHEN status IN ('error', 'timeout') THEN tokens - ARRAY[
+                               'billed_requests', 'billed_input_characters', 'billed_input_pixels', 'billed_input_images',
+                               'billed_input_video_milliseconds', 'billed_input_video_milliseconds_above_8s',
+                               'billed_input_video_milliseconds_above_15s', 'billed_output_images', 'billed_output_pixels',
+                               'billed_output_milliseconds', 'billed_output_milliseconds_1080p', 'billed_output_milliseconds_4k'
+                           ] ELSE tokens END AS usage
+                    FROM quantities
+                )
+                SELECT CASE WHEN tool.usage IS NOT NULL OR b.usage ? 'image_generation_request'
+                            THEN logos_price_image_request(main_model, provider, at_time, tier, b.usage,
+                                                           im.id, tool.usage->'quantities')
+                            ELSE logos_price_usage(main_model, provider, at_time, tier, b.usage)
+                       END
+                FROM billable b JOIN log_entry le ON le.id = entry_id
+                CROSS JOIN LATERAL (SELECT le.classification_statistics #> '{billing,image_tool}' AS usage) tool
+                LEFT JOIN models im ON im.id = CASE WHEN pg_input_is_valid(tool.usage->>'model_id', 'integer')
+                                                    THEN (tool.usage->>'model_id')::integer END;
+            $fn$;
+
+            CREATE OR REPLACE VIEW log_entry_cost AS
+            SELECT le.id AS log_entry_id, le.api_key_id, le.timestamp_request,
+                   CASE WHEN le.result_status IN ('success', 'error', 'timeout') THEN
+                       CASE WHEN le.cost_finalized THEN le.settled_cost_micro_cents
+                            ELSE logos_price_recorded_usage(le.id, le.model_id, le.provider_id,
+                                     COALESCE(le.timestamp_response, le.timestamp_request), le.service_tier, le.result_status::text)
+                       END
+                   END AS cost_micro_cents
+            FROM log_entry le;
+        ]]></sql>
+        <rollback><sql splitStatements="false"><![CDATA[
+            CREATE OR REPLACE VIEW log_entry_cost AS
+            SELECT le.id AS log_entry_id, le.api_key_id, le.timestamp_request,
+                   CASE WHEN le.result_status IN ('success', 'error', 'timeout') THEN
+                       CASE WHEN le.cost_finalized THEN le.settled_cost_micro_cents
+                            ELSE (SELECT logos_price_usage(le.model_id, le.provider_id,
+                                    COALESCE(le.timestamp_response, le.timestamp_request), le.service_tier,
+                                    CASE WHEN le.result_status = 'success' THEN jsonb_object_agg(tt.name, ut.token_count)
+                                         ELSE jsonb_object_agg(tt.name, ut.token_count) - ARRAY[
+                                            'billed_requests', 'billed_input_characters', 'billed_input_pixels',
+                                            'billed_input_images', 'billed_input_video_milliseconds',
+                                            'billed_input_video_milliseconds_above_8s', 'billed_input_video_milliseconds_above_15s',
+                                            'billed_output_images', 'billed_output_pixels', 'billed_output_milliseconds',
+                                            'billed_output_milliseconds_1080p', 'billed_output_milliseconds_4k'] END)
+                                  FROM usage_tokens ut JOIN token_types tt ON tt.id = ut.type_id
+                                  WHERE ut.log_entry_id = le.id)
+                       END
+                   END AS cost_micro_cents
+            FROM log_entry le;
+            DROP FUNCTION logos_price_recorded_usage(integer,integer,integer,timestamptz,text,text);
+        ]]></sql></rollback>
+    </changeSet>
+    <changeSet id="125-preserve-preview-image-usage" author="logos">
+        <preConditions onFail="MARK_RAN"><tableExists tableName="log_entry_image_usage"/></preConditions>
+        <sql><![CDATA[
+            UPDATE log_entry le SET classification_statistics = logos_merge_billing_metadata(le.classification_statistics,
+                jsonb_build_object('image_tool', jsonb_build_object('model_id', iu.model_id, 'quantities', iu.quantities)))
+            FROM log_entry_image_usage iu WHERE iu.log_entry_id = le.id
+        ]]></sql>
+        <rollback/>
+    </changeSet>
+    <changeSet id="125-preserve-preview-billing-notices" author="logos">
+        <preConditions onFail="MARK_RAN"><columnExists tableName="log_entry" columnName="billing_notice_id"/></preConditions>
+        <sql><![CDATA[
+            UPDATE log_entry SET classification_statistics = logos_merge_billing_metadata(classification_statistics,
+                jsonb_build_object('issue', billing_issue, 'notice_id', billing_notice_id))
+            WHERE billing_issue IS NOT NULL OR billing_notice_id IS NOT NULL
+        ]]></sql>
+        <rollback/>
+    </changeSet>
+    <changeSet id="125-preserve-preview-resolved-notices" author="logos">
+        <preConditions onFail="MARK_RAN"><columnExists tableName="notifications" columnName="resolved_at"/></preConditions>
+        <sql>UPDATE notifications SET event_key = 'webservice:billing-resolved:' || id
+             WHERE resolved_at IS NOT NULL AND type IN ('cloud_billing_fallback','cloud_billing_unknown')</sql>
+        <rollback/>
+    </changeSet>
+    <changeSet id="125-pending-billing-metadata" author="logos" runInTransaction="false">
+        <sql>CREATE INDEX CONCURRENTLY idx_log_entry_pending_billing
+             ON log_entry(timestamp_response, id)
+             WHERE result_status = 'success' AND classification_statistics #>> '{billing,issue}' IS NOT NULL
+               AND classification_statistics #>> '{billing,notice_id}' IS NULL</sql>
+        <rollback><sql>DROP INDEX CONCURRENTLY idx_log_entry_pending_billing</sql></rollback>
+    </changeSet>
+    <changeSet id="125-linked-billing-metadata" author="logos" runInTransaction="false">
+        <sql>CREATE INDEX CONCURRENTLY idx_log_entry_billing_notice
+             ON log_entry ((classification_statistics #>> '{billing,notice_id}'))
+             WHERE classification_statistics #>> '{billing,notice_id}' IS NOT NULL</sql>
+        <rollback><sql>DROP INDEX CONCURRENTLY idx_log_entry_billing_notice</sql></rollback>
+    </changeSet>
+    <changeSet id="125-active-billing-notices" author="logos">
+        <sql>CREATE INDEX idx_notifications_active_billing ON notifications(id)
+             WHERE event_key LIKE 'webservice:billing:%' AND type IN ('cloud_billing_fallback','cloud_billing_unknown')</sql>
+        <rollback><sql>DROP INDEX idx_notifications_active_billing</sql></rollback>
+    </changeSet>
+</databaseChangeLog>

@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 
-import { TeamApiKey } from '../../../../shared/models/team.model';
+import { TeamApiKey, TeamDetail } from '../../../../shared/models/team.model';
 import { TeamManagementService } from '../../../../core/services/team-management.service';
 import { AppKeysTabComponent } from './app-keys-tab';
 
@@ -68,13 +68,19 @@ describe('AppKeysTabComponent', () => {
       );
     });
 
-    it('does not submit while the name is blank', async () => {
+    it('sends no key name when the environment name is blank, so the server generates both', async () => {
+      createApiKey.mockResolvedValue({ id: 99, key_value: 'lg-x', name: 'team-test-2', environment: 'test-2' });
       const { component } = setup();
       component.cEnv.set('   ');
+      component.cEnvType.set('test');
 
       await component.submitCreate();
 
-      expect(createApiKey).not.toHaveBeenCalled();
+      expect(createApiKey).toHaveBeenCalledTimes(1);
+      const payload = createApiKey.mock.calls[0][1];
+      expect(payload.environment).toBe('');
+      expect(payload.environment_type).toBe('test');
+      expect('name' in payload).toBe(false);
     });
   });
 
@@ -83,5 +89,69 @@ describe('AppKeysTabComponent', () => {
     expect(component.environmentTypeLabel({ ...makeKey(5), environment_type: 'test' })).toBe('Test');
     expect(component.environmentTypeLabel({ ...makeKey(6), environment_type: undefined, environment: 'prod' })).toBe('Production');
     expect(component.environmentTypeLabel({ ...makeKey(7), environment_type: undefined, environment: 'staging-eu' })).toBe('Other');
+  });
+});
+
+describe('AppKeysTabComponent key creation', () => {
+  const createApiKey = vi.fn();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    createApiKey.mockResolvedValue({ id: 42, key_value: 'lg-test' });
+    TestBed.configureTestingModule({
+      providers: [{ provide: TeamManagementService, useValue: { createApiKey } }],
+    });
+  });
+
+  function component(): AppKeysTabComponent {
+    const tab = TestBed.runInInjectionContext(() => new AppKeysTabComponent());
+    tab.teamId = 7;
+    tab.team = { name: 'alpha' } as TeamDetail;
+    return tab;
+  }
+
+  it('sends typed budgets and limits, accepting a decimal comma', async () => {
+    const tab = component();
+    tab.cEnv.set('prod');
+    tab.cBudget.set(' 12,5 ');
+    tab.cCloudRpm.set('60');
+    tab.cCloudTpm.set('10000');
+    tab.cLocalRpm.set('5');
+    tab.cLocalTpm.set('2000');
+
+    await tab.submitCreate();
+
+    expect(createApiKey).toHaveBeenCalledWith(
+      7,
+      expect.objectContaining({
+        name: 'alpha-prod',
+        settings: {
+          budget_limit_micro_cents: 1_250_000_000,
+          cloud_rpm_limit: 60,
+          cloud_tpm_limit: 10000,
+          local_rpm_limit: 5,
+          local_tpm_limit: 2000,
+        },
+      }),
+    );
+  });
+
+  it('leaves blank, negative, zero and non-numeric values to the team default', async () => {
+    const tab = component();
+    tab.cBudget.set('-1');
+    tab.cCloudRpm.set('');
+    tab.cCloudTpm.set('0');
+    tab.cLocalRpm.set('abc');
+    tab.cLocalTpm.set('-3');
+
+    await tab.submitCreate();
+
+    expect(createApiKey.mock.calls[0][1].settings).toEqual({
+      budget_limit_micro_cents: null,
+      cloud_rpm_limit: null,
+      cloud_tpm_limit: null,
+      local_rpm_limit: null,
+      local_tpm_limit: null,
+    });
   });
 });

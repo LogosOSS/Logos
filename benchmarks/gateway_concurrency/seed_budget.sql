@@ -3,7 +3,7 @@
 --   psql "$LOGOS_DB_URL" -v bench_budget_rows=200000 -f seed_budget.sql
 --
 -- seed.sql leaves every budget NULL on purpose, so the concurrency ramp
--- measures the executor pool and nothing else. That also means the budget
+-- measures relay concurrency independently of budget checks. That also means the budget
 -- check never runs in those legs, and log_entry stays empty. A budget
 -- refresh that re-prices a key's whole month is free on an empty table and
 -- expensive on a production-sized one, so neither of those legs can see it.
@@ -51,11 +51,11 @@ DELETE FROM token_prices WHERE model_id = 501 AND provider_id = 501;
 -- ---------------------------------------------------------------------------
 INSERT INTO api_keys (
     id, key_value, name, key_type, team_id, user_id, environment, log,
-    settings, default_priority, is_active, use_custom_permissions
+    settings, is_active, use_custom_permissions
 )
 VALUES (
     502, 'lg-bench-gw-budget-0000', 'bench-gw-budget-key', 'application', 501, NULL, 'test', 'BILLING',
-    '{"budget_limit_micro_cents": 1000000000000000}'::jsonb, 1, true, false
+    '{"budget_limit_micro_cents": 1000000000000000}'::jsonb, true, false
 );
 
 -- ---------------------------------------------------------------------------

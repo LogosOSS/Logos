@@ -85,7 +85,7 @@ export interface PublicStats {
   /** Independent of the window: every month since the first request. */
   monthly: PublicMonthStats[];
   agent: PublicAgentStats;
-  /** One delayed four-week release; unrelated to the rolling page window. */
+  /** Average local arrivals by Berlin clock hour over the selected period. */
   local_request_arrivals?: PublicLocalRequestArrivals;
 }
 

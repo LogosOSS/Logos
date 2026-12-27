@@ -38,6 +38,8 @@ import { errorDetail } from '../../shared/utils/error-detail';
   styleUrl: './team-management.scss',
 })
 export class TeamManagement implements OnInit {
+  private static readonly PRIORITY_COLUMN = 4;
+
   private auth = inject(AuthService);
   private router = inject(Router);
   private teamService = inject(TeamManagementService);
@@ -80,19 +82,62 @@ export class TeamManagement implements OnInit {
   isAppAdmin = computed(() => this.auth.currentUser()?.role === 'app_admin');
   canCreateTeam = computed(() => this.isLogosAdmin() || this.isAppAdmin());
 
+  /** Column of the team table that sorts it (index into the table columns); the default is PRIORITY. */
+  sortColumn = signal(TeamManagement.PRIORITY_COLUMN);
+  sortDirection = signal<'asc' | 'desc'>('desc');
+  readonly sortableColumns = [0, 1, 2, 3, 4];
+
+  toggleSort(column: number): void {
+    if (this.sortColumn() === column) {
+      this.sortDirection.update((d) => (d === 'asc' ? 'desc' : 'asc'));
+      return;
+    }
+    this.sortColumn.set(column);
+    // Counts and priority read best highest first; names read best A to Z.
+    this.sortDirection.set(column >= 2 ? 'desc' : 'asc');
+  }
+
   filteredTeams = computed(() => {
     let list = this.teams();
     if (this.isAppAdmin()) {
       list = list.filter((t) => t.is_caller_owner);
     }
     const q = this.search().toLowerCase().trim();
-    if (!q) return list;
-    return list.filter(
-      (t) =>
-        t.name.toLowerCase().includes(q) ||
-        t.owners?.some((o) => userMatchesQuery(o, q)),
-    );
+    if (q) {
+      list = list.filter(
+        (t) =>
+          t.name.toLowerCase().includes(q) ||
+          t.owners?.some((o) => userMatchesQuery(o, q)),
+      );
+    }
+    const column = this.sortColumn();
+    const sign = this.sortDirection() === 'asc' ? 1 : -1;
+    const byName = (a: Team, b: Team) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+    const compare = (a: Team, b: Team): number => {
+      switch (column) {
+        case 0:
+          return byName(a, b);
+        case 1:
+          return this.ownersText(a).localeCompare(this.ownersText(b), undefined, { sensitivity: 'base' });
+        case 2:
+          return a.member_count - b.member_count;
+        case 3:
+          return a.model_count - b.model_count;
+        default:
+          return this.effectivePriority(a) - this.effectivePriority(b);
+      }
+    };
+    return [...list].sort((a, b) => sign * compare(a, b) || byName(a, b));
   });
+
+  /** An unset priority is queued as Normal (5). */
+  private effectivePriority(team: Team): number {
+    return team.priority ?? 5;
+  }
+
+  private ownersText(team: Team): string {
+    return team.owners?.length ? team.owners.map((o) => userDisplayName(o)).join(', ') : '';
+  }
 
   createValid = computed(() => this.createName().trim().length > 0 && !!this.createPrivacy());
 
@@ -158,7 +203,7 @@ export class TeamManagement implements OnInit {
   }
 
   viewPermissionHistory(id: number): void {
-    this.router.navigate(['/permission-audit-log'], { queryParams: { team_id: id } });
+    this.router.navigate(['/audit-log'], { queryParams: { team_id: id } });
   }
 
   navigateToTeam(id: number): void {

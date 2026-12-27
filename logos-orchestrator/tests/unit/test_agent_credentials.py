@@ -23,7 +23,6 @@ ROW = {
     "environment": "agent",
     "log": "BILLING",
     "settings": {},
-    "default_priority": 1,
     "internal_service": "agent",
 }
 

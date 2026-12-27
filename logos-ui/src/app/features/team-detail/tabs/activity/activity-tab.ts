@@ -284,7 +284,7 @@ export class ActivityTabComponent implements OnChanges, OnDestroy {
       const status =
         err && typeof err === 'object' && 'status' in err
           ? Number((err as { status: unknown }).status)
-          : NaN;
+          : Number.NaN;
       if (cursor != null && status === 400) {
         this.exportCursor.set(null);
         this.exportError.set(

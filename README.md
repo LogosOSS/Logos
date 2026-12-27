@@ -7,7 +7,7 @@
 **LLM orchestration and management**
 
 One OpenAI-compatible gateway in front of self-hosted GPU workers and cloud providers,
-with policy-based routing, scheduling, usage logging, billing and monitoring.
+with privacy-aware routing, scheduling, usage logging, billing and monitoring.
 
 [![Test](https://github.com/LogosOSS/Logos/actions/workflows/logos_test.yml/badge.svg?branch=main)](https://github.com/LogosOSS/Logos/actions/workflows/logos_test.yml)
 [![Lint](https://github.com/LogosOSS/Logos/actions/workflows/logos_lint.yml/badge.svg?branch=main)](https://github.com/LogosOSS/Logos/actions/workflows/logos_lint.yml)
@@ -40,7 +40,7 @@ with policy-based routing, scheduling, usage logging, billing and monitoring.
 - **One API for every model.** Clients use the OpenAI APIs they already know — Chat Completions,
   Responses, audio, files and batches — against one endpoint, whether the model runs on your own
   GPUs or at Azure or OpenAI.
-- **Policies decide where a request goes.** Routing weighs privacy, priority, cost and quality, so
+- **Privacy decides where a request goes.** Routing honours the privacy level of each provider, so
   sensitive data stays on self-hosted workers and cheap requests do not land on expensive models.
 - **Your GPUs, fully used.** The orchestrator schedules requests across vLLM lanes on worker nodes,
   wakes and sleeps lanes on demand and calibrates VRAM profiles automatically.
@@ -99,10 +99,10 @@ The interactive API reference is served at `/docs` (Swagger). A `GET /v1` return
 | [Batch processing](https://logososs.github.io/Logos/batch-processing) | The OpenAI Batch API (`/v1/files`, `/v1/batches`); runs at the provider's batch rate where possible, otherwise inside Logos as BACKGROUND traffic behind all other BACKGROUND requests. The **Batches** page does the same without a script |
 | Async jobs | `POST /jobs/v1/chat/completions` returns `202` with a `Location` header; poll `GET /jobs/{job_id}` |
 | [Decision models](https://logososs.github.io/Logos/decision-models) | `POST /v1/systemone` answers typed questions (yes/no, choice, score) with calibrated probabilities |
-| Policies and routing | Select a model and provider per request by privacy, priority, cost and quality |
+| Routing | Select a model and provider per request by privacy, queue priority, cost and quality |
 | [Scheduling and capacity](https://logososs.github.io/Logos/admin/operations) | Queues requests across vLLM lanes; the capacity planner sleeps idle lanes, wakes lanes on demand and tunes GPU memory utilization |
 | [Worker nodes](https://logososs.github.io/Logos/admin/worker-node) | GPU machines dial out to the core node over WebSocket, so they need no inbound ports; VRAM profiles are calibrated automatically and stored centrally |
-| [Benchmarks](https://logososs.github.io/Logos/admin/model-benchmarks) | Manual benchmarks with saved request datasets, plus a [nightly rotation](https://logososs.github.io/Logos/admin/nightly-benchmarks) that compares batching parameters per model and worker |
+| [Benchmarks](https://logososs.github.io/Logos/admin/model-benchmarks) | Manual benchmarks with saved request datasets, plus an [automatic benchmark rotation](https://logososs.github.io/Logos/admin/automatic-benchmarks) that compares batching parameters per model and worker |
 | Teams, keys and budgets | Teams with members, application keys, per-model permissions, monthly budgets and rate limits |
 | Statistics and billing | Live requests, tokens, cold starts, lane health and cloud cost; spend per team over time |
 | [Coding agents](logos-agent/README.md) | Runs coding agents in isolated containers on spare serving capacity; **AI Tools** connects Claude Code or OpenCode in guided steps |
@@ -111,14 +111,13 @@ The interactive API reference is served at `/docs` (Swagger). A `GET /v1` return
 
 ## Architecture
 
-Every client request enters through one gateway (`logos-rate-gateway`, then `traefik`), which
-load-balances it onto one of the `logos-webservice` replicas, the only component that runs ×N. The
-web service authenticates the request and checks the budget, then calls the cloud provider directly
-or hands local and mixed requests to `logos-orchestrator`, which schedules them onto GPU worker
-nodes. Workers dial out to the orchestrator over WebSocket, so they need no inbound ports.
+Public inference traffic passes through the rate gateway and Traefik to `logos-gateway`.
+The Go service authenticates Logos keys, forwards named cloud models to their providers,
+and sends automatic model selection and local GPU work to the orchestrator. The webservice owns the
+management APIs and database migrations.
 
 <p align="center">
-  <img src="docs/static/img/system-design/top-level.svg" alt="UML component diagram of Logos: every client request enters through the Gateway to the Webservice replicas" width="820">
+  <img src="docs/static/img/system-design/top-level.svg" alt="The edge proxies route inference to the Go gateway and management requests to the webservice. The gateway calls cloud providers or the orchestrator." width="820">
 </p>
 
 The [system design](https://logososs.github.io/Logos/developer/system-design) covers the deployment
@@ -131,7 +130,8 @@ classification, scheduling, context-resolution, forwarding and completion bounda
 | Directory | Stack | Contents |
 | --- | --- | --- |
 | [`logos-orchestrator/`](logos-orchestrator) | Python 3.13, FastAPI, uv | Core proxy: authentication, classification, scheduling, provider routing, request logging |
-| [`logos-webservice/`](logos-webservice) | Java 25, Spring Boot | Management REST API and public inference gateway (`/v1`, `/openai`, `/jobs`); owns the PostgreSQL schema (Liquibase) |
+| [`logos-webservice/`](logos-webservice) | Java 25, Spring Boot | Management REST API and PostgreSQL schema migrations (Liquibase) |
+| [`logos-gateway/`](logos-gateway) | Go | Public inference, cloud streaming, admission and billing |
 | [`logos-ui/`](logos-ui) | Angular | Web application for teams, keys, models, statistics and billing |
 | [`logos-workernode/`](logos-workernode) | Python | GPU worker-node control plane: vLLM lane lifecycle, calibration, WebSocket bridge |
 | [`logos-node-manager/`](logos-node-manager) | Python | Deploys GPU worker nodes |
@@ -187,8 +187,9 @@ Maven submits its resolved graph when the POM changes on `main`, so GitHub can m
 versions. The repository's `file:` dependency under `docs/vendor` is maintained in tree.
 
 For pip input changes, the Test job checks the worker image, standalone worker, E2E, benchmark and hook hash locks.
-If a Dependabot change resolves and needs new locks, download the `requirements-locks` artifact on that PR head,
-review and apply `requirements-locks.patch`, then commit it to the PR. To reproduce locally, run
+If a Dependabot change resolves and needs new locks, the Test job uploads them as the `requirements-locks` patch,
+and the [Dependabot hash lock workflow](.github/workflows/logos_dependabot-locks.yml) commits that patch to the
+Dependabot branch, which starts the checks again. It applies only diffs to the hash locks. To reproduce locally, run
 `scripts/lock-requirements.sh` and inspect the diff. An incompatible set of inputs needs a compatible pin first.
 
 The weekly [platform version report](https://github.com/LogosOSS/Logos/actions/workflows/logos_platform-versions.yml)

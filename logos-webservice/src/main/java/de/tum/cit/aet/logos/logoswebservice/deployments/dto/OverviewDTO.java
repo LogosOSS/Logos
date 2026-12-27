@@ -14,6 +14,5 @@ public record OverviewDTO(
     @JsonProperty("requires_confirmation") boolean requiresConfirmation,
     List<DeployerDTO> deployers,
     @JsonProperty("can_start") boolean canStart,
-    @JsonProperty("blocked_reason") String blockedReason,
-    @JsonProperty("suggested_tags") List<String> suggestedTags
+    @JsonProperty("blocked_reason") String blockedReason
 ) {}

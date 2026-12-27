@@ -54,7 +54,7 @@ public class AiWorkflowAnalysisService {
     private static final int MAX_DIAGRAM_MERMAID_LENGTH = 100_000;
     private static final int MAX_ANCESTOR_HOPS = 50;
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final Set<String> REVIEW_ACTIONS = Set.of("accept", "override", "reject");
+    private static final Set<String> REVIEW_ACTIONS = Set.of("accept", "override");
     private static final Set<String> DIAGRAM_PROPOSAL_ACTIONS = Set.of("accept", "dismiss");
 
     /**
@@ -91,7 +91,8 @@ public class AiWorkflowAnalysisService {
               "confidence": 0.0,
               "justification": "why this SLO and objective order",
               "traffic_flags": {"night_heavy": false},
-              "step": "<short human-readable step name>"
+              "step": "<short human-readable step name>",
+              "node": "<Mermaid node id of this call in the workflow diagram>"
             }
           ]
         }
@@ -99,6 +100,11 @@ public class AiWorkflowAnalysisService {
         `step` names the workflow step of the LLM call. Give every LLM call its own
         distinct, short, human-readable step name (for example "Summarise ticket"), and
         keep the same call's name the same every time the repository is analysed.
+
+        `node` is the Mermaid node id of that LLM call in its workflow's `diagram_mermaid`:
+        the identifier in front of the label (`B` in `B["Generate questions"]`). Give every
+        LLM call its own node, and use the same `node` id again in the same diagram on
+        the next analysis.
 
         `diagram_mermaid` must parse with Mermaid 11: wrap every node and edge label
         in double quotes (`A["Session title LLM (deferred)"]`, `B{"EXERCISE mode?"}`,
@@ -306,7 +312,7 @@ public class AiWorkflowAnalysisService {
         String action = body.action().trim().toLowerCase(Locale.ROOT);
         if (!REVIEW_ACTIONS.contains(action)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                "action must be accept, override, or reject");
+                "action must be accept or override");
         }
 
         AiLlmCallRecommendation rec = lockCurrentRecommendation(teamId, recId);
@@ -315,14 +321,6 @@ public class AiWorkflowAnalysisService {
         rec.setReviewCarriedOver(false);
         rec.setReviewedBy(reviewerUserId);
         rec.setReviewedAt(now);
-
-        if ("reject".equals(action)) {
-            rec.setReviewStatus("rejected");
-            rec.setConfirmedSlo(null);
-            rec.setConfirmedObjectivePriority(null);
-            recommendationRepository.save(rec);
-            return recommendationToMap(rec);
-        }
 
         String confirmedSlo;
         List<Object> confirmedPriority;
@@ -597,6 +595,7 @@ public class AiWorkflowAnalysisService {
         m.put("name", step.getName());
         m.put("sort_order", step.getSortOrder());
         m.put("tag", step.getTag());
+        m.put("node_id", step.getNodeId());
         m.put("recommended_slo", step.getRecommendedSlo());
         m.put("confirmed_slo", step.getConfirmedSlo());
         return m;

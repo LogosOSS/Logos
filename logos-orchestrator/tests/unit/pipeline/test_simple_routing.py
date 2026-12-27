@@ -141,6 +141,18 @@ async def test_burst_reserves_capacity_proportionally_before_lane_resolution(clu
     assert all(not session.warm_bookings.requests for session in registry._sessions.values())
 
 
+@pytest.mark.parametrize("pin,eligible", [(None, {10, 20}), (10, {10})])
+async def test_warm_bookings_keep_eligible_cold_peers_and_respect_pins(cluster, pin, eligible):
+    scheduler, registry = cluster
+    registry._sessions[20].latest_runtime["lanes"] = []
+    result = await scheduler.schedule(request("warm", pin=pin))
+    assert result.provider_id == 10
+    lane = await registry.select_lane_for_model(10, "model", request_id="warm")
+    assert [workers for workers, _ in registry.lane_workloads(10)[lane["lane_id"]]] == [eligible]
+    scheduler.release(1, 10, "logosnode", "warm")
+    assert registry.lane_workloads(10) == {}
+
+
 async def test_candidate_probes_do_not_consume_turns_and_filtered_lanes_do_not_admit(cluster):
     scheduler, registry = cluster
     lanes = registry._sessions[10].latest_runtime["lanes"]
@@ -172,6 +184,8 @@ async def test_queue_reserves_each_turn_and_preserves_filtered_and_pinned_provid
     tasks = [asyncio.create_task(scheduler.schedule(req)) for req in requests]
     await asyncio.sleep(0)
     assert scheduler.get_total_queue_depth() == 6
+    eligible = Counter({frozenset({20}): 2, frozenset({10, 20}): 4})
+    assert Counter(workers for workers, _ in scheduler._logosnode.queued_workloads("model")) == eligible
     for pid, session in registry._sessions.items():
         for lane in session.latest_runtime["lanes"]:
             lane["backend_metrics"] = {}
@@ -185,6 +199,12 @@ async def test_queue_reserves_each_turn_and_preserves_filtered_and_pinned_provid
         for req, result in zip(requests, results)
     ]
     assert Counter(choices) == {"a": 2, "b": 2, "c": 2}
+    assert (
+        Counter(
+            workers for pid in (10, 20) for bookings in registry.lane_workloads(pid).values() for workers, _ in bookings
+        )
+        == eligible
+    )
     for req, result in zip(requests, results):
         scheduler.release(1, result.provider_id, "logosnode", req.request_id)
 

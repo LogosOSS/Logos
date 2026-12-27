@@ -28,7 +28,9 @@ def worker_limits(
     config = lane.get("lane_config") or {}
     if baseline_config is not None:
         config = {**config, "vllm_config": baseline_config}
-        lane = {**lane, "lane_config": config}
+        # Trial validation uses the original lane's config. Its current
+        # runtime may still describe the previous trial.
+        lane = {**lane, "lane_config": config, "launch_settings": None}
     selectors = [runtime.get("gpu_devices", "all")]
     if lane.get("is_static"):
         selectors.append(config.get("gpu_devices", ""))

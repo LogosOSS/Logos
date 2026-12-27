@@ -21,6 +21,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
+import org.springframework.util.StringUtils;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriUtils;
@@ -31,20 +32,20 @@ import de.tum.cit.aet.logos.logoswebservice.identity.repository.ApiKeyRepository
 import jakarta.annotation.PostConstruct;
 
 /**
- * The batch pages, served by talking to the orchestrator as the user's own key.
+ * The batch pages, served by talking to the inference gateway as the user's own key.
  *
  * The webservice deliberately does not write batch rows itself. Everything that
  * makes a batch safe — the key's model permissions checked line by line, the
  * ownership of the ids, the budget guard, the choice between forwarding to a
- * provider and running the job here — lives in the orchestrator's Batch API. A
+ * provider and running the job here — lives in the inference gateway's Batch API. A
  * second implementation in Java would be a second set of those rules to keep in
  * step, so this forwards to the same endpoints a script would call, as the
  * API key the user picked in the UI.
  *
  * What travels there is not the key itself: the key is the user's long-lived
- * secret, and the shipped setup reaches the orchestrator over plain HTTP. The
+ * secret, and the shipped setup reaches the inference gateway over plain HTTP. The
  * key value stays in this process; the ownership check runs here, and the
- * scoped credential the orchestrator hands back in exchange for the key's id
+ * scoped credential the inference gateway hands back in exchange for the key's id
  * (short-lived, bound to that one key) is what authenticates the calls. Where
  * the credential may travel is checked at startup (HTTPS anywhere; plain HTTP
  * on loopback, or against the internal service URL when the credential
@@ -65,8 +66,8 @@ public class BatchService {
     private final RestTemplate restTemplate;
     private final ApiKeyRepository apiKeyRepository;
 
-    @Value("${logos.orchestrator.url:}")
-    private String orchestratorUrl;
+    @Value("${logos.inference-gateway.url:}")
+    private String gatewayUrl;
 
     @Value("${logos.orchestrator.internal-secret:}")
     private String internalSecret;
@@ -86,13 +87,13 @@ public class BatchService {
      * the hop, which is what the internal URL is permitted for.
      */
     @PostConstruct
-    void validateOrchestratorUrl() {
-        if (orchestratorUrl.isBlank()) return;
+    void validateGatewayUrl() {
+        if (gatewayUrl.isBlank()) return;
         URI uri;
         try {
-            uri = URI.create(orchestratorUrl);
+            uri = URI.create(gatewayUrl);
         } catch (IllegalArgumentException exc) {
-            throw new IllegalStateException("logos.orchestrator.url is not a valid URL: " + orchestratorUrl, exc);
+            throw new IllegalStateException("logos.inference-gateway.url is not a valid URL: " + gatewayUrl, exc);
         }
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
@@ -101,14 +102,14 @@ public class BatchService {
         if ("https".equals(scheme)) return;
         if ("http".equals(scheme) && (loopback || exchangeConfigured)) return;
         throw new IllegalStateException(
-            "The batch proxy sends the caller's scoped credential to logos.orchestrator.url ("
-                + orchestratorUrl
+            "The batch proxy sends the caller's scoped credential to logos.inference-gateway.url ("
+                + gatewayUrl
                 + "), which is not HTTPS. Point it at an HTTPS endpoint — plain HTTP is only accepted on loopback, "
                 + "or against the internal service URL when logos.orchestrator.internal-secret is configured, "
                 + "which is what keeps the user's key value off the hop.");
     }
 
-    /** Raised when the scoped credential could not be obtained from the orchestrator. */
+    /** Raised when the scoped credential could not be obtained from the inference gateway. */
     public static class CredentialExchangeException extends RuntimeException {
         public CredentialExchangeException(String message) {
             super(message);
@@ -129,7 +130,7 @@ public class BatchService {
         }
     }
 
-    /** An orchestrator answer, passed back to the browser as it came. */
+    /** A gateway answer, passed back to the browser as it came. */
     public record ProxiedResponse(int status, String contentType, byte[] body) {
 
         @Override
@@ -175,7 +176,7 @@ public class BatchService {
      *
      * The key value never leaves this process: the UI names a key by id (the
      * ownership check here is what stops one user from submitting work as
-     * another's key), and what is asked of the orchestrator is the key's id —
+     * another's key), and what is asked of the inference gateway is the key's id —
      * answered with a short-lived credential bound to that one key. That
      * credential, not the key, is what authenticates the batch calls.
      */
@@ -197,11 +198,11 @@ public class BatchService {
         ProxiedResponse exchanged =
             exchange(HttpMethod.POST, "/internal/batch_credentials", new HttpEntity<>(body, headers));
         if (exchanged.status() >= 400) {
-            throw new CredentialExchangeException("The orchestrator refused the credential for this key.");
+            throw new CredentialExchangeException("The inference gateway refused the credential for this key.");
         }
         String credential = readField(exchanged, "credential");
         if (credential == null) {
-            throw new CredentialExchangeException("The orchestrator returned no batch credential.");
+            throw new CredentialExchangeException("The inference gateway returned no batch credential.");
         }
         return credential;
     }
@@ -274,7 +275,7 @@ public class BatchService {
     }
 
     /**
-     * A caller-supplied id as one path segment of the orchestrator URL. The id
+     * A caller-supplied id as one path segment of the inference gateway URL. The id
      * is checked against {@link #ID} before any credential exchange, so it can
      * neither leave the batch API's path nor carry line breaks into a log.
      */
@@ -304,7 +305,7 @@ public class BatchService {
     }
 
     private ProxiedResponse exchange(HttpMethod method, String path, HttpEntity<?> entity) {
-        String url = orchestratorUrl.replaceAll("/+$", "") + path;
+        String url = StringUtils.trimTrailingCharacter(gatewayUrl, '/') + path;
         try {
             ResponseEntity<byte[]> response = restTemplate.exchange(url, method, entity, byte[].class);
             if (response.getStatusCode().is3xxRedirection()) {
@@ -315,7 +316,7 @@ public class BatchService {
                 return new ProxiedResponse(
                     502,
                     MediaType.APPLICATION_JSON_VALUE,
-                    "{\"error\":{\"message\":\"The orchestrator answered with a redirect, which the batch proxy does not follow.\"}}"
+                    "{\"error\":{\"message\":\"The inference gateway answered with a redirect, which the batch proxy does not follow.\"}}"
                         .getBytes(StandardCharsets.UTF_8));
             }
             return new ProxiedResponse(
@@ -325,7 +326,7 @@ public class BatchService {
                     : MediaType.APPLICATION_JSON_VALUE,
                 response.getBody() != null ? response.getBody() : new byte[0]);
         } catch (HttpStatusCodeException exc) {
-            // The orchestrator's own error bodies are the useful ones (a line
+            // The inference gateway's own error bodies are the useful ones (a line
             // number, a model the key may not use), so they go straight back.
             return new ProxiedResponse(
                 exc.getStatusCode().value(),
@@ -334,7 +335,7 @@ public class BatchService {
         } catch (RuntimeException exc) {
             log.warn("batch proxy to {} failed: {}", path, exc.toString());
             return new ProxiedResponse(502, MediaType.APPLICATION_JSON_VALUE,
-                "{\"error\":{\"message\":\"The orchestrator is unreachable.\"}}".getBytes(StandardCharsets.UTF_8));
+                "{\"error\":{\"message\":\"The inference gateway is unreachable.\"}}".getBytes(StandardCharsets.UTF_8));
         }
     }
 

@@ -56,38 +56,18 @@ describe('Recent request errors', () => {
     fixture.detectChanges();
   }
 
-  function errorDetails(): HTMLDetailsElement {
-    return fixture.nativeElement.querySelector('.rr-card__error');
-  }
-
-  it('keeps the complete message in the preview and hover text instead of cutting it at 60 characters', () => {
-    const details = errorDetails();
-    expect(details.open).toBe(false);
-    expect(details.querySelector('.rr-card__error-snippet')?.textContent?.trim()).toBe(message);
-    expect(details.querySelector('summary')?.title).toBe(message);
-  });
-
-  it('expands and collapses the full multiline error as plain text without fetching request content', () => {
-    const details = errorDetails();
-    const summary = details.querySelector('summary')!;
-    summary.click();
-    expect(details.open).toBe(true);
-    expect(details.querySelector('.rr-card__error-message')?.textContent?.trim()).toBe(message);
-    expect(details.querySelector('script')).toBeNull();
+  it('shows the full multiline error as plain text without fetching request content', () => {
+    const card = fixture.nativeElement.querySelector('.rr-card');
+    expect(card.querySelector('.rr-card__error-message')?.textContent).toBe(message);
+    expect(card.querySelector('script')).toBeNull();
     expect(getRequestPayloads).not.toHaveBeenCalled();
-    summary.click();
-    expect(details.open).toBe(false);
   });
 
-  it('keeps an expanded error open when the live feed updates the same request', () => {
-    const details = errorDetails();
-    details.querySelector('summary')!.click();
+  it('updates the visible error when the live feed updates the same request', () => {
     const updatedMessage = `${message}\nAdditional provider diagnostics.`;
     setRequests([{ ...failedRequest, error_message: updatedMessage }]);
-    expect(errorDetails().open).toBe(true);
-    expect(errorDetails().querySelector('.rr-card__error-message')?.textContent?.trim()).toBe(
-      updatedMessage,
-    );
+    expect(fixture.nativeElement.querySelector('.rr-card__error-message')?.textContent).toBe(updatedMessage);
+    expect(getRequestPayloads).not.toHaveBeenCalled();
   });
 
   it('shows error details only for completed failed requests with a message', () => {
@@ -97,6 +77,6 @@ describe('Recent request errors', () => {
       { ...failedRequest, request_id: 'successful', status: 'success' },
       { ...failedRequest, request_id: 'running', request_complete_ts: null },
     ]);
-    expect(fixture.nativeElement.querySelectorAll('.rr-card__error')).toHaveLength(1);
+    expect(fixture.nativeElement.querySelectorAll('.rr-card__error-message')).toHaveLength(1);
   });
 });

@@ -18,6 +18,7 @@ export class ModalConfirmComponent {
   @Input() cancelLabel = 'Cancel';
   /** Hide the Cancel button — a pure notification dialog that a single button dismisses. */
   @Input() confirmOnly = false;
+  @Input() equalWidthActions = false;
   @Input() danger = true;
   @Input() loading = false;
   @Input() confirmDisabled = false;

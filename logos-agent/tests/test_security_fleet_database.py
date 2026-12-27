@@ -6,9 +6,11 @@ Run with SECURITY_TEST_DATABASE_URL=postgresql+asyncpg://... against a test DB.
 import asyncio
 import json
 import os
+from unittest.mock import AsyncMock
 
 import pytest
-from app import db
+from app import controls, db, worker_control
+from app.db import next_queued_session
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from tests.fleet_database import fleet_database
@@ -20,6 +22,12 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture
 async def database(monkeypatch, tmp_path):
+    # The fleet schema omits the dedicated worker registry and the operator controls.
+    resources = worker_control.Resources(session_memory_mb=2048, budget_mb=24576)
+    worker = worker_control.Status("worker", datetime.now(timezone.utc), True, resources)
+    monkeypatch.setattr(worker_control, "status", AsyncMock(return_value=worker))
+    monkeypatch.setattr(controls, "current", AsyncMock(return_value=controls.DEFAULT))
+
     async for engine in fleet_database(monkeypatch, tmp_path):
         yield engine
 
@@ -934,7 +942,6 @@ from app import security_fleet_assess, security_fleet_models  # noqa: E402
 def fleet_settings(monkeypatch, tmp_path):
     def apply(**values):
         base = {
-            "fleet_max_active": 10,
             "artifact_root": str(tmp_path / "artifacts"),
             "state_root": str(tmp_path / "state"),
         }
@@ -1016,11 +1023,158 @@ async def queue_all():
         await security_fleet_assess.queue_batch(batch)
 
 
+DIRECT = f"registry.example.org/app@{IMG2} (debian 12)"
+SBOM = f"/scans/{IMG}.cdx.json (debian 12)"
+
+
+async def test_rescan_queues_only_changed_image_evidence(database, fleet_settings, tmp_path):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    first, second = "CVE-2099-0001", "CVE-2099-0002"
+    findings = [vuln(first, "CRITICAL"), vuln(second, "CRITICAL")]
+    await security_scans.ingest_scan(scan(findings, target=DIRECT), "t")
+    assert await security_fleet.sync_assessments() == 2
+    await queue_all()
+    rows = await assessments(database)
+    session = rows[first].session_id
+    assert rows[second].session_id == session
+
+    await security_scans.ingest_scan(scan(findings, target=SBOM, at=T0 + timedelta(hours=1)), "t")
+    assert await security_fleet.sync_assessments() == 0
+    artifact(tmp_path, session, *(rated_item(row.id) for row in rows.values()))
+    await finish(database, session)
+    await security_fleet_assess.reconcile_fleet()
+    assert await security_fleet.sync_assessments() == 0
+    assert await security_fleet_assess.due_batches() == []
+    assert (await pair_evidence(first, "libc", "1.0"))["subjects"][0]["findings"][0]["target"] == SBOM
+
+    findings[1]["FixedVersion"] = "1.2"
+    await security_scans.ingest_scan(scan(findings, target=DIRECT, at=T0 + timedelta(hours=2)), "t")
+    assert await security_fleet.sync_assessments() == 1
+    [batch] = await security_fleet_assess.due_batches()
+    assert batch["assessment_ids"] == [rows[second].id]
+
+
+async def test_newer_scan_already_rated_by_the_batch_needs_no_second_session(database, fleet_settings, tmp_path):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    vid = "CVE-2099-0001"
+    await report(IMG, vuln(vid, "HIGH"))
+    await security_fleet.sync_assessments()
+    await report(IMG, vuln(vid, "CRITICAL"), at=T0 + timedelta(hours=1))
+    await queue_all()
+    row = (await assessments(database))[vid]
+    assert row.claimed_fingerprint != row.evidence_fingerprint
+    artifact(tmp_path, row.session_id, rated_item(row.id))
+    await finish(database, row.session_id)
+    await security_fleet_assess.reconcile_fleet()
+    assert await security_fleet.sync_assessments() == 0
+    assert await security_fleet_assess.due_batches() == []
+    assert (await assessments(database))[vid].evidence_fingerprint == row.claimed_fingerprint
+
+
+async def test_fingerprint_upgrade_preserves_matching_claims_ratings_overrides_and_retry_time(database):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    ids = ["CVE-2099-0001", "CVE-2099-0002", "CVE-2099-0003"]
+    findings = [vuln(i, "HIGH") for i in ids]
+    await security_scans.ingest_scan(scan(findings, target=DIRECT), "t")
+    await security_fleet.sync_assessments()
+    override = {"rating": "low", "reason": "verified"}
+    for vid, status in zip(ids, ("rated", "analyzing", "failed")):
+        evidence = await pair_evidence(vid, "libc", "1.0")
+        legacy = security_fleet._raw_fingerprint(evidence)
+        await rate(database, vid, "urgent" if status == "rated" else None, override=override, status=status)
+        async with database.begin() as conn:
+            await conn.execute(
+                text("""UPDATE security_fleet_assessments SET evidence_fingerprint = :legacy,
+                        claimed_fingerprint = :legacy, rated_fingerprint = CASE WHEN rating IS NULL THEN NULL
+                            ELSE :legacy END WHERE advisory_id = :vid"""),
+                {"legacy": legacy, "vid": vid},
+            )
+    before = await assessments(database)
+    assert await security_fleet.sync_assessments() == 0
+    await security_scans.ingest_scan(scan(findings, target=SBOM, at=T0 + timedelta(hours=1)), "t")
+    assert await security_fleet.sync_assessments() == 0
+    after = await assessments(database)
+    for vid in ids:
+        row = after[vid]
+        assert row.claimed_fingerprint == row.evidence_fingerprint != before[vid].evidence_fingerprint
+        assert (row.status, row.override, row.updated_at) == (before[vid].status, override, before[vid].updated_at)
+    assert security_fleet_views.current_rating(after[ids[0]]._mapping) == "urgent"
+    assert after[ids[2]].rated_fingerprint is None
+    assert await security_fleet_assess.due_batches() == []
+
+
+async def test_critical_pairs_across_all_subjects_get_the_first_slots_and_separate_batches(database):
+    hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG2)]
+    await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG, IMG2)), "t")
+    high, shared, host_only = "CVE-2099-0001", "CVE-2099-0002", "CVE-2099-0003"
+    await report(IMG, vuln(high, "HIGH"))
+    await security_fleet.sync_assessments()
+    await report(IMG, vuln(high, "HIGH"), vuln(shared, "HIGH"), at=T0 + timedelta(hours=1))
+    await report(IMG2, vuln(shared, "CRITICAL"))
+    await report("b.example.org", vuln(host_only, "CRITICAL"), kind="host")
+    await security_fleet.sync_assessments()
+    rows = await assessments(database)
+    controls.current.return_value = controls.Controls(max_parallel_override=1)
+
+    # The first image has only HIGH findings. The same package on a second image is critical.
+    [batch] = await security_fleet_assess.due_batches()
+    assert batch["subject_key"] == IMG and batch["assessment_ids"] == [rows[shared].id]
+    await security_fleet_assess.queue_batch(batch)
+    [session] = await fleet_sessions(database)
+    assert (session.priority, session.priority_reason) == (90, "Critical fleet security assessment")
+    assert await security_fleet_assess.due_batches() == []
+    await finish(database, session.id, "running")
+    [batch] = await security_fleet_assess.due_batches()
+    assert batch["assessment_ids"] == [rows[host_only].id]
+    await security_fleet_assess.queue_batch(batch)
+    controls.current.return_value = controls.Controls(max_parallel_override=2)
+    await queue_all()
+    sessions = await fleet_sessions(database)
+    assert [s.priority for s in sessions] == [90, 90, 75]
+    assert task_snapshot(sessions[2])["assessment_ids"] == [rows[high].id]
+
+
+async def test_full_waiting_queue_promotes_existing_critical_batches_without_recreating_them(database):
+    await security_fleet.ingest_inventory(
+        snapshot([ok("a.example.org", IMG, IMG2, IMG3)], images=scanned(IMG, IMG2, IMG3)), "t"
+    )
+    other = vuln("CVE-2099-0004", "HIGH")
+    await report(IMG, vuln("CVE-2099-0000", "HIGH"))
+    await report(IMG2, vuln("CVE-2099-0001", "HIGH"), other)
+    await report(IMG3, vuln("CVE-2099-0002", "HIGH"))
+    await security_fleet.sync_assessments()
+    controls.current.return_value = controls.Controls(max_parallel_override=3)
+    await queue_all()
+    normal, promoted, manual = await fleet_sessions(database)
+    assert (await next_queued_session())["id"] == normal.id
+    async with database.begin() as conn:
+        await conn.execute(
+            text("UPDATE agent_sessions SET priority_reason = 'moved in the queue by admin' WHERE id = :id"),
+            {"id": manual.id},
+        )
+    await report(IMG2, vuln("CVE-2099-0001", "CRITICAL"), other, at=T0 + timedelta(hours=1))
+    await report(IMG3, vuln("CVE-2099-0002", "CRITICAL"), at=T0 + timedelta(hours=1))
+
+    assert await security_fleet.sync_assessments() == 0
+    assert await security_fleet_assess.due_batches() == []
+    assert [(s.id, s.priority) for s in await fleet_sessions(database)] == [
+        (normal.id, 75),
+        (promoted.id, 90),
+        (manual.id, 75),
+    ]
+    assert len(await fleet_events(database)) == 4
+    assert (await next_queued_session())["id"] == promoted.id
+
+    await report(IMG2, vuln("CVE-2099-0001", "HIGH"), other, at=T0 + timedelta(hours=2))
+    await security_fleet.sync_assessments()
+    assert (await next_queued_session())["id"] == normal.id
+
+
 async def test_batches_share_one_subject_and_respect_max_active(database, fleet_settings):
     hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG2), ok("c.example.org", packages={"zlib": "1.0"})]
     await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG, IMG2)), "t")
     await report(IMG, *[vuln(f"CVE-2026-{i:04d}", "CRITICAL", package=f"pkg{i:02d}") for i in range(27)])
-    await report(IMG2, vuln("CVE-2026-0100", "HIGH"), vuln("CVE-2026-0200", "CRITICAL", package="zlib"))
+    await report(IMG2, vuln("CVE-2026-0100", "CRITICAL"), vuln("CVE-2026-0200", "CRITICAL", package="zlib"))
     await report(
         "c.example.org",
         vuln("CVE-2026-0200", "CRITICAL", package="zlib"),
@@ -1042,25 +1196,58 @@ async def test_batches_share_one_subject_and_respect_max_active(database, fleet_
         ("host", "c.example.org", host),
     ]
 
-    fleet_settings(fleet_max_active=2)
-    assert [b["assessment_ids"] for b in await security_fleet_assess.due_batches()] == [img[:25], img[25:]]
-    async with database.begin() as conn:
-        workspace = (
-            await conn.execute(text("INSERT INTO agent_workspaces (name) VALUES ('w') RETURNING id"))
-        ).scalar_one()
-        for kind, status in [
-            ("security-fleet", "running"),
-            ("security-fleet", "succeeded"),
-            ("security-analysis", "running"),
-        ]:
-            await conn.execute(
-                text("INSERT INTO agent_sessions (workspace_id, status, trigger_kind) VALUES (:w, :s, :k)"),
-                {"w": workspace, "s": status, "k": kind},
-            )
-    assert [b["assessment_ids"] for b in await security_fleet_assess.due_batches()] == [img[:25]]
+    async def add_sessions(*sessions):
+        async with database.begin() as conn:
+            workspace = (
+                await conn.execute(
+                    text("INSERT INTO agent_workspaces (name) VALUES (:n) RETURNING id"), {"n": str(sessions)}
+                )
+            ).scalar_one()
+            for kind, status in sessions:
+                await conn.execute(
+                    text("INSERT INTO agent_sessions (workspace_id, status, trigger_kind) VALUES (:w, :s, :k)"),
+                    {"w": workspace, "s": status, "k": kind},
+                )
+
+    async def due():
+        return [b["assessment_ids"] for b in await security_fleet_assess.due_batches()]
+
+    def ceiling(limit):
+        controls.current.return_value = controls.Controls(max_parallel_override=limit)
+
+    # The core has no local budget. Use the same heartbeat and overrides as the controls page.
+    worker = worker_control.status.return_value
+    worker_control.status.return_value = None
+    assert await due() == []
+    resources = worker_control.Resources(session_memory_mb=3072, budget_mb=6144)
+    worker_control.status.return_value = replace(worker, resources=resources)
+    assert await due() == [img[:25], img[25:]]
+    controls.current.return_value = controls.Controls(max_parallel_override=3, session_memory_override=1536)
+    assert await due() == [img[:25], img[25:], img2]
+    worker_control.status.return_value = worker
+
+    # Sessions that run or ended, and waiting sessions of other kinds, hold no batch back.
+    ceiling(3)
+    await add_sessions(
+        ("security-fleet", "running"),
+        ("security-fleet", "paused"),
+        ("security-fleet", "succeeded"),
+        ("security-analysis", "queued"),
+    )
+    assert await due() == [img[:25], img[25:], img2]
+
+    # Each waiting fleet session takes one place; the pairs left over stay due.
+    await add_sessions(("security-fleet", "queued"))
+    assert await due() == [img[:25], img[25:]]
+    await add_sessions(("security-fleet", "queued"), ("security-fleet", "queued"))
+    assert await due() == []
+    ceiling(4)
+    assert await due() == [img[:25]]
+    ceiling(0)
+    assert await due() == []
+    ceiling(10)
 
     # Only queued rows and rows that failed more than six hours ago are due.
-    fleet_settings(fleet_max_active=20)
     async with database.begin() as conn:
         await conn.execute(
             text("UPDATE security_fleet_assessments SET status = 'rated' WHERE id = ANY(:ids)"), {"ids": img}
@@ -1080,15 +1267,13 @@ async def test_batches_share_one_subject_and_respect_max_active(database, fleet_
             {"id": img2[1]},
         )
     assert [b["assessment_ids"] for b in await security_fleet_assess.due_batches()] == [img2[:1], host]
-    fleet_settings(fleet_max_active=0)
-    assert await security_fleet_assess.due_batches() == []
 
 
 async def test_queue_batch_uses_registered_repository_or_none(database, fleet_settings):
     hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG2), ok("c.example.org", packages={"zlib": "1.0"})]
     images = [{"image_id": IMG, "scan": "scanned", "repositories": ["registry.example.org/other/app"]}]
     await security_fleet.ingest_inventory(snapshot(hosts, images=images + scanned(IMG2)), "t")
-    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"), vuln("CVE-2026-0002", "HIGH", package="openssl"))
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"), vuln("CVE-2026-0002", "CRITICAL", package="openssl"))
     await report(IMG2, vuln("CVE-2026-0003", "CRITICAL"))
     await report("c.example.org", vuln("CVE-2026-0004", "CRITICAL", package="zlib"), kind="host")
     await register_repository(database, IMG, branch="stable", command="make check")
@@ -1108,7 +1293,7 @@ async def test_queue_batch_uses_registered_repository_or_none(database, fleet_se
             True,
             False,
         )
-        assert (session.priority, session.priority_reason) == (75, "Fleet security assessment")
+        assert (session.priority, session.priority_reason) == (90, "Critical fleet security assessment")
         assert session.created_by == session.workspace_by == "LogosOSSAgent (security)"
         assert session.workspace_name == f"security-fleet-{session.id}" and session.ephemeral
         assert session.task.startswith(security_fleet_assess.FLEET_ANALYZE + "\nEvidence snapshot:\n")
@@ -1164,7 +1349,7 @@ async def test_queue_batch_uses_registered_repository_or_none(database, fleet_se
 async def test_reconcile_records_rating_and_fingerprint(database, fleet_settings, tmp_path):
     hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG)]
     await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG)), "t")
-    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"), vuln("CVE-2026-0002", "HIGH", package="openssl"))
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"), vuln("CVE-2026-0002", "CRITICAL", package="openssl"))
     await security_fleet.sync_assessments()
     await queue_all()
     rows = await assessments(database)
@@ -1637,3 +1822,537 @@ async def test_whitespace_only_answer_or_reason_is_rejected(database):
         main.app.dependency_overrides.clear()
     row = (await assessments(database))["CVE-2026-0001"]
     assert (row.answers, row.override) == ([], None) and await events_of(database) == []
+
+
+# --- exposure evidence ---
+
+FIREWALL = {
+    "active": True,
+    "default_incoming": "deny",
+    "filters_published_ports": False,
+    "rules": [{"action": "allow", "protocol": "tcp", "port": "443"}],
+}
+
+
+def exposed(networks_db=("app_default",), **extra):
+    """A host whose database publishes nothing and shares a network with the web app only."""
+    return vm(
+        "a.example.org",
+        coverage="ok",
+        containers=[
+            {"name": "app-db-1", "image_id": IMG, "published_ports": [], "networks": list(networks_db)},
+            {
+                "name": "app-web-1",
+                "image_id": IMG2,
+                "published_ports": [{"container_port": 3000, "host_port": 443}],
+                "networks": ["proxy", "app_default"],
+            },
+            {"name": "edge-1", "image_id": IMG3, "networks": ["proxy"]},
+            {"name": "legacy-1", "image_id": IMG4},
+        ],
+        **extra,
+    )
+
+
+async def container_rows(engine):
+    async with engine.connect() as conn:
+        rows = await conn.execute(text("SELECT name, published_ports, networks FROM security_fleet_containers"))
+        return {r.name: (r.published_ports, r.networks) for r in rows}
+
+
+async def test_unreported_exposure_is_sql_null_and_reported_is_kept(database):
+    await security_fleet.ingest_inventory(snapshot([exposed(firewall=FIREWALL)]), "t")
+    rows = await container_rows(database)
+    assert rows["legacy-1"] == (None, None)
+    assert rows["app-db-1"] == ([], ["app_default"])
+    assert rows["app-web-1"] == (
+        [{"container_port": 3000, "protocol": "tcp", "host_ip": None, "host_port": 443}],
+        ["app_default", "proxy"],
+    )
+    async with database.connect() as conn:
+        facts = (await conn.execute(text("SELECT facts FROM security_fleet_hosts"))).scalar_one()
+    assert facts["firewall"]["rules"] == [
+        {"direction": "in", "action": "allow", "protocol": "tcp", "port": "443", "source": "any", "destination": "any"}
+    ]
+
+
+async def test_host_without_firewall_has_no_firewall_fact(database):
+    await security_fleet.ingest_inventory(snapshot([vm("a.example.org")]), "t")
+    async with database.connect() as conn:
+        facts = (await conn.execute(text("SELECT facts FROM security_fleet_hosts"))).scalar_one()
+    assert "firewall" not in facts
+
+
+async def test_same_exposure_in_another_order_is_unchanged(database):
+    await security_fleet.ingest_inventory(snapshot([exposed(firewall=FIREWALL)]), "t")
+    before = await host_rows(database)
+    reordered = exposed(firewall=FIREWALL)
+    reordered["containers"][1]["networks"] = ["app_default", "proxy", "proxy"]
+    result = await security_fleet.ingest_inventory(snapshot([reordered], at=T0 + timedelta(hours=1)), "t")
+    assert result["updated"] == 0
+    assert (await host_rows(database))["a.example.org"].updated_at == before["a.example.org"].updated_at
+
+
+async def test_exposure_reaches_the_evidence_with_peers(database):
+    images = scanned(IMG, IMG2, IMG3, IMG4)
+    await security_fleet.ingest_inventory(snapshot([exposed(firewall=FIREWALL)], images=images), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL", package="postgresql"))
+    await report(IMG4, vuln("CVE-2026-0002", "CRITICAL", package="legacy"))
+
+    evidence = await pair_evidence("CVE-2026-0001", "postgresql", "1.0")
+    [host] = evidence["subjects"][0]["hosts"]
+    assert host["firewall"]["filters_published_ports"] is False
+    assert host["containers"] == [
+        {
+            "name": "app-db-1",
+            "image_ref": None,
+            "compose_project": None,
+            "compose_service": None,
+            "published_ports": [],
+            "networks": [{"name": "app_default", "peers": ["app-web-1"], "unknown_peers": 1}],
+        }
+    ]
+    legacy = (await pair_evidence("CVE-2026-0002", "legacy", "1.0"))["subjects"][0]["hosts"][0]["containers"][0]
+    assert "published_ports" not in legacy and "networks" not in legacy
+
+
+async def test_evidence_without_exposure_has_no_exposure_keys(database):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    [host] = (await pair_evidence("CVE-2026-0001", "libc", "1.0"))["subjects"][0]["hosts"]
+    assert set(host) == {"key", "kind", "groups", "os", "kernel", "containers"}
+    assert set(host["containers"][0]) == {"name", "image_ref", "compose_project", "compose_service"}
+
+
+async def test_swapped_overlapping_firewall_rules_requeue_the_pair_and_clear_its_override(database):
+    deny = {"action": "deny", "protocol": "tcp", "port": "5432"}
+    allow = {"action": "allow"}
+    blocked = {"active": True, "default_incoming": "deny", "filters_published_ports": True, "rules": [deny, allow]}
+    await security_fleet.ingest_inventory(snapshot([exposed(firewall=blocked)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await security_fleet.sync_assessments()
+    override = {"rating": "low", "reason": "The firewall drops the database port.", "by": "admin"}
+    await rate(database, "CVE-2026-0001", "urgent", override)
+    before = (await assessments(database))["CVE-2026-0001"]
+
+    opened = {**blocked, "rules": [allow, deny]}
+    await security_fleet.ingest_inventory(snapshot([exposed(firewall=opened)], at=T0 + timedelta(hours=1)), "t")
+    assert await security_fleet.sync_assessments() == 1
+
+    after = (await assessments(database))["CVE-2026-0001"]
+    assert after.evidence_fingerprint != before.evidence_fingerprint
+    assert (after.status, after.override) == ("queued", None)
+    assert [(e.status, e.detail["override"]) for e in await events_of(database)] == [("override_cleared", override)]
+    [host] = (await pair_evidence("CVE-2026-0001", "libc", "1.0"))["subjects"][0]["hosts"]
+    assert [rule["action"] for rule in host["firewall"]["rules"]] == ["allow", "deny"]
+
+
+async def test_omitted_firewall_rules_stay_unknown_and_differ_from_none(database):
+    unknown = {"active": True, "default_incoming": "deny"}
+    await security_fleet.ingest_inventory(snapshot([exposed(firewall=unknown)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    async with database.connect() as conn:
+        facts = (await conn.execute(text("SELECT facts FROM security_fleet_hosts"))).scalar_one()
+    assert "rules" in facts["firewall"] and facts["firewall"]["rules"] is None
+    [host] = (await pair_evidence("CVE-2026-0001", "libc", "1.0"))["subjects"][0]["hosts"]
+    assert host["firewall"]["rules"] is None
+    await security_fleet.sync_assessments()
+    await rate(database, "CVE-2026-0001", "unconfirmed")
+
+    none = {**unknown, "rules": []}
+    await security_fleet.ingest_inventory(snapshot([exposed(firewall=none)], at=T0 + timedelta(hours=1)), "t")
+    assert await security_fleet.sync_assessments() == 1
+    [host] = (await pair_evidence("CVE-2026-0001", "libc", "1.0"))["subjects"][0]["hosts"]
+    assert host["firewall"]["rules"] == []
+
+
+async def test_unknown_networks_mark_peers_incomplete_until_reported_empty(database):
+    def isolated(other_networks):
+        other = {"name": "batch-1", "image_id": IMG2}
+        if other_networks is not None:
+            other["networks"] = other_networks
+        db = {"name": "app-db-1", "image_id": IMG, "published_ports": [], "networks": ["app"]}
+        return vm("a.example.org", coverage="ok", containers=[db, other])
+
+    await security_fleet.ingest_inventory(snapshot([isolated(None)], images=scanned(IMG, IMG2)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await security_fleet.sync_assessments()
+    await rate(database, "CVE-2026-0001", "unconfirmed")
+    [db] = (await pair_evidence("CVE-2026-0001", "libc", "1.0"))["subjects"][0]["hosts"][0]["containers"]
+    assert db["networks"] == [{"name": "app", "peers": [], "unknown_peers": 1}]
+
+    await security_fleet.ingest_inventory(snapshot([isolated([])], at=T0 + timedelta(hours=1)), "t")
+    assert await security_fleet.sync_assessments() == 1
+    [db] = (await pair_evidence("CVE-2026-0001", "libc", "1.0"))["subjects"][0]["hosts"][0]["containers"]
+    assert db["networks"] == [{"name": "app", "peers": []}]
+
+
+async def test_reported_exposure_requeues_the_pair_and_new_peers_do_too(database):
+    bare = exposed()
+    for item in bare["containers"]:
+        item.pop("published_ports", None)
+        item.pop("networks", None)
+    await security_fleet.ingest_inventory(snapshot([bare], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await security_fleet.sync_assessments()
+    await rate(database, "CVE-2026-0001", "urgent")
+
+    await security_fleet.ingest_inventory(snapshot([exposed()], at=T0 + timedelta(hours=1)), "t")
+    assert await security_fleet.sync_assessments() == 1
+    await rate(database, "CVE-2026-0001", "low")
+
+    joined = exposed()
+    joined["containers"].append({"name": "app-worker-1", "image_id": IMG3, "networks": ["app_default"]})
+    await security_fleet.ingest_inventory(snapshot([joined], at=T0 + timedelta(hours=2)), "t")
+    assert await security_fleet.sync_assessments() == 1
+    evidence = await pair_evidence("CVE-2026-0001", "libc", "1.0")
+    networks = evidence["subjects"][0]["hosts"][0]["containers"][0]["networks"]
+    assert networks == [{"name": "app_default", "peers": ["app-web-1", "app-worker-1"], "unknown_peers": 1}]
+
+
+# --- standing facts ---
+
+from app import security_fleet_notes  # noqa: E402
+from app.security_fleet_models import NoteInput  # noqa: E402
+
+NOTE = "The database publishes no port and only the application connects."
+
+
+async def test_note_schema_enforces_a_coherent_scope(database):
+    insert = (
+        "INSERT INTO security_fleet_notes ({columns}, fact, created_by, updated_by) VALUES ({values}, 'f', 'a', 'a')"
+    )
+    for columns, values in (
+        ("compose_service", "'db'"),
+        ("group_name", "'cluster'"),
+        ("host_key, compose_service", "'a.example.org', 'db'"),
+    ):
+        await rejected(database, insert.format(columns=columns, values=values))
+
+
+async def test_notes_reach_the_evidence_of_matching_pairs_only(database):
+    hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG2)]
+    await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG, IMG2)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await report(IMG2, vuln("CVE-2026-0002", "CRITICAL"))
+    await security_fleet.sync_assessments()
+    override = {"rating": "low", "reason": "Mitigated by the edge proxy configuration.", "by": "admin"}
+    await rate(database, "CVE-2026-0001", "urgent", override)
+    await rate(database, "CVE-2026-0002", "urgent")
+    before = await assessments(database)
+
+    created = await security_fleet_notes.create(NoteInput(host="A.example.org", fact=NOTE), "admin")
+    assert (created["host"], created["created_by"], created["updated_by"]) == ("a.example.org", "admin", "admin")
+    assert created["hosts"] == ["a.example.org"]
+
+    after = await assessments(database)
+    assert after["CVE-2026-0001"].status == "queued" and after["CVE-2026-0001"].override is None
+    assert after["CVE-2026-0002"].evidence_fingerprint == before["CVE-2026-0002"].evidence_fingerprint
+    assert after["CVE-2026-0002"].status == "rated"
+    evidence = await pair_evidence("CVE-2026-0001", "libc", "1.0")
+    assert evidence["notes"] == [
+        {"id": created["id"], "fact": NOTE, "scope": {"host": "a.example.org"}, "hosts": ["a.example.org"]}
+    ]
+    assert "notes" not in await pair_evidence("CVE-2026-0002", "libc", "1.0")
+
+
+async def test_editing_and_deleting_a_note_requeue_its_pairs(database):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await security_fleet.sync_assessments()
+    await rate(database, "CVE-2026-0001", "urgent")
+    original = (await assessments(database))["CVE-2026-0001"].evidence_fingerprint
+
+    note = await security_fleet_notes.create(NoteInput(image="registry.example.org/app0:2", fact=NOTE), "admin")
+    assert note["image"] == "registry.example.org/app0"
+    with_note = (await assessments(database))["CVE-2026-0001"].evidence_fingerprint
+    assert with_note != original
+    await rate(database, "CVE-2026-0001", "low")
+
+    edited = await security_fleet_notes.update(
+        note["id"], NoteInput(image="registry.example.org/app0", fact=NOTE + " Checked."), "second"
+    )
+    assert (edited["created_by"], edited["updated_by"]) == ("admin", "second")
+    row = (await assessments(database))["CVE-2026-0001"]
+    assert row.status == "queued" and row.evidence_fingerprint not in (original, with_note)
+
+    assert await security_fleet_notes.delete(note["id"]) is True
+    assert (await assessments(database))["CVE-2026-0001"].evidence_fingerprint == original
+    assert await security_fleet_notes.delete(note["id"]) is False
+    assert await security_fleet_notes.update(note["id"], NoteInput(host="a.example.org", fact=NOTE), "x") is None
+
+
+async def test_note_listing_shows_the_hosts_each_note_matches(database):
+    hosts = [
+        ok("a.example.org", IMG, groups={"cluster": "cluster-a"}),
+        ok("b.example.org", groups={"cluster": "cluster-b"}),
+        ok("gone.example.org", IMG),
+    ]
+    await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG)), "t")
+    await security_fleet.ingest_inventory(snapshot(hosts[:2], at=T0 + timedelta(hours=1)), "t")
+    for body in (
+        NoteInput(group_name="cluster", group_value="cluster-b", fact=NOTE),
+        NoteInput(image="registry.example.org/app0", fact=NOTE),
+        NoteInput(compose_project="nowhere", fact=NOTE),
+    ):
+        await security_fleet_notes.create(body, "admin")
+    listing = await security_fleet_notes.listing()
+    assert [n["hosts"] for n in listing] == [["b.example.org"], ["a.example.org"], []]
+
+
+async def test_note_limit(database, monkeypatch):
+    monkeypatch.setattr(security_fleet_notes, "MAX_NOTES", 1)
+    await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE), "admin")
+    with pytest.raises(security_fleet_notes.TooManyNotes):
+        await security_fleet_notes.create(NoteInput(host="b.example.org", fact=NOTE), "admin")
+
+
+async def test_note_routes(database):
+    admin = auth.Principal("admin-subject", "admin", frozenset({"logos_admin"}))
+    main.app.dependency_overrides[auth.current_principal] = lambda: admin
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            created = await client.post("/security/fleet/notes", json={"compose_project": "app", "fact": NOTE})
+            assert created.status_code == 201 and created.json()["created_by"] == "admin"
+            note_id = created.json()["id"]
+            assert (await client.post("/security/fleet/notes", json={"fact": NOTE})).status_code == 422
+            changed = await client.put(f"/security/fleet/notes/{note_id}", json={"host": "a.example.org", "fact": NOTE})
+            assert changed.json()["host"] == "a.example.org" and changed.json()["compose_project"] is None
+            assert changed.json()["hosts"] == []
+            listing = (await client.get("/security/fleet/notes")).json()
+            assert [(n["id"], n["hosts"]) for n in listing] == [(note_id, [])]
+            assert (
+                await client.put("/security/fleet/notes/999", json={"host": "a.example.org", "fact": NOTE})
+            ).status_code == 404
+            assert (await client.delete(f"/security/fleet/notes/{note_id}")).status_code == 200
+            assert (await client.delete(f"/security/fleet/notes/{note_id}")).status_code == 404
+    finally:
+        main.app.dependency_overrides.clear()
+
+
+async def test_container_scoped_note_never_reaches_host_package_pairs(database):
+    host = ok("a.example.org", IMG, packages={"openssl": "3.0.0"})
+    await security_fleet.ingest_inventory(snapshot([host], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await report("a.example.org", vuln("CVE-2026-0002", "CRITICAL", package="openssl", installed="3.0.0"), kind="host")
+    await security_fleet_notes.create(NoteInput(image="registry.example.org/app0", fact=NOTE), "admin")
+    assert [n["scope"] for n in (await pair_evidence("CVE-2026-0001", "libc", "1.0"))["notes"]] == [
+        {"image": "registry.example.org/app0"}
+    ]
+    assert "notes" not in await pair_evidence("CVE-2026-0002", "openssl", "3.0.0")
+
+
+async def test_note_is_kept_and_returned_when_the_sync_after_it_fails(database, monkeypatch, caplog):
+    async def broken():
+        raise RuntimeError("sync failed")
+
+    monkeypatch.setattr(security_fleet, "sync_assessments", broken)
+    with caplog.at_level("ERROR", logger="app.security_fleet_notes"):
+        created = await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE), "admin")
+    assert created["fact"] == NOTE
+    assert [n["id"] for n in await security_fleet_notes.listing()] == [created["id"]]
+    assert "next security poll" in caplog.text
+
+
+async def test_facts_on_one_host_stay_within_the_budget(database, monkeypatch):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    monkeypatch.setattr(security_fleet_notes, "HOST_BUDGET", 2 * len(NOTE.encode()) + 10)
+    first = await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE), "admin")
+    await security_fleet_notes.create(NoteInput(compose_project="nowhere", fact=NOTE), "admin")
+    await security_fleet_notes.create(NoteInput(image="registry.example.org/app0", fact=NOTE), "admin")
+    third = NoteInput(group_name="cluster", group_value="none", host="a.example.org", fact=NOTE)
+    with pytest.raises(security_fleet_notes.OverBudget, match="a.example.org"):
+        await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE), "admin")
+    longer = NoteInput(host="a.example.org", fact=NOTE + " " + "x" * 20)
+    with pytest.raises(security_fleet_notes.OverBudget):
+        await security_fleet_notes.update(first["id"], longer, "admin")
+    # A scope that matches no present host adds nothing to a host's load.
+    await security_fleet_notes.create(third, "admin")
+    # Rejected changes are rolled back.
+    assert [n["fact"] for n in await security_fleet_notes.listing()] == [NOTE] * 4
+
+
+async def test_notes_beyond_the_task_cap_are_left_out_largest_first(database, fleet_settings, monkeypatch):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    monkeypatch.setattr(security_fleet_notes, "HOST_BUDGET", 100_000)
+    small = "Only the application connects to this database container."
+    large = "L" * 1_900 + " Only the application connects to this database."
+    for fact in (small, large, small + " Checked twice."):
+        await security_fleet_notes.create(NoteInput(host="a.example.org", fact=fact), "admin")
+    # Room for the pair and both small notes, but not for the large one as well.
+    monkeypatch.setattr(security_fleet_assess, "TASK_LIMIT", len(security_fleet_assess.FLEET_ANALYZE) + 2_000)
+    await queue_all()
+    row = (await assessments(database))["CVE-2026-0001"]
+    assert row.status == "analyzing"
+    # The claim fingerprints the whole evidence, so the pair is not queued again for the left-out note.
+    assert row.claimed_fingerprint == row.evidence_fingerprint
+    (session,) = await fleet_sessions(database)
+    assert len(session.task.encode()) <= security_fleet_assess.TASK_LIMIT
+    snapshot_part = json.loads(session.task.split(security_fleet_assess.SNAPSHOT)[1])
+    assert [n["fact"] for n in snapshot_part["notes"]] == [small, small + " Checked twice."]
+    assert snapshot_part["assessments"][0]["omitted_notes"] == 1
+    assert (row.id, "analyzing", {"session_id": session.id, "omitted_notes": 1}) in await fleet_events(database)
+
+
+async def test_a_host_over_the_budget_blocks_only_changes_that_add_to_it(database, monkeypatch):
+    await security_fleet.ingest_inventory(
+        snapshot([ok("a.example.org", IMG), ok("b.example.org")], images=scanned(IMG)), "t"
+    )
+    first = await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE + " " + "x" * 40), "admin")
+    await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE), "admin")
+    # The budget shrinks below what a.example.org already holds.
+    monkeypatch.setattr(security_fleet_notes, "HOST_BUDGET", len(NOTE.encode()) + 10)
+    assert (await security_fleet_notes.create(NoteInput(host="b.example.org", fact=NOTE), "admin"))["hosts"] == [
+        "b.example.org"
+    ]
+    shorter = await security_fleet_notes.update(first["id"], NoteInput(host="a.example.org", fact=NOTE + " x"), "admin")
+    assert shorter["fact"] == NOTE + " x"
+    with pytest.raises(security_fleet_notes.OverBudget, match="a.example.org"):
+        await security_fleet_notes.update(first["id"], NoteInput(host="a.example.org", fact=NOTE + " xx"), "admin")
+    with pytest.raises(security_fleet_notes.OverBudget, match="a.example.org"):
+        await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE + " Again."), "admin")
+
+
+# The fleet configuration repository: the security ingest team's single linked repository with a key.
+
+from app import security_fleet_config  # noqa: E402
+
+CONFIG_SLUG = "example-org/fleet-config"
+CONFIG_URL = "https://github.com/example-org/fleet-config.git"
+
+
+async def link_repository(conn, team=3, slug=CONFIG_SLUG, key="encrypted", revoked=False) -> int:
+    link_id = (
+        await conn.execute(
+            text("""INSERT INTO team_repositories (team_id, repo_url, repo_slug)
+                    VALUES (:team, :url, :slug) RETURNING id"""),
+            {"team": team, "url": f"https://github.com/{slug}.git", "slug": slug},
+        )
+    ).scalar_one()
+    if key is not None:
+        await conn.execute(
+            text("""INSERT INTO team_repository_credentials (team_repository_id, encrypted_private_key, revoked_at)
+                    VALUES (:id, :key, CASE WHEN :revoked THEN now() END)"""),
+            {"id": link_id, "key": key, "revoked": revoked},
+        )
+    return link_id
+
+
+def ingest_team(monkeypatch, team):
+    monkeypatch.setattr(
+        security_fleet_config,
+        "settings",
+        replace(security_fleet_config.settings, security_ingest_team_id=team),
+    )
+
+
+@pytest.mark.parametrize(
+    "links,key,revoked,reason",
+    [
+        (0, "encrypted", False, "no_link"),
+        (2, "encrypted", False, "several_links"),
+        (1, None, False, "no_key"),
+        (1, "", False, "no_key"),
+        (1, "encrypted", True, "no_key"),
+    ],
+)
+async def test_configuration_link_names_why_there_is_none(database, monkeypatch, links, key, revoked, reason):
+    ingest_team(monkeypatch, 3)
+    async with database.begin() as conn:
+        await link_repository(conn, team=4, slug="example-org/other")
+        for number in range(links):
+            await link_repository(conn, slug=f"{CONFIG_SLUG}-{number}", key=key, revoked=revoked)
+        assert await security_fleet_config.configuration_link(conn) == {"link": None, "reason": reason}
+
+
+async def test_configuration_link_is_the_ingest_teams_single_keyed_link(database, monkeypatch):
+    ingest_team(monkeypatch, 3)
+    async with database.begin() as conn:
+        await link_repository(conn, team=4, slug="example-org/other")
+        link_id = await link_repository(conn)
+        assert await security_fleet_config.configuration_link(conn) == {
+            "link": {"id": link_id, "repo_slug": CONFIG_SLUG, "repo_url": CONFIG_URL, "branch": "main"},
+            "reason": None,
+        }
+
+
+async def test_configuration_link_without_an_ingest_team(database, monkeypatch):
+    ingest_team(monkeypatch, None)
+    async with database.begin() as conn:
+        await link_repository(conn)
+        assert await security_fleet_config.configuration_link(conn) == {"link": None, "reason": "no_ingest_team"}
+
+
+async def test_fleet_overview_states_the_configuration_repository(database, monkeypatch):
+    ingest_team(monkeypatch, 3)
+    async with database.begin() as conn:
+        await link_repository(conn)
+    view = await security_fleet_views.overview()
+    assert view["configuration_repository"] == {"repo_slug": CONFIG_SLUG, "branch": "main"}
+    assert view["configuration_reason"] is None
+    ingest_team(monkeypatch, None)
+    view = await security_fleet_views.overview()
+    assert (view["configuration_repository"], view["configuration_reason"]) == (None, "no_ingest_team")
+
+
+def task_snapshot(session) -> dict:
+    return json.loads(session.task.split(security_fleet_assess.SNAPSHOT, 1)[1])
+
+
+async def queued_sessions(engine) -> list:
+    await queue_all()
+    return await fleet_sessions(engine)
+
+
+async def three_batches(engine):
+    """An image with its own repository, an image without one, and a host package, each due."""
+    hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG2), ok("c.example.org", packages={"zlib": "1.0"})]
+    await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG, IMG2)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await report(IMG2, vuln("CVE-2026-0003", "CRITICAL"))
+    await report("c.example.org", vuln("CVE-2026-0004", "CRITICAL", package="zlib"), kind="host")
+    await register_repository(engine, IMG, slug="example-org/image-source")
+    await security_fleet.sync_assessments()
+
+
+async def test_batches_without_a_repository_get_the_configuration_checkout(database, fleet_settings, monkeypatch):
+    ingest_team(monkeypatch, 3)
+    async with database.begin() as conn:
+        link_id = await link_repository(conn)
+        await conn.execute(text("UPDATE team_repositories SET branch = 'production' WHERE id = :id"), {"id": link_id})
+    await three_batches(database)
+    own, without, host = await queued_sessions(database)
+    assert (own.repo_slug, own.team_repository_id) == ("example-org/image-source", None)
+    assert task_snapshot(own)["checkout_kind"] == "image_source"
+    assert not own.trigger_ref.endswith(":configuration")
+    for session in (without, host):
+        assert (session.repo_url, session.repo_slug, session.team_repository_id) == (CONFIG_URL, CONFIG_SLUG, link_id)
+        # Survives the link being deleted, which sets team_repository_id to NULL.
+        assert session.trigger_ref == f"security-fleet:{session.trigger_ref.split(':')[1]}:{session.id}:configuration"
+        assert session.no_push and session.verification_command is None and session.base_branch == "production"
+        assert task_snapshot(session)["checkout"] == CONFIG_SLUG
+        assert task_snapshot(session)["checkout_kind"] == "deployment_configuration"
+
+
+async def test_no_configuration_link_means_no_checkout(database, fleet_settings, monkeypatch):
+    ingest_team(monkeypatch, 3)
+    await three_batches(database)
+    own, without, host = await queued_sessions(database)
+    assert task_snapshot(own)["checkout_kind"] == "image_source"
+    for session in (without, host):
+        assert (session.repo_url, session.team_repository_id) == (None, None)
+        assert (task_snapshot(session)["checkout"], task_snapshot(session)["checkout_kind"]) == (None, None)
+
+
+async def test_the_configuration_repository_is_not_evidence(database, fleet_settings, monkeypatch):
+    ingest_team(monkeypatch, 3)
+    await three_batches(database)
+    without_link = {row.id: row.evidence_fingerprint for row in (await assessments(database)).values()}
+    async with database.begin() as conn:
+        await link_repository(conn)
+    await security_fleet.sync_assessments()
+    await queued_sessions(database)
+    claimed = await assessments(database)
+    assert {row.id: row.claimed_fingerprint for row in claimed.values()} == without_link
+    assert {row.id: row.evidence_fingerprint for row in claimed.values()} == without_link

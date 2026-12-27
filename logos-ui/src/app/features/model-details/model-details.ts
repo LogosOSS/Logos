@@ -30,6 +30,7 @@ import { combineLatest, firstValueFrom, Subscription } from 'rxjs';
 
 import { ModelManagementService } from '../../core/services/model-management.service';
 import { Model } from '../../shared/models/model.model';
+import { formatBenchmarkDuration } from '../../shared/utils/benchmark-duration';
 import { ModelProviderPrices } from '../../shared/models/model-price.model';
 import {
   GuideLlmStatusDistributionSummary,
@@ -52,6 +53,7 @@ import {
   benchmarkConfigurationRows,
   servingCommand,
 } from './benchmark-configuration';
+import { CopyButton } from '../../shared/components/copy-button/copy-button';
 
 
 // ==========================================================================
@@ -682,6 +684,7 @@ const GENERIC_CALIBRATION_ERROR_DETAIL_MAX_LINES = 80;
   standalone: true,
 
   imports: [
+    CopyButton,
     RouterLink,
     NgClass,
     NgTemplateOutlet,
@@ -742,19 +745,6 @@ export class ModelDetails implements OnInit, OnDestroy {
 
   readonly selectedLogProviderId = signal<number | null>(null);
 
-  private readonly logCopyResult =
-    signal<{ providerId: number; ok: boolean } | null>(null);
-  private logCopiedResetTimer: ReturnType<typeof setTimeout> | null = null;
-
-  readonly logCopied = computed(() => {
-    const result = this.logCopyResult();
-    return result !== null && result.ok && result.providerId === this.selectedLogProviderId();
-  });
-
-  readonly logCopyFailed = computed(() => {
-    const result = this.logCopyResult();
-    return result !== null && !result.ok && result.providerId === this.selectedLogProviderId();
-  });
 
   readonly downloadingLog = signal(false);
   readonly downloadLogError = signal<string | null>(null);
@@ -784,13 +774,14 @@ export class ModelDetails implements OnInit, OnDestroy {
   private performanceRequestVersion = 0;
   readonly performanceError = signal(false);
   readonly deployedPairs = computed(() => this.benchmarkPairs().filter(pair => pair.provider_type === 'logosnode'));
-  readonly selectedOverviewPairId = signal<number | null>(null);
+  protected readonly overviewProviderId = signal<number | null>(null);
   readonly overviewPair = computed(() => {
     const pairs = this.deployedPairs();
+    const providerId = this.overviewProviderId();
+    if (providerId !== null) return pairs.find(pair => pair.provider_id === providerId);
     const runs = this.performance();
     const linkedPairId = runs.find(run => run.id === this.linkedBenchmarkId())?.model_provider_id;
-    const selected = pairs.find(pair => pair.model_provider_id === this.selectedOverviewPairId())
-      ?? pairs.find(pair => pair.model_provider_id === linkedPairId);
+    const selected = pairs.find(pair => pair.model_provider_id === linkedPairId);
     if (selected) return selected;
 
     const measured = new Set(runs.map(run => run.model_provider_id));
@@ -800,28 +791,23 @@ export class ModelDetails implements OnInit, OnDestroy {
       ?? pairs.find(pair => measured.has(pair.model_provider_id))
       ?? pairs[0];
   });
+  protected readonly overviewWorkerMissing = computed(() => this.overviewProviderId() !== null && !this.overviewPair());
   readonly overviewTimelineRuns = computed(() => {
+    if (this.overviewWorkerMissing()) return [];
     const pair = this.overviewPair();
     return pair ? this.performance().filter(run => run.model_provider_id === pair.model_provider_id) : this.performance();
   });
-  readonly selectedNightlyPairId = signal<number | null>(null);
   private readonly nightlyWorkers = viewChildren(NightlyBenchmarks);
-  readonly selectedNightlyWorker = computed(() => {
-    const pairId = this.selectedNightlyPairId();
-    return this.nightlyWorkers().find(worker => worker.pairId === pairId);
-  });
-  private readonly deployedConfiguration = viewChild(DeployedConfiguration);
+  readonly selectedNightlyWorker = computed(() => this.nightlyWorkers().find(worker => worker.selected()));
+  protected readonly deployedConfiguration = viewChild(DeployedConfiguration);
   readonly deployedBenchmarkIds = computed(() => {
     const run = this.deployedConfiguration()?.deployedRun();
     return new Set(run ? [run.id] : []);
   });
-  readonly timelineDeploymentNote = computed(() => {
-    const configuration = this.deployedConfiguration();
-    const live = configuration?.deployment();
-    if (!live?.available || live.maintenance || live.mixed_configuration || this.deployedBenchmarkIds().size) return null;
-    return configuration?.hasUnreportedBatchingLimit()
-      ? 'Live benchmark unverified · Batching limit not reported'
-      : 'Live benchmark unverified';
+  readonly linkedRunAdoptionId = computed(() => {
+    const run = this.performance().find(row => row.id === this.linkedBenchmarkId());
+    return this.nightlyWorkers().find(worker => worker.state() && worker.pairId === run?.model_provider_id)
+      ?.state()?.optimizer?.production_adoption?.benchmark_id ?? null;
   });
   readonly performanceViews = [
     { id: 'results', label: 'Overview', icon: 'pi-chart-line' },
@@ -906,6 +892,16 @@ export class ModelDetails implements OnInit, OnDestroy {
     setTimeout(() => document.getElementById('benchmark-setup')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   }
 
+  selectOverviewWorker(providerId: number): void {
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { tab: 'performance', worker: providerId },
+      queryParamsHandling: 'merge',
+      preserveFragment: true,
+      replaceUrl: true,
+    });
+  }
+
   closeLinkedBenchmark(): void {
     if (!this.route.snapshot.queryParamMap.has('benchmark')) return;
     void this.router.navigate([], {
@@ -915,10 +911,6 @@ export class ModelDetails implements OnInit, OnDestroy {
       preserveFragment: true,
       replaceUrl: true,
     });
-  }
-
-  toggleNightlyWorker(pairId: number): void {
-    this.selectedNightlyPairId.update(current => current === pairId ? null : pairId);
   }
 
   updateBenchmarkSettings(settings: BenchmarkSettings): void {
@@ -1277,15 +1269,15 @@ export class ModelDetails implements OnInit, OnDestroy {
       const tab = (requestedTab === 'delays' || requestedTab === 'improvement' ? 'performance' : requestedTab) as ModelDetailsTab | null;
       const benchmark = Number(query.get('benchmark'));
       const linked = Number.isSafeInteger(benchmark) && benchmark > 0 ? benchmark : null;
+      const worker = Number(query.get('worker'));
+      // Keep the worker behind a benchmark dialog when opening or closing a legacy link.
+      const previousWorker = !modelChanged && linked !== this.linkedBenchmarkId()
+        ? this.overviewPair()?.provider_id : null;
+      this.overviewProviderId.set(Number.isSafeInteger(worker) && worker > 0 ? worker : previousWorker ?? null);
       if (modelChanged) {
         this.performanceView.set('results');
         this.benchmarkSettingsOpen.set(false);
-        this.selectedNightlyPairId.set(null);
-        this.selectedOverviewPairId.set(null);
         this.selectedBenchmarkIds.set(new Map());
-      } else if (linked !== this.linkedBenchmarkId() && this.selectedOverviewPairId() === null) {
-        // Keep the same worker behind the dialog, including after a direct link closes.
-        this.selectedOverviewPairId.set(this.overviewPair()?.model_provider_id ?? null);
       }
       if (requestedTab === 'delays') this.performanceView.set('measurements');
       this.linkedBenchmarkId.set(linked);
@@ -1314,9 +1306,6 @@ export class ModelDetails implements OnInit, OnDestroy {
     this.navigation?.unsubscribe();
     this.destroyed = true;
     this.clearPerformancePoll();
-    if (this.logCopiedResetTimer !== null) {
-      clearTimeout(this.logCopiedResetTimer);
-    }
   }
 
 
@@ -1649,13 +1638,7 @@ export class ModelDetails implements OnInit, OnDestroy {
     this.delayRefresh.update(n => n + 1);
   }
 
-  formatDuration(milliseconds: number | null): string {
-    if (milliseconds === null || !Number.isFinite(milliseconds)) return '—';
-    if (milliseconds < 1) return '<1 ms';
-    if (milliseconds < 1000) return `${Math.round(milliseconds)} ms`;
-    const seconds = milliseconds / 1000;
-    return `${seconds.toFixed(seconds >= 10 ? 1 : 2)} s`;
-  }
+  readonly formatDuration = formatBenchmarkDuration;
 
   formatMb(value: number | null): string {
     return value === null || !Number.isFinite(value) ? '—' : `${value.toFixed(0)} MB`;
@@ -1771,31 +1754,6 @@ export class ModelDetails implements OnInit, OnDestroy {
     }
   }
 
-  async copyLog(): Promise<void> {
-    const providerId = this.selectedLogProviderId();
-    const text = this.completeLog();
-    if (!text || providerId == null) return;
-
-    if (this.logCopiedResetTimer !== null) {
-      clearTimeout(this.logCopiedResetTimer);
-    }
-
-    let ok = true;
-    try {
-      if (!navigator.clipboard) {
-        throw new Error('Clipboard API unavailable');
-      }
-      await navigator.clipboard.writeText(text);
-    } catch {
-      ok = false;
-    }
-
-    this.logCopyResult.set({ providerId, ok });
-    this.logCopiedResetTimer = setTimeout(() => {
-      this.logCopyResult.set(null);
-      this.logCopiedResetTimer = null;
-    }, 2000);
-  }
 
   async downloadFullLog(): Promise<void> {
     const modelId = this.modelId();
@@ -2146,7 +2104,7 @@ export class ModelDetails implements OnInit, OnDestroy {
     }
 
     const probeBlocks = log
-      .split(/(?=\s*Calibration probe\s*[—-])/)
+      .split(/(?=Calibration probe\s*[—-])/)
       .filter(block =>
         /Calibration probe\s*[—-]/.test(block)
       );

@@ -2,7 +2,7 @@
 
 The same model can be placed with very different windows on different workers,
 so the widest one is only reachable if routing steers there. See
-``_prefer_deployments_with_context_room`` in ``logos.main``.
+``prefer_deployments_with_context_room`` in ``logos.context_windows``.
 """
 
 from __future__ import annotations
@@ -60,7 +60,9 @@ def two_workers(monkeypatch):
 
 
 def _filter(deployments, payload):
-    return main_mod._prefer_deployments_with_context_room(deployments, payload, {MODEL_ID: MODEL_NAME})
+    return main_mod.prefer_deployments_with_context_room(
+        deployments, payload, {MODEL_ID: MODEL_NAME}, main_mod._logosnode_registry
+    )
 
 
 def test_long_request_skips_the_narrow_worker(two_workers):
@@ -152,8 +154,11 @@ def test_rescue_survives_alongside_other_models(monkeypatch):
     monkeypatch.setattr(main_mod, "_logosnode_registry", registry)
 
     deployments = _deployments(NARROW_PROVIDER) + [{"provider_id": 2, "model_id": OTHER_MODEL_ID, "type": "logosnode"}]
-    result = main_mod._prefer_deployments_with_context_room(
-        deployments, _payload(150_000), {MODEL_ID: MODEL_NAME, OTHER_MODEL_ID: "embedding-8b"}
+    result = main_mod.prefer_deployments_with_context_room(
+        deployments,
+        _payload(150_000),
+        {MODEL_ID: MODEL_NAME, OTHER_MODEL_ID: "embedding-8b"},
+        main_mod._logosnode_registry,
     )
     assert {(d["model_id"], d["provider_id"]) for d in result} == {
         (MODEL_ID, NARROW_PROVIDER),
@@ -182,6 +187,39 @@ def test_unknown_window_is_never_treated_as_narrow(monkeypatch):
     deployments = _deployments(NARROW_PROVIDER) + [{"provider_id": 99, "model_id": MODEL_ID, "type": "azure"}]
     result = _filter(deployments, _payload(150_000))
     assert [d["provider_id"] for d in result] == [99]
+
+
+def _registry_with_lane_less_worker(serving_window: int, profile_ceiling: int) -> MagicMock:
+    """NARROW_PROVIDER serves MODEL_NAME; WIDE_PROVIDER only holds its profile."""
+    snapshots = {
+        NARROW_PROVIDER: {
+            "lanes": [{"model": MODEL_NAME, "vllm": True, "backend_metrics": {"max_model_len": serving_window}}],
+            "model_profiles": {},
+        },
+        WIDE_PROVIDER: {"lanes": [], "model_profiles": {MODEL_NAME: {"max_context_length": profile_ceiling}}},
+    }
+    registry = MagicMock()
+    registry.active_provider_ids = lambda: list(snapshots)
+    registry.peek_runtime_snapshot = lambda pid: {"runtime": snapshots[pid]}
+    return registry
+
+
+def test_worker_without_a_lane_is_judged_by_its_profile_ceiling(monkeypatch):
+    """A worker that has not loaded the model offers no more room than its profile allows.
+
+    Treating it as unknown would leave it the only candidate for a request
+    that overshoots every window, although the worker already serving the
+    model is exactly as wide and can answer right away.
+    """
+    monkeypatch.setattr(main_mod, "_logosnode_registry", _registry_with_lane_less_worker(262_144, 262_144))
+    result = _filter(_deployments(NARROW_PROVIDER, WIDE_PROVIDER), _payload(2_000_000))
+    assert [d["provider_id"] for d in result] == [NARROW_PROVIDER, WIDE_PROVIDER]
+
+
+def test_worker_without_a_lane_is_kept_when_its_profile_has_the_room(monkeypatch):
+    monkeypatch.setattr(main_mod, "_logosnode_registry", _registry_with_lane_less_worker(33_000, 262_144))
+    result = _filter(_deployments(NARROW_PROVIDER, WIDE_PROVIDER), _payload(150_000))
+    assert [d["provider_id"] for d in result] == [WIDE_PROVIDER]
 
 
 def test_no_windows_known_at_all_changes_nothing(monkeypatch):
@@ -228,7 +266,7 @@ async def test_audio_uploads_are_left_alone(monkeypatch, two_workers):
         called = True
         return args[0]
 
-    monkeypatch.setattr(main_mod, "_prefer_deployments_with_context_room", _spy)
+    monkeypatch.setattr(main_mod, "prefer_deployments_with_context_room", _spy)
 
     db = MagicMock()
     db.get_model.return_value = {"name": MODEL_NAME}

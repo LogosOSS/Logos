@@ -887,7 +887,6 @@ async def test_sync_response_falls_back_to_direct_http_for_logosnode_without_lan
         log_id=None,
         provider_id=77,
         model_id=1,
-        policy_id=-1,
         classification_stats={},
         scheduling_stats=None,
     )

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- A key has no priority of its own any more: the queue orders requests by the SLO tier of the workflow step,
+         then by the key's environment type, then by the priority of the team. The scope check of the internal agent
+         identity named the column, so it is re-created without it.
+         The rollback restores the column with its old default; the stored values are not restored. -->
+    <changeSet id="152-drop-api-key-priority" author="logos">
+        <sql><![CDATA[
+            ALTER TABLE api_keys DROP CONSTRAINT api_keys_internal_service_scope;
+            ALTER TABLE api_keys DROP COLUMN default_priority;
+            ALTER TABLE api_keys ADD CONSTRAINT api_keys_internal_service_scope CHECK (
+                internal_service IS NULL OR (
+                    internal_service = 'agent' AND team_id IS NULL AND user_id IS NULL
+                    AND key_type = 'application' AND use_custom_permissions = true
+                )
+            );
+        ]]></sql>
+        <rollback>
+            <sql><![CDATA[
+                ALTER TABLE api_keys DROP CONSTRAINT api_keys_internal_service_scope;
+                ALTER TABLE api_keys ADD COLUMN default_priority INTEGER NOT NULL DEFAULT 0;
+                UPDATE api_keys SET default_priority = 1 WHERE internal_service = 'agent';
+                ALTER TABLE api_keys ADD CONSTRAINT api_keys_internal_service_scope CHECK (
+                    internal_service IS NULL OR (
+                        internal_service = 'agent' AND team_id IS NULL AND user_id IS NULL
+                        AND key_type = 'application' AND default_priority = 1
+                        AND use_custom_permissions = true
+                    )
+                );
+            ]]></sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

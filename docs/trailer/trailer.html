@@ -167,14 +167,6 @@ const easeInOut = (p) => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) 
 const SHOT = "../trailer/shots/";
 const FEATURES = [
   {
-    id: "policies", kicker: "Routing", title: "Policies select the model",
-    body: "Route each request by privacy, cost and quality. Sensitive data stays on your own workers.",
-    chips: ["Privacy", "Priority", "Cost", "Quality"],
-    win: { src: SHOT + "policies.png", w: 1440, h: 900, url: "logos/policies", viewH: 560,
-      focus: [{ at: 0, x: 255, y: 20, w: 1170 }, { at: 3.4, x: 255, y: 140, w: 820 }],
-      rings: [{ x: 268, y: 205, w: 1145, h: 150, at: 2.4 }] },
-  },
-  {
     id: "lanes", kicker: "Self-hosted GPUs", title: "Schedule work on your own GPUs",
     body: "Logos loads and unloads vLLM lanes on your workers. VRAM, KV cache and queue show live.",
     chips: ["vLLM", "VRAM", "KV cache", "Queue"],
@@ -352,7 +344,7 @@ for (const [k, n] of Object.entries(NODES)) {
     svgEl("circle", { cx: n.x, cy: n.y, r: HUB_R, fill: "rgba(124,58,237,0.18)", stroke: "rgba(167,139,250,0.6)", "stroke-width": 2 }, g);
     svgEl("image", { href: "../static/img/logos-logo.svg", x: n.x - 58, y: n.y - 58, width: 116, height: 116 }, g);
     const t = svgEl("text", { x: n.x, y: n.y + 136, "text-anchor": "middle", class: "node-sub" }, g);
-    t.textContent = "auth · policies · scheduling · logs";
+    t.textContent = "auth · privacy · scheduling · logs";
   } else {
     const w = BOX_W;
     svgEl("rect", { x: n.x - w / 2, y: n.y - BOX_H / 2, width: w, height: BOX_H, rx: 18, fill: "rgba(20,12,44,0.92)", stroke: "rgba(167,139,250,0.55)", "stroke-width": 2 }, g);

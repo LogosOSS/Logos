@@ -11,6 +11,7 @@ from fastapi import HTTPException
 
 import logos as main
 from logos.logosnode_snapshot import _LOGOSNODE_STATS_STALE_AFTER_SECONDS
+from logos.monitoring.cloud_health import CloudProviderHealth
 from logos.routers import internal as internal_mod
 from logos.routers import monitoring as monitoring_mod
 
@@ -47,6 +48,23 @@ def _fresh_snapshot(capabilities: list[str], lanes: list[dict], node_health: dic
         "capabilities_models": capabilities,
         "runtime": runtime,
     }
+
+
+class _FakeGateway:
+    providers: ClassVar[list[CloudProviderHealth] | None] = []
+    calls: ClassVar[int] = 0
+
+    @classmethod
+    async def fetch(cls):
+        cls.calls += 1
+        return None if cls.providers is None else list(cls.providers)
+
+
+@pytest.fixture(autouse=True)
+def fake_gateway(monkeypatch):
+    _FakeGateway.providers = []
+    _FakeGateway.calls = 0
+    monkeypatch.setattr(monitoring_mod, "fetch_cloud_provider_health", _FakeGateway.fetch)
 
 
 @pytest.fixture(autouse=True)
@@ -109,18 +127,123 @@ async def test_local_up_returns_200_lean_payload(monkeypatch):
     assert "models" not in body
 
 
+_LOCAL_NODE = {"provider_id": 1, "name": "node-a", "provider_type": "logosnode"}
+_LOCAL_DEPLOYMENT = {
+    "model_id": 1,
+    "model_name": "model-a",
+    "provider_id": 1,
+    "provider_name": "node-a",
+    "type": "logosnode",
+}
+_CLOUD_DEPLOYMENT = {
+    "model_id": 2,
+    "model_name": "model-d",
+    "provider_id": 2,
+    "provider_name": "openai",
+    "type": "cloud",
+}
+
+
+def _serve(monkeypatch, *, local_up: bool, cloud_configured: bool) -> None:
+    _FakeDBManager.providers = [_LOCAL_NODE]
+    _FakeDBManager.deployments = [_LOCAL_DEPLOYMENT] + ([_CLOUD_DEPLOYMENT] if cloud_configured else [])
+    snapshots = (
+        {1: _fresh_snapshot(capabilities=["model-a"], lanes=[{"model": "model-a", "runtime_state": "loaded"}])}
+        if local_up
+        else {}
+    )
+    registry = MagicMock()
+    registry.peek_runtime_snapshot = snapshots.get
+    _patch_registry(monkeypatch, registry)
+
+
+def _cloud(*states: str) -> list[CloudProviderHealth]:
+    return [CloudProviderHealth(name=f"cloud-{i}", state=state) for i, state in enumerate(states)]
+
+
 @pytest.mark.asyncio
 async def test_local_down_returns_503_and_keeps_cloud_breakdown(monkeypatch):
-    _FakeDBManager.providers = [
-        {"provider_id": 1, "name": "node-a", "provider_type": "logosnode"},
-    ]
-    _FakeDBManager.deployments = [
-        {"model_id": 1, "model_name": "model-a", "provider_id": 1, "provider_name": "node-a", "type": "logosnode"},
-        {"model_id": 2, "model_name": "model-d", "provider_id": 2, "provider_name": "openai", "type": "cloud"},
-    ]
-    registry = MagicMock()
-    registry.peek_runtime_snapshot = lambda pid: None
-    _patch_registry(monkeypatch, registry)
+    _serve(monkeypatch, local_up=False, cloud_configured=True)
+    _FakeGateway.providers = _cloud("up")
+
+    response = await monitoring_mod.health(_health_request())
+
+    assert response.status_code == 503
+    body = _body(response)
+    # Cloud still serves, so the instance is degraded rather than down.
+    assert body["status"] == "DEGRADED"
+    assert body["local_models"] == "DOWN"
+    assert body["cloud_models"] == "UP"
+    assert "Cloud models may still be served" in body["detail"]
+    assert "models" not in body
+
+
+@pytest.mark.asyncio
+async def test_all_cloud_providers_up_returns_200(monkeypatch):
+    _serve(monkeypatch, local_up=True, cloud_configured=True)
+    _FakeGateway.providers = _cloud("up", "up")
+
+    response = await monitoring_mod.health(_health_request())
+
+    assert response.status_code == 200
+    assert _body(response) == {
+        "status": "UP",
+        "local_models": "UP",
+        "cloud_models": "UP",
+        "cloud_providers_total": 2,
+        "cloud_providers_down": 0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_provider_without_evidence_counts_as_up(monkeypatch):
+    _serve(monkeypatch, local_up=True, cloud_configured=True)
+    _FakeGateway.providers = _cloud("up", "unknown")
+
+    response = await monitoring_mod.health(_health_request())
+
+    assert response.status_code == 200
+    assert _body(response)["cloud_models"] == "UP"
+
+
+@pytest.mark.asyncio
+async def test_some_cloud_providers_down_returns_503_degraded(monkeypatch):
+    _serve(monkeypatch, local_up=True, cloud_configured=True)
+    _FakeGateway.providers = _cloud("up", "down", "up")
+
+    response = await monitoring_mod.health(_health_request())
+
+    assert response.status_code == 503
+    body = _body(response)
+    assert body["status"] == "DEGRADED"
+    assert body["local_models"] == "UP"
+    assert body["cloud_models"] == "DEGRADED"
+    assert body["cloud_providers_total"] == 3
+    assert body["cloud_providers_down"] == 1
+    assert body["detail"] == "Some cloud providers are failing."
+
+
+@pytest.mark.asyncio
+async def test_all_cloud_providers_down_with_local_up_returns_503_degraded(monkeypatch):
+    # A transport fault that fails every cloud request must surface even
+    # while local workers keep the instance partly serving.
+    _serve(monkeypatch, local_up=True, cloud_configured=True)
+    _FakeGateway.providers = _cloud("down", "down")
+
+    response = await monitoring_mod.health(_health_request())
+
+    assert response.status_code == 503
+    body = _body(response)
+    assert body["status"] == "DEGRADED"
+    assert body["cloud_models"] == "DOWN"
+    assert body["cloud_providers_down"] == 2
+    assert body["detail"] == "Every cloud provider is failing."
+
+
+@pytest.mark.asyncio
+async def test_all_cloud_providers_down_with_local_down_returns_503_down(monkeypatch):
+    _serve(monkeypatch, local_up=False, cloud_configured=True)
+    _FakeGateway.providers = _cloud("down")
 
     response = await monitoring_mod.health(_health_request())
 
@@ -128,9 +251,69 @@ async def test_local_down_returns_503_and_keeps_cloud_breakdown(monkeypatch):
     body = _body(response)
     assert body["status"] == "DOWN"
     assert body["local_models"] == "DOWN"
-    assert body["cloud_models"] == "UP"
-    assert "Cloud models may still be served" in body["detail"]
-    assert "models" not in body
+    assert body["cloud_models"] == "DOWN"
+    assert "Every cloud provider is failing." in body["detail"]
+
+
+@pytest.mark.asyncio
+async def test_gateway_unreachable_reports_cloud_down(monkeypatch):
+    _serve(monkeypatch, local_up=True, cloud_configured=True)
+    _FakeGateway.providers = None
+
+    response = await monitoring_mod.health(_health_request())
+
+    assert response.status_code == 503
+    body = _body(response)
+    assert body["status"] == "DEGRADED"
+    assert body["cloud_models"] == "DOWN"
+    assert body["detail"] == "Cloud provider health is unavailable."
+    assert "cloud_providers_total" not in body
+
+
+@pytest.mark.asyncio
+async def test_gateway_unreachable_with_local_down_reports_down(monkeypatch):
+    _serve(monkeypatch, local_up=False, cloud_configured=True)
+    _FakeGateway.providers = None
+
+    response = await monitoring_mod.health(_health_request())
+
+    assert response.status_code == 503
+    assert _body(response)["status"] == "DOWN"
+
+
+@pytest.mark.asyncio
+async def test_no_cloud_configured_keeps_local_verdict_and_skips_gateway(monkeypatch):
+    _serve(monkeypatch, local_up=True, cloud_configured=False)
+    _FakeGateway.providers = None
+
+    response = await monitoring_mod.health(_health_request())
+
+    assert response.status_code == 200
+    assert _body(response) == {"status": "UP", "local_models": "UP", "cloud_models": "DOWN"}
+    assert _FakeGateway.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_no_cloud_configured_and_local_down_returns_503_down(monkeypatch):
+    _serve(monkeypatch, local_up=False, cloud_configured=False)
+
+    response = await monitoring_mod.health(_health_request())
+
+    assert response.status_code == 503
+    body = _body(response)
+    assert body["status"] == "DOWN"
+    assert body["cloud_models"] == "DOWN"
+    assert body["detail"] == "No local provider with a capable model is online. No cloud models are configured."
+
+
+@pytest.mark.asyncio
+async def test_health_body_carries_no_provider_names(monkeypatch):
+    _serve(monkeypatch, local_up=True, cloud_configured=True)
+    _FakeGateway.providers = [CloudProviderHealth(name="secret-provider-name", state="down")]
+
+    response = await monitoring_mod.health(_health_request())
+
+    assert "secret-provider-name" not in response.body.decode()
 
 
 @pytest.mark.asyncio
@@ -367,3 +550,30 @@ async def test_db_failure_reports_503_with_empty_models(monkeypatch):
 
     assert response.status_code == 503
     assert _body(response)["models"] == []
+
+
+# ---------------------------------------------------------------------------
+# /metrics — cloud provider gauge from the inference gateway
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_metrics_scrape_refreshes_cloud_provider_gauge(monkeypatch):
+    monkeypatch.setattr(monitoring_mod, "_PROMETHEUS_API_KEY", "metrics-key")
+    _FakeGateway.providers = [CloudProviderHealth(name="cloud-a", state="down")]
+
+    response = await monitoring_mod.prometheus_metrics(SimpleNamespace(headers={"authorization": "Bearer metrics-key"}))
+
+    assert 'logos_cloud_provider_up{provider="cloud-a"} 0.0' in response.body.decode()
+    assert _FakeGateway.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_metrics_rejects_wrong_key_before_calling_gateway(monkeypatch):
+    monkeypatch.setattr(monitoring_mod, "_PROMETHEUS_API_KEY", "metrics-key")
+
+    with pytest.raises(HTTPException) as exc:
+        await monitoring_mod.prometheus_metrics(SimpleNamespace(headers={"authorization": "Bearer wrong"}))
+
+    assert exc.value.status_code == 401
+    assert _FakeGateway.calls == 0

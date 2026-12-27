@@ -236,6 +236,7 @@ describe('import preview stylesheet', () => {
 });
 
 describe('UserManagement dialogs', () => {
+  let fixture: ComponentFixture<UserManagement>;
   let component: UserManagement;
   let getTeams: ReturnType<typeof vi.fn>;
 
@@ -251,7 +252,8 @@ describe('UserManagement dialogs', () => {
         { provide: HttpClient, useValue: {} },
       ],
     }).compileComponents();
-    component = TestBed.createComponent(UserManagement).componentInstance;
+    fixture = TestBed.createComponent(UserManagement);
+    component = fixture.componentInstance;
   });
 
   afterEach(() => vi.unstubAllGlobals());
@@ -269,11 +271,14 @@ describe('UserManagement dialogs', () => {
   it('does not report the keys as copied when the clipboard refuses the write', async () => {
     const writeText = vi.fn().mockRejectedValue(new Error('denied'));
     vi.stubGlobal('navigator', { clipboard: { writeText } });
-    component.createResult.set({ logos_keys: ['logos-key'] } as unknown as ReturnType<typeof component.createResult>);
-    component.copyApiKeys();
-    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('logos-key'));
-    await Promise.resolve();
-    expect(component.copiedKeys()).toBe(false);
+    component.openCreateDialog();
+    component.createResult.set({ username: 'testuser', logos_keys: ['key-one', 'key-two'] } as NonNullable<ReturnType<typeof component.createResult>>);
+    fixture.detectChanges();
+    const button = document.querySelector<HTMLButtonElement>('button.btn-copy')!;
+    button.click();
+    await fixture.whenStable();
+    expect(writeText).toHaveBeenCalledWith('key-one\nkey-two');
+    expect(button.textContent).toContain('Copy failed');
   });
 });
 

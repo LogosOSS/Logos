@@ -25,6 +25,21 @@
   margin: 28px 0 10px;
 }
 
+.routing-description {
+  margin: 0 0 12px;
+  color: rgb(var(--color-typography-700));
+  font-size: var(--font-size-sm);
+}
+
+.routing-order {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+
+  span { min-width: 1.5em; font-variant-numeric: tabular-nums; }
+  button:disabled { opacity: 0.4; }
+}
+
 .section-count {
   padding: 1px 8px;
   border-radius: 8px;
@@ -252,6 +267,7 @@
 
 .rotated-key-intro {
   margin: 0 0 4px;
+  overflow-wrap: anywhere;
   color: rgb(var(--color-typography-300));
   font-size: var(--font-size-sm);
   line-height: 1.5;
@@ -261,9 +277,9 @@
 
 .rotated-key-row {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
-  align-items: stretch;
+  align-items: center;
 
   .field-input { font-family: var(--font-family-mono, monospace); font-size: var(--font-size-sm); }
 }

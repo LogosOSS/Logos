@@ -2,7 +2,7 @@
 # requirements.lock with --no-deps --require-hashes.
 # benchmark_logos.py (Logos host)
 # SSH uses the system ssh binary — no Python SSH library.
-httpx==0.28.1
+httpx==0.29.0
 # --logos-config capabilities filter
 pyyaml==6.0.4
 numpy==2.5.5
@@ -13,4 +13,4 @@ datasets==5.2.0
 
 # Hardware energy counter on the GPU nodes (the remote poller falls back to
 # nvidia-smi without it). Pure Python, so it installs anywhere.
-nvidia-ml-py==13.615.71
+nvidia-ml-py==13.620.70

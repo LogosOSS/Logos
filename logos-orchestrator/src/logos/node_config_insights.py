@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from logos.benchmarks.deployment import deployment_snapshot
 from logos.calibrated_context import minimum_context_tokens
 
 REQUIRED_PLACEMENT = ("tensor_parallel_size", "kv_cache_memory_bytes", "max_model_len")
@@ -205,7 +206,7 @@ def benchmark_view(
     summary: Mapping[str, Any] | None, runs: Mapping[int, Mapping[str, Any]], current: Mapping[str, Any]
 ):
     """The best benchmark results of a model on this node; None without one."""
-    if not summary or not summary.get("best_observed"):
+    if not summary or not (summary.get("best_observed") or summary.get("best_eligible")):
         return None
 
     def _best(row: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -215,7 +216,18 @@ def benchmark_view(
         settings = _configuration_keys(run.get("serving"))
         return {
             "benchmark_id": row["benchmark_id"],
-            "throughput": row["throughput"],
+            "throughput": row.get("throughput"),
+            **{
+                key: row[key]
+                for key in (
+                    "selection_policy",
+                    "median_latency_ms",
+                    "p95_latency_ms",
+                    "baseline_median_latency_ms",
+                    "baseline_p95_latency_ms",
+                )
+                if key in row
+            },
             "settings": settings,
             "recorded_at": run.get("recorded_at"),
             "ttft_s": run.get("ttft_s"),
@@ -266,6 +278,7 @@ def build_insights(
     snapshot: Mapping[str, Any] | None,
     supports: Mapping[str, bool],
     calibrating: bool,
+    calibrating_model: str | None = None,
     benchmarks: Mapping[str, Any],
     model_ids: Mapping[str, int] | None = None,
     gpu_slices: Mapping[str, int | None] | None = None,
@@ -289,6 +302,7 @@ def build_insights(
     live_profiles = ((snapshot or {}).get("runtime") or {}).get("model_profiles") or {}
     for name in names:
         entry = entries.get(name)
+        deployment = deployment_snapshot(snapshot, name, online=snapshot is not None)
         profile = (profiles.get(name) or {}) | (live_profiles.get(name) or {})
         floor = minimum_context_tokens(
             profile.get("min_context_fraction"),
@@ -310,17 +324,22 @@ def build_insights(
                 "running": running_placement(snapshot, name),
                 "expected": None if is_configured(entry) else expected_placement(profiles.get(name)),
                 "running_settings": running_settings(snapshot, name),
+                "deployment": {
+                    "status": deployment["status"],
+                    "replicas": deployment["replicas"] if deployment["available"] else [],
+                },
                 "calibration": calibration_view(
                     profiles.get(name), calibrated_at.get(name), (gpu_slices or {}).get(name)
                 ),
                 "benchmark": benchmarks.get(name),
-                "calibrating": calibrating,
+                "calibrating": calibrating and calibrating_model in (None, name),
             }
         )
     return {
         "provider_id": provider_id,
         "worker": {
             "online": snapshot is not None,
+            "calibrating": calibrating,
             "supports_actions": dict(supports),
             "config_revision": config["revision"],
         },

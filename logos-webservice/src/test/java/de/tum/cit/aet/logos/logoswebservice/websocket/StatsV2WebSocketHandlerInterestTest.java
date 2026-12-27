@@ -62,12 +62,12 @@ class StatsV2WebSocketHandlerInterestTest {
         vramService = mock(VramService.class);
         requestLogService = mock(RequestLogService.class);
         statsService = mock(RequestLogStatsService.class);
-        when(statsService.getRequestLogStats(any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any()))
+        when(statsService.getRequestLogStats(any(), any(), anyInt(), any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any()))
             .thenReturn(Map.of("bucketSeconds", 60));
         when(vramService.getVramStats(anyString(), anyInt()))
             .thenReturn(Map.of("providers", List.of(), "last_snapshot_id", 0));
         when(requestLogService.getLatestRequests(
-                any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyInt(), anyBoolean(), any(), any()))
+                any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyInt(), anyBoolean(), any(), any()))
             .thenAnswer(inv -> {
                 Map<String, Object> payload = new LinkedHashMap<>();
                 payload.put("requests", List.of());
@@ -139,7 +139,7 @@ class StatsV2WebSocketHandlerInterestTest {
 
         var endCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
         verify(requestLogService).getLatestRequests(
-            org.mockito.ArgumentMatchers.eq(start), endCaptor.capture(), any(), any(), any(), any(), anyBoolean(),
+            org.mockito.ArgumentMatchers.eq(start), endCaptor.capture(), any(), any(), any(), any(), any(), anyBoolean(),
             any(), any(), any(), anyInt(), anyBoolean(), any(), any());
         assertThat(Instant.parse(endCaptor.getValue())).isAfterOrEqualTo(before);
         assertThat(pushedTypes()).contains("timeline_init", "requests");
@@ -151,7 +151,7 @@ class StatsV2WebSocketHandlerInterestTest {
         clearInvocations(requestLogService);
         invokeTick();
         verify(requestLogService, atLeastOnce()).getLatestRequests(
-            org.mockito.ArgumentMatchers.eq(start), endCaptor.capture(), any(), any(), any(), any(), anyBoolean(),
+            org.mockito.ArgumentMatchers.eq(start), endCaptor.capture(), any(), any(), any(), any(), any(), anyBoolean(),
             any(), any(), any(), anyInt(), anyBoolean(), any(), any());
         assertThat(Instant.parse(endCaptor.getValue())).isAfterOrEqualTo(before);
     }
@@ -167,7 +167,7 @@ class StatsV2WebSocketHandlerInterestTest {
         clearInvocations(requestLogService);
         invokeTick();
         verify(requestLogService, atLeastOnce()).getLatestRequests(
-            org.mockito.ArgumentMatchers.eq(start), org.mockito.ArgumentMatchers.eq(end), any(), any(), any(), any(),
+            org.mockito.ArgumentMatchers.eq(start), org.mockito.ArgumentMatchers.eq(end), any(), any(), any(), any(), any(),
             anyBoolean(), any(), any(), any(), anyInt(), anyBoolean(), any(), any());
     }
 
@@ -183,7 +183,7 @@ class StatsV2WebSocketHandlerInterestTest {
                 "action", "set_timeline_range", "start", start, "end", end, "live", live))));
             var endCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
             verify(requestLogService).getLatestRequests(
-                org.mockito.ArgumentMatchers.eq(start), endCaptor.capture(), any(), any(), any(), any(), anyBoolean(),
+                org.mockito.ArgumentMatchers.eq(start), endCaptor.capture(), any(), any(), any(), any(), any(), anyBoolean(),
                 any(), any(), any(), anyInt(), anyBoolean(), any(), any());
             if (live) assertThat(Instant.parse(endCaptor.getValue())).isAfter(Instant.parse(end));
             else assertThat(endCaptor.getValue()).isEqualTo(end);
@@ -208,7 +208,7 @@ class StatsV2WebSocketHandlerInterestTest {
 
         assertThat(pushedTypes()).contains("vram_init");
         assertThat(pushedTypes()).doesNotContain("timeline_init", "requests", "stats");
-        verify(statsService, never()).getRequestLogStats(any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any());
+        verify(statsService, never()).getRequestLogStats(any(), any(), anyInt(), any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any());
     }
 
     @Test
@@ -236,7 +236,7 @@ class StatsV2WebSocketHandlerInterestTest {
         }
 
         verify(requestLogService, never()).getLatestRequests(
-            any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyInt(), anyBoolean(), any(), any());
+            any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyInt(), anyBoolean(), any(), any());
         // Delta path reuses getVramStats with the cursor; init already cleared.
         verify(vramService, atLeastOnce()).getVramStats(anyString(), anyInt());
         assertThat(pushedTypes()).doesNotContain("requests", "stats", "timeline_init");
@@ -294,6 +294,6 @@ class StatsV2WebSocketHandlerInterestTest {
 
         assertThat(pushedTypes()).contains("vram_init");
         assertThat(pushedTypes()).doesNotContain("timeline_init", "requests", "stats");
-        verify(statsService, never()).getRequestLogStats(any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any());
+        verify(statsService, never()).getRequestLogStats(any(), any(), anyInt(), any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any());
     }
 }

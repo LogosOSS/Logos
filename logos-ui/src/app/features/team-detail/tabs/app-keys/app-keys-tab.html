@@ -177,19 +177,6 @@
   <div class="dialog-body">
     <div class="form-row-2">
       <div class="form-field">
-        <label class="field-label" for="c-env"> Environment name <span class="required">*</span> </label>
-        <input
-          id="c-env"
-          class="field-input"
-          type="text"
-          placeholder="e.g. prod, staging-eu"
-          [attr.maxlength]="environmentNameMaxLength"
-          [value]="cEnv()"
-          (input)="cEnv.set($any($event.target).value)"
-          [disabled]="createLoading()"
-        />
-      </div>
-      <div class="form-field">
         <label class="field-label" for="c-env-type"> Environment type <span class="required">*</span> </label>
         <select
           id="c-env-type"
@@ -202,7 +189,19 @@
             <option [value]="option.value" [selected]="option.value === cEnvType()">{{ option.label }}</option>
           }
         </select>
-        <span class="field-hint">The type sets the queue order: production first, then test, then development and other.</span>
+      </div>
+      <div class="form-field">
+        <label class="field-label" for="c-env"> Environment name </label>
+        <input
+          id="c-env"
+          class="field-input"
+          type="text"
+          placeholder="Optional, e.g. staging-eu"
+          [attr.maxlength]="environmentNameMaxLength"
+          [value]="cEnv()"
+          (input)="cEnv.set($any($event.target).value)"
+          [disabled]="createLoading()"
+        />
       </div>
     </div>
 
@@ -298,7 +297,7 @@
     <button
       class="btn-primary"
       type="button"
-      [disabled]="!cEnv().trim() || createLoading()"
+      [disabled]="createLoading()"
       (click)="submitCreate()"
     >
       @if (createLoading()) {

@@ -27,9 +27,9 @@ import de.tum.cit.aet.logos.logoswebservice.identity.service.AiWorkflowAnalysisS
     "spring.liquibase.enabled=true",
     "spring.liquibase.change-log=classpath:liquibase/changelog/master.xml"
 })
-@Sql(scripts = {"/sql/seed-identity.sql", "/sql/seed-configuration.sql", "/sql/seed-admin.sql"},
+@Sql(scripts = {"/sql/seed-identity.sql", "/sql/seed-configuration.sql"},
      executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
-@Sql(scripts = {"/sql/cleanup-admin.sql", "/sql/cleanup-configuration.sql", "/sql/cleanup-identity.sql"},
+@Sql(scripts = {"/sql/cleanup-configuration.sql", "/sql/cleanup-identity.sql"},
      executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
 class AiWorkflowStepReviewTest {
 

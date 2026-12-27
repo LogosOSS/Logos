@@ -1,21 +1,20 @@
-"""The agent runner's HTTP surface.
-
-Reached from the UI through Traefik at /api/agent/*. Every route except the
-health check requires a Keycloak token carrying the operator role.
-"""
+"""Core agent API for operators, queued sessions and the dedicated execution worker."""
 
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import json
 import logging
 import mimetypes
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import Response, StreamingResponse
+from pydantic import TypeAdapter
 
 from . import (
     analysis_triggers,
@@ -23,21 +22,21 @@ from . import (
     controls,
     conventions,
     db,
-    docker_engine,
     github,
     inference_settings,
-    memory_budget,
-    memory_usage,
     model_policy,
     pulse,
     repository_context,
     security_fleet,
+    security_fleet_notes,
     security_fleet_views,
     security_incidents,
     security_scans,
     security_store,
     triggers,
-    workspace_storage,
+    worker_control,
+    worker_model,
+    worker_store,
 )
 from .artifacts import read_artifact
 from .auth import Principal, require_agent_operator, require_security_ingest
@@ -64,11 +63,11 @@ from .schemas import (
     WorkspaceStorage,
 )
 from .security_fleet import BodyLimitMiddleware, StaleSnapshot
-from .security_fleet_models import AnswerInput, InventoryInput, OverrideInput
+from .security_fleet_models import AnswerInput, InventoryInput, NoteInput, OverrideInput
+from .security_fleet_notes import OverBudget, TooManyNotes
 from .security_models import AssessmentAction, IncidentInput, RepositoryInput
-from .sessions import artifact_dir, cache_volume_for, manager, memory_admission_block, remote_admission_block
-from .sessions import reserved_memory_mb as sessions_reserved_memory_mb
-from .sessions import resumption_base
+from .sessions import artifact_dir, resumption_base
+from .worker_control import Status
 
 logging.basicConfig(
     level=logging.INFO,
@@ -84,11 +83,6 @@ async def lifespan(_app: FastAPI):
             "LOGOS_AGENT_AUTH_DISABLED is set without LOGOS_AGENT_DEV_MODE. "
             "Refusing to start an unauthenticated agent runner."
         )
-    if settings.pause_above_load <= settings.start_below_load:
-        raise RuntimeError(
-            "LOGOS_AGENT_PAUSE_ABOVE_LOAD must exceed LOGOS_AGENT_START_BELOW_LOAD, "
-            "otherwise sessions start and pause in a loop."
-        )
     # A token that belongs to somebody else would put agent commits and pull
     # requests under their name, which no later check can undo — so it stops
     # the service here.
@@ -99,45 +93,28 @@ async def lifespan(_app: FastAPI):
     policy = await model_policy.refresh()
     if not policy.ok:
         logger.error("local sessions cannot start until the model policy is satisfied: %s", policy.detail)
-    if settings.session_github_token and settings.session_github_token == settings.github_token:
-        logger.warning(
-            "session containers get the runner's own GitHub token: it can dispatch "
-            "workflows and edit workflow files. Issue a second token of the same "
-            "account without 'workflow' scope as LOGOS_AGENT_SESSION_GITHUB_TOKEN to "
-            "keep that out of the agent's reach."
-        )
-    await memory_budget.establish()
-    await manager.start()
-    triggers.poller.on_queued = manager.scheduler_pass
     await triggers.poller.start()
-    analysis_triggers.poller.on_queued = manager.scheduler_pass
     await analysis_triggers.poller.start()
     await security_incidents.poller.start()
-    logger.info(
-        "agent runner ready: max %s parallel sessions, start below %.0f%% load, " "pause above %.0f%%",
-        settings.max_parallel_sessions,
-        settings.start_below_load * 100,
-        settings.pause_above_load * 100,
-    )
+    logger.info("Agent queue and operator API are ready")
     try:
         yield
     finally:
         await security_incidents.poller.stop()
         await analysis_triggers.poller.stop()
         await triggers.poller.stop()
-        await manager.stop()
+        await db.dispose()
 
 
 app = FastAPI(
     title="Logos Agent Runner",
-    description=(
-        "Runs coding agents in isolated containers on capacity Logos is not "
-        "otherwise using. Sessions act on the dev environment only."
-    ),
+    description="Queues coding sessions for this environment’s dedicated agent worker.",
     version="0.1.0",
     lifespan=lifespan,
 )
 app.add_middleware(BodyLimitMiddleware)
+for router in (worker_control.router, worker_store.router, worker_model.core_router):
+    app.include_router(router, prefix="/worker/v1")
 
 
 # --- health ---------------------------------------------------------------
@@ -191,12 +168,10 @@ async def security_action(
 @app.get("/health", tags=["monitoring"])
 async def health() -> dict[str, object]:
     database_ok = await db.ping()
-    docker_ok = await docker_engine.ping()
-    healthy = database_ok and docker_ok
+    healthy = database_ok
     return {
         "status": "ok" if healthy else "degraded",
         "database": database_ok,
-        "docker": docker_ok,
     }
 
 
@@ -245,6 +220,12 @@ async def put_instructions(
 # --- capacity -------------------------------------------------------------
 
 
+async def _reserved(worker: Status | None) -> int:
+    if worker is None:
+        return 0
+    return await db.reserved_memory_mb(worker.resources.session_memory_mb) + worker.resources.held_mb
+
+
 @app.get("/capacity", response_model=CapacityState, tags=["capacity"])
 async def get_capacity(_: Principal = Depends(require_agent_operator)) -> CapacityState:
     # Admission uses the measured figure (who filled the lane does not
@@ -259,25 +240,41 @@ async def get_capacity(_: Principal = Depends(require_agent_operator)) -> Capaci
     counts = await db.count_sessions_by_status()
     running = counts.get(SessionStatus.RUNNING.value, 0)
     paused = counts.get(SessionStatus.PAUSED.value, 0)
-    control = await controls.current()
+    worker = await worker_control.status()
+    control = worker_control.runner_controls(await controls.current(), worker)
     queued = counts.get(SessionStatus.QUEUED.value, 0)
     next_session = await db.next_queued_session() if queued else None
     next_remote = await db.next_queued_session(remote=True) if queued else None
     memory_override = (next_session or {}).get("memory_override_mb")
     max_parallel = control.parallel_for(memory_override)
     may_start, reason = capacity.start_decision(reading, running=running, paused=paused, max_parallel=max_parallel)
-    blocked = control.admission_block(memory_override)
+    reserved = await _reserved(worker)
+
+    def admission_reason(override: int | None) -> str:
+        if not worker or not worker.healthy:
+            return "Waiting for a healthy agent worker"
+        blocked = control.admission_block(override)
+        if blocked:
+            return blocked
+        budget = worker.resources
+        ceiling = min(budget.budget_mb, budget.host_mb or budget.budget_mb)
+        if override is not None and override > ceiling:
+            return f"The requested {override} MiB exceeds the worker limit of {ceiling} MiB"
+        return control.budget.admission_block(reserved_mb=reserved, session_mb=override or control.session_memory_mb)
+
+    blocked = admission_reason(memory_override)
     if blocked:
         may_start, reason = False, blocked
-    elif may_start:
-        memory_block = await memory_admission_block(control, override_mb=memory_override)
-        if memory_block:
-            may_start, reason = False, memory_block
-    remote_block = await remote_admission_block(
-        control,
-        active=running + paused + counts.get(SessionStatus.STARTING.value, 0),
-        override_mb=(next_remote or {}).get("memory_override_mb"),
+    cloud_override = (next_remote or {}).get("memory_override_mb")
+    remote_block = (
+        "The remote inference relay is not configured"
+        if worker and not worker.resources.cloud_relay
+        else admission_reason(cloud_override)
     )
+    if not remote_block and running + paused + counts.get(SessionStatus.STARTING.value, 0) >= control.parallel_for(
+        cloud_override
+    ):
+        remote_block = "The runner has reached its parallel session limit"
     # The local-only model policy gates admission as hard as load does, so
     # the page that explains why nothing starts has to show it too — an
     # operator staring at an idle platform should not have to read the logs
@@ -285,6 +282,7 @@ async def get_capacity(_: Principal = Depends(require_agent_operator)) -> Capaci
     policy = await model_policy.refresh()
     if not policy.ok:
         may_start, reason = False, policy.detail
+    contact = worker.description() if worker else "No agent worker has connected"
     # own_slots and busy_slots share one population (see capacity.parse):
     # partition against busy so agent + other + free always add up.
     own_slots = max(0, min(reading.own_slots, reading.busy_slots))
@@ -302,32 +300,28 @@ async def get_capacity(_: Principal = Depends(require_agent_operator)) -> Capaci
         sessions_paused=paused,
         max_parallel=max_parallel,
         may_start=may_start,
-        reason=reason,
+        reason=f"{reason}. {contact}",
         remote_may_start=not remote_block,
-        remote_reason=remote_block or "Runner has room for remote sessions",
+        remote_reason=f"{remote_block or 'Runner has room for remote sessions'}. {contact}",
     )
 
 
 async def _control_state(state: controls.Controls) -> ControlState:
-    budget = memory_budget.current()
-    reserved = 0
-    if budget is not None:
-        try:
-            reserved = await sessions_reserved_memory_mb()
-        except Exception as exc:  # noqa: BLE001 - the page still shows the controls
-            logger.info("could not read the reserved session memory: %s", exc)
+    worker = await worker_control.status()
+    state = worker_control.runner_controls(state, worker)
+    budget = state.budget
+    reserved = await _reserved(worker)
     return ControlState(
         mode=state.mode,
         mode_reason=state.mode_reason,
         paused=state.paused,
-        admits_new_sessions=not state.admission_block(),
+        admits_new_sessions=bool(worker and worker.healthy and not state.admission_block()),
         max_parallel=state.max_parallel,
         max_parallel_override=state.max_parallel_override,
-        max_parallel_configured=settings.max_parallel_sessions,
         max_parallel_available=state.max_parallel_available,
         session_memory_mb=state.session_memory_mb,
         session_memory_override=state.session_memory_override,
-        session_memory_configured=settings.session_memory_mb,
+        session_memory_configured=state.configured_memory_mb or settings.session_memory_mb,
         memory_budget_mb=budget.budget_mb if budget is not None else None,
         host_memory_mb=budget.host_mb if budget is not None else None,
         memory_reserved_mb=reserved,
@@ -366,9 +360,6 @@ async def update_controls(body: ControlUpdate, principal: Principal = Depends(re
         memory = None if body.clear_session_memory_mb else body.session_memory_mb
         state = await controls.set_session_memory(memory_mb=memory, by=principal.username)
         logger.info("%s set the memory per session to %s", principal.username, f"{memory} MiB" if memory else "default")
-    # A pause takes effect on the next pass anyway; running one now means the
-    # operator sees it happen instead of waiting a tick for it.
-    manager.request_scheduler_pass()
     return await _control_state(state)
 
 
@@ -457,7 +448,13 @@ async def list_workspaces(_: Principal = Depends(require_agent_operator)) -> lis
 
 @app.get("/workspace-storage", response_model=WorkspaceStorage, tags=["workspaces"])
 async def get_workspace_storage(_: Principal = Depends(require_agent_operator)) -> WorkspaceStorage:
-    return await workspace_storage.read(await db.list_workspaces())
+    workspaces = await db.list_workspaces()
+    worker = await worker_control.status()
+    if not worker or not worker.healthy:
+        return WorkspaceStorage()
+    volumes = [{k: row[k] for k in ("id", "name", "volume_name")} for row in workspaces]
+    data = await worker_control.call(worker.worker_id, "storage", workspaces=volumes)
+    return WorkspaceStorage.model_validate_json(data)
 
 
 @app.post(
@@ -471,7 +468,6 @@ async def create_workspace(body: WorkspaceCreate, principal: Principal = Depends
         row = await db.create_workspace(body.name, body.base_branch, principal.username)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
-    await docker_engine.ensure_volume(row["volume_name"], labels={"logos.agent.workspace": row["name"]})
     return Workspace(**row, active_sessions=0)
 
 
@@ -489,11 +485,9 @@ async def delete_workspace(workspace_id: int, _: Principal = Depends(require_age
     if workspace is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
     try:
-        await db.delete_workspace(workspace_id)
+        await db.delete_workspace(workspace_id, cleanup=True)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
-    await docker_engine.remove_volume(workspace["volume_name"], force=True)
-    await docker_engine.remove_volume(cache_volume_for(workspace), force=True)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -508,15 +502,20 @@ async def list_sessions(
     _: Principal = Depends(require_agent_operator),
 ) -> list[SessionSummary]:
     rows = await db.list_sessions(status=session_status, workspace_id=workspace_id, limit=limit)
-    return [SessionSummary(**_summary_fields(row)) for row in rows]
+    worker = await worker_control.status()
+    return [SessionSummary(**_summary_fields(row, worker)) for row in rows]
 
 
-def _validate_memory_override(memory_mb: int | None) -> None:
+async def _validate_memory_override(memory_mb: int | None) -> None:
     if memory_mb is None:
         return
-    ceiling = memory_budget.override_ceiling_mb()
-    if ceiling is None:
-        raise HTTPException(409, "Custom RAM limits require a known runner memory budget.")
+    worker = await worker_control.status()
+    if worker is None or not worker.healthy:
+        # Keep the request visible in the queue. Admission checks the worker's
+        # actual budget before it claims this session.
+        return
+    limits = worker.resources
+    ceiling = min(limits.budget_mb, limits.host_mb or limits.budget_mb)
     if memory_mb > ceiling:
         raise HTTPException(422, f"Custom RAM limit must not exceed {ceiling} MiB on this runner.")
 
@@ -533,7 +532,7 @@ async def create_session(body: SessionCreate, principal: Principal = Depends(req
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Agent sessions no longer deploy to Dev automatically. Use the separate Dev deployment workflow.",
         )
-    _validate_memory_override(body.memory_override_mb)
+    await _validate_memory_override(body.memory_override_mb)
     workspace = await db.get_workspace(body.workspace_id)
     if workspace is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
@@ -615,10 +614,6 @@ async def create_session(body: SessionCreate, principal: Principal = Depends(req
         # insert: fail the create instead of accepting a session whose
         # workspace no longer exists.
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
-    # Admission is the scheduler's job, but running a pass now means a session
-    # created while the platform is idle starts in a second rather than at the
-    # next tick.
-    manager.request_scheduler_pass()
 
     row = await db.get_session(session_id)
     assert row is not None
@@ -630,7 +625,7 @@ async def get_session(session_id: int, _: Principal = Depends(require_agent_oper
     row = await db.get_session(session_id, include_pauses=True)
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
-    return SessionSummary(**_summary_fields(row))
+    return SessionSummary(**_summary_fields(row, await worker_control.status()))
 
 
 @app.post("/sessions/{session_id}/cancel", tags=["sessions"])
@@ -638,11 +633,25 @@ async def cancel_session(session_id: int, _: Principal = Depends(require_agent_o
     row = await db.get_session(session_id)
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
-    cancelled = await manager.cancel(session_id)
+    if row["status"] == SessionStatus.QUEUED and await db.transition_session(
+        session_id,
+        SessionStatus.CANCELLED,
+        expected_status=SessionStatus.QUEUED,
+        finished_at=datetime.now(timezone.utc),
+    ):
+        await db.add_event(session_id, EventKind.STATUS, {"status": "cancelled"})
+        return {"cancelled": True}
+    row = await db.get_session(session_id)
+    cancelled = bool(
+        row
+        and row.get("worker_id")
+        and row["status"] not in TERMINAL_STATUSES
+        and json.loads(await worker_control.call(row["worker_id"], "cancel", session_id=session_id))
+    )
     if not cancelled:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Session is {row['status']} and cannot be cancelled",
+            detail=f"Session is {(row or {}).get('status', 'unavailable')} and cannot be cancelled",
         )
     return {"cancelled": True}
 
@@ -676,7 +685,7 @@ async def retry_session(session_id: int, principal: Principal = Depends(require_
             detail=f"Session is {row['status']}; retry it once it has finished",
         )
     memory_override_mb = row.get("memory_override_mb")
-    _validate_memory_override(memory_override_mb)
+    await _validate_memory_override(memory_override_mb)
     try:
         new_id = await db.create_session(
             workspace_id=row["workspace_id"],
@@ -693,6 +702,7 @@ async def retry_session(session_id: int, principal: Principal = Depends(require_
             screenshot_paths=[],
             trigger_kind=row.get("trigger_kind"),
             trigger_ref=row.get("trigger_ref"),
+            trigger_title=row.get("trigger_title"),
             branch=row.get("branch_name"),
             reply_target=row.get("reply_target"),
             reaction_target=row.get("reaction_target"),
@@ -713,9 +723,6 @@ async def retry_session(session_id: int, principal: Principal = Depends(require_
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     await db.add_event(new_id, EventKind.STATUS, {"status": "queued", "retry_of": session_id})
     logger.info("session %s queued as a retry of %s", new_id, session_id)
-    # Same reason as a fresh session: a pass now means it starts in a second
-    # rather than at the next tick.
-    manager.request_scheduler_pass()
     created = await db.get_session(new_id)
     assert created is not None
     return SessionSummary(**_summary_fields(created))
@@ -751,10 +758,18 @@ async def move_session_in_queue(
 async def session_messages(
     session_id: int, request: Request, response: Response, _: Principal = Depends(require_agent_operator)
 ) -> SessionMessages | Response:
-    if await db.get_session(session_id) is None:
+    row = await db.get_session(session_id)
+    if row is None:
         raise HTTPException(status_code=404, detail="Session not found")
     try:
-        data = await asyncio.to_thread(read_artifact, artifact_dir(session_id), "messages.json", limit=512 * 1024)
+        if row.get("worker_id"):
+            data = await worker_control.call(row["worker_id"], "messages", session_id=session_id)
+        else:
+            data = await asyncio.to_thread(read_artifact, artifact_dir(session_id), "messages.json", limit=512 * 1024)
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            return SessionMessages()
+        raise
     except FileNotFoundError:
         return SessionMessages()
     except OSError:
@@ -876,6 +891,12 @@ async def get_screenshot(session_id: int, name: str, _: Principal = Depends(requ
     # from a URL, and the artefact root holds every session's output.
     if "/" in name or "\\" in name or name.startswith("."):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid name")
+    row = await db.get_session(session_id)
+    if row is None:
+        raise HTTPException(404, "Session not found")
+    if row.get("worker_id"):
+        data = await worker_control.call(row["worker_id"], "screenshot", session_id=session_id, name=name)
+        return Response(data, media_type=mimetypes.guess_type(name)[0] or "application/octet-stream")
     response = _serve_session_file(artifact_dir(session_id), Path("screenshots") / name, settings.screenshot_max_bytes)
     if response is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Screenshot not found")
@@ -892,12 +913,22 @@ async def session_pull_request(session_id: int, _: Principal = Depends(require_a
     return {"pull_request": await github.pull_request_state(str(row["pr_url"]))}
 
 
-def _summary_fields(row: dict) -> dict:
+def _summary_fields(row: dict, worker: Status | None = None) -> dict:
     """Project a database row onto the response model's fields."""
     keys = set(SessionSummary.model_fields)
     fields = {k: v for k, v in row.items() if k in keys}
-    live = memory_usage.current(row["id"], row["status"])
+    live = (
+        worker.resources.memory.get(row["id"])
+        if worker
+        and worker.healthy
+        and worker.worker_id == row.get("worker_id")
+        and row["status"] not in TERMINAL_STATUSES
+        else None
+    )
     fields["memory_current_bytes"] = live
+    # Resolved here rather than in the web application, which is told neither
+    # the configured repository nor the shape of a trigger reference.
+    fields["trigger_url"] = triggers.trigger_url(row.get("trigger_kind"), row.get("trigger_ref"), row.get("repo_slug"))
     if live is not None:
         # The sampler may commit a newer peak after this request's SELECT.
         fields["memory_peak_bytes"] = max(live, row.get("memory_peak_bytes") or 0)
@@ -916,6 +947,33 @@ async def import_security_scan(
         raise HTTPException(422, str(exc)) from exc
 
 
+_COMPRESS_FROM_BYTES = 64 * 1024
+_HOST_DETAIL = TypeAdapter(dict)
+
+
+def _accepts_gzip(encodings: str) -> bool:
+    for item in encodings.lower().split(","):
+        coding, _, weight = item.partition(";")
+        if coding.strip() == "gzip":
+            if not weight:
+                return True
+            try:
+                return 0 < float(weight.strip().removeprefix("q=")) <= 1
+            except ValueError:
+                return False
+    return False
+
+
+def _host_response(detail: dict, accept_encoding: str) -> Response:
+    # Serialize directly to bytes. A host can have tens of thousands of findings.
+    body = _HOST_DETAIL.dump_json(detail)
+    headers = {"Vary": "Accept-Encoding"}
+    if len(body) >= _COMPRESS_FROM_BYTES and _accepts_gzip(accept_encoding):
+        body = gzip.compress(body, compresslevel=4)
+        headers["Content-Encoding"] = "gzip"
+    return Response(body, media_type="application/json", headers=headers)
+
+
 @app.get("/security/fleet", tags=["security"])
 async def get_fleet(_: Principal = Depends(require_agent_operator)) -> dict:
     return await security_fleet_views.overview()
@@ -926,12 +984,12 @@ async def get_fleet_summary(_: Principal = Depends(require_security_ingest)) -> 
     return await security_fleet_views.summary()
 
 
-@app.get("/security/fleet/hosts/{key}", tags=["security"])
-async def get_fleet_host(key: str, _: Principal = Depends(require_agent_operator)) -> dict:
+@app.get("/security/fleet/hosts/{key}", tags=["security"], response_model=dict)
+async def get_fleet_host(key: str, request: Request, _: Principal = Depends(require_agent_operator)) -> Response:
     detail = await security_fleet_views.host_detail(key.strip().lower())
     if detail is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Host not found")
-    return detail
+    return await asyncio.to_thread(_host_response, detail, request.headers.get("accept-encoding", ""))
 
 
 @app.post("/security/fleet/assessments/{assessment_id}/answers", tags=["security"])
@@ -973,6 +1031,39 @@ async def fleet_assessment_history(assessment_id: int, _: Principal = Depends(re
     if events is None:
         raise HTTPException(404, "Assessment not found")
     return events
+
+
+@app.get("/security/fleet/notes", tags=["security"])
+async def list_fleet_notes(_: Principal = Depends(require_agent_operator)) -> list[dict]:
+    return await security_fleet_notes.listing()
+
+
+@app.post("/security/fleet/notes", tags=["security"], status_code=status.HTTP_201_CREATED)
+async def create_fleet_note(body: NoteInput, principal: Principal = Depends(require_agent_operator)) -> dict:
+    try:
+        return await security_fleet_notes.create(body, principal.username)
+    except (TooManyNotes, OverBudget) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.put("/security/fleet/notes/{note_id}", tags=["security"])
+async def update_fleet_note(
+    note_id: int, body: NoteInput, principal: Principal = Depends(require_agent_operator)
+) -> dict:
+    try:
+        note = await security_fleet_notes.update(note_id, body, principal.username)
+    except OverBudget as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if note is None:
+        raise HTTPException(404, "Standing fact not found")
+    return note
+
+
+@app.delete("/security/fleet/notes/{note_id}", tags=["security"])
+async def delete_fleet_note(note_id: int, _: Principal = Depends(require_agent_operator)) -> dict:
+    if not await security_fleet_notes.delete(note_id):
+        raise HTTPException(404, "Standing fact not found")
+    return {"ok": True}
 
 
 @app.post("/security/inventory", tags=["security"])

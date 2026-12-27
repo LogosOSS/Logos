@@ -81,7 +81,9 @@ class AzureTeamModelAvailabilityMigrationTest {
                 ALTER TABLE teams ADD COLUMN default_cloud_rpm_limit integer, ADD COLUMN default_cloud_tpm_limit integer;
                 ALTER TABLE model_provider ADD COLUMN api_key text;
                 ALTER TABLE providers ADD COLUMN name text,
-                    ADD COLUMN auth_name text, ADD COLUMN auth_format text, ADD COLUMN api_key text;
+                    ADD COLUMN auth_name text, ADD COLUMN auth_format text, ADD COLUMN api_key text,
+                    ADD COLUMN cloud_routing_position bigint;
+                UPDATE providers SET cloud_routing_position = id WHERE provider_type = 'cloud';
                 ALTER TABLE api_keys ADD COLUMN key_value text, ADD COLUMN name text,
                     ADD COLUMN key_type text DEFAULT 'developer', ADD COLUMN user_id integer,
                     ADD COLUMN environment text, ADD COLUMN settings text,

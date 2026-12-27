@@ -226,7 +226,8 @@ class AnswerCache:
     Params:
         load_entries: Reads a scope's entries; returns dicts as
             :meth:`DBManager.get_answer_cache_entries` does.
-        encode: Embeds one string and returns its normalized vector.
+        encode: Embeds one string and returns its normalized vector, or None
+            when no embedding model is available (every lookup is then a miss).
         ttl_seconds: How long a loaded scope is used before it is read again.
         max_scopes: How many scopes are held in memory at most.
         threshold: Minimum similarity of the closest stored question.
@@ -237,7 +238,7 @@ class AnswerCache:
     def __init__(
         self,
         load_entries: Callable[[str], List[Dict[str, Any]]],
-        encode: Callable[[str], Sequence[float]],
+        encode: Callable[[str], Optional[Sequence[float]]],
         *,
         ttl_seconds: float = CACHE_TTL_SECONDS,
         max_scopes: int = MAX_CACHED_SCOPES,
@@ -279,7 +280,11 @@ class AnswerCache:
             # The rule needs k stored questions to agree, so fewer can never be
             # reused: answer the miss without running the model.
             return None, Match(accepted=False, index=None, similarity=0.0, label=None)
-        query = np.asarray(self._encode(embedding_text(request.question)), dtype=np.float32)
+        embedding = self._encode(embedding_text(request.question))
+        if embedding is None:
+            # No embedding model (still loading, or unavailable): nothing can be compared.
+            return None, Match(accepted=False, index=None, similarity=0.0, label=None)
+        query = np.asarray(embedding, dtype=np.float32)
         match = decide_reuse(query, scope.vectors, scope.intents, threshold=self._threshold, k=self._k)
         entry = scope.entries[match.index]
         match = replace(match, entry_id=int(entry["id"]))

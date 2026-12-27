@@ -27,12 +27,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, TextIO
 
+from logos_node_manager.agent_worker_target import AgentWorkerTarget
 from logos_node_manager.compose_source import ComposeSource
-from logos_node_manager.config import CORE, Settings
+from logos_node_manager.config import AGENT_WORKER, CORE, Settings
 from logos_node_manager.core_target import CoreTarget
 from logos_node_manager.daemon import Daemon
 from logos_node_manager.deployer import Deployer
-from logos_node_manager.docker_ops import Docker, ProjectDocker, self_docker
+from logos_node_manager.docker_ops import AgentWorkerDocker, Docker, ProjectDocker, self_docker
 from logos_node_manager.errors import StateError
 from logos_node_manager.logos_link import LogosLink
 from logos_node_manager.orchestrator import OrchestratorClient
@@ -343,14 +344,18 @@ def cmd_run(args: argparse.Namespace, settings: Settings) -> int:
     store = StateStore(settings.state_dir)
     runner = SubprocessRunner()
     compose = ComposeSource(settings, runner, store.compose_dir)
-    if settings.kind == CORE:
+    if settings.kind in (CORE, AGENT_WORKER):
         # A core host has no node to cordon and no orchestrator to ask: the Logos link is how it hears and reports.
-        docker: Docker = ProjectDocker(settings, runner)
+        project = (
+            AgentWorkerDocker(settings, runner) if settings.kind == AGENT_WORKER else ProjectDocker(settings, runner)
+        )
+        target = AgentWorkerTarget if settings.kind == AGENT_WORKER else CoreTarget
+        docker: Docker = project
         deployer = Deployer(
             settings,
             docker,
             store,
-            target_factory=lambda deployer: CoreTarget(deployer, docker),  # type: ignore[arg-type]
+            target_factory=lambda deployer: target(deployer, project),
             should_stop=stop.is_set,
             compose=compose,
         )

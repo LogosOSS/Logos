@@ -16,7 +16,7 @@
       }
     </div>
 
-    <label class="azure-auto-access">
+    <label class="auto-access">
       <input type="checkbox" [checked]="allLocal()" [disabled]="!canManageLocal || updatingAllLocal()"
         (change)="toggleAllLocal($event)" />
       All local providers
@@ -50,16 +50,16 @@
               @if (inheritsLocal(p)) {
                 <div class="provider-url">Included by All local providers</div>
               }
-              @if (isAzure(p)) {
-                <label class="azure-auto-access">
+              @if (isCloud(p)) {
+                <label class="auto-access">
                   <input
                     type="checkbox"
-                    [attr.aria-label]="'Auto-allow synced Azure models for ' + p.name"
-                    [checked]="azureAutoAccessIds().has(p.id)"
+                    [attr.aria-label]="'Allow all synced models for ' + p.name"
+                    [checked]="cloudAutoAccessIds().has(p.id)"
                     [disabled]="!canEdit || updatingAutoAccess().has(p.id) || removing()"
-                    (change)="toggleAzureAutoAccess(p, $event)"
+                    (change)="toggleCloudAutoAccess(p, $event)"
                   />
-                  Auto-allow synced Azure models
+                  Allow all synced models
                 </label>
               }
             </div>

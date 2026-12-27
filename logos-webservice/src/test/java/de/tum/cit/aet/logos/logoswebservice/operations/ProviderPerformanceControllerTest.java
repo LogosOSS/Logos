@@ -15,7 +15,9 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.mockito.Mockito.when;
@@ -71,17 +73,22 @@ class ProviderPerformanceControllerTest {
     }
 
     @Test
-    void nightlyWindow_requiresLogosAdminAndForwardsThePairAndTimes() throws Exception {
-        Map<String, Object> body = Map.of("model_provider_id", 31, "start", "13:10", "end", "13:30",
+    void maintenanceWindow_requiresLogosAdminAndForwardsTheTimes() throws Exception {
+        Map<String, Object> body = Map.of("start", "13:10", "end", "13:30",
             "expected_start", "05:00", "expected_end", "08:00");
         when(orchestratorWorkerAdminClient.nightlyBenchmark("window", body))
             .thenReturn(ResponseEntity.ok(Map.of("window", Map.of("start", "13:10", "end", "13:30"))));
+        when(orchestratorWorkerAdminClient.nightlyBenchmark("window/status", Map.of()))
+            .thenReturn(ResponseEntity.ok(Map.of("window", Map.of("start", "05:00"))));
+        mvc.perform(get("/logosdb/maintenance/window").with(TestJwt.testUser())).andExpect(status().isForbidden());
+        mvc.perform(get("/logosdb/maintenance/window").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.window.start").value("05:00"));
         String payload = """
-            {"model_provider_id":31,"start":"13:10","end":"13:30","expected_start":"05:00","expected_end":"08:00"}
+            {"start":"13:10","end":"13:30","expected_start":"05:00","expected_end":"08:00"}
             """;
-        mvc.perform(post("/logosdb/model_benchmarks/nightly/window").with(TestJwt.testUser())
+        mvc.perform(put("/logosdb/maintenance/window").with(TestJwt.testUser())
                 .contentType("application/json").content(payload)).andExpect(status().isForbidden());
-        mvc.perform(post("/logosdb/model_benchmarks/nightly/window").with(TestJwt.logosAdmin())
+        mvc.perform(put("/logosdb/maintenance/window").with(TestJwt.logosAdmin())
                 .contentType("application/json").content(payload))
             .andExpect(status().isOk()).andExpect(jsonPath("$.window.start").value("13:10"));
     }

@@ -96,6 +96,47 @@ def test_yaml_entries_skip_blank_repeated_and_malformed_models():
     assert [e["model_name"] for e in entries_from_yaml(raw)] == ["a", "b"]
 
 
+def test_yaml_entries_read_a_model_written_as_a_mapping_key():
+    raw = {
+        "logos": {
+            "capabilities_models": [
+                {"org/embed": {"kv_cache_memory_bytes": "4G"}},
+                {"org/bare": None},
+                {"model": "org/keyed", "tensor_parallel_size": 2},
+            ]
+        }
+    }
+
+    entries = {e["model_name"]: e["capability"] for e in entries_from_yaml(raw)}
+
+    assert entries == {
+        "org/embed": {"kv_cache_memory_bytes": "4G"},
+        "org/bare": {},
+        "org/keyed": {"tensor_parallel_size": 2},
+    }
+
+
+def test_yaml_entries_say_which_entry_they_skip(caplog):
+    raw = {"logos": {"capabilities_models": [7, {"a": 1, "b": 2}, {"model": ""}, "ok"]}}
+
+    with caplog.at_level("WARNING"):
+        names = [e["model_name"] for e in entries_from_yaml(raw)]
+
+    assert names == ["ok"]
+    assert sum("names no model" in record.message for record in caplog.records) == 3
+
+
+def test_the_worker_config_reads_the_same_forms_as_the_import():
+    from logos_worker_node.models import LogosConfig
+
+    logos = LogosConfig(
+        capabilities_models=["org/plain", {"org/embed": {"kv_cache_memory_bytes": "4G"}}, {"model": "org/k", "x": 1}]
+    )
+
+    assert logos.capabilities_models == ["org/plain", "org/embed", "org/k"]
+    assert logos.capabilities_overrides == {"org/embed": {"kv_cache_memory_bytes": "4G"}, "org/k": {"x": 1}}
+
+
 def test_a_config_without_logos_has_no_entries():
     assert entries_from_yaml({}) == []
     assert entries_from_yaml({"logos": {"capabilities_models": None}}) == []

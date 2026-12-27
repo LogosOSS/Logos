@@ -17,18 +17,22 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import de.tum.cit.aet.logos.logoswebservice.auth.AuthContext;
+import de.tum.cit.aet.logos.logoswebservice.deployments.dto.BuildsDTO;
 import de.tum.cit.aet.logos.logoswebservice.deployments.dto.DeployerDTO;
 import de.tum.cit.aet.logos.logoswebservice.deployments.dto.DeploymentRequests;
 import de.tum.cit.aet.logos.logoswebservice.deployments.dto.OverviewDTO;
 import de.tum.cit.aet.logos.logoswebservice.deployments.dto.PlanDTO;
+import de.tum.cit.aet.logos.logoswebservice.deployments.dto.TagCheckDTO;
+import de.tum.cit.aet.logos.logoswebservice.deployments.service.BuildCatalog;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.DeployerService;
+import de.tum.cit.aet.logos.logoswebservice.deployments.service.DeploymentChecks;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.DeploymentService;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.DeploymentViews;
 import de.tum.cit.aet.logos.logoswebservice.identity.entity.Role;
 
 /**
- * The deployments page: the overview, the history, starting and abandoning a deployment, and the deployers. Only Logos
- * admins may use it.
+ * The deployments page: the overview, the builds to deploy, the history, starting and abandoning a deployment, and the
+ * deployers. Only Logos admins may use it.
  */
 @RestController
 @RequestMapping("/deployments")
@@ -38,16 +42,37 @@ public class DeploymentController {
     private final DeploymentService deployments;
     private final DeployerService deployers;
     private final DeploymentViews views;
+    private final BuildCatalog builds;
+    private final DeploymentChecks checks;
 
-    public DeploymentController(DeploymentService deployments, DeployerService deployers, DeploymentViews views) {
+    public DeploymentController(
+            DeploymentService deployments,
+            DeployerService deployers,
+            DeploymentViews views,
+            BuildCatalog builds,
+            DeploymentChecks checks) {
         this.deployments = deployments;
         this.deployers = deployers;
         this.views = views;
+        this.builds = builds;
+        this.checks = checks;
     }
 
     @GetMapping("/overview")
     public OverviewDTO overview() {
         return deployments.overview();
+    }
+
+    /** The published builds that can be deployed. {@code refresh} reads them again instead of using the last list. */
+    @GetMapping("/builds")
+    public BuildsDTO builds(@RequestParam(defaultValue = "false") boolean refresh) {
+        return builds.list(refresh);
+    }
+
+    /** What a deployment of a tag would do, without starting one: the page asks before the admin confirms. */
+    @GetMapping("/check")
+    public TagCheckDTO check(@RequestParam String tag) {
+        return checks.check(tag);
     }
 
     @GetMapping("/plans")
@@ -80,7 +105,7 @@ public class DeploymentController {
     }
 
     /**
-     * Make a core deployer. The key in the answer is shown once and cannot be read again. A worker is not made here: it
+     * Enroll a core or agent-worker deployer. The key in the answer is shown once and cannot be read again. A worker is not made here: it
      * uses the worker key of its provider and shows up when its node manager asks for orders for the first time.
      */
     @PostMapping("/deployers")
@@ -91,7 +116,7 @@ public class DeploymentController {
         return ResponseEntity.status(HttpStatus.CREATED).body(created(created));
     }
 
-    /** Give a core deployer a new key. The old key stops working at once. A worker has no deployer key. */
+    /** Give a core or agent-worker deployer a new key. The old key stops working at once. A worker has no deployer key. */
     @PostMapping("/deployers/{id}/key")
     public DeployerDTO.Created replaceKey(@PathVariable UUID id) {
         return created(deployers.replaceKey(id));

@@ -135,6 +135,41 @@ class ModelControllerTest {
     }
 
     @Test
+    @SqlMergeMode(SqlMergeMode.MergeMode.MERGE)
+    @Sql(statements = """
+        INSERT INTO model_provider (provider_id, model_id) VALUES (6001, 5002);
+        INSERT INTO team_model_permissions (team_id, model_id) VALUES (2001, 5001), (2001, 5002);
+        INSERT INTO team_provider_permissions (team_id, provider_id) VALUES (2001, 6001);
+        INSERT INTO log_entry (id, request_id, api_key_id, model_id, provider_id, result_status, timestamp_request)
+        VALUES (9503, 'catalog-older', 3001, 5001, 6001, 'success', NOW() - INTERVAL '2 hours'),
+               (9504, 'catalog-newer', 3001, 5002, 6001, 'success', NOW() - INTERVAL '1 hour');
+        """, executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
+    @Sql(statements = "DELETE FROM log_entry WHERE id IN (9503, 9504)",
+        executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
+    void getModels_defaultsToMostRecentlyUsedForAllRolesWithoutLeakingTimestamps() throws Exception {
+        mvc.perform(post("/logosdb/get_models")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$[0].id").value(5002))
+           .andExpect(jsonPath("$[1].id").value(5001))
+           .andExpect(jsonPath("$[0].last_used_at").isString());
+
+        for (var jwt : java.util.List.of(TestJwt.adminUser(), TestJwt.testUser())) {
+            mvc.perform(post("/logosdb/get_models")
+                    .with(jwt)
+                    .contentType("application/json")
+                    .content("{}"))
+               .andExpect(status().isOk())
+               .andExpect(jsonPath("$.length()").value(2))
+               .andExpect(jsonPath("$[0].id").value(5002))
+               .andExpect(jsonPath("$[1].id").value(5001))
+               .andExpect(jsonPath("$[*].last_used_at").isEmpty());
+        }
+    }
+
+    @Test
     void getModels_requiresAuth() throws Exception {
         mvc.perform(post("/logosdb/get_models")
                 .contentType("application/json")
@@ -298,6 +333,50 @@ class ModelControllerTest {
                 .value("local-fast, local-most-powerful"))
            // A model without aliases has no alias value (null or absent).
            .andExpect(jsonPath("$[?(@.id == 5001)].aliases[0]").doesNotExist());
+    }
+
+    @Test
+    void updateModelInfo_keepsOneRecommendedDefault() throws Exception {
+        for (int id : new int[] {5001, 5002}) {
+            mvc.perform(post("/logosdb/update_model_info")
+                    .with(TestJwt.logosAdmin())
+                    .contentType("application/json")
+                    .content("{\"model_id\":" + id + ",\"recommended_default\":true}"))
+               .andExpect(status().isOk());
+        }
+        // Flagging the second model moves the flag; it never sits on both.
+        mvc.perform(post("/logosdb/get_models")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$[?(@.id == 5001)].recommended_default").value(false))
+           .andExpect(jsonPath("$[?(@.id == 5002)].recommended_default").value(true));
+
+        // An edit without the field leaves the flag alone.
+        mvc.perform(post("/logosdb/update_model_info")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"model_id\":5002,\"description\":\"still the default\"}"))
+           .andExpect(status().isOk());
+        mvc.perform(post("/logosdb/get_model")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"id\":5002}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.recommended_default").value(true));
+
+        mvc.perform(post("/logosdb/update_model_info")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"model_id\":5002,\"recommended_default\":false}"))
+           .andExpect(status().isOk());
+        mvc.perform(post("/logosdb/get_model")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"id\":5002}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.recommended_default").value(false));
     }
 
     @Test

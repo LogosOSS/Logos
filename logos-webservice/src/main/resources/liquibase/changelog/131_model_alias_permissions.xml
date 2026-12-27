@@ -1,0 +1,313 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- Grants on a model alias. A grant gives access to the model that
+         currently carries the alias, by the alias and by the canonical name.
+         Moving the alias (an in-place update of model_aliases.model_id)
+         moves the access; deleting the alias deletes its grants. Privacy
+         scope, provider grants and reserved providers keep applying through
+         the deployment views. -->
+    <changeSet id="131-alias-permission-tables" author="LogosOSS">
+        <sql><![CDATA[
+            CREATE TABLE team_alias_permissions (
+                team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+                alias_id INTEGER NOT NULL REFERENCES model_aliases(id) ON DELETE CASCADE,
+                PRIMARY KEY (team_id, alias_id)
+            );
+            CREATE INDEX idx_team_alias_permissions_alias ON team_alias_permissions (alias_id);
+
+            CREATE TABLE api_key_alias_permissions (
+                api_key_id INTEGER NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+                alias_id INTEGER NOT NULL REFERENCES model_aliases(id) ON DELETE CASCADE,
+                PRIMARY KEY (api_key_id, alias_id)
+            );
+            CREATE INDEX idx_api_key_alias_permissions_alias ON api_key_alias_permissions (alias_id);
+        ]]></sql>
+        <rollback>
+            <sql>
+                DROP TABLE api_key_alias_permissions;
+                DROP TABLE team_alias_permissions;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <!-- The alias branch is one more predicate on each eligible deployment
+         pair, so every existing condition (privacy scope, provider grants,
+         reserved providers, automatic Azure access) applies unchanged. The
+         custom-key branch tests the grants as predicates instead of joining
+         them, so a model granted directly and through an alias still yields
+         one row per deployment. -->
+    <changeSet id="131-alias-permission-views" author="LogosOSS">
+        <sql><![CDATA[
+            CREATE OR REPLACE VIEW allowed_team_model_deployments AS
+            SELECT tpp.team_id, mp.model_id, mp.provider_id
+            FROM allowed_team_provider_grants tpp
+            JOIN model_provider mp ON mp.provider_id = tpp.provider_id
+            WHERE EXISTS (
+                SELECT 1 FROM team_model_permissions tmp
+                WHERE tmp.team_id = tpp.team_id AND tmp.model_id = mp.model_id
+            ) OR EXISTS (
+                SELECT 1 FROM team_alias_permissions tap
+                JOIN model_aliases alias ON alias.id = tap.alias_id
+                WHERE tap.team_id = tpp.team_id AND alias.model_id = mp.model_id
+            ) OR (
+                mp.endpoint = mp.azure_synced_endpoint
+                AND EXISTS (
+                    SELECT 1 FROM team_azure_model_auto_access preference
+                    JOIN providers p ON p.id = preference.provider_id
+                    WHERE preference.team_id = tpp.team_id AND preference.provider_id = mp.provider_id
+                      AND p.provider_type = 'cloud' AND p.cloud_provider_type = 'azure'
+                      AND p.base_url = mp.azure_synced_provider_url
+                )
+            );
+
+            CREATE OR REPLACE VIEW allowed_key_model_deployments AS
+            SELECT ak.id AS api_key_id, tmd.model_id, tmd.provider_id
+            FROM api_keys ak
+            JOIN allowed_team_model_deployments tmd ON tmd.team_id = ak.team_id
+            WHERE ak.is_active AND NOT ak.use_custom_permissions AND ak.internal_service IS NULL
+            UNION ALL
+            SELECT ak.id AS api_key_id, mp.model_id, mp.provider_id
+            FROM api_keys ak
+            JOIN allowed_key_provider_grants kpp ON kpp.api_key_id = ak.id
+            JOIN model_provider mp ON mp.provider_id = kpp.provider_id
+            WHERE ak.is_active AND ak.use_custom_permissions AND ak.internal_service IS NULL
+              AND (EXISTS (
+                       SELECT 1 FROM api_key_model_permissions kmp
+                       WHERE kmp.api_key_id = ak.id AND kmp.model_id = mp.model_id)
+                   OR EXISTS (
+                       SELECT 1 FROM api_key_alias_permissions kap
+                       JOIN model_aliases alias ON alias.id = kap.alias_id
+                       WHERE kap.api_key_id = ak.id AND alias.model_id = mp.model_id));
+        ]]></sql>
+        <rollback>
+            <sql><![CDATA[
+                CREATE OR REPLACE VIEW allowed_key_model_deployments AS
+                SELECT ak.id AS api_key_id, tmd.model_id, tmd.provider_id
+                FROM api_keys ak
+                JOIN allowed_team_model_deployments tmd ON tmd.team_id = ak.team_id
+                WHERE ak.is_active AND NOT ak.use_custom_permissions AND ak.internal_service IS NULL
+                UNION ALL
+                SELECT ak.id AS api_key_id, mp.model_id, mp.provider_id
+                FROM api_keys ak
+                JOIN api_key_model_permissions kmp ON kmp.api_key_id = ak.id
+                JOIN model_provider mp ON mp.model_id = kmp.model_id
+                JOIN allowed_key_provider_grants kpp ON kpp.api_key_id = ak.id AND kpp.provider_id = mp.provider_id
+                WHERE ak.is_active AND ak.use_custom_permissions AND ak.internal_service IS NULL;
+
+                CREATE OR REPLACE VIEW allowed_team_model_deployments AS
+                SELECT tpp.team_id, mp.model_id, mp.provider_id
+                FROM allowed_team_provider_grants tpp
+                JOIN model_provider mp ON mp.provider_id = tpp.provider_id
+                WHERE EXISTS (
+                    SELECT 1 FROM team_model_permissions tmp
+                    WHERE tmp.team_id = tpp.team_id AND tmp.model_id = mp.model_id
+                ) OR (
+                    mp.endpoint = mp.azure_synced_endpoint
+                    AND EXISTS (
+                        SELECT 1 FROM team_azure_model_auto_access preference
+                        JOIN providers p ON p.id = preference.provider_id
+                        WHERE preference.team_id = tpp.team_id AND preference.provider_id = mp.provider_id
+                          AND p.provider_type = 'cloud' AND p.cloud_provider_type = 'azure'
+                          AND p.base_url = mp.azure_synced_provider_url
+                    )
+                );
+            ]]></sql>
+        </rollback>
+    </changeSet>
+
+    <!-- Alias grants are audited like model and provider grants. The label is
+         the alias name. Deleting an alias, its model, a team or a key first
+         deletes the alias grants explicitly, so each cascade row keeps the
+         alias name and the owning team. -->
+    <changeSet id="131-alias-permission-audit" author="LogosOSS">
+        <sql splitStatements="false"><![CDATA[
+            ALTER TABLE permission_audit_log DROP CONSTRAINT permission_audit_log_target_type_check;
+            ALTER TABLE permission_audit_log ADD CONSTRAINT permission_audit_log_target_type_check
+                CHECK (target_type IN ('model', 'provider', 'alias'));
+
+            CREATE OR REPLACE FUNCTION logos_record_permission_change(scope_kind TEXT, target_kind TEXT,
+                                                                      permission JSONB, operation TEXT)
+            RETURNS void LANGUAGE plpgsql AS $function$
+            DECLARE
+                scope_identifier INTEGER;
+                target_identifier INTEGER;
+                owning_team INTEGER;
+                owning_team_name TEXT;
+                scope_label TEXT;
+                target_label TEXT;
+                change_cause TEXT := COALESCE(NULLIF(current_setting('logos.permission_cause', true), ''), 'migration');
+                actor_id INTEGER := NULLIF(current_setting('logos.permission_actor_id', true), '')::INTEGER;
+                actor_role TEXT := COALESCE(NULLIF(current_setting('logos.permission_actor_role', true), ''), 'system');
+            BEGIN
+                scope_identifier := (permission ->> (scope_kind || '_id'))::INTEGER;
+                target_identifier := (permission ->> (target_kind || '_id'))::INTEGER;
+                IF scope_kind = 'team' THEN
+                    owning_team := scope_identifier;
+                    SELECT name INTO scope_label FROM teams WHERE id = scope_identifier;
+                ELSE
+                    SELECT team_id, name INTO owning_team, scope_label FROM api_keys WHERE id = scope_identifier;
+                END IF;
+                SELECT name INTO owning_team_name FROM teams WHERE id = owning_team;
+                IF target_kind = 'model' THEN
+                    SELECT name INTO target_label FROM models WHERE id = target_identifier;
+                ELSIF target_kind = 'alias' THEN
+                    SELECT alias INTO target_label FROM model_aliases WHERE id = target_identifier;
+                ELSE
+                    SELECT name INTO target_label FROM providers WHERE id = target_identifier;
+                END IF;
+                -- Parent-delete triggers run while names and ownership still exist.
+                IF pg_trigger_depth() > 1 THEN
+                    change_cause := 'cascade';
+                END IF;
+                IF change_cause IN ('cascade', 'migration') THEN
+                    actor_id := NULL;
+                    actor_role := 'system';
+                END IF;
+                INSERT INTO permission_audit_log
+                    (actor_user_id, actor_role, team_id, team_name, api_key_id,
+                     scope_type, scope_id, scope_name, target_type, target_id, target_name, action, cause)
+                VALUES (actor_id, actor_role, owning_team, owning_team_name,
+                        CASE WHEN scope_kind = 'api_key' THEN scope_identifier END,
+                        scope_kind, scope_identifier, scope_label, target_kind, target_identifier,
+                        target_label, operation, change_cause);
+            END;
+            $function$;
+
+            CREATE OR REPLACE FUNCTION logos_audit_permission_parent_delete() RETURNS trigger LANGUAGE plpgsql AS $function$
+            BEGIN
+                IF TG_TABLE_NAME = 'teams' THEN
+                    DELETE FROM api_key_model_permissions WHERE api_key_id IN (SELECT id FROM api_keys WHERE team_id = OLD.id);
+                    DELETE FROM api_key_alias_permissions WHERE api_key_id IN (SELECT id FROM api_keys WHERE team_id = OLD.id);
+                    DELETE FROM api_key_provider_permissions WHERE api_key_id IN (SELECT id FROM api_keys WHERE team_id = OLD.id);
+                    DELETE FROM team_model_permissions WHERE team_id = OLD.id;
+                    DELETE FROM team_alias_permissions WHERE team_id = OLD.id;
+                    DELETE FROM team_provider_permissions WHERE team_id = OLD.id;
+                ELSIF TG_TABLE_NAME = 'api_keys' THEN
+                    DELETE FROM api_key_model_permissions WHERE api_key_id = OLD.id;
+                    DELETE FROM api_key_alias_permissions WHERE api_key_id = OLD.id;
+                    DELETE FROM api_key_provider_permissions WHERE api_key_id = OLD.id;
+                ELSIF TG_TABLE_NAME = 'models' THEN
+                    DELETE FROM team_model_permissions WHERE model_id = OLD.id;
+                    DELETE FROM api_key_model_permissions WHERE model_id = OLD.id;
+                    DELETE FROM team_alias_permissions
+                        WHERE alias_id IN (SELECT id FROM model_aliases WHERE model_id = OLD.id);
+                    DELETE FROM api_key_alias_permissions
+                        WHERE alias_id IN (SELECT id FROM model_aliases WHERE model_id = OLD.id);
+                ELSIF TG_TABLE_NAME = 'model_aliases' THEN
+                    DELETE FROM team_alias_permissions WHERE alias_id = OLD.id;
+                    DELETE FROM api_key_alias_permissions WHERE alias_id = OLD.id;
+                ELSIF TG_TABLE_NAME = 'providers' THEN
+                    DELETE FROM team_provider_permissions WHERE provider_id = OLD.id;
+                    DELETE FROM api_key_provider_permissions WHERE provider_id = OLD.id;
+                END IF;
+                RETURN OLD;
+            END;
+            $function$;
+
+            CREATE TRIGGER permission_audit_row AFTER INSERT OR UPDATE OR DELETE ON team_alias_permissions
+                FOR EACH ROW EXECUTE FUNCTION logos_audit_permission_row('team', 'alias');
+            CREATE TRIGGER permission_audit_truncate BEFORE TRUNCATE ON team_alias_permissions
+                FOR EACH STATEMENT EXECUTE FUNCTION logos_audit_permission_truncate('team', 'alias');
+            CREATE TRIGGER permission_audit_row AFTER INSERT OR UPDATE OR DELETE ON api_key_alias_permissions
+                FOR EACH ROW EXECUTE FUNCTION logos_audit_permission_row('api_key', 'alias');
+            CREATE TRIGGER permission_audit_truncate BEFORE TRUNCATE ON api_key_alias_permissions
+                FOR EACH STATEMENT EXECUTE FUNCTION logos_audit_permission_truncate('api_key', 'alias');
+            CREATE TRIGGER permission_audit_parent_delete BEFORE DELETE ON model_aliases
+                FOR EACH ROW EXECUTE FUNCTION logos_audit_permission_parent_delete();
+        ]]></sql>
+        <rollback>
+            <sql splitStatements="false"><![CDATA[
+                DROP TRIGGER permission_audit_parent_delete ON model_aliases;
+                DROP TRIGGER permission_audit_truncate ON api_key_alias_permissions;
+                DROP TRIGGER permission_audit_row ON api_key_alias_permissions;
+                DROP TRIGGER permission_audit_truncate ON team_alias_permissions;
+                DROP TRIGGER permission_audit_row ON team_alias_permissions;
+
+                CREATE OR REPLACE FUNCTION logos_audit_permission_parent_delete() RETURNS trigger LANGUAGE plpgsql AS $function$
+                BEGIN
+                    IF TG_TABLE_NAME = 'teams' THEN
+                        DELETE FROM api_key_model_permissions WHERE api_key_id IN (SELECT id FROM api_keys WHERE team_id = OLD.id);
+                        DELETE FROM api_key_provider_permissions WHERE api_key_id IN (SELECT id FROM api_keys WHERE team_id = OLD.id);
+                        DELETE FROM team_model_permissions WHERE team_id = OLD.id;
+                        DELETE FROM team_provider_permissions WHERE team_id = OLD.id;
+                    ELSIF TG_TABLE_NAME = 'api_keys' THEN
+                        DELETE FROM api_key_model_permissions WHERE api_key_id = OLD.id;
+                        DELETE FROM api_key_provider_permissions WHERE api_key_id = OLD.id;
+                    ELSIF TG_TABLE_NAME = 'models' THEN
+                        DELETE FROM team_model_permissions WHERE model_id = OLD.id;
+                        DELETE FROM api_key_model_permissions WHERE model_id = OLD.id;
+                    ELSIF TG_TABLE_NAME = 'providers' THEN
+                        DELETE FROM team_provider_permissions WHERE provider_id = OLD.id;
+                        DELETE FROM api_key_provider_permissions WHERE provider_id = OLD.id;
+                    END IF;
+                    RETURN OLD;
+                END;
+                $function$;
+
+                CREATE OR REPLACE FUNCTION logos_record_permission_change(scope_kind TEXT, target_kind TEXT,
+                                                                          permission JSONB, operation TEXT)
+                RETURNS void LANGUAGE plpgsql AS $function$
+                DECLARE
+                    scope_identifier INTEGER;
+                    target_identifier INTEGER;
+                    owning_team INTEGER;
+                    owning_team_name TEXT;
+                    scope_label TEXT;
+                    target_label TEXT;
+                    change_cause TEXT := COALESCE(NULLIF(current_setting('logos.permission_cause', true), ''), 'migration');
+                    actor_id INTEGER := NULLIF(current_setting('logos.permission_actor_id', true), '')::INTEGER;
+                    actor_role TEXT := COALESCE(NULLIF(current_setting('logos.permission_actor_role', true), ''), 'system');
+                BEGIN
+                    scope_identifier := (permission ->> (scope_kind || '_id'))::INTEGER;
+                    target_identifier := (permission ->> (target_kind || '_id'))::INTEGER;
+                    IF scope_kind = 'team' THEN
+                        owning_team := scope_identifier;
+                        SELECT name INTO scope_label FROM teams WHERE id = scope_identifier;
+                    ELSE
+                        SELECT team_id, name INTO owning_team, scope_label FROM api_keys WHERE id = scope_identifier;
+                    END IF;
+                    SELECT name INTO owning_team_name FROM teams WHERE id = owning_team;
+                    IF target_kind = 'model' THEN
+                        SELECT name INTO target_label FROM models WHERE id = target_identifier;
+                    ELSE
+                        SELECT name INTO target_label FROM providers WHERE id = target_identifier;
+                    END IF;
+                    IF pg_trigger_depth() > 1 THEN
+                        change_cause := 'cascade';
+                    END IF;
+                    IF change_cause IN ('cascade', 'migration') THEN
+                        actor_id := NULL;
+                        actor_role := 'system';
+                    END IF;
+                    INSERT INTO permission_audit_log
+                        (actor_user_id, actor_role, team_id, team_name, api_key_id,
+                         scope_type, scope_id, scope_name, target_type, target_id, target_name, action, cause)
+                    VALUES (actor_id, actor_role, owning_team, owning_team_name,
+                            CASE WHEN scope_kind = 'api_key' THEN scope_identifier END,
+                            scope_kind, scope_identifier, scope_label, target_kind, target_identifier,
+                            target_label, operation, change_cause);
+                END;
+                $function$;
+
+                DELETE FROM permission_audit_log WHERE target_type = 'alias';
+                ALTER TABLE permission_audit_log DROP CONSTRAINT permission_audit_log_target_type_check;
+                ALTER TABLE permission_audit_log ADD CONSTRAINT permission_audit_log_target_type_check
+                    CHECK (target_type IN ('model', 'provider'));
+            ]]></sql>
+        </rollback>
+    </changeSet>
+
+    <!-- The model name the caller sent, set only when it differs
+         (case-insensitively) from the canonical name of the resolved model,
+         for example an alias. NULL for a request by the canonical name or
+         without a model. -->
+    <changeSet id="131-log-entry-requested-model" author="LogosOSS">
+        <sql>ALTER TABLE log_entry ADD COLUMN requested_model TEXT;</sql>
+        <rollback>
+            <sql>ALTER TABLE log_entry DROP COLUMN requested_model;</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

@@ -1,11 +1,17 @@
 """Timing inputs, deterministic workloads and honest outcome summaries."""
 
 import json
-from types import SimpleNamespace
 
+import httpx
 import pytest
-from harness.gpusim.performance import DEFAULT_PROFILE, PerformanceTiming, load_timing_profile
-from harness.stack.run_performance_benchmark import build_schedule, percentile, summarize
+from harness.gpusim.performance import load_timing_profile
+from harness.stack.run_performance_benchmark import (
+    build_schedule,
+    percentile,
+    run_requests,
+    served_context,
+    summarize,
+)
 
 
 def test_profile_covers_every_model_with_measured_lengths():
@@ -21,9 +27,11 @@ def test_profile_covers_every_model_with_measured_lengths():
 @pytest.mark.parametrize("pattern", ["burst", "poisson", "sequential", "mixed"])
 def test_workload_is_policy_independent_and_has_capacity_pressure(pattern):
     profile = load_timing_profile()
-    first = build_schedule(pattern, 250, 42, 0.3, profile)
-    assert first == build_schedule(pattern, 250, 42, 0.3, profile)
-    assert first != build_schedule(pattern, 250, 43, 0.3, profile)
+    run_id = 46963009930
+    first = build_schedule(pattern, 250, run_id, 0.3, profile)
+    assert first == build_schedule(pattern, 250, run_id, 0.3, profile)
+    assert first != build_schedule(pattern, 250, run_id + 1, 0.3, profile)
+    assert first != build_schedule(pattern, 250, run_id + (1 << 31), 0.3, profile)
     assert len(first) == 250
     assert len({r["model"] for r in first}) == 5
     assert all(r["body"]["stream"] for r in first)
@@ -32,15 +40,22 @@ def test_workload_is_policy_independent_and_has_capacity_pressure(pattern):
     assert qwen["body"]["chat_template_kwargs"]["enable_thinking"] is False
 
 
-def test_concurrency_and_time_factor_change_only_service_delay(monkeypatch):
-    monkeypatch.setenv("LOGOS_SIM_TIMING_PROFILE", str(DEFAULT_PROFILE))
-    monkeypatch.setenv("LOGOS_SIM_TIME_FACTOR", "10")
-    timing = PerformanceTiming("microsoft/Phi-4-reasoning")
-    one = timing.delay(100, "decode")
-    timing.running = 5
-    assert timing.delay(100, "decode") == pytest.approx(one * 1.6)
-    timing.speed = 1
-    assert timing.delay(100, "decode") == pytest.approx(one * 16)
+@pytest.mark.parametrize("pattern", ["burst", "poisson", "sequential", "mixed"])
+def test_every_request_fits_the_served_context(pattern):
+    """A long reasoning output drawn next to a longer prompt must not overflow the lane."""
+    profile = load_timing_profile()
+    for run_id in range(47375582993, 47375582993 + 40):
+        for request in build_schedule(pattern, 25, run_id, 0.3, profile):
+            assert request["prompt_tokens"] + request["output_tokens"] <= served_context(request["model"])
+
+
+def test_an_output_that_would_overflow_the_context_is_capped():
+    # This run drew a 32,510-token output next to a 285-token prompt for a
+    # 32,768-token model.
+    request = build_schedule("burst", 25, 47375582993, 0.3, load_timing_profile())[2]
+    assert request["model"] == "microsoft/Phi-4-reasoning"
+    assert request["prompt_tokens"] == 285
+    assert request["output_tokens"] == request["body"]["max_tokens"] == served_context(request["model"]) - 285
 
 
 def test_failed_requests_do_not_become_success_latency_samples():
@@ -63,6 +78,27 @@ def test_failed_requests_do_not_become_success_latency_samples():
     assert percentile([], 0.99) is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("omit", [None, "text", "finish", "done"])
+async def test_stream_requires_content_finish_reason_and_done(monkeypatch, omit):
+    events = {
+        "text": '{"choices":[{"delta":{"content":"hi"}}]}',
+        "finish": '{"choices":[{"delta":{},"finish_reason":"stop"}]}',
+        "done": "[DONE]",
+    }
+
+    def respond(request):
+        assert json.loads(request.content)["stream"] is True
+        body = "".join(f"data: {event}\n\n" for name, event in events.items() if name != omit)
+        return httpx.Response(200, text=body)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs))
+    schedule = build_schedule("burst", 5, 42, 1, load_timing_profile())
+    (result,) = await run_requests(schedule[:1], url="http://test", speed=1, timeout_s=5)
+    assert result["ok"] is (omit is None)
+
+
 def test_profile_rejects_invalid_rates(tmp_path):
     profile = load_timing_profile()
     next(iter(profile["models"].values()))["decode_tokens_s"] = 0
@@ -70,25 +106,3 @@ def test_profile_rejects_invalid_rates(tmp_path):
     path.write_text(json.dumps(profile))
     with pytest.raises(ValueError):
         load_timing_profile(path)
-
-
-def test_generation_uses_requested_length_and_reports_usage(monkeypatch):
-    monkeypatch.setenv("LOGOS_SIM_TIMING_PROFILE", str(DEFAULT_PROFILE))
-    timing = PerformanceTiming("microsoft/Phi-4-reasoning")
-    sleeps = []
-    monkeypatch.setattr("harness.gpusim.performance.time.sleep", sleeps.append)
-    payloads = []
-    handler = SimpleNamespace(
-        _send=lambda status, payload: payloads.append(payload), _final_payload=lambda *args: {"tokens": len(args[-1])}
-    )
-    lane = SimpleNamespace(
-        model="microsoft/Phi-4-reasoning", requests_total=0, prompt_tokens_total=0, generation_tokens_total=0
-    )
-    timing.complete(
-        handler, lane, "/v1/chat/completions", {"max_tokens": 123, "messages": [{"content": "synthetic prompt"}]}
-    )
-    assert payloads == [{"tokens": 123}]
-    assert lane.generation_tokens_total == 123
-    assert lane.prompt_tokens_total == 2
-    assert timing.running == 0
-    assert len(sleeps) == 2 and all(delay > 0 for delay in sleeps)

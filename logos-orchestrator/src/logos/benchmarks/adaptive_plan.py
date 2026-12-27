@@ -13,6 +13,36 @@ _MAX_OPTIONS = 12
 TrialValue = int | str | bool
 
 
+def midpoint(current: dict, parameters: dict) -> dict[str, int]:
+    """Interpolate only when a single measured batching change explains the interval."""
+    if len(parameters) != 1:
+        return {}
+    key, value = next(iter(parameters.items()))
+    original = current.get(key)
+    if key not in _AUTO_TRIALS or type(original) is not int or type(value) is not int:
+        return {}
+    if min(original, value) <= 0 or abs(original - value) < 2:
+        return {}
+    return {key: (original + value) // 2}
+
+
+def next_refinement(refinements: dict, attempted: list[dict], limits: dict) -> dict[str, int] | None:
+    """Select a previously untested midpoint that the worker can still serve."""
+    for key in _AUTO_TRIALS:
+        value = refinements.get(key)
+        if type(value) is not int or value <= 0 or value == limits["current"].get(key):
+            continue
+        overrides = {key: value}
+        if overrides in attempted:
+            continue
+        try:
+            validate_worker_overrides(ServingOverrides(**overrides), limits, nightly=True)
+        except ValueError:
+            continue
+        return overrides
+    return None
+
+
 def options(
     current: dict,
     incumbent: Mapping[str, TrialValue],

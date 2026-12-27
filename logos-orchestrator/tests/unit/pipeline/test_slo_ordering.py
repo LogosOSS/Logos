@@ -429,3 +429,40 @@ def test_main_never_looks_up_an_unsafe_tag(monkeypatch, tag):
     assert resolution == SloResolution()
     assert rank == 6
     assert opened == []
+
+
+async def test_async_fields_look_up_a_tagged_request_off_the_loop(monkeypatch):
+    import threading
+
+    threads = []
+
+    class _ThreadRecordingDB(_FakeSloDB):
+        def get_workflow_step(self, team_id, tag):
+            threads.append(threading.current_thread())
+            return super().get_workflow_step(team_id, tag)
+
+    db = _ThreadRecordingDB({"step_id": 5, "workflow_id": 3, "confirmed_slo": "ux-critical"})
+    monkeypatch.setattr(main, "DBManager", lambda: db)
+    auth = SimpleNamespace(team_id=7, environment="production", user_role=None)
+
+    resolution, rank = await main.build_slo_fields_async(auth, {"X-Logos-Workflow-Tag": "checkout"})
+
+    assert resolution == SloResolution(SloTier.CRITICAL, "checkout", 3, 5, "ux-critical")
+    assert rank == 7
+    assert threads and threads[0] is not threading.main_thread()
+
+
+async def test_async_fields_skip_the_thread_hop_without_a_tag(monkeypatch):
+    opened = _unopened_db(monkeypatch)
+
+    def no_thread(*_args, **_kwargs):
+        raise AssertionError("an untagged request must not use the thread pool")
+
+    monkeypatch.setattr(main.asyncio, "to_thread", no_thread)
+    auth = SimpleNamespace(team_id=7, environment="test", user_role=None)
+
+    resolution, rank = await main.build_slo_fields_async(auth, {})
+
+    assert resolution == SloResolution()
+    assert rank == 6
+    assert opened == []

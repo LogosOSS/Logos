@@ -69,7 +69,9 @@ class PermissionAuditLogTest {
         String path = "/admin/" + resource + "/" + scopeId + "/" + target + "-permissions";
         putPermissions(path, target, "[" + targetId + "]");
         Map<String, Object> grant = events().getFirst();
+        // The seeded Logos admin has no first and last name, so the entry keeps the user name.
         assertThat(grant).containsEntry("actor_user_id", 1003).containsEntry("actor_role", "logos_admin")
+            .containsEntry("actor_name", "logosadmin")
             .containsEntry("action", "grant").containsEntry("cause", "direct")
             .containsEntry("team_id", 2001).containsEntry("team_name", "test-team")
             .containsEntry("scope_type", scope).containsEntry("scope_id", scopeId)
@@ -88,7 +90,8 @@ class PermissionAuditLogTest {
         mvc.perform(put("/admin/teams/2001/model-permissions").with(TestJwt.adminUser())
                 .contentType("application/json").content("{\"model_ids\":[5001]}"))
             .andExpect(status().isOk());
-        assertThat(events().getFirst()).containsEntry("actor_user_id", 1002).containsEntry("actor_role", "app_admin");
+        assertThat(events().getFirst()).containsEntry("actor_user_id", 1002).containsEntry("actor_role", "app_admin")
+            .containsEntry("actor_name", "Admin User");
     }
 
     @ParameterizedTest
@@ -104,10 +107,11 @@ class PermissionAuditLogTest {
         }
         assertThat(events()).hasSize(2);
         assertThat(events().getFirst()).containsEntry("action", "revoke").containsEntry("cause", "direct")
-            .containsEntry("actor_user_id", 1003);
+            .containsEntry("actor_user_id", 1003).containsEntry("actor_name", "logosadmin");
         assertThat(events().subList(1, 2)).allSatisfy(row -> assertThat(row)
             .containsEntry("action", "revoke").containsEntry("cause", "cascade")
-            .containsEntry("actor_user_id", null).containsEntry("actor_role", "system"));
+            .containsEntry("actor_user_id", null).containsEntry("actor_name", null)
+            .containsEntry("actor_role", "system"));
         assertThat(events()).extracting(row -> row.get("scope_type") + ":" + row.get("target_type"))
             .containsExactlyInAnyOrder("team:provider", "team:model");
         assertThat(permissions.getApiKeyProviderPermissions(3001)).containsExactly(6001);
@@ -191,7 +195,7 @@ class PermissionAuditLogTest {
             .containsExactly("grant", "revoke", "grant", "revoke", "grant", "revoke");
         assertThat(events()).allSatisfy(row -> assertThat(row)
             .containsEntry("cause", "migration").containsEntry("actor_user_id", null)
-            .containsEntry("actor_role", "system"));
+            .containsEntry("actor_name", null).containsEntry("actor_role", "system"));
         assertThat(events().getLast()).containsEntry("scope_name", "dev key").containsEntry("team_id", 2001);
     }
 
@@ -281,6 +285,7 @@ class PermissionAuditLogTest {
             .filter(row -> ((Number) row.get("id")).longValue() > lastId).toList();
         assertThat(imported).hasSize(8).allSatisfy(row -> assertThat(row)
             .containsEntry("actor_user_id", 1003).containsEntry("actor_role", "logos_admin")
+            .containsEntry("actor_name", "logosadmin")
             .containsEntry("cause", "direct").containsEntry("team_id", 2001)
             .containsEntry("team_name", "test-team"));
         assertThat(imported.stream().filter(row -> "revoke".equals(row.get("action")))).hasSize(4);

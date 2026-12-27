@@ -23,7 +23,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
-from . import db
+from . import db, worker_runtime
 from .config import settings
 
 logger = logging.getLogger(__name__)
@@ -300,7 +300,7 @@ def evaluate(rows: Iterable[dict[str, Any]]) -> ModelPolicy:
 
 async def load() -> ModelPolicy:
     """Read the managed identity's local deployments, failing closed."""
-    if not settings.internal_secret:
+    if not settings.internal_secret and not worker_runtime.active():
         return ModelPolicy(detail="LOGOS_INTERNAL_SECRET is not configured")
     try:
         if await db.agent_key_id() is None:

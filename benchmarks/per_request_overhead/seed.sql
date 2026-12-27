@@ -59,13 +59,13 @@ VALUES (1, 1, true), (2, 1, true);
 -- ---------------------------------------------------------------------------
 INSERT INTO api_keys (
     id, key_value, name, key_type, team_id, user_id, environment, log,
-    settings, default_priority, is_active, use_custom_permissions
+    settings, is_active, use_custom_permissions
 )
 VALUES
     (1, 'lg-bench-0000', 'bench-key', 'developer', 1, 1, 'test', 'BILLING',
-     '{}'::jsonb, 1, true, false),
+     '{}'::jsonb, true, false),
     (2, 'lg-bench-admin', 'bench-admin-key', 'developer', 1, 2, 'test', 'BILLING',
-     '{}'::jsonb, 1, true, false);
+     '{}'::jsonb, true, false);
 
 -- ---------------------------------------------------------------------------
 -- Model + logosnode provider.

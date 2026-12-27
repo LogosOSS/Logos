@@ -31,8 +31,8 @@ public class Team {
     private Long defaultMonthlyBudgetMicroCents = 100000000L;
     private Long teamMonthlyBudgetMicroCents = 500000000L;
 
-    // Queue priority of the team's traffic (1..10). Null = not set: the policy-level
-    // priority keeps applying as before. Set by Logos admins only.
+    // Queue priority of the team's traffic (1..10). Null = not set: the default priority
+    // applies. Set by Logos admins only.
     private Integer priority;
 
     // When true, this team's name and successful-request counts appear on the

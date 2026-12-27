@@ -211,6 +211,27 @@ async def test_failed_verification_retries_from_published_draft_and_cannot_deplo
     assert manager._last_helper_output[7] == "verification failed; no draft pull request was published: compile error"
 
 
+async def test_closed_pr_result_cancels_the_session_without_retry_or_publication(monkeypatch):
+    manager = sessions.SessionManager()
+    row = {"id": 7, "workspace_id": 3, "branch_name": "agent/7", "status": "finalizing"}
+    monkeypatch.setattr(sessions.db, "get_session", AsyncMock(return_value=row))
+    monkeypatch.setattr(
+        sessions.db, "get_workspace", AsyncMock(return_value={"base_branch": "main", "volume_name": "work"})
+    )
+    monkeypatch.setattr(sessions.docker_engine, "volume_mountpoint", AsyncMock(return_value="/artifacts"))
+    monkeypatch.setattr(
+        manager, "_verify_before_push", AsyncMock(return_value={"LOGOS_SESSION_VERIFICATION": "failed"})
+    )
+    monkeypatch.setattr(manager, "_run_helper", AsyncMock(return_value=0))
+    monkeypatch.setattr(manager, "_read_result", lambda _sid: {"closed_pr_number": 41})
+    transition = AsyncMock(return_value=True)
+    monkeypatch.setattr(sessions.db, "transition_session", transition)
+    monkeypatch.setattr(sessions.db, "add_event", AsyncMock())
+    assert await manager._finalize(7)
+    assert transition.await_args.args == (7, sessions.SessionStatus.CANCELLED)
+    assert "#41" in transition.await_args.kwargs["error"]
+
+
 @pytest.mark.parametrize("target", ["main", "release"])
 async def test_failed_pr_creation_retains_published_branch_and_original_target_for_next_session(monkeypatch, target):
     manager = sessions.SessionManager()
@@ -425,9 +446,27 @@ def test_finalizer_refuses_changed_tree_even_with_passed_check(finalizer, monkey
         finalizer.run_finalize(finalizer.Result())
 
 
+@pytest.mark.parametrize("verification", ["passed", "failed"])
+def test_closed_pull_request_stops_even_a_running_retry_before_push(finalizer, monkeypatch, verification):
+    monkeypatch.setenv("LOGOS_SESSION_VERIFICATION", verification)
+
+    def run(command, **_kwargs):
+        if command[:2] == ["gh", "api"]:
+            assert "state=all" in command and "head=example:agent/7" in command
+            return SimpleNamespace(stdout='[{"number": 41, "state": "closed"}]', returncode=0)
+        assert command[0] == "git" and "push" not in command
+        return SimpleNamespace(stdout=TREE, returncode=0)
+
+    monkeypatch.setattr(finalizer, "run", run)
+    monkeypatch.setattr(finalizer, "commit_and_push", lambda *_: pytest.fail("closed work must not be pushed"))
+    with pytest.raises(finalizer.ClosedPullRequest, match="#41"):
+        finalizer.run_finalize(finalizer.Result())
+
+
 def test_failed_check_marks_existing_pr_draft_before_push_and_reports_it(finalizer, monkeypatch):
     monkeypatch.setenv("LOGOS_SESSION_VERIFICATION", "failed")
     order = []
+    monkeypatch.setattr(finalizer, "_branch_pull_request", lambda *_args: {"number": 7})
     monkeypatch.setattr(finalizer, "_draft_existing_pull_request", lambda *_args: order.append("draft"))
     monkeypatch.setattr(finalizer, "commit_and_push", lambda *_args: order.append("push") or 1)
     monkeypatch.setattr(finalizer, "open_pull_request", lambda *_args: order.append("report") or "https://example/pr/1")
@@ -470,6 +509,7 @@ def test_exact_published_snapshot_allows_draft_metadata_recovery(finalizer, monk
 
     monkeypatch.setattr(finalizer, "_ref_sha", ref_sha)
     monkeypatch.setattr(finalizer, "run", run)
+    monkeypatch.setattr(finalizer, "_branch_pull_request", lambda *_args: {"number": 7})
     monkeypatch.setattr(finalizer, "_draft_existing_pull_request", lambda *_args: calls.append("draft"))
     monkeypatch.setattr(finalizer, "commit_and_push", lambda *_args: 0)
     monkeypatch.setattr(finalizer, "open_pull_request", lambda *_args: "https://example/pr/1")
@@ -492,6 +532,8 @@ def test_failed_check_creates_draft_with_failure_output(finalizer, monkeypatch):
     calls = []
 
     def run(command, **_kwargs):
+        if command[:2] == ["gh", "api"]:
+            return SimpleNamespace(stdout="[]", returncode=0)
         calls.append(command)
         return SimpleNamespace(stdout="https://example/pr/1\n", returncode=0)
 
@@ -508,14 +550,16 @@ def test_existing_pr_gets_draft_and_failure_diagnostics_before_publishing(finali
 
     def run(command, **_kwargs):
         calls.append(command)
-        return SimpleNamespace(stdout='[{"number": 7, "isDraft": false}]', returncode=0)
+        return SimpleNamespace(stdout='[{"number": 7, "isDraft": false, "body": "Existing summary."}]', returncode=0)
 
     monkeypatch.setattr(finalizer, "run", run)
-    finalizer._draft_existing_pull_request("agent/7")
-    assert calls[1][:4] == ["gh", "pr", "ready", "7"]
-    assert "--undo" in calls[1]
-    assert calls[2][:4] == ["gh", "pr", "edit", "7"]
-    assert "test compilation failed" in calls[2][calls[2].index("--body") + 1]
+    finalizer._draft_existing_pull_request("example/repo", {"number": 7, "draft": False, "body": "Existing summary."})
+    assert calls[0][:4] == ["gh", "pr", "ready", "7"]
+    assert "--undo" in calls[0]
+    assert calls[1][:4] == ["gh", "pr", "edit", "7"]
+    body = calls[1][calls[1].index("--body") + 1]
+    assert body.startswith("Existing summary.\n\n")
+    assert "test compilation failed" in body
 
 
 async def test_repository_verifier_receives_configured_command_without_credentials(monkeypatch):

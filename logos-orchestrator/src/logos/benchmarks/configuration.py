@@ -26,6 +26,27 @@ def canonical_speculative_config(value: str | None) -> str:
     return next((preset for preset in (QWEN_MTP_CONFIG, NGRAM_CONFIG) if config == json.loads(preset)), "custom")
 
 
+# Public cache formats allowed in worker launch reports and engine observations.
+REPORTED_CACHE_DTYPES = {
+    "auto",
+    "float16",
+    "bfloat16",
+    "float32",
+    "fp8",
+    "fp8_e4m3",
+    "fp8_e5m2",
+    "fp8_inc",
+    "fp8_ds_mla",
+    "fp8_e4m3fn",
+    "fp8_e4m3fnuz",
+    "nvfp4",
+    "turboquant_k8v4",
+    "turboquant_4bit_nc",
+    "turboquant_k3v4_nc",
+    "turboquant_3bit_nc",
+}
+
+
 def canonical_kv_cache_dtype(value: str | None) -> str:
     """Return the effective cache dtype name used for Nightly comparisons and planning."""
     if value == "fp8_e4m3":

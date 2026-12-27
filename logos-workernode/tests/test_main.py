@@ -12,7 +12,7 @@ from fastapi import FastAPI
 
 import logos_worker_node.main as worker_main
 from logos_worker_node import config as worker_config
-from logos_worker_node import profile_fingerprint
+from logos_worker_node import metal, profile_fingerprint
 from logos_worker_node.models import AppConfig, DeviceSummary, LaneConfig, LogosConfig, VllmConfig, WorkerConfig
 
 
@@ -178,9 +178,12 @@ async def test_prefetch_downloads_only_models_selected_by_disk_budget(tmp_path, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("platform,watchdog_expected", [("darwin", False), ("linux", True)])
 async def test_lifespan_fails_startup_when_vllm_configured_without_nvidia_smi(
     tmp_path,
     monkeypatch,
+    platform,
+    watchdog_expected,
 ) -> None:
     cfg = AppConfig(
         lanes=[
@@ -196,16 +199,16 @@ async def test_lifespan_fails_startup_when_vllm_configured_without_nvidia_smi(
     mock_cache = MagicMock()
     mock_cache.enabled = False
 
-    # This test exercises the CUDA startup guard. Without pinning the application server
-    # it would pick the Metal path when the suite runs on a developer's Mac,
-    # instantiate the real MetalMetricsCollector instead of _FakeGpuCollector,
-    # and hang in lifespan startup instead of raising.
+    # Selecting CUDA on a Mac may exercise CUDA startup checks, but only Linux
+    # workers can start the watchdog that reboots the host on a GPU failure.
     monkeypatch.setenv("LOGOS_WORKER_BACKEND", "cuda")
+    monkeypatch.setattr(metal, "sys", SimpleNamespace(platform=platform))
     monkeypatch.setattr(worker_main, "load_config", lambda: cfg)
-    # get_state_dir must return a real Path now — gpu_watchdog uses it to
-    # persist its rate-limit marker file at lifespan startup.
     monkeypatch.setattr(worker_main, "get_state_dir", lambda: tmp_path)
     monkeypatch.setattr(worker_main, "GpuMetricsCollector", _FakeGpuCollector)
+    watchdog = MagicMock(start=AsyncMock(), stop=AsyncMock())
+    watchdog_class = MagicMock(return_value=watchdog)
+    monkeypatch.setattr(worker_main, "GpuWatchdog", watchdog_class)
 
     app = FastAPI()
     with (
@@ -217,6 +220,12 @@ async def test_lifespan_fails_startup_when_vllm_configured_without_nvidia_smi(
 
         with pytest.raises(RuntimeError, match="nvidia-smi"):
             await context.__aenter__()
+
+    if watchdog_expected:
+        watchdog_class.assert_called_once_with(state_dir=tmp_path)
+        watchdog.start.assert_awaited_once()
+    else:
+        watchdog_class.assert_not_called()
 
 
 @pytest.mark.asyncio

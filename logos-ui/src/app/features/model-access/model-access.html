@@ -49,8 +49,8 @@
         Team access <span class="section-count">{{ a.teams.length }}</span>
       </h2>
       <p class="section-hint">
-        All local providers covers shared institution-operated workers. Grant reserved workers individually; third-party hardware is not included.
-        Grant this model separately. Cloud providers are selected individually; Azure auto retains its existing rules.
+        All local providers covers shared institution-operated workers. Grant reserved workers and third-party hardware individually.
+        Grant this model separately, or grant an alias that points at it. To allow all synced models from a cloud provider, open the team’s Providers tab.
       </p>
       <app-data-table
         [columns]="teamColumns()"
@@ -76,6 +76,11 @@
               <input type="checkbox" class="grant-checkbox" [checked]="t.model_grant"
                 [disabled]="toggling() || !canToggleModel(t)" [attr.aria-label]="'Model grant for ' + t.team_name"
                 (change)="toggleModel(t, $event)" />
+              @if (aliasGrantsOf(t).length) {
+                <span class="grant-note grant-note--alias" title="Granted through the alias">
+                  via alias {{ aliasGrantsOf(t).join(', ') }}
+                </span>
+              }
             </div>
             @for (g of t.provider_grants; track g.provider_id; let gi = $index) {
               <div class="provider-cell" role="cell" [attr.data-label]="a.providers[gi]?.name ?? 'Provider'">
@@ -96,7 +101,7 @@
                   }
                 }
                 @if (t.automatic_provider_ids.includes(g.provider_id)) {
-                  <span class="status-badge status-badge--ok">Azure auto</span>
+                  <span class="status-badge status-badge--ok">Auto-allowed</span>
                 }
               </div>
             }
@@ -169,6 +174,11 @@
               <input type="checkbox" class="grant-checkbox" [checked]="k.model_grant"
                 [disabled]="toggling() || !canToggleModel(k)" [attr.aria-label]="'Model grant for ' + k.key_name"
                 (change)="toggleModel(k, $event)" />
+              @if (aliasGrantsOf(k).length) {
+                <span class="grant-note grant-note--alias" title="Granted through the alias">
+                  via alias {{ aliasGrantsOf(k).join(', ') }}
+                </span>
+              }
             </div>
             @for (g of k.provider_grants; track g.provider_id; let gi = $index) {
               <div class="provider-cell" role="cell" [attr.data-label]="a.providers[gi]?.name ?? 'Provider'">
@@ -185,9 +195,15 @@
                   </span>
                 } @else {
                   <input type="checkbox" class="grant-checkbox" [checked]="g.granted"
-                    [disabled]="toggling() || !k.is_active"
+                    [disabled]="toggling() || !k.is_active || g.inherited_local"
                     [attr.aria-label]="(a.providers[gi]?.name ?? 'Provider') + ' for ' + k.key_name"
                     (change)="toggleKeyProvider(k, g, $event)" />
+                  @if (g.inherited_local) {
+                    <span class="grant-note">All local</span>
+                  }
+                  @if (k.automatic_provider_ids?.includes(g.provider_id)) {
+                    <span class="status-badge status-badge--ok">Auto-allowed</span>
+                  }
                 }
               </div>
             }

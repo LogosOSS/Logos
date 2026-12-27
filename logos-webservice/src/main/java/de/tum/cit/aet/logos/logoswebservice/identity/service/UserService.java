@@ -54,6 +54,14 @@ public class UserService {
         return userRepository.findAdmins().stream().map(this::toDto).toList();
     }
 
+    /**
+     * The account and its role-assignment audit entry commit or roll back
+     * together: without a transaction the insert of the user autocommits
+     * first, and a failed audit write would leave a privileged account behind
+     * that the trail never mentions and that cannot be recreated under the
+     * same email.
+     */
+    @Transactional
     public Map<String, Object> createUser(CreateUserRequestDTO body) {
         if (body.email() != null && !body.email().isBlank()
                 && userRepository.existsByEmailIgnoreCase(body.email())) {
@@ -69,6 +77,12 @@ public class UserService {
         user.setEmail(body.email());
         user.setRole(body.role());
         User saved = userRepository.save(user);
+
+        // The role an account is created with grants the same privileges as a
+        // later change to it, and the account can be deleted again, so the
+        // trail keeps the grant even after the user is gone.
+        auditLog.record("user.role_assigned", "user", saved.getId(), null,
+            Map.of(), Map.of("role", saved.getRole()));
 
         List<String> logosKeys = new ArrayList<>();
         if (body.team_ids() != null) {

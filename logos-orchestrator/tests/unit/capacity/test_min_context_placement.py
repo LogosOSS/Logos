@@ -207,6 +207,30 @@ class TestPairSelectionRespectsTheFloor:
         assert params["vllm_config"]["max_model_len"] == 66000
 
 
+def test_manual_load_default_uses_the_same_placement_that_will_dispatch():
+    planner = _planner()
+    model = "org/model"
+    capacity = object()
+    planner._safe_get_capacity = lambda provider_id: capacity
+    planner._estimate_available_for_kv_mb = lambda profile, capacity, provider_id, tp: 5100.0
+    planner._infer_tensor_parallel = lambda profile, capacity, provider_id: None
+    profile = _profile(
+        name=model,
+        native=32768,
+        pairs=[
+            {"kv_mb": 2048, "max_model_len": 8192, "parallelity": 1},
+            {"kv_mb": 4096, "max_model_len": 16384, "parallelity": 2},
+            {"kv_mb": 8192, "max_model_len": 32768, "parallelity": 2},
+        ],
+    )
+    planner._safe_get_profiles = lambda provider_id: {model: profile}
+
+    preview = planner.manual_lane_default(7, model)
+    assert preview == planner._build_load_params(model, "lane-1", profile, capacity, 7)["vllm_config"]
+    assert preview["kv_cache_memory_bytes"] == "4G"
+    assert preview["max_model_len"] == 16384
+
+
 class TestNativeContextLengthEdgeCases:
     def test_zero_when_nothing_is_known(self):
         assert native_context_length(None, None) == 0

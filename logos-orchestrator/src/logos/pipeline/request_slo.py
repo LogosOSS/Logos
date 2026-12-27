@@ -6,6 +6,8 @@ queue priorities, so a tier can be used directly as a queue priority.
 
 import logging
 import re
+import threading
+import time
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Callable, Mapping, Optional
@@ -13,6 +15,17 @@ from typing import Callable, Mapping, Optional
 from logos.queue import Priority
 
 logger = logging.getLogger(__name__)
+
+# Per-request log lines about the workflow tag are rate limited per team and kind, never per tag: the tag is
+# caller-controlled, so keying on it would let made-up tags flood the log. A team that keeps hitting the same
+# condition is reported again after each interval, with the number of requests affected in between, so a later change
+# (for example a step losing its SLO) shows up too. Counts of a team that stopped sending are reported by the next
+# report of any team.
+_LOG_INTERVAL_SECONDS = 60.0
+_UNMATCHED = "unmatched"
+_LOOKUP_FAILED = "lookup-failed"
+_log_state: dict[tuple[str, int], tuple[float, int]] = {}  # (kind, team) -> (last logged at, suppressed since then)
+_log_lock = threading.Lock()
 
 # Queue ranks inside one tier, highest first: production key, test key, logos admin, app admin, app developer,
 # service or unknown caller, local batch line.
@@ -126,6 +139,7 @@ def resolve_slo_tier(
     try:
         step = lookup_step(team_id, tag)
         if not step:
+            _log_rate_limited(_UNMATCHED, team_id, tag)
             return BACKGROUND_RESOLUTION
         slo = step["confirmed_slo"]
         return SloResolution(
@@ -136,5 +150,47 @@ def resolve_slo_tier(
             slo=slo,
         )
     except Exception:
-        logger.warning("Workflow step lookup failed for team %s and workflow tag %s", team_id, tag, exc_info=True)
+        _log_rate_limited(_LOOKUP_FAILED, team_id, tag, exc_info=True)
         return BACKGROUND_RESOLUTION
+
+
+def _log_rate_limited(kind: str, team_id: int, tag: str, exc_info: bool = False) -> None:
+    """Report an unresolved workflow tag, at most once per interval, team and kind."""
+    now = time.monotonic()
+    flushed: list[tuple[str, int, int]] = []
+    report = True
+    suppressed = 0
+    with _log_lock:
+        for key, (last_logged, count) in list(_log_state.items()):
+            if key != (kind, team_id) and now - last_logged >= _LOG_INTERVAL_SECONDS:
+                del _log_state[key]
+                if count:
+                    flushed.append((key[0], key[1], count))
+        last_logged, count = _log_state.get((kind, team_id), (None, 0))
+        if last_logged is not None and now - last_logged < _LOG_INTERVAL_SECONDS:
+            _log_state[(kind, team_id)] = (last_logged, count + 1)
+            report = False
+        else:
+            suppressed = count
+            _log_state[(kind, team_id)] = (now, 0)
+    for old_kind, old_team, count in flushed:
+        logger.info("Team %s: %d more workflow tag requests (%s) since the last report", old_team, count, old_kind)
+    if not report:
+        return
+    if kind == _LOOKUP_FAILED:
+        logger.warning(
+            "Workflow step lookup failed for team %s and workflow tag %r; the request runs in the BACKGROUND tier "
+            "(%d more such requests since the last report)",
+            team_id,
+            tag,
+            suppressed,
+            exc_info=exc_info,
+        )
+        return
+    logger.info(
+        "Workflow tag %r of team %s matches no confirmed workflow step (unknown tag, or its step has no confirmed "
+        "SLO yet); the request runs in the BACKGROUND tier (%d more such requests since the last report)",
+        tag,
+        team_id,
+        suppressed,
+    )

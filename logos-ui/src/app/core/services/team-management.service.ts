@@ -15,7 +15,30 @@ import {
 export interface PermissionCatalogProvider {
   id: number;
   name: string;
+  cloud?: boolean;
+  shared_local?: boolean;
   models: { model_id: number; model_name: string }[];
+}
+
+export interface CustomKeyPermissions {
+  provider_ids: number[];
+  model_ids: number[];
+  all_local_providers: boolean;
+  all_synced_model_provider_ids: number[];
+}
+
+/**
+ * One model alias that a team or a custom-permission key can be granted.
+ * The grant follows the alias to the model that currently carries it.
+ * `in_scope` is false when that model is outside the team's privacy scope:
+ * a new grant is refused, an existing grant can still be revoked.
+ */
+export interface AliasCatalogEntry {
+  alias_id: number;
+  alias: string;
+  model_id: number;
+  model_name: string;
+  in_scope: boolean;
 }
 
 export interface TeamMembersResponse {
@@ -241,6 +264,22 @@ export class TeamManagementService {
     return firstValueFrom(this.http.put<void>(`/api/admin/teams/${teamId}/model-permissions/${modelId}`, { enabled }));
   }
 
+  getTeamAliasCatalog(teamId: number): Promise<AliasCatalogEntry[]> {
+    return firstValueFrom(
+      this.http.get<AliasCatalogEntry[]>(`/api/admin/teams/${teamId}/permission-catalog/aliases`),
+    );
+  }
+
+  getTeamAliasPermissions(teamId: number): Promise<number[]> {
+    return firstValueFrom(this.http.get<number[]>(`/api/admin/teams/${teamId}/alias-permissions`));
+  }
+
+  setTeamAliasGrant(teamId: number, aliasId: number, enabled: boolean): Promise<void> {
+    return firstValueFrom(
+      this.http.put<void>(`/api/admin/teams/${teamId}/alias-permissions/${aliasId}`, { enabled }),
+    );
+  }
+
   getTeamAllLocalProviders(teamId: number): Promise<{ enabled: boolean }> {
     return firstValueFrom(this.http.get<{ enabled: boolean }>(`/api/admin/teams/${teamId}/all-local-providers`));
   }
@@ -253,12 +292,12 @@ export class TeamManagementService {
     return firstValueFrom(this.http.put<void>(`/api/admin/api-keys/${keyId}/${kind}-permissions/${id}`, { enabled }));
   }
 
-  getTeamAzureAutoAccess(teamId: number): Promise<number[]> {
-    return firstValueFrom(this.http.get<number[]>(`/api/admin/teams/${teamId}/azure-model-auto-access`));
+  getTeamCloudAutoAccess(teamId: number): Promise<number[]> {
+    return firstValueFrom(this.http.get<number[]>(`/api/admin/teams/${teamId}/cloud-model-auto-access`));
   }
 
-  setTeamAzureAutoAccess(teamId: number, providerId: number, enabled: boolean): Promise<void> {
-    const path = `/api/admin/teams/${teamId}/azure-model-auto-access/${providerId}`;
+  setTeamCloudAutoAccess(teamId: number, providerId: number, enabled: boolean): Promise<void> {
+    const path = `/api/admin/teams/${teamId}/cloud-model-auto-access/${providerId}`;
     return firstValueFrom(this.http.put<void>(path, { enabled }));
   }
 
@@ -305,14 +344,26 @@ export class TeamManagementService {
     return firstValueFrom(this.http.patch<void>(`/api/admin/api-keys/${keyId}`, payload));
   }
 
-  getApiKeyModelPermissions(keyId: number): Promise<number[]> {
-    return firstValueFrom(this.http.get<number[]>(`/api/admin/api-keys/${keyId}/model-permissions`));
-  }
-
   /** Every provider with its models, for choosing the custom permissions of the key. */
   getApiKeyPermissionCatalog(keyId: number): Promise<PermissionCatalogProvider[]> {
     return firstValueFrom(
       this.http.get<PermissionCatalogProvider[]>(`/api/admin/api-keys/${keyId}/permission-catalog`),
+    );
+  }
+
+  getApiKeyAliasCatalog(keyId: number): Promise<AliasCatalogEntry[]> {
+    return firstValueFrom(
+      this.http.get<AliasCatalogEntry[]>(`/api/admin/api-keys/${keyId}/permission-catalog/aliases`),
+    );
+  }
+
+  getApiKeyAliasPermissions(keyId: number): Promise<number[]> {
+    return firstValueFrom(this.http.get<number[]>(`/api/admin/api-keys/${keyId}/alias-permissions`));
+  }
+
+  setApiKeyAliasGrant(keyId: number, aliasId: number, enabled: boolean): Promise<void> {
+    return firstValueFrom(
+      this.http.put<void>(`/api/admin/api-keys/${keyId}/alias-permissions/${aliasId}`, { enabled }),
     );
   }
 
@@ -322,23 +373,31 @@ export class TeamManagementService {
     ));
   }
 
-  getApiKeyProviderPermissions(keyId: number): Promise<number[]> {
-    return firstValueFrom(this.http.get<number[]>(`/api/admin/api-keys/${keyId}/provider-permissions`));
+  getCustomKeyPermissions(keyId: number): Promise<CustomKeyPermissions> {
+    return firstValueFrom(this.http.get<CustomKeyPermissions>(`/api/admin/api-keys/${keyId}/custom-permissions`));
   }
 
-  setApiKeyModelPermissions(keyId: number, modelIds: number[]): Promise<void> {
-    return firstValueFrom(this.http.put<void>(`/api/admin/api-keys/${keyId}/model-permissions`, { model_ids: modelIds }));
+  setCustomKeyPermissions(keyId: number, permissions: CustomKeyPermissions): Promise<void> {
+    return firstValueFrom(this.http.put<void>(`/api/admin/api-keys/${keyId}/custom-permissions`, permissions));
   }
 
-  setApiKeyProviderPermissions(keyId: number, providerIds: number[]): Promise<void> {
-    return firstValueFrom(this.http.put<void>(`/api/admin/api-keys/${keyId}/provider-permissions`, { provider_ids: providerIds }));
-  }
-
-  async createApiKey(teamId: number, payload: CreateApiKeyPayload): Promise<{ id: number; key_value: string }> {
+  async createApiKey(
+    teamId: number,
+    payload: CreateApiKeyPayload,
+  ): Promise<{ id: number; key_value: string; name: string; environment: string }> {
     const res = await firstValueFrom(
-      this.http.post<{ id: number; api_key: string }>(`/api/admin/teams/${teamId}/api-keys`, payload),
+      this.http.post<{ id: number; api_key: string; name?: string; environment?: string }>(
+        `/api/admin/teams/${teamId}/api-keys`,
+        payload,
+      ),
     );
-    return { id: res.id, key_value: res.api_key };
+    // The server names the key and its environment when the request left them empty.
+    return {
+      id: res.id,
+      key_value: res.api_key,
+      name: res.name ?? payload.name ?? '',
+      environment: res.environment ?? payload.environment,
+    };
   }
 
   /** Rotating another member's personal key returns no value: only its holder sees it. */

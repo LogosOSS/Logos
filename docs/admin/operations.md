@@ -43,6 +43,94 @@ Set the variable in the `environment` of `logos-orchestrator`:
 LOGOS_CAPACITY_PLANNER_ENABLED: "false"
 ```
 
+## Operating System and GPU Driver Upgrades on Worker Hosts
+
+A worker host that uses the prebuilt NVIDIA kernel module packages of Ubuntu
+(`linux-modules-nvidia-<branch>-open-<kernel>`) has no DKMS rebuild. Each
+kernel needs its own module package. `apt-get upgrade` installs no new
+packages, so it can install a new kernel without the module package for it.
+After the next restart `nvidia-smi` fails, and the worker container does not
+start:
+
+```text
+nvidia-container-cli: initialization error: nvml error: driver not loaded
+```
+
+Upgrade a worker host in this order:
+
+1. Stop the worker, so that the lanes shut down cleanly:
+
+   ```bash
+   cd /opt/logos-workernode && sudo docker compose down
+   ```
+
+2. Upgrade with new packages allowed. Do not use `apt-get upgrade`:
+
+   ```bash
+   sudo apt-get update && sudo apt-get full-upgrade -y
+   ```
+
+3. Before the restart, make sure that the newest kernel has a module package:
+
+   ```bash
+   ls -1 /lib/modules/ | sort -V | tail -3
+   dpkg -l | grep linux-modules-nvidia
+   ```
+
+   The newest kernel version in `/lib/modules` must also appear in an
+   installed `linux-modules-nvidia-*` package. If it does not, install that
+   package first and do not restart the host.
+
+4. Restart the host, then check the driver on the host and in a container:
+
+   ```bash
+   nvidia-smi
+   sudo docker run --rm --gpus all ubuntu:24.04 nvidia-smi -L
+   ```
+
+5. Start the worker and check that it connects:
+
+   ```bash
+   cd /opt/logos-workernode && sudo docker compose up -d
+   sudo docker logs --tail 200 logos-workernode | grep BRIDGE
+   ```
+
+If a host restarted without the module package, repair it without another
+restart, as long as no NVIDIA module is loaded:
+
+```bash
+sudo apt-get install -y linux-modules-nvidia-<branch>-open-$(uname -r)
+sudo modprobe nvidia && sudo modprobe nvidia_uvm && sudo modprobe nvidia_modeset
+nvidia-smi
+```
+
+### Driver Branch and CUDA Toolchain of vLLM
+
+The driver branch sets the newest CUDA version that the host accepts. An
+upgrade inside one branch does not change it. A vLLM build that was compiled
+with a newer CUDA toolchain than the driver supports loads the model and then
+fails with this error:
+
+```text
+CUDA error: the provided PTX was compiled with an unsupported toolchain.
+```
+
+vLLM builds up to 0.34 use the CUDA 13.0 toolchain, later builds use
+CUDA 13.2. The 580 driver branch accepts CUDA 13.0 only; the 620 branch runs
+the CUDA 13.2 builds. To change the branch, install the driver and the
+module metapackage of the new branch together after step 2, then continue
+with step 3:
+
+```bash
+sudo apt-get install -y nvidia-driver-620-open linux-modules-nvidia-620-open-generic
+```
+
+All workers pull the same worker image. Upgrade the driver on every worker
+host before the image moves to a vLLM build that needs it.
+
+The first start of a model after a host restart is slow: the page cache is
+empty, and the kernels that vLLM compiles at startup are compiled again.
+
 ## Load answers for answer reuse
 
 Answer reuse sends only answers that are in the answer cache. A new

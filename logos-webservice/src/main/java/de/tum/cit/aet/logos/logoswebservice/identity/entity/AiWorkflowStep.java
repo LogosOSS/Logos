@@ -30,6 +30,9 @@ public class AiWorkflowStep {
 
     private String tag;
 
+    // Mermaid node id of the step in the diagram of its workflow; null when the analysis named none.
+    private String nodeId;
+
     @Column(nullable = false)
     private String recommendedSlo;
 
@@ -41,6 +44,7 @@ public class AiWorkflowStep {
     public String getName() { return name; }
     public Integer getSortOrder() { return sortOrder; }
     public String getTag() { return tag; }
+    public String getNodeId() { return nodeId; }
     public String getRecommendedSlo() { return recommendedSlo; }
     public String getConfirmedSlo() { return confirmedSlo; }
 
@@ -49,6 +53,7 @@ public class AiWorkflowStep {
     public void setName(String name) { this.name = name; }
     public void setSortOrder(Integer sortOrder) { this.sortOrder = sortOrder; }
     public void setTag(String tag) { this.tag = tag; }
+    public void setNodeId(String nodeId) { this.nodeId = nodeId; }
     public void setRecommendedSlo(String recommendedSlo) { this.recommendedSlo = recommendedSlo; }
     public void setConfirmedSlo(String confirmedSlo) { this.confirmedSlo = confirmedSlo; }
 }

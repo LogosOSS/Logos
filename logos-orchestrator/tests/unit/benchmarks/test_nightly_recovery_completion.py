@@ -20,6 +20,7 @@ def nightly(monkeypatch):
         "last_run_window_revision": 0,
         "status": "recovery_required",
         "optimizer": {},
+        "recovery": None,
         "enabled": True,
         "model_id": 11,
         "provider_name": "Test worker",

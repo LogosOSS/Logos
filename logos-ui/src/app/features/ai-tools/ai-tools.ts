@@ -8,6 +8,7 @@ import {
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { CopyButton } from '../../shared/components/copy-button/copy-button';
 import { MyKeysService } from '../../core/services/my-keys.service';
 import { MyKey, ModelAccess } from '../../shared/models/my-key.model';
 import { SelectComponent, AppSelectOption } from '../../shared/components/select/select';
@@ -53,7 +54,7 @@ interface ComparisonRow {
 @Component({
   selector: 'app-ai-tools',
   standalone: true,
-  imports: [CommonModule, SelectComponent],
+  imports: [CommonModule, CopyButton, SelectComponent],
   templateUrl: './ai-tools.html',
   changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './ai-tools.scss',
@@ -101,7 +102,6 @@ export class AiTools implements OnInit, OnDestroy {
   // ── UI state ──────────────────────────────────────────────────────────────
   installTab = signal<OsTab>(navigatorOs());
   connectMethod = signal<'download' | 'terminal'>('terminal');
-  copiedCmd = signal<string | null>(null);
 
   // ── Step gating ───────────────────────────────────────────────────────────
   readonly toolChosen = computed(() => this.activeTool() !== null);
@@ -757,14 +757,6 @@ export class AiTools implements OnInit, OnDestroy {
   private preferredModel(models: ModelAccess[]): ModelAccess {
     if (this.activeTool() !== 'claudecode') return models[0];
     return models.find((m) => claudeCodeFitFor(m) !== 'unusable') ?? models[0];
-  }
-
-  copyCmd(text: string) {
-    // A refused clipboard write (no permission, insecure context) leaves the button unchanged.
-    navigator.clipboard.writeText(text).then(() => {
-      this.copiedCmd.set(text);
-      setTimeout(() => this.copiedCmd.set(null), 2000);
-    }, () => undefined);
   }
 }
 

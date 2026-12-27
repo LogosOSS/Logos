@@ -361,6 +361,9 @@ class ProviderSession:
     last_heartbeat: datetime = field(default_factory=_utc_now)
     first_status_received: bool = False
     latest_runtime: dict[str, Any] = field(default_factory=dict)
+    # A direct admin read can precede the next runtime push. Keep its sample
+    # for the deployment display only, without advancing routing counters.
+    inspected_runtime: dict[str, Any] | None = None
     # Merged, lane-relabeled vLLM /metrics text most recently pushed by this
     # worker (see LogosNodeBridge._send_vllm_metrics on the worker side).
     # Empty until the first "vllm_metrics" message arrives; naturally
@@ -1758,6 +1761,38 @@ class LogosNodeRuntimeRegistry:
         self._peek_cache[session.provider_id] = (session.snapshot_version, snapshot)
         return snapshot
 
+    async def inspect_runtime_snapshot(self, provider_id: int, *, refresh: bool) -> dict[str, Any] | None:
+        """Read the latest lane observation; a manual refresh also probes the connected worker."""
+        session = self._sessions.get(int(provider_id))
+        if session is None or session.is_stale(30):
+            return self.peek_runtime_snapshot(provider_id)
+        probed = None
+        if refresh:
+            probed = await self.send_command(provider_id, "get_runtime", {}, timeout_seconds=10)
+            if self._sessions.get(int(provider_id)) is not session:
+                raise LogosNodeOfflineError("Worker session changed during runtime inspection")
+            if (
+                not isinstance(probed, dict)
+                or not isinstance(probed.get("lanes"), list)
+                or not self._sample_timestamp(probed)
+            ):
+                raise LogosNodeCommandError("Worker returned an incomplete runtime observation")
+
+        snapshot = self.peek_runtime_snapshot(provider_id)
+        if probed is None and session.inspected_runtime is None:
+            return snapshot
+        # A concurrent push, another probe, or a request-count patch can
+        # arrive in any order. Prefer the pushed report on equal sample times.
+        samples = [sample for sample in (session.latest_runtime, session.inspected_runtime, probed) if sample]
+        newest = max(
+            samples, key=lambda sample: self._sample_timestamp(sample) or datetime.min.replace(tzinfo=timezone.utc)
+        )
+        if newest is session.latest_runtime:
+            session.inspected_runtime = None
+            return snapshot
+        session.inspected_runtime = newest
+        return {**snapshot, "first_status_received": True, "runtime": newest}
+
     def peek_vllm_metrics(self, provider_id: int) -> tuple[str, str] | None:
         """Return (worker_id, metrics_text) for the last vLLM metrics push, if any."""
         session = self._sessions.get(int(provider_id))
@@ -1929,7 +1964,13 @@ class LogosNodeRuntimeRegistry:
             yield lane
 
     def _warm_choice(
-        self, session: ProviderSession, model_name: str, *, request_id: str | None = None, context_tokens: int = 0
+        self,
+        session: ProviderSession,
+        model_name: str,
+        *,
+        request_id: str | None = None,
+        context_tokens: int = 0,
+        eligible_workers: frozenset[int] = frozenset(),
     ) -> tuple[WarmLaneRank | None, dict | None]:
         bookings = session.warm_bookings
         # A returning lane can take the next turn without accumulating unbounded
@@ -1938,6 +1979,7 @@ class LogosNodeRuntimeRegistry:
         existing = bookings.requests.get(request_id)
         if existing:
             context_tokens = existing.context_tokens
+            eligible_workers = existing.eligible_workers
         profiles = session.latest_runtime.get("model_profiles") or {}
         best_key = None
         chosen = None
@@ -1957,7 +1999,7 @@ class LogosNodeRuntimeRegistry:
         if request_id is not None and (not existing or lid != existing.lane_id):
             turn = rank.turn + 1
             self._warm_round[model_name] = max(self._warm_round.get(model_name, 0), turn)
-            bookings.book(request_id, lid, session.runtime_revision, turn, context_tokens)
+            bookings.book(request_id, lid, session.runtime_revision, turn, context_tokens, eligible_workers)
         return chosen
 
     def simple_ready_lanes(self, provider_id: int, model_name: str) -> list[dict] | None:
@@ -1993,10 +2035,33 @@ class LogosNodeRuntimeRegistry:
         session = self._sessions.get(provider_id)
         return self._warm_choice(session, model_name, context_tokens=context_tokens)[0] if session else None
 
-    def book_warm_lane(self, provider_id: int, model_name: str, request_id: str, context_tokens: int = 0) -> None:
+    def book_warm_lane(
+        self,
+        provider_id: int,
+        model_name: str,
+        request_id: str,
+        context_tokens: int = 0,
+        eligible_workers: frozenset[int] = frozenset(),
+    ) -> None:
         session = self._sessions.get(provider_id)
         if session and self._residency_policy == "simple":
-            self._warm_choice(session, model_name, request_id=request_id, context_tokens=context_tokens)
+            self._warm_choice(
+                session,
+                model_name,
+                request_id=request_id,
+                context_tokens=context_tokens,
+                eligible_workers=eligible_workers,
+            )
+
+    def lane_workloads(self, provider_id: int) -> dict[str, list[tuple[frozenset[int], int]]]:
+        """Eligible workers and requested context for each live booking, grouped by lane."""
+        session = self._sessions.get(provider_id)
+        workloads = {}
+        if session is not None:
+            for booking in session.warm_bookings.requests.values():
+                workers = booking.eligible_workers or frozenset({provider_id})
+                workloads.setdefault(booking.lane_id, []).append((workers, booking.context_tokens))
+        return workloads
 
     def release_warm_lane(self, provider_id: int, request_id: str) -> None:
         session = self._sessions.get(provider_id)

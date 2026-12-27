@@ -1,0 +1,4 @@
+# Binary assets of the homepage trailer are stored in Git LFS.
+docs/static/video/*.mp4 filter=lfs diff=lfs merge=lfs -text
+docs/static/video/*.jpg filter=lfs diff=lfs merge=lfs -text
+docs/trailer/shots/*.png filter=lfs diff=lfs merge=lfs -text

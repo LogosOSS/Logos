@@ -20,6 +20,8 @@ import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ModelAccessRespons
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ModelAccessResponseDTO.ProviderGrantDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ModelAccessResponseDTO.TeamAccessDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.ModelCapabilities;
+import de.tum.cit.aet.logos.logoswebservice.configuration.repository.AliasPermissionRepository;
+import de.tum.cit.aet.logos.logoswebservice.configuration.repository.AliasPermissionRepository.AliasGrantOwnerProjection;
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.ModelAccessMatrixProjection;
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.ModelCapabilitiesRepository;
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.ModelProviderRepository;
@@ -34,7 +36,7 @@ import de.tum.cit.aet.logos.logoswebservice.identity.repository.KeyProviderGrant
  * Builds the read-only access matrix for a single model: its hosting
  * providers, the team-level model/provider grants, and the custom-permission
  * API keys with grants touching the model. Effective access comes from the
- * same deployment pairs as inference, including automatic Azure grants.
+ * same deployment pairs as inference, including automatic cloud grants.
  */
 @Service
 public class ModelAccessService {
@@ -44,12 +46,15 @@ public class ModelAccessService {
     private final TeamModelPermissionRepository teamModelPermissionRepository;
     private final ModelCapabilitiesRepository modelCapabilitiesRepository;
     private final ApiKeyRepository apiKeyRepository;
+    private final AliasPermissionRepository aliasPermissionRepository;
 
     public ModelAccessService(ModelRepository modelRepository,
                               ModelProviderRepository modelProviderRepository,
                               TeamModelPermissionRepository teamModelPermissionRepository,
                               ModelCapabilitiesRepository modelCapabilitiesRepository,
-                              ApiKeyRepository apiKeyRepository) {
+                              ApiKeyRepository apiKeyRepository,
+                              AliasPermissionRepository aliasPermissionRepository) {
+        this.aliasPermissionRepository = aliasPermissionRepository;
         this.modelRepository = modelRepository;
         this.modelProviderRepository = modelProviderRepository;
         this.teamModelPermissionRepository = teamModelPermissionRepository;
@@ -111,13 +116,15 @@ public class ModelAccessService {
             }
         }
 
+        Map<Integer, List<String>> aliasGrants = byOwner(aliasPermissionRepository.findTeamAliasGrantsForModel(modelId));
         List<TeamAccessDTO> teams = new ArrayList<>(teamRows.size());
         for (Map.Entry<Integer, ModelAccessMatrixProjection> entry : teamRows.entrySet()) {
             int teamId = entry.getKey();
             boolean modelGrant = Boolean.TRUE.equals(entry.getValue().getModelGrant());
+            List<String> teamAliasGrants = aliasGrants.getOrDefault(teamId, List.of());
             List<ProviderGrantDTO> grantsDTO = providerGrantsFor(providers, providerGrants.getOrDefault(teamId, Map.of()));
             Set<Integer> reachable = deploymentAccess.getOrDefault(teamId, Set.of());
-            List<Integer> automaticProviderIds = modelGrant ? List.of()
+            List<Integer> automaticProviderIds = modelGrant || !teamAliasGrants.isEmpty() ? List.of()
                 : providers.stream().map(HostingProviderDTO::providerId).filter(reachable::contains).toList();
             teams.add(new TeamAccessDTO(
                 teamId,
@@ -125,6 +132,7 @@ public class ModelAccessService {
                 entry.getValue().getPrivacyScope(),
                 Boolean.TRUE.equals(entry.getValue().getAllLocalProviders()),
                 modelGrant,
+                teamAliasGrants,
                 grantsDTO,
                 automaticProviderIds,
                 !reachable.isEmpty()));
@@ -140,14 +148,20 @@ public class ModelAccessService {
 
         List<Integer> keyIds = keys.stream().map(CustomPermissionKeyProjection::getKeyId).toList();
         // Grouped by key; the query already restricts to hosting providers.
-        Map<Integer, Map<Integer, ProviderGrantDTO>> grantedProviders = apiKeyRepository.findProviderGrantsForKeys(keyIds, modelId)
+        var rows = apiKeyRepository.findProviderGrantsForKeys(keyIds, modelId);
+        var automatic = rows.stream().filter(row -> Boolean.TRUE.equals(row.getAutomatic()))
+            .collect(Collectors.groupingBy(KeyProviderGrantProjection::getApiKeyId,
+                Collectors.mapping(KeyProviderGrantProjection::getProviderId, Collectors.toList())));
+        Map<Integer, Map<Integer, ProviderGrantDTO>> grantedProviders = rows
             .stream()
             .collect(Collectors.groupingBy(KeyProviderGrantProjection::getApiKeyId,
                 Collectors.toMap(KeyProviderGrantProjection::getProviderId, grant -> new ProviderGrantDTO(
                     grant.getProviderId(), Boolean.TRUE.equals(grant.getGranted()),
-                    Boolean.TRUE.equals(grant.getEligible()), false, Boolean.TRUE.equals(grant.getReservedBlocked())))));
+                    Boolean.TRUE.equals(grant.getEligible()), Boolean.TRUE.equals(grant.getInheritedLocal()),
+                    Boolean.TRUE.equals(grant.getReservedBlocked())))));
 
         Set<Integer> effectiveKeyIds = Set.copyOf(apiKeyRepository.findEffectiveKeyIdsForModel(keyIds, modelId));
+        Map<Integer, List<String>> aliasGrants = byOwner(aliasPermissionRepository.findKeyAliasGrantsForModel(modelId));
         return keys.stream().map(key -> {
             List<ProviderGrantDTO> grantsDTO = providerGrantsFor(providers,
                 grantedProviders.getOrDefault(key.getKeyId(), Map.of()));
@@ -160,9 +174,20 @@ public class ModelAccessService {
                 key.getTeamName(),
                 key.getPrivacyScope(),
                 modelGrant,
+                aliasGrants.getOrDefault(key.getKeyId(), List.of()),
                 grantsDTO,
+                automatic.getOrDefault(key.getKeyId(), List.of()),
                 effectiveKeyIds.contains(key.getKeyId()));
         }).toList();
+    }
+
+    /** Granted alias names per team or key, in alias order. */
+    private static Map<Integer, List<String>> byOwner(List<AliasGrantOwnerProjection> rows) {
+        Map<Integer, List<String>> result = new HashMap<>();
+        for (AliasGrantOwnerProjection row : rows) {
+            result.computeIfAbsent(row.getOwnerId(), k -> new ArrayList<>()).add(row.getAlias());
+        }
+        return result;
     }
 
     /** One entry per hosting provider, in provider list order. */

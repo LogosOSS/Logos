@@ -1,22 +1,13 @@
 """Director of the gateway concurrency benchmark.
 
-Unlike ``per_request_overhead``, this benchmark does **not** own the stack's
-lifecycle — bringing up a Spring Boot service (and, for the failover leg,
-2+ replicas behind Traefik) is squarely a `docker compose` job already
-covered by ``docker-compose.dev.yaml`` / ``docker-compose.yaml`` and
-``scripts/gateway-failover-demo.sh``; duplicating that as raw subprocesses
-here would be a second, divergent way to do the same thing. Same philosophy
-as ``e2e/tests/conftest.py``: start the stack yourself first, this script
-attaches to it.
-
-What this script *does* own: the fake cloud upstream (a throwaway process,
-not part of the deployable stack) and the four measurement legs.
+The benchmark attaches to a Compose stack and runs a fake cloud provider
+and four measurement phases. Failover requires two Go gateways behind Traefik.
 
 Prerequisites:
   1. Postgres migrated (Liquibase) and seeded: `psql "$DB_URL" -f seed.sql`,
      then `psql "$DB_URL" -f seed_budget.sql` for the budget-admission leg
-  2. The webservice stack up, e.g.:
-     docker compose -f docker-compose.dev.yaml up -d --build --scale logos-webservice=2
+  2. The gateway stack up, e.g.:
+     docker compose -f docker-compose.dev.yaml up -d --build --scale logos-gateway=2
   3. This script started from benchmarks/gateway_concurrency/
 
 Environment: see gateway_client.py, load_generator.py, latency_diff.py,
@@ -70,28 +61,10 @@ def _wait_http(url: str, what: str, timeout_s: float = 60.0) -> None:
 
 
 def _check_gateway_reachable(*, attempts: int = 15, delay_s: float = 2.0) -> None:
-    """Allowlist, not a denylist: Traefik answers its own 404 as soon as the
-    router exists but before any webservice replica is ready to take traffic
-    (labels register at container start, well before the JVM finishes
-    booting + migrating) — a "< 500" check would mistake that transient 404
-    for a real webservice response.
+    """Probe the public gateway through Traefik without invoking the orchestrator.
 
-    Deliberately unauthenticated. `/v1/models` is a listing path, and the
-    gateway hands every listing path to the orchestrator once the key checks
-    out (InferenceGatewayController.handle) — so a probe carrying the bench
-    key gets a 500 from the proxy's own ConnectException in any stack
-    without an orchestrator, which is exactly the stack this benchmark
-    needs (it drives the direct-cloud path to the fake upstream instead).
-    Without a key the request is rejected by the gateway's own auth before
-    it reaches the proxy, which is what makes 401 the signal here: the
-    webservice itself answered.
-
-    Retries rather than failing on the first bad response: a 502 shortly
-    after startup (two JVM replicas plus Postgres and Keycloak all warming up
-    on the same runner) has been observed even seconds after the CI wait
-    loop already saw a clean 401 — a load-balanced replica that briefly
-    stalls, not a structural problem the CI wait step didn't already rule
-    out.
+    The gateway rejects a missing API key before routing the models request.
+    Retry while schema preparation and routing discovery finish.
     """
     url = f"{gw.gateway_url()}/v1/models"
     last_status: Optional[int] = None
@@ -104,7 +77,7 @@ def _check_gateway_reachable(*, attempts: int = 15, delay_s: float = 2.0) -> Non
             last_exc = exc
         else:
             last_status = resp.status_code
-            if resp.status_code in (200, 401, 403):
+            if resp.status_code == 401:
                 print(f"  [gateway] reachable at {gw.gateway_url()} (HTTP {resp.status_code})")
                 return
         if attempt < attempts:
@@ -113,11 +86,10 @@ def _check_gateway_reachable(*, attempts: int = 15, delay_s: float = 2.0) -> Non
         raise RuntimeError(
             f"gateway not reachable at {gw.gateway_url()} after {attempts} attempts ({last_exc}). "
             f"Bring up the stack first, e.g.:\n"
-            f"  docker compose -f docker-compose.dev.yaml up -d --build --scale logos-webservice=2"
+            f"  docker compose -f docker-compose.dev.yaml up -d --build --scale logos-gateway=2"
         ) from last_exc
     raise RuntimeError(
-        f"gateway at {gw.gateway_url()} answered HTTP {last_status} after {attempts} attempts, not a "
-        f"webservice response (200/401/403) — is every webservice replica fully up?"
+        f"expected HTTP 401 from {gw.gateway_url()}/v1/models, got {last_status} after {attempts} attempts"
     )
 
 
@@ -140,28 +112,29 @@ def run() -> int:
     try:
         _check_gateway_reachable()
 
-        upstream_proc = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "uvicorn",
-                "fake_cloud_upstream:app",
-                "--app-dir",
-                str(_HERE),
-                "--host",
-                "0.0.0.0",
-                "--port",
-                str(upstream_port),
-                "--no-access-log",
-                "--log-level",
-                "warning",
-            ],
-            env=env,
-            cwd=str(_HERE),
-            stdout=open(log_path, "ab"),
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+        with log_path.open("ab") as log_file:
+            upstream_proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "uvicorn",
+                    "fake_cloud_upstream:app",
+                    "--app-dir",
+                    str(_HERE),
+                    "--host",
+                    "0.0.0.0",
+                    "--port",
+                    str(upstream_port),
+                    "--no-access-log",
+                    "--log-level",
+                    "warning",
+                ],
+                env=env,
+                cwd=str(_HERE),
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
         _wait_http(f"{gw.upstream_url()}/health", "fake-cloud-upstream")
         # Something else on the port (a node exporter, a leftover upstream)
         # can answer the health probe while the upstream itself failed to
@@ -179,7 +152,7 @@ def run() -> int:
         latency_result: Dict[str, Any] = asyncio.run(latency_diff.run())
 
         # Measure admission before the deliberate overload and replica kill.
-        # Executor saturation and its recovery are separate experiments, not
+        # Gateway saturation and its recovery are separate experiments, not
         # part of the steady-load latency gate.
         budget_result: Dict[str, Any]
         if skip_budget:

@@ -15,6 +15,10 @@ import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ModelRequestsRespo
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.RemoveModelRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.RequestedModelResponse;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.SubmitModelRequestDTO;
+import de.tum.cit.aet.logos.logoswebservice.configuration.dto.TeamModelLicenseDTO;
+import de.tum.cit.aet.logos.logoswebservice.configuration.dto.TeamModelLicenseResponse;
+import de.tum.cit.aet.logos.logoswebservice.configuration.dto.TeamModelRequestDTO;
+import de.tum.cit.aet.logos.logoswebservice.configuration.dto.TeamModelRequestsResponse;
 import de.tum.cit.aet.logos.logoswebservice.configuration.service.RequestedModelHfRechecker;
 import de.tum.cit.aet.logos.logoswebservice.configuration.service.RequestedModelService;
 import de.tum.cit.aet.logos.logoswebservice.identity.entity.Role;
@@ -101,6 +105,42 @@ public class ModelRequestController {
     @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
     public ResponseEntity<ModelLicenseResponse> revokeModelLicense(@RequestBody ModelLicenseRequestDTO req) {
         return ResponseEntity.ok(requestedModelService.revokeLicense(req.modelId()));
+    }
+
+    /**
+     * The requested models the team asked for first, as the team's app admin
+     * sees them on the team's Models tab: the license state, whether the team
+     * already accepted it and whether the Logos admin's global acceptance
+     * exists, alongside the deployment setting. Only the team's app admin (an
+     * owner) may list them (400 otherwise).
+     */
+    @PostMapping("/get_team_model_requests")
+    public ResponseEntity<TeamModelRequestsResponse> getTeamModelRequests(@RequestBody TeamModelRequestDTO req,
+                                                                          @RequestAttribute("authContext") AuthContext auth) {
+        return ResponseEntity.ok(requestedModelService.listTeamRequests(req.teamId(), auth.userId()));
+    }
+
+    /**
+     * The model's license — state, SPDX id and text, the team's acceptance
+     * and the Logos admin's — for the team's acceptance dialog.
+     */
+    @PostMapping("/get_team_model_license")
+    public ResponseEntity<TeamModelLicenseResponse> getTeamModelLicense(@RequestBody TeamModelLicenseDTO req,
+                                                                        @RequestAttribute("authContext") AuthContext auth) {
+        return ResponseEntity.ok(requestedModelService.teamLicense(req.teamId(), req.modelId(), auth.userId()));
+    }
+
+    /**
+     * Record the team's app-admin acceptance of the model's license. Only the
+     * owner of the team that first requested the model may accept it (400
+     * otherwise), only a non-gated model whose license is available, and —
+     * while the deployment requires the Logos admin's acceptance — only after
+     * it exists. Accepting again refreshes who and when.
+     */
+    @PostMapping("/approve_team_model_license")
+    public ResponseEntity<TeamModelLicenseResponse> approveTeamModelLicense(@RequestBody TeamModelLicenseDTO req,
+                                                                            @RequestAttribute("authContext") AuthContext auth) {
+        return ResponseEntity.ok(requestedModelService.approveTeamLicense(req.teamId(), req.modelId(), auth.userId()));
     }
 
     /**

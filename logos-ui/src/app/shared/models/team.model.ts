@@ -108,7 +108,7 @@ export interface ApiKeyUpdatePayload {
 }
 
 export interface CreateApiKeyPayload {
-  name: string;
+  name?: string;
   key_type: 'application';
   environment: string;
   environment_type: string;
@@ -213,6 +213,8 @@ export interface AiWorkflowStep {
   name: string;
   sort_order: number;
   tag: string | null;
+  /** Mermaid node id of the step in the diagram of its workflow; absent on steps of older analyses. */
+  node_id?: string | null;
   recommended_slo?: RecommendedSlo | null;
   confirmed_slo?: RecommendedSlo | null;
 }
@@ -233,7 +235,7 @@ export interface AiWorkflow {
 
 export type RecommendedSlo = 'ux-critical' | 'ux-high-prio' | 'ux-background';
 
-export type RecommendationReviewStatus = 'pending' | 'accepted' | 'overridden' | 'rejected';
+export type RecommendationReviewStatus = 'pending' | 'accepted' | 'overridden';
 
 /** Ordered optimization goals for a call site (most important first). */
 export type ObjectiveKey = 'latency' | 'quality' | 'price';

@@ -7,7 +7,7 @@ import {
   OnDestroy,
   ChangeDetectionStrategy,
 } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { DestroyRef } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { timer, switchMap, catchError, of, Subscription } from 'rxjs';
@@ -16,7 +16,12 @@ import { TitleCasePipe } from '@angular/common';
 import { ModalFormComponent } from '../../shared/components/modal/modal-form/modal-form';
 import { ModalConfirmComponent } from '../../shared/components/modal/modal-confirm/modal-confirm';
 import { ModelManagementService, ModelCapability } from '../../core/services/model-management.service';
-import { Model, AddModelPayload, UpdateModelPayload } from '../../shared/models/model.model';
+import {
+  Model,
+  AddModelPayload,
+  UpdateModelPayload,
+  ModelAliasEntry,
+} from '../../shared/models/model.model';
 import { SearchInputComponent } from '../../shared/components/search-input/search-input';
 import { DataTableComponent } from '../../shared/components/data-table/data-table';
 import { ErrorMessageComponent } from '../../shared/components/error-message/error-message';
@@ -37,6 +42,21 @@ interface NightlySchedule {
 }
 
 const PROFILE_AXES = ['latency', 'quality', 'price'] as const;
+
+type AliasDialog = 'add' | 'edit';
+
+/** The `error` text of a rejected model write, such as an alias collision. */
+function badRequestMessage(error: unknown): string | null {
+  if (error instanceof HttpErrorResponse && error.status === 400) {
+    const message = (error.error as { error?: unknown } | null)?.error;
+    if (typeof message === 'string' && message.trim()) return message;
+  }
+  return null;
+}
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`;
+}
 
 /** The two sections of the models page; `active` is the default. */
 type ModelsTab = 'active' | 'requests';
@@ -171,6 +191,15 @@ export class Models implements OnInit, OnDestroy {
   editDesc = signal('');
   editTags = signal('');
   editAliases = signal('');
+  editRecommendedDefault = signal(false);
+  /** The model that carries the recommended default now, if any. */
+  currentDefault = computed(() => this.models().find((m) => m.recommended_default) ?? null);
+  /** The model the default moves away from on save, if the edit takes it over. */
+  editDefaultMovesFrom = computed(() => {
+    const target = this.editTarget();
+    const current = this.currentDefault();
+    return this.editRecommendedDefault() && target && current && current.id !== target.id ? current : null;
+  });
   editWtLatency = signal('');
   editWtAccuracy = signal('');
   editWtCost = signal('');
@@ -178,6 +207,119 @@ export class Models implements OnInit, OnDestroy {
   editProfile = signal<Record<string, number>>({});
   editLoading = signal(false);
   editError = signal('');
+
+  // ── Aliases across models ─────────────────────────────────────────────────
+  /** Every alias by lower-case name; empty when the list could not be read. */
+  aliasIndex = signal<Map<string, ModelAliasEntry>>(new Map());
+  /** Whether the grant counts in {@link aliasIndex} are current. */
+  aliasIndexState = signal<'loading' | 'loaded' | 'error'>('loading');
+  private aliasIndexRequest = 0;
+  /** Lower-case aliases of other models that move to the edited model on save. */
+  addAliasMoves = signal<Set<string>>(new Set());
+  editAliasMoves = signal<Set<string>>(new Set());
+  /** Open while the admin confirms removing aliases that carry grants. */
+  removeAliasesConfirm = signal(false);
+
+  addForeignAliases = computed(() => this.foreignAliases(this.addAliases(), null));
+  editForeignAliases = computed(() =>
+    this.foreignAliases(this.editAliases(), this.editTarget()?.id ?? null),
+  );
+
+  /** Aliases of other models that are neither removed nor marked to move: saving would fail. */
+  addBlockingAliases = computed(() =>
+    this.addForeignAliases().filter((a) => !this.addAliasMoves().has(a.alias.toLowerCase())),
+  );
+  editBlockingAliases = computed(() =>
+    this.editForeignAliases().filter((a) => !this.editAliasMoves().has(a.alias.toLowerCase())),
+  );
+
+  /** Aliases with grants that the edit removes; removing an alias deletes its grants. */
+  editRemovedGrantedAliases = computed(() => {
+    const target = this.editTarget();
+    if (!target) return [];
+    const kept = new Set(this.parseAliases(this.editAliases()).map((a) => a.toLowerCase()));
+    return [...this.aliasIndex().values()].filter(
+      (a) => a.model_id === target.id && !kept.has(a.alias.toLowerCase()) && a.team_grants + a.key_grants > 0,
+    );
+  });
+
+  /**
+   * True while the edit removes an alias but the grant counts are not loaded.
+   * Without the counts the dialog cannot ask before it deletes grants, so the
+   * save waits for them.
+   */
+  editAliasGrantsUnknown = computed(() => {
+    const target = this.editTarget();
+    if (!target || this.aliasIndexState() === 'loaded') return false;
+    const kept = new Set(this.parseAliases(this.editAliases()).map((a) => a.toLowerCase()));
+    return this.parseAliases(target.aliases ?? '').some((a) => !kept.has(a.toLowerCase()));
+  });
+
+  retryAliasIndex(): void {
+    void this.loadAliasIndex();
+  }
+
+  grantSummary(alias: ModelAliasEntry): string {
+    const parts: string[] = [];
+    if (alias.team_grants > 0) parts.push(plural(alias.team_grants, 'team grant'));
+    if (alias.key_grants > 0) parts.push(plural(alias.key_grants, 'key grant'));
+    return parts.join(' and ');
+  }
+
+  /** The text of the removal confirmation, naming each alias and its grants. */
+  removedAliasesMessage(): string {
+    const list = this.editRemovedGrantedAliases()
+      .map((a) => `${a.alias} (${this.grantSummary(a)})`)
+      .join(', ');
+    return `Removing an alias deletes its grants. Teams and keys that use only these grants lose access: ${list}.`;
+  }
+
+  isAliasMoveStaged(dialog: AliasDialog, alias: string): boolean {
+    return this.aliasMoves(dialog)().has(alias.toLowerCase());
+  }
+
+  toggleAliasMove(dialog: AliasDialog, alias: string): void {
+    const moves = this.aliasMoves(dialog);
+    const next = new Set(moves());
+    const key = alias.toLowerCase();
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    moves.set(next);
+  }
+
+  private aliasMoves(dialog: AliasDialog) {
+    return dialog === 'add' ? this.addAliasMoves : this.editAliasMoves;
+  }
+
+  /** Entered aliases that another model carries now. */
+  private foreignAliases(text: string, modelId: number | null): ModelAliasEntry[] {
+    const index = this.aliasIndex();
+    if (index.size === 0) return [];
+    return this.parseAliases(text)
+      .map((alias) => index.get(alias.toLowerCase()))
+      .filter((entry): entry is ModelAliasEntry => !!entry && entry.model_id !== modelId);
+  }
+
+  private async loadAliasIndex(): Promise<void> {
+    const request = ++this.aliasIndexRequest;
+    this.aliasIndex.set(new Map());
+    this.aliasIndexState.set('loading');
+    try {
+      const aliases = await this.modelService.getModelAliases();
+      if (request !== this.aliasIndexRequest) return;
+      this.aliasIndex.set(new Map(aliases.map((a) => [a.alias.toLowerCase(), a])));
+      this.aliasIndexState.set('loaded');
+    } catch {
+      // Without the list the dialog offers no move, the server rejects a
+      // collision, and a removal of an alias waits for a retry.
+      if (request === this.aliasIndexRequest) this.aliasIndexState.set('error');
+    }
+  }
+
+  /** Names of the entered aliases of other models that the admin marked to move. */
+  private stagedMoves(entries: ModelAliasEntry[], moves: Set<string>): string[] {
+    return entries.filter((entry) => moves.has(entry.alias.toLowerCase())).map((entry) => entry.alias);
+  }
 
   // ── Computed ─────────────────────────────────────────────────────────────
   filteredModels = computed(() => {
@@ -390,7 +532,9 @@ export class Models implements OnInit, OnDestroy {
     this.addWtQuality.set('');
     this.addProfile.set({});
     this.addError.set('');
+    this.addAliasMoves.set(new Set());
     this.addOpen.set(true);
+    void this.loadAliasIndex();
   }
 
   closeAddDialog(): void {
@@ -399,15 +543,19 @@ export class Models implements OnInit, OnDestroy {
   }
 
   async submitAdd(): Promise<void> {
-    if (!this.addValid() || this.addLoading()) return;
+    if (!this.addValid() || this.addLoading() || this.addBlockingAliases().length > 0) return;
     this.addLoading.set(true);
     this.addError.set('');
 
+    // Aliases of other models move after the model exists, in one transaction
+    // with the weights.
+    const moves = this.addAliasMoves();
+    const moveAliases = this.stagedMoves(this.addForeignAliases(), moves);
     const payload: AddModelPayload = {
       name: this.addName().trim(),
       description: this.addDesc().trim() || undefined,
       tags: this.addTags().trim() || undefined,
-      aliases: this.parseAliases(this.addAliases()),
+      aliases: this.parseAliases(this.addAliases()).filter((a) => !moves.has(a.toLowerCase())),
     };
 
     const wtLatency = this.addWtLatency() ? Number(this.addWtLatency()) : undefined;
@@ -421,23 +569,44 @@ export class Models implements OnInit, OnDestroy {
 
     try {
       const newModelId = await this.modelService.addModel(payload);
-      if (hasWeights || hasProfile) {
-        await this.modelService.updateModel({
-          model_id: newModelId,
-          weight_latency: wtLatency,
-          weight_accuracy: wtAccuracy,
-          weight_cost: wtCost,
-          weight_quality: wtQuality,
-          ...(hasProfile ? { profile_ratings: profile } : {}),
-        });
+      if (moveAliases.length > 0 || hasWeights || hasProfile) {
+        try {
+          await this.modelService.updateModel({
+            model_id: newModelId,
+            weight_latency: wtLatency,
+            weight_accuracy: wtAccuracy,
+            weight_cost: wtCost,
+            weight_quality: wtQuality,
+            ...(hasProfile ? { profile_ratings: profile } : {}),
+            ...(moveAliases.length > 0 ? { move_aliases: moveAliases } : {}),
+          });
+        } catch (error) {
+          await this.fetchModels();
+          this.addOpen.set(false);
+          this.addLoading.set(false);
+          this.editAfterFailedMove(newModelId, this.addAliases(), error);
+          return;
+        }
       }
       await this.fetchModels();
       this.addOpen.set(false);
-    } catch {
-      this.addError.set('Failed to add model, please try again.');
+    } catch (error) {
+      this.addError.set(badRequestMessage(error) ?? 'Failed to add model, please try again.');
     } finally {
       this.addLoading.set(false);
     }
+  }
+
+  /** The model exists but its alias moves and weights were not saved: continue in its editor. */
+  private editAfterFailedMove(modelId: number, aliasText: string, error: unknown): void {
+    const created = this.models().find((m) => m.id === modelId);
+    if (!created) return;
+    this.openEditDialog(created);
+    this.editAliases.set(aliasText);
+    this.editError.set(
+      badRequestMessage(error) ??
+        'The model was created, but its alias moves and weights were not saved. Enter them again and save.',
+    );
   }
 
   // ── Edit flow ─────────────────────────────────────────────────────────────
@@ -447,12 +616,16 @@ export class Models implements OnInit, OnDestroy {
     this.editDesc.set(model.description ?? '');
     this.editTags.set(model.tags ?? '');
     this.editAliases.set(model.aliases ?? '');
+    this.editRecommendedDefault.set(model.recommended_default === true);
     this.editWtLatency.set(model.weight_latency != null ? String(model.weight_latency) : '');
     this.editWtAccuracy.set(model.weight_accuracy != null ? String(model.weight_accuracy) : '');
     this.editWtCost.set(model.weight_cost != null ? String(model.weight_cost) : '');
     this.editWtQuality.set(model.weight_quality != null ? String(model.weight_quality) : '');
     this.editProfile.set({ ...(model.profile_ratings ?? {}) });
     this.editError.set('');
+    this.editAliasMoves.set(new Set());
+    this.removeAliasesConfirm.set(false);
+    void this.loadAliasIndex();
   }
 
   closeEditDialog(): void {
@@ -460,9 +633,16 @@ export class Models implements OnInit, OnDestroy {
     this.editTarget.set(null);
   }
 
-  async submitEdit(): Promise<void> {
+  async submitEdit(confirmedRemoval = false): Promise<void> {
     const target = this.editTarget();
-    if (!target || this.editLoading()) return;
+    if (!target || this.editLoading() || this.editBlockingAliases().length > 0 || this.editAliasGrantsUnknown()) {
+      return;
+    }
+    if (!confirmedRemoval && this.editRemovedGrantedAliases().length > 0) {
+      this.removeAliasesConfirm.set(true);
+      return;
+    }
+    this.removeAliasesConfirm.set(false);
     this.editLoading.set(true);
     this.editError.set('');
     const profile = this.editProfile();
@@ -478,13 +658,25 @@ export class Models implements OnInit, OnDestroy {
       weight_quality: this.editWtQuality() ? Number(this.editWtQuality()) : undefined,
       profile_ratings: profile,
     };
+    // The server moves the staged aliases in the same transaction as the edit.
+    const moveAliases = this.stagedMoves(this.editForeignAliases(), this.editAliasMoves());
+    if (moveAliases.length > 0) payload.move_aliases = moveAliases;
+    const recommended = this.editRecommendedDefault();
+    if (recommended !== (target.recommended_default === true)) payload.recommended_default = recommended;
     try {
       await this.modelService.updateModel(payload);
+      if (moveAliases.length > 0) {
+        // A move also changed the aliases of the models the aliases came from.
+        await this.fetchModels();
+        this.editTarget.set(null);
+        return;
+      }
       this.models.update((list) =>
         list.map((m) =>
           m.id === target.id
             ? {
                 ...m,
+                recommended_default: recommended,
                 name: payload.name ?? m.name,
                 description: payload.description ?? m.description,
                 tags: payload.tags ?? m.tags,
@@ -495,12 +687,15 @@ export class Models implements OnInit, OnDestroy {
                 weight_quality: payload.weight_quality ?? m.weight_quality,
                 profile_ratings: profile,
               }
-            : m,
+            : recommended && m.recommended_default
+              ? { ...m, recommended_default: false }
+              : m,
         ),
       );
       this.editTarget.set(null);
-    } catch {
-      this.editError.set('Failed to save changes, please try again.');
+    } catch (error) {
+      // The edit and its alias moves failed together; the staged moves stay for a retry.
+      this.editError.set(badRequestMessage(error) ?? 'Failed to save changes, please try again.');
     } finally {
       this.editLoading.set(false);
     }

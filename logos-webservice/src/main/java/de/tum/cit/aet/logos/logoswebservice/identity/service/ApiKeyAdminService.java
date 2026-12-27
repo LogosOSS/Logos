@@ -115,6 +115,20 @@ public class ApiKeyAdminService {
         return name.isEmpty() || name.length() > ENVIRONMENT_NAME_MAX_LENGTH ? null : name;
     }
 
+    /**
+     * The environment name of a new application key that the request left empty: the type, then {@code type-2},
+     * {@code type-3}, ... until no active application key of the team has it.
+     */
+    public String generateEnvironmentName(int teamId, ApiKeyEnvironment type) {
+        String candidate = type.value();
+        int number = 1;
+        while (duplicateAppKeyExists(teamId, candidate)) {
+            number++;
+            candidate = type.value() + "-" + number;
+        }
+        return candidate;
+    }
+
     public boolean duplicateAppKeyExists(int teamId, String environment) {
         return apiKeyRepository.existsByTeamIdAndKeyTypeAndEnvironmentAndIsActive(
             teamId, ApiKeyType.application, environment, true);
@@ -137,7 +151,9 @@ public class ApiKeyAdminService {
         String keyValue = generateKey(teamId, keyTypeName, environment);
         ApiKey newKey = new ApiKey();
         newKey.setKeyValue(keyValue);
-        newKey.setName(req.name());
+        newKey.setName(req.name() != null && !req.name().isBlank()
+            ? req.name()
+            : teamRepository.findById(teamId).map(t -> t.getName() + "-" + environment).orElse(environment));
         newKey.setKeyType(ApiKeyType.valueOf(keyTypeName));
         newKey.setTeamId(teamId);
         newKey.setEnvironment(environment);
@@ -149,7 +165,9 @@ public class ApiKeyAdminService {
         newKey = apiKeyRepository.save(newKey);
         return Map.of("result", "Application Key created",
                       "id", newKey.getId(),
-                      "api_key", newKey.getKeyValue());
+                      "api_key", newKey.getKeyValue(),
+                      "name", newKey.getName(),
+                      "environment", environment);
     }
 
     @Transactional

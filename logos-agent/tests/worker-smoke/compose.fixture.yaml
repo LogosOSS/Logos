@@ -1,0 +1,28 @@
+# Overlay for the disposable two-engine Dev smoke test only.
+services:
+  workspace-image:
+    image: fixture-workspace:acceptance
+    pull_policy: never
+  agent-worker:
+    environment:
+      LOGOS_AGENT_WORKSPACE_IMAGE: fixture-workspace:acceptance
+      LOGOS_AGENT_REPO_URL: git://fixture-git/acceptance.git
+      LOGOS_AGENT_REPO_SLUG: fixture/agent
+      LOGOS_AGENT_GITHUB_TOKEN: ''
+      LOGOS_AGENT_SESSION_GITHUB_TOKEN: ''
+    depends_on:
+      fixture-git:
+        condition: service_healthy
+  fixture-git:
+    image: fixture-workspace:acceptance
+    pull_policy: never
+    entrypoint: [/usr/local/bin/fixture-git-server]
+    command: []
+    healthcheck:
+      test: [CMD, git, ls-remote, git://127.0.0.1/acceptance.git, HEAD]
+      interval: 2s
+      retries: 15
+    networks: [helper-egress]
+networks:
+  helper-egress:
+    name: logos-agent-egress-net

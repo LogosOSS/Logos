@@ -1,6 +1,7 @@
 """Detach client cancellation from bounded upstream usage collection."""
 
 import asyncio
+import datetime
 import logging
 import os
 from collections.abc import Callable
@@ -10,6 +11,108 @@ from starlette.responses import StreamingResponse
 
 logger = logging.getLogger(__name__)
 _background_drains: set[asyncio.Task] = set()
+
+
+_STREAM_END = object()
+
+# Upper bound on pulled-but-undelivered chunks buffered for a slow client. The
+# pump decouples arrival capture from client delivery, but an unbounded buffer
+# would let a pathologically slow client accumulate the whole provider response
+# in memory. Once the buffer is full the pump waits (backpressure) instead of
+# growing without limit; normal clients never fill it, so their arrivals stay
+# captured off the client's pace.
+_STREAM_BUFFER_MAX_CHUNKS = 512
+
+# Attribute the arrival pump attaches to a source exception with the instant
+# the failure was observed upstream, so a response stamp can use it without
+# waiting for a slow client to drain buffered chunks.
+STREAM_FAILURE_AT = "logos_stream_failure_at"
+
+
+async def chunks_with_arrival(source):
+    """Yield chunks with provider arrival times independently of downstream delivery.
+
+    A bounded queue applies backpressure for slow clients. Close this iterator
+    on disconnect to cancel the pump and release the upstream. Source errors
+    carry the instant the pump observed them, before buffered delivery.
+    """
+    queue: asyncio.Queue = asyncio.Queue(maxsize=_STREAM_BUFFER_MAX_CHUNKS)
+
+    async def _pump() -> None:
+        try:
+            async for chunk in source:
+                await queue.put((chunk, datetime.datetime.now(datetime.timezone.utc)))
+        except asyncio.CancelledError:
+            # Client disconnect. The source may be closing already (cancelled
+            # __anext__) or still open (the pump was waiting for buffer room),
+            # so close it unless a concurrent close is in flight.
+            with suppress(RuntimeError):
+                await source.aclose()
+            raise
+        except BaseException as exc:  # noqa: BLE001 - re-raised by the consumer
+            # Stamp the failure where it is observed, upstream, not when the
+            # (possibly slow) client finishes draining buffered chunks.
+            try:
+                setattr(exc, STREAM_FAILURE_AT, datetime.datetime.now(datetime.timezone.utc))
+            except AttributeError:
+                pass  # exception type does not accept attributes
+            with suppress(RuntimeError):
+                await source.aclose()
+            await queue.put(exc)
+        await queue.put(_STREAM_END)
+
+    pump = asyncio.get_running_loop().create_task(_pump())
+    try:
+        while True:
+            item = await queue.get()
+            if item is _STREAM_END:
+                break
+            if isinstance(item, BaseException):
+                raise item
+            yield item
+    finally:
+        pump.cancel()
+        with suppress(asyncio.CancelledError):
+            await pump
+
+
+class UnconsumedStreamCleanup:
+    """Release a prefetched iterator and scheduler slot if the body never starts."""
+
+    __slots__ = ("_chunk_iter", "_release")
+
+    def __init__(self, chunk_iter, release) -> None:
+        self._chunk_iter = chunk_iter
+        self._release = release
+
+    def claim_for_streamer(self) -> None:
+        """Transfer cleanup to the generator that started consuming the response."""
+        self._chunk_iter = None
+        self._release = None
+
+    async def close(self) -> None:
+        chunk_iter, release = self._chunk_iter, self._release
+        self.claim_for_streamer()
+        if chunk_iter is not None:
+            with suppress(Exception):
+                await chunk_iter.aclose()
+        if release is not None:
+            with suppress(Exception):
+                release()
+
+
+async def discard_response(response) -> None:
+    """Close the unread body, then release any reservation the body never claimed."""
+    iterator = getattr(response, "body_iterator", None)
+    if iterator is not None:
+        with suppress(Exception):
+            await iterator.aclose()
+    cleanup = getattr(response, "_logos_unconsumed_cleanup", None)
+    if cleanup is not None:
+        with suppress(Exception):
+            await cleanup.close()
+        with suppress(Exception):
+            response._logos_unconsumed_cleanup = None
 
 
 class UsageDrainIterator:

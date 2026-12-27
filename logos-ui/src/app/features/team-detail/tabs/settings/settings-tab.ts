@@ -31,8 +31,8 @@ function mcToDollars(mc: number | null): string {
 }
 
 function dollarsToMc(s: string): number | null {
-  const v = parseFloat(s.trim().replace(',', '.'));
-  return isNaN(v) ? null : Math.round(v * MICRO);
+  const v = Number.parseFloat(s.trim().replace(',', '.'));
+  return Number.isNaN(v) ? null : Math.round(v * MICRO);
 }
 
 /**
@@ -49,8 +49,8 @@ export function parseProviderCap(s: string): number | null | undefined {
 }
 
 function strToIntOrNull(s: string): number | null {
-  const v = parseInt(s.trim(), 10);
-  return isNaN(v) ? null : v;
+  const v = Number.parseInt(s.trim(), 10);
+  return Number.isNaN(v) ? null : v;
 }
 
 @Component({
@@ -252,8 +252,8 @@ export class SettingsTabComponent implements OnChanges {
 
   async addProviderBudget(): Promise<void> {
     if (this.providerBudgetLoading() || !this.canEdit) return;
-    const providerId = parseInt(this.newProviderId(), 10);
-    if (isNaN(providerId)) {
+    const providerId = Number.parseInt(this.newProviderId(), 10);
+    if (Number.isNaN(providerId)) {
       this.providerBudgetError.set('Select a cloud provider.');
       return;
     }

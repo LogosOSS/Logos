@@ -100,6 +100,7 @@ async def test_storage_endpoint_requires_a_logos_admin(monkeypatch):
     from app import auth, main
 
     monkeypatch.setattr(main.db, "list_workspaces", AsyncMock(return_value=[]))
+    monkeypatch.setattr(main.worker_control, "status", AsyncMock(return_value=None))
     monkeypatch.setattr(workspace_storage, "artifact_filesystem", lambda: None)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
         assert (await client.get("/workspace-storage")).status_code == 401

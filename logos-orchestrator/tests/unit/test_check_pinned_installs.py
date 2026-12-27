@@ -25,6 +25,9 @@ EXEMPT = GUARD["EXEMPT"]
         'uv pip install --no-cache --reinstall --no-deps "torch==${torch_ver}"',
         "uv sync --locked --extra dev --no-install-project --python 3.13",
         "apt-get install -y --no-install-recommends curl=8.14.1-2+deb13u7 gcc=4:14.2.0-1",
+        # Distribution packages follow the archive of the digest-pinned base image.
+        "apt-get update && apt-get install -y --no-install-recommends curl git",
+        "apk add --no-cache bash",
         'apt-get install -y "gh=${GH_VERSION}"',
         "npm ci",
         'npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" playwright@1.62.1',
@@ -54,8 +57,6 @@ def test_pinned_installs_pass(command: str) -> None:
         ("uv pip install --upgrade transformers", "pip"),
         ("uv sync", "uv-sync"),
         ("uv sync --frozen", "uv-sync"),
-        ("apt-get update && apt-get install -y curl", "apt"),
-        ("apk add --no-cache bash", "apk"),
         ("npm install", "npm"),
         ("npm install -g typescript", "npm"),
         ("npx playwright install chromium", "npx"),
@@ -173,8 +174,9 @@ def test_package_json_scripts_are_checked(tmp_path: Path) -> None:
         '{"scripts": {"setup": "npm install", "e2e": "playwright install --with-deps chromium", "ok": "npm ci"}}',
     )
     problems = check_file(package, tmp_path)
-    assert rules(problems) == [(0, "npm"), (0, "apt")]
-    assert "(script 'setup')" in problems[0][1] and "(script 'e2e')" in problems[1][1]
+    # Distribution packages are not pinned, so --with-deps is no violation either.
+    assert rules(problems) == [(0, "npm")]
+    assert "(script 'setup')" in problems[0][1]
 
 
 def test_package_json_requires_exact_dependency_pins(tmp_path: Path) -> None:

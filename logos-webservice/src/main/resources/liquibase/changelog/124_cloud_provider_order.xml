@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+ xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+ xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+    <changeSet id="124-cloud-provider-order" author="logos">
+        <sql splitStatements="false"><![CDATA[
+            ALTER TABLE providers ADD COLUMN cloud_routing_position bigint;
+            -- Preserve the routing order in effect before administrators could change it.
+            WITH previous_order AS (
+                SELECT id, row_number() OVER (ORDER BY id) AS position
+                FROM providers WHERE provider_type = 'cloud'
+            )
+            UPDATE providers p SET cloud_routing_position = previous_order.position
+            FROM previous_order WHERE previous_order.id = p.id;
+            ALTER TABLE providers ADD CONSTRAINT uq_cloud_routing_position
+                UNIQUE (cloud_routing_position) DEFERRABLE INITIALLY IMMEDIATE;
+            ALTER TABLE providers ADD CONSTRAINT chk_cloud_routing_position
+                CHECK ((provider_type IS NOT DISTINCT FROM 'cloud') = (cloud_routing_position IS NOT NULL));
+
+            CREATE FUNCTION assign_cloud_routing_position() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF NEW.provider_type IS DISTINCT FROM 'cloud' THEN
+                    NEW.cloud_routing_position := NULL;
+                ELSIF NEW.cloud_routing_position IS NULL THEN
+                    -- Serialize appends from all writers, including registration and import.
+                    PERFORM pg_advisory_xact_lock(hashtext('logos.cloud_routing_position'));
+                    SELECT COALESCE(MAX(cloud_routing_position), 0) + 1
+                      INTO NEW.cloud_routing_position FROM providers;
+                END IF;
+                RETURN NEW;
+            END;
+            $$;
+            CREATE TRIGGER assign_cloud_routing_position BEFORE INSERT OR UPDATE OF provider_type ON providers
+                FOR EACH ROW EXECUTE FUNCTION assign_cloud_routing_position();
+        ]]></sql>
+        <rollback><sql>
+            DROP TRIGGER assign_cloud_routing_position ON providers;
+            DROP FUNCTION assign_cloud_routing_position();
+            ALTER TABLE providers DROP COLUMN cloud_routing_position;
+        </sql></rollback>
+    </changeSet>
+</databaseChangeLog>

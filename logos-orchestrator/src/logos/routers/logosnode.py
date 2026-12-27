@@ -54,6 +54,7 @@ from logos.main import (
     _normalize_provider_type,
     _resolve_provider_name,
 )
+from logos.mlx_deployments import UPDATE_MLX_ACTION, relay_mlx_orders
 from logos.model_profile_store import shared_profiles_enabled
 from logos.model_profile_sync import profile_sync
 from logos.node_config import (
@@ -62,6 +63,7 @@ from logos.node_config import (
     conflict_warnings,
     entry_errors,
     error_items,
+    keep_stored_number_forms,
     name_errors,
 )
 from logos.node_settings import SETTING_KEYS, SYNC_NODE_SETTINGS_ACTION
@@ -516,6 +518,7 @@ async def logosnode_session(websocket: WebSocket, token: str):
         await websocket.close(code=1008, reason=str(exc))
         return
     _cancel_benchmarks_for_changed_session(ticket.provider_id, session.session_id)
+    mlx_orders: asyncio.Task | None = None
 
     try:
         while True:
@@ -557,6 +560,8 @@ async def logosnode_session(websocket: WebSocket, token: str):
                 )
                 _schedule_node_config_push(ticket.provider_id)
                 _schedule_node_settings_push(ticket.provider_id)
+                if mlx_orders is None and UPDATE_MLX_ACTION in session.actions:
+                    mlx_orders = asyncio.create_task(relay_mlx_orders(_main._logosnode_registry, ticket.provider_id))
             elif msg_type == "status":
                 runtime = payload.get("runtime") if isinstance(payload.get("runtime"), dict) else {}
                 await _main._logosnode_registry.update_runtime(
@@ -616,6 +621,9 @@ async def logosnode_session(websocket: WebSocket, token: str):
     except WebSocketDisconnect:
         pass
     finally:
+        if mlx_orders is not None:
+            mlx_orders.cancel()
+            await asyncio.gather(mlx_orders, return_exceptions=True)
         await _main._logosnode_registry.detach_session(ticket.provider_id, websocket)
         current = _main._logosnode_registry.peek_runtime_snapshot(ticket.provider_id)
         _cancel_benchmarks_for_changed_session(
@@ -837,22 +845,34 @@ async def logosnode_stop_calibration(data: LogosNodeStatusRequest):
     )
 
 
+def clear_unsupported_in_db(provider_id: int, model_name: str) -> int | None:
+    """Drop a node's stored unsupported verdict for one model; None when there is none."""
+    with DBManager() as db:
+        revision = db.clear_calibration_unsupported(provider_id, model_name)
+        db.session.commit()
+        return revision
+
+
+async def clear_unsupported_verdict(provider_id: int, model_name: str) -> int | None:
+    """Drop a node's unsupported verdict for one model and send the node the cleared profile.
+
+    Returns the new sync_revision, or None when the model is not marked unsupported there.
+    """
+    revision = await asyncio.to_thread(clear_unsupported_in_db, provider_id, model_name)
+    if revision is None:
+        return None
+    profile_sync.write_cache.forget(provider_id, model_name)
+    await profile_sync.push_profiles(provider_id, [model_name])
+    return revision
+
+
 @router.post("/logosdb/providers/logosnode/model-profiles/clear-unsupported", tags=["logosnode"])
 async def logosnode_clear_unsupported(data: LogosNodeClearUnsupportedRequest):
     """Let calibration retry a model a node marked permanently unsupported."""
     await asyncio.to_thread(_require_root_access, data.logos_key)
-
-    def _clear() -> int | None:
-        with DBManager() as db:
-            revision = db.clear_calibration_unsupported(data.provider_id, data.model_name)
-            db.session.commit()
-            return revision
-
-    revision = await asyncio.to_thread(_clear)
+    revision = await clear_unsupported_verdict(data.provider_id, data.model_name)
     if revision is None:
         return admin_error_response(404, f"{data.model_name} is not marked unsupported on provider {data.provider_id}")
-    profile_sync.write_cache.forget(data.provider_id, data.model_name)
-    await profile_sync.push_profiles(data.provider_id, [data.model_name])
     return {"provider_id": data.provider_id, "model_name": data.model_name, "sync_revision": revision}
 
 
@@ -1133,8 +1153,10 @@ async def save_node_config(
         )
     rows = [{**entry.model_dump(), "model_name": entry.model_name.strip()} for entry in entries]
     if rows:
-        if await asyncio.to_thread(_load_node_config, provider_id) is None:
+        stored = await asyncio.to_thread(_load_node_config, provider_id)
+        if stored is None:
             return admin_error_response(404, f"Provider {provider_id} not found")
+        rows = keep_stored_number_forms(rows, stored["entries"])
         refusal = await _worker_refusal(provider_id, rows)
         if refusal is not None:
             return refusal

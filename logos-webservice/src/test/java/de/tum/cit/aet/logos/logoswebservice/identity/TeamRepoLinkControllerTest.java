@@ -38,9 +38,9 @@ import de.tum.cit.aet.logos.logoswebservice.TestJwt;
     "logos.auth.roles.app-admin=chair-member",
     "logos.auth.sync-debounce-minutes=5"
 })
-@Sql(scripts = {"/sql/seed-identity.sql", "/sql/seed-configuration.sql", "/sql/seed-admin.sql"},
+@Sql(scripts = {"/sql/seed-identity.sql", "/sql/seed-configuration.sql"},
      executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
-@Sql(scripts = {"/sql/cleanup-admin.sql", "/sql/cleanup-configuration.sql", "/sql/cleanup-identity.sql"},
+@Sql(scripts = {"/sql/cleanup-configuration.sql", "/sql/cleanup-identity.sql"},
      executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
 class TeamRepoLinkControllerTest {
 
@@ -597,7 +597,6 @@ class TeamRepoLinkControllerTest {
             VALUES (2001, ?, 'abc', 'succeeded', 'agent', now())
             RETURNING id
             """, Integer.class, linkId);
-        jdbc.update("UPDATE api_keys SET default_priority = 7 WHERE id = 3001");
         Integer recId = jdbc.queryForObject("""
             INSERT INTO ai_llm_call_recommendations
                 (analysis_id, team_id, file_path, recommended_slo, api_key_id)
@@ -612,10 +611,6 @@ class TeamRepoLinkControllerTest {
            .andExpect(status().isOk())
            .andExpect(jsonPath("$.review_status").value("accepted"))
            .andExpect(jsonPath("$.api_key_id").doesNotExist());
-
-        org.assertj.core.api.Assertions.assertThat(
-            jdbc.queryForObject("SELECT default_priority FROM api_keys WHERE id = 3001", Integer.class))
-            .isEqualTo(7);
     }
 
     @Test
@@ -834,7 +829,7 @@ class TeamRepoLinkControllerTest {
         mvc.perform(post("/admin/teams/2001/recommendations/" + b + "/review")
                 .with(TestJwt.logosAdmin())
                 .contentType("application/json")
-                .content("{\"action\":\"reject\"}"))
+                .content("{\"action\":\"accept\"}"))
            .andExpect(status().isConflict());
 
         jdbc.update("UPDATE ai_llm_call_recommendations SET review_carried_over = TRUE WHERE id = ?", c);
@@ -875,8 +870,17 @@ class TeamRepoLinkControllerTest {
         mvc.perform(post("/admin/teams/2001/recommendations/" + rec + "/review")
                 .with(TestJwt.logosAdmin())
                 .contentType("application/json")
-                .content("{\"action\":\"reject\"}"))
+                .content("{\"action\":\"accept\"}"))
            .andExpect(status().isOk());
+    }
+
+    @Test
+    void review_rejectActionIsRefused() throws Exception {
+        mvc.perform(post("/admin/teams/2001/recommendations/1/review")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"action\":\"reject\"}"))
+           .andExpect(status().isBadRequest());
     }
 
     @Test

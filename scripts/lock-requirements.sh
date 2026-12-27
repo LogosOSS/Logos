@@ -57,12 +57,12 @@ case "${1:-}" in
 esac
 
 SPEC=$(sed -nE 's/^ARG VLLM_PIP_SPEC="([^"]+)"$/\1/p' "$WORKERNODE/Dockerfile")
-if [ -z "$SPEC" ]; then
+if [[ -z "$SPEC" ]]; then
   echo "no ARG VLLM_PIP_SPEC default found in the Dockerfile" >&2
   exit 1
 fi
 UV_VERSION=$(sed -nE 's|^FROM ghcr\.io/astral-sh/uv:([0-9.]+) AS uv$|\1|p' "$WORKERNODE/Dockerfile")
-if [ -z "$UV_VERSION" ]; then
+if [[ -z "$UV_VERSION" ]]; then
   echo "no pinned uv stage found in the Dockerfile" >&2
   exit 1
 fi
@@ -80,10 +80,10 @@ compile() {
   local lock="$1" dir="$2"
   shift 2
   local extra=()
-  if [ "$MODE" = upgrade ]; then
+  if [[ "$MODE" = upgrade ]]; then
     extra+=(--upgrade)
   fi
-  if [ -f "$lock" ] && [ ! -f "$dir/out.lock" ]; then
+  if [[ -f "$lock" ]] && [[ ! -f "$dir/out.lock" ]]; then
     cp "$lock" "$dir/out.lock"
   fi
   (
@@ -96,8 +96,8 @@ compile() {
 # finish <lock path> <workdir>: write the result, or compare it in --check mode.
 finish() {
   local lock="$1" dir="$2"
-  if [ "$MODE" = check ]; then
-    if [ -f "$lock" ] && diff -u "$lock" "$dir/out.lock"; then
+  if [[ "$MODE" = check ]]; then
+    if [[ -f "$lock" ]] && diff -u "$lock" "$dir/out.lock"; then
       echo "$lock is up to date."
     else
       echo "$lock is stale." >&2
@@ -119,7 +119,7 @@ image_args=(--python-version 3.12 --python-platform x86_64-manylinux_2_39
   --constraint constraints.txt image.in requirements.txt)
 compile "$WORKERNODE/requirements.lock" "$dir" "${image_args[@]}"
 runtime=$(sed -nE 's/^nvidia-cuda-runtime==([^ ]+).*/\1/p' "$dir/out.lock")
-if [ -n "$runtime" ]; then
+if [[ -n "$runtime" ]]; then
   cuda_mm=$(printf '%s' "$runtime" | cut -d. -f1-2)
   printf '%s\n' \
     "nvidia-cuda-nvcc==${cuda_mm}.*" \
@@ -163,7 +163,7 @@ for pair in \
   finish "$ROOT/$lock" "$dir"
 done
 
-if [ "$STALE" -ne 0 ]; then
+if [[ "$STALE" -ne 0 ]]; then
   echo "Run scripts/lock-requirements.sh and commit the result." >&2
   exit 1
 fi

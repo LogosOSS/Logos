@@ -58,10 +58,10 @@ describe('DeploymentService', () => {
     await result;
   });
 
-  it('makes a core deployer', async () => {
-    const result = service.createDeployer('dev-core');
+  it.each(['core', 'agent_worker'] as const)('creates a deployer of kind %s', async (kind) => {
+    const result = service.createDeployer('example-host', kind);
     const request = http.expectOne('/api/deployments/deployers');
-    expect(request.request.body).toEqual({ name: 'dev-core' });
+    expect(request.request.body).toEqual({ name: 'example-host', kind });
     request.flush({ key: 'k' });
     expect((await result).key).toBe('k');
   });

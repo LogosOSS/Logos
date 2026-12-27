@@ -10,7 +10,9 @@ import logos.main as _main
 from logos.dbutils.dbmanager import DBManager
 from logos.logosnode_snapshot import _logosnode_snapshot_is_connected
 from logos.main import _PROMETHEUS_API_KEY
+from logos.monitoring.cloud_health import fetch_cloud_provider_health
 from logos.monitoring.prometheus_metrics import metrics_response as _prometheus_metrics_response
+from logos.monitoring.prometheus_metrics import update_cloud_provider_metrics
 from logos.responses import get_client_ip
 
 logger = logging.getLogger("LogosLogger")
@@ -22,25 +24,31 @@ router = APIRouter()
 async def health(request: Request):
     """Report overall health plus a breakdown of what is serveable.
 
-    Serving local inference is the core function of the orchestrator, so the
-    overall ``status`` is only UP when there is a live (non-stale heartbeat)
-    local worker that declares at least one capable model. When every local
-    provider is offline (or none expose a capable model) we return 503/DOWN so
-    external monitors surface the degradation instead of seeing a misleading UP.
+    ``local_models`` is UP when a live (non-stale heartbeat) local worker
+    declares at least one capable model.
 
-    The body always breaks the state down per backend so callers can tell what
-    exactly is down: ``local_models`` (logosnode workers) and ``cloud_models``
-    (Azure/cloud deployments). Cloud may still be serveable even while local is
-    down, which the ``detail`` message makes explicit.
+    ``cloud_models`` reflects whether cloud providers actually answer, as the
+    inference gateway observes it from real relays and from probes of idle
+    providers (see ``logos.monitoring.cloud_health``): UP when no configured
+    cloud provider is down, DEGRADED when some are, DOWN when all are or when
+    the gateway's state cannot be read. It is DOWN as well when no cloud
+    deployment is configured, which ``detail`` makes explicit.
+
+    The answer is 200 with ``status`` UP only when local is UP and configured
+    cloud providers are UP. Otherwise it is 503, with ``status`` DEGRADED
+    while something still serves and DOWN when nothing does, so external
+    monitors see a failing cloud transport as well as an offline worker.
 
     This endpoint stays a lean liveness signal: it is public (its own Traefik
-    router on the secure entrypoint, and liveness probes call it), so it must
-    not carry the model catalogue. The per-model view applications need lives
-    on the secret-gated /internal/model_health endpoint instead.
+    router on the secure entrypoint, and liveness probes call it), so it
+    carries counts only — no model catalogue, provider names or errors. The
+    per-model view applications need lives on the secret-gated
+    /internal/model_health endpoint instead.
 
     It is also reachable without any credential, and every call runs the
-    database query below, so it is rate limited per source IP — generous
-    enough for monitoring probes, bounded against anyone else.
+    database query and the gateway call below, so it is rate limited per
+    source IP — generous enough for monitoring probes, bounded against anyone
+    else.
     """
     # Local import: see the matching comment in logos.auth.authenticate_api_key
     # for why logos.rate_limiter must not be imported at module scope here.
@@ -49,7 +57,7 @@ async def health(request: Request):
     enforce_ip_rate_limit(get_client_ip(request), "health", PUBLIC_ENDPOINT_RPM)
 
     local_ok = False
-    cloud_ok = False
+    cloud_configured = False
     try:
         with DBManager() as db:
             inventory = db.list_local_providers()
@@ -66,25 +74,48 @@ async def health(request: Request):
             # Local is serveable if an online worker declares at least one capable model.
             if snapshot.get("capabilities_models"):
                 local_ok = True
-        # Cloud is serveable if any deployment lives outside the local provider
-        # inventory — by type alone this would miscount legacy local worker
-        # types (node, ...) as cloud.
-        cloud_ok = any(int(d.get("provider_id") or 0) not in worker_ids for d in deployments)
+        # Cloud is configured if any deployment lives outside the local
+        # provider inventory — by type alone this would miscount legacy local
+        # worker types (node, ...) as cloud.
+        cloud_configured = any(int(d.get("provider_id") or 0) not in worker_ids for d in deployments)
     except Exception:
         logger.exception("Health check failed to evaluate provider state")
         local_ok = False
-        cloud_ok = False
+        cloud_configured = False
 
-    payload = {
-        "status": "UP" if local_ok else "DOWN",
-        "local_models": "UP" if local_ok else "DOWN",
-        "cloud_models": "UP" if cloud_ok else "DOWN",
-    }
-    if not local_ok:
-        payload["detail"] = "No local provider with a capable model is online." + (
-            " Cloud models may still be served." if cloud_ok else " No cloud models are configured."
-        )
-    return JSONResponse(status_code=200 if local_ok else 503, content=payload)
+    payload = {"local_models": "UP" if local_ok else "DOWN"}
+    details = [] if local_ok else ["No local provider with a capable model is online."]
+    if not cloud_configured:
+        cloud = "DOWN"
+        if not local_ok:
+            details.append("No cloud models are configured.")
+    else:
+        providers = await fetch_cloud_provider_health()
+        if providers is None:
+            cloud = "DOWN"
+            details.append("Cloud provider health is unavailable.")
+        else:
+            down = sum(1 for provider in providers if provider.down)
+            payload["cloud_providers_total"] = len(providers)
+            payload["cloud_providers_down"] = down
+            if down == 0:
+                cloud = "UP"
+                if not local_ok:
+                    details.append("Cloud models may still be served.")
+            elif down < len(providers):
+                cloud = "DEGRADED"
+                details.append("Some cloud providers are failing.")
+            else:
+                cloud = "DOWN"
+                details.append("Every cloud provider is failing.")
+    payload["cloud_models"] = cloud
+
+    healthy = local_ok and (cloud == "UP" or not cloud_configured)
+    serving = local_ok or cloud in ("UP", "DEGRADED")
+    payload = {"status": "UP" if healthy else "DEGRADED" if serving else "DOWN", **payload}
+    if details:
+        payload["detail"] = " ".join(details)
+    return JSONResponse(status_code=200 if healthy else 503, content=payload)
 
 
 @router.get("/metrics", tags=["monitoring"])
@@ -100,6 +131,7 @@ async def prometheus_metrics(request: Request):
     token = auth.removeprefix("Bearer ").strip() if auth.lower().startswith("bearer ") else auth.strip()
     if not hmac.compare_digest(token.encode("utf-8"), _PROMETHEUS_API_KEY.encode("utf-8")):
         raise HTTPException(status_code=401, detail="Invalid or missing metrics API key")
+    update_cloud_provider_metrics(await fetch_cloud_provider_health())
     body, content_type = _prometheus_metrics_response()
     from starlette.responses import Response
 

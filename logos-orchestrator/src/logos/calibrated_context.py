@@ -1,6 +1,7 @@
 """Shared context limits for calibrated worker allocations."""
 
 import math
+import re
 
 
 def parse_kv_context_pairs(raw):
@@ -35,3 +36,23 @@ def minimum_context_tokens(fraction, reported_context, raw_pairs) -> int:
     if not math.isfinite(share) or share <= 0:
         return 0
     return int(native_context_length(reported_context, raw_pairs) * min(1.0, share))
+
+
+def parse_vllm_cache_bytes(value: object) -> int | None:
+    """Positive vLLM CLI cache size; lowercase units are decimal, uppercase binary."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value if value > 0 else None
+    if not isinstance(value, str) or len(value) > 32:
+        return None
+    match = re.fullmatch(r"(\d+)(?:\.(\d+))?([kKmMgGtT]?)", value.strip())
+    if not match:
+        return None
+    whole, fraction, suffix = match.groups()
+    if fraction and (not suffix or suffix.isupper()):
+        return None
+    exponent = " kmgt".index(suffix.lower()) if suffix else 0
+    multiplier = (1024 if suffix.isupper() else 1000) ** exponent
+    result = int(whole) * multiplier
+    if fraction:
+        result += int(fraction) * multiplier // 10 ** len(fraction)
+    return result or None

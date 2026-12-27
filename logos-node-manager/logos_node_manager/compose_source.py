@@ -10,9 +10,10 @@ Taking a file out of an image does not start the image. The manager creates a co
 the file out of it and removes the container.
 
 * The switch is ``NODE_MANAGER_COMPOSE_FROM_TAG`` in the ``.env`` file of the host. It is off by default, and a change
-  needs no restart: the file is read at the start of every deployment.
-* An image without the compose files, for example the image of an older tag, is not an error. The deployment uses the
-  compose file of the host, as it did before, and the record says so.
+  needs no restart: the file is read at the start of every deployment. Dedicated agent workers always use the
+  bundle from the selected build, for application deployments and for their own updates.
+* For a core or GPU worker, a pre-bundle tag falls back to the host file. A dedicated agent worker requires a
+  compatible build and reports a missing bundle before replacing any services.
 * Everything else that goes wrong is an error, and the deployment ends as failed before it touches anything.
 
 The file is kept in the state directory, one for each deployment, because a restart of the manager must continue with
@@ -37,7 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from logos_node_manager.config import CORE, WORKER, Settings
+from logos_node_manager.config import AGENT_WORKER, CORE, WORKER, Settings
 from logos_node_manager.docker_ops import DEFAULT_REGISTRY, QUERY_TIMEOUT_S, read_env_value
 from logos_node_manager.errors import ComposeError
 from logos_node_manager.runner import CommandResult, Runner
@@ -54,9 +55,9 @@ BUNDLE_LABEL = "io.logos.compose-bundle"
 BUNDLE_VERSION = "1"
 # The directory in the image that holds the files, and the name of the file for each kind of host.
 BUNDLE_DIR = "/compose"
-FILE_NAMES = {CORE: "core.yaml", WORKER: "worker.yml"}
+FILE_NAMES = {CORE: "core.yaml", WORKER: "worker.yml", AGENT_WORKER: "agent-worker.yaml"}
 # The file that defines the manager's own service, for the self-update.
-SELF_FILE_NAMES = {CORE: "deployer.yml", WORKER: "worker.yml"}
+SELF_FILE_NAMES = {CORE: "deployer.yml", WORKER: "worker.yml", AGENT_WORKER: "agent-worker-deployer.yml"}
 # A compose file of Logos is some tens of kilobytes. A file far above that is not one.
 MAX_BYTES = 1024 * 1024
 CURRENT = ".current"
@@ -108,6 +109,8 @@ class ComposeSource:
 
     def enabled(self) -> bool:
         """Whether the compose file comes from the tag. Read from the ``.env`` file each time it is asked."""
+        if self._settings.kind == AGENT_WORKER:
+            return True
         raw = read_env_value(self._settings.env_file, SWITCH_NAME)
         return bool(raw) and raw.strip().lower() in _TRUE
 
@@ -141,11 +144,13 @@ class ComposeSource:
 
         pulled = self._runner.run(["docker", "pull", reference], timeout_s=self._settings.pull_timeout_s)
         if not pulled.ok:
-            if _missing(pulled):
+            if self._settings.kind != AGENT_WORKER and _missing(pulled):
                 logger.info("There is no image %s", reference)
                 return None
             raise ComposeError(f"the image {reference} could not be downloaded: {pulled.tail(4)}")
         if not self._carries_compose_files(reference):
+            if self._settings.kind == AGENT_WORKER:
+                raise ComposeError(f"{reference} does not carry the dedicated agent-worker compose bundle")
             return None
 
         directory = self._root / key
@@ -165,7 +170,7 @@ class ComposeSource:
                 ["docker", "cp", f"{container}:{BUNDLE_DIR}/{name}", str(temporary)], timeout_s=QUERY_TIMEOUT_S
             )
             if not copied.ok:
-                if own and _file_missing(copied):
+                if own and self._settings.kind != AGENT_WORKER and _file_missing(copied):
                     # An image from before the file was added to it.
                     logger.info("The image %s carries no %s", reference, name)
                     return None

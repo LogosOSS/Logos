@@ -14,10 +14,12 @@ and its slot released.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import httpx
 
+from . import worker_runtime
 from .config import settings
 
 logger = logging.getLogger(__name__)
@@ -38,6 +40,15 @@ async def cancel_client_requests(address: str, timeout_s: float = 5.0) -> int | 
     be asked. Best effort: a pause must not fail over it — the requests then
     end on their own, only later.
     """
+    if worker_runtime.active():
+        from . import worker_client
+
+        try:
+            async with asyncio.timeout(timeout_s):
+                result = await worker_client.post("model/cancel", {"address": address})
+            return result["cancelled"]
+        except (RuntimeError, ValueError, TimeoutError, httpx.HTTPError):
+            return None
     if not settings.internal_secret:
         return None
     url = f"{settings.orchestrator_url.rstrip('/')}/internal/client_tags/cancel"

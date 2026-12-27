@@ -4,7 +4,7 @@
 
 The Request Pipeline plans a request up to a resolved execution context. It decouples three stages:
 
-1.  **Classification**: Analyzing the request to determine candidate models based on prompt content, policies, and model capabilities.
+1.  **Classification**: Analyzing the request to determine candidate models based on prompt content, privacy limits, and model capabilities.
 2.  **Scheduling**: Selecting the best available model based on real-time utilization, priority, queue depth, and scheduling policies.
 3.  **Context resolution**: Resolving the selected model, provider, endpoint, and authentication inputs.
 
@@ -46,7 +46,7 @@ Response, logging, completion recording, and scheduler.release()
 ### 1. Happy Path (Immediate Execution)
 
 1.  **Request Arrives**: `main.py` receives the request and delegates classification, scheduling, and context resolution to `RequestPipeline.process()`.
-2.  **Classification**: `ClassificationManager` ranks models based on policy and weights.
+2.  **Classification**: `ClassificationManager` ranks models based on the default thresholds and weights.
 3.  **Scheduling**: `ClassificationCorrectingScheduler` expands eligible model deployments and, by default, estimates expected time to first token to re-rank only the classified candidates. When ETTFT correction is disabled, it preserves classification weights while still expanding deployments and checking availability.
     *   It reserves an available LogosNode lane or selects an available cloud deployment; otherwise it queues against the best eligible local candidate.
 4.  **Execution**: `RequestPipeline.process()` returns a `PipelineResult`, and `main.py` reads `result.execution_context`. `_sync_response` or `_streaming_response` then calls `ContextResolver.prepare_headers_and_payload()` and uses LogosNode registry RPC or the HTTP `Executor`.
@@ -67,7 +67,7 @@ Response, logging, completion recording, and scheduler.release()
 
 ### 3. Direct-model path
 
-When a request names a model, `main.py` first verifies access and limits deployments to that model. The pipeline then runs with `skip_laura=True`: it skips Laura's ML ranking, but still applies privacy policy, policy and token filtering, provider/deployment scheduling, and context resolution. After `process()` returns, `main.py` performs execution and completion recording through the same response helpers.
+When a request names a model, `main.py` first verifies access and limits deployments to that model. The pipeline then runs with `skip_laura=True`: it skips Laura's ML ranking, but still applies privacy and token filtering, provider/deployment scheduling, and context resolution. After `process()` returns, `main.py` performs execution and completion recording through the same response helpers.
 
 ### 4. Execution readiness
 
@@ -79,7 +79,7 @@ The priority a request is queued with is the SLO tier of its workflow step (`req
 
 - A request may carry the header `X-Logos-Workflow-Tag`. The tier is the confirmed SLO of that step for the calling key's team: `ux-critical` is CRITICAL (10), `ux-high-prio` is NORMAL (5), `ux-background` is BACKGROUND (1).
 - **No tag, an unknown tag, an unconfirmed step, a key without a team, or a failed lookup resolve to BACKGROUND.** Local batch jobs are BACKGROUND.
-- The team's `priority` is the application ranking: it orders teams inside one tier and caller rank; an unset priority counts as Normal (5). The policy's `priority` does not influence the queue.
+- The team's `priority` is the application ranking: it orders teams inside one tier and caller rank; an unset priority counts as Normal (5).
 - Inside a tier, the caller ranks requests: keys of environment type `production` = 7, `test` = 6 (a key without a type falls back to its `environment` text: `production`/`prod`, `test`/`testing`), otherwise (types `development` and `other`) the key owner's role (`logos_admin` = 5, `app_admin` = 4, `app_developer` = 3), service keys or unknown = 1, local batch lines = -1. Then the team priority (higher first), then FIFO.
 
 The tier value (1/5/10, see `queue/models.py`) is applied to every classified candidate, so the schedulers, the priority queues, the monitoring events, and the logged classification stats all agree on it.
@@ -176,8 +176,8 @@ validation; unit tests alone do not establish an end-to-end accuracy improvement
 The pipeline integrates several modules together
 
 ### Classification (`../classification/`)
-- `ClassificationManager`: Ranks models based on policies and weights
-- `PolicyClassifier`: Policy-based filtering
+- `ClassificationManager`: Ranks models based on the default thresholds and weights
+- `PolicyClassifier`: Threshold-based filtering (privacy, latency, accuracy, cost, quality) against fixed defaults, or a privacy override from a `logos-v` model string
 - `TokenClassifier`: Token-count based selection
 - `AIClassifier`: AI-powered classification
 - `LauraEmbeddingClassifier`: Embedding-based model matching

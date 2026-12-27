@@ -1,9 +1,16 @@
 <!-- One LLM call of a workflow (or of no workflow). On a wide screen the rows are a table under
      one header; on a narrow screen each row stacks its cells into a card. -->
 <ng-template #recRow let-rec let-wf="wf">
-  <article class="call" [class.call--pending]="rec.review_status === 'pending'">
+  <article
+    class="call"
+    [class.call--pending]="rec.review_status === 'pending'"
+    [attr.data-step-key]="stepKey(wf, rec)"
+  >
     <div class="c-call">
       <div class="call-title">
+        @if (stepNumber(wf, rec); as number) {
+          <span class="step-num" title="Step {{ number }} in the diagram">{{ number }}</span>
+        }
         <span class="call-step">{{ stepName(wf, rec) }}</span>
         @if (stepTag(wf, rec); as tag) {
           <code class="step-tag">{{ tag }}</code>
@@ -218,7 +225,7 @@
         </header>
 
         @for (wf of workflowsForRepo(repo); track wf.id) {
-          <article class="workflow-card">
+          <article class="workflow-card" [attr.data-workflow-id]="wf.id">
             <div class="workflow-head">
               <div class="workflow-title-row">
                 <h3 class="workflow-name">{{ wf.name }}</h3>

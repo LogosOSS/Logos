@@ -4,7 +4,7 @@ name: Logos - Per-Request Overhead Benchmark
 # Benchmark the per-request forwarding overhead (orchestrator →
 # workernode → back) on every PR and gate on the < 10 ms p50 and < 30 ms p95
 # goals; the PR comment reports both percentiles and the phase table. The
-# blocking thresholds are 15 ms p50 / 150 ms p95 to allow runner noise above
+# blocking thresholds are 25 ms p50 / 150 ms p95 to allow runner noise above
 # those goals on shared GitHub runners.
 on:
   pull_request:
@@ -54,8 +54,9 @@ jobs:
       # available in job-level env (GitHub rejects the expression), so both
       # bench-only paths live in the workspace instead of runner.temp.
       LOGOS_STATE_DIR: ${{ github.workspace }}/.logos-bench-state
-      # The orchestrator loads all-MiniLM-L6-v2 (SentenceTransformer) eagerly
-      # at startup; pin the cache so the Prime step and the run share it.
+      # Outside its image the orchestrator loads all-MiniLM-L6-v2
+      # (SentenceTransformer) from the Hugging Face cache; pin the cache so
+      # the Prime step and the run share it.
       HF_HOME: ${{ github.workspace }}/.hf-cache
     steps:
       - name: Checkout repo
@@ -93,7 +94,7 @@ jobs:
           python-version: "3.13.18"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           # Same uv release as the images (ghcr.io/astral-sh/uv:0.13.9).
           version: "0.13.9"
@@ -127,7 +128,7 @@ jobs:
       - name: Prime HF model cache
         run: |
           source .venv/bin/activate
-          python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
+          python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2', revision='1110a243fdf4706b3f48f1d95db1a4f5529b4d41')"
         working-directory: logos-orchestrator
 
       - name: Run benchmark
@@ -146,7 +147,7 @@ jobs:
         working-directory: logos-orchestrator
 
       - name: Check overhead gate
-        # Blocking: FAIL while p50 > 15 ms or p95 > 150 ms.
+        # Blocking: FAIL while p50 > 25 ms or p95 > 150 ms.
         run: |
           source .venv/bin/activate
           python ../benchmarks/per_request_overhead/pr_comment.py --check

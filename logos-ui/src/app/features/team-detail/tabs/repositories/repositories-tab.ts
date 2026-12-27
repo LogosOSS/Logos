@@ -13,6 +13,7 @@ import { ModalConfirmComponent } from '../../../../shared/components/modal/modal
 import { ErrorMessageComponent } from '../../../../shared/components/error-message/error-message';
 import { TeamManagementService } from '../../../../core/services/team-management.service';
 import { RepositoryAgentSettings, TeamRepository } from '../../../../shared/models/team.model';
+import { trimEndChar, trimStartChar } from '../../../../shared/utils/text';
 
 /**
  * Team → Repositories.
@@ -292,7 +293,7 @@ export class RepositoriesTabComponent implements OnChanges {
 function parsePaths(raw: string): string[] | null {
   const parts = raw
     .split(/[,;\n]/)
-    .map((p) => p.trim().replace(/^\/+|\/+$/g, ''))
+    .map((p) => trimEndChar(trimStartChar(p.trim(), '/'), '/'))
     .filter(Boolean);
   return parts.length === 0 ? null : parts;
 }

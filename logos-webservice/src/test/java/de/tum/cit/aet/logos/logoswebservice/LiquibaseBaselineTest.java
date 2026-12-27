@@ -358,7 +358,7 @@ class LiquibaseBaselineTest {
     @Test
     void migration079_backfillsTheEnvironmentTypeOfApplicationKeys() throws Exception {
         assertThat(columnExists("api_keys", "environment_type")).isTrue();
-        String sql = changeSetSql("101_api_key_environment.xml", "079-api-key-environment-type-backfill");
+        String sql = changeSetSql("123_api_key_environment.xml", "123-api-key-environment-type-backfill");
         inRolledBackTransaction(tx -> {
             String[][] rows = {
                 {"Prod", "production"}, {" PRODUCTION ", "production"}, {"testing", "test"},
@@ -443,6 +443,78 @@ class LiquibaseBaselineTest {
         // updated_at stamp alone is never re-scanned; the delete's queue of
         // affected hours is what the pass falls back on.
         assertThat(tableType("log_entry_rollup_dirty_hours")).isEqualTo("BASE TABLE");
+    }
+
+    @Test
+    void migration131_aliasGrantTablesAuditAndRequestedModelExist() {
+        assertThat(tableExists("team_alias_permissions")).isTrue();
+        assertThat(tableExists("api_key_alias_permissions")).isTrue();
+        assertThat(columnExists("log_entry", "requested_model")).isTrue();
+        Integer triggers = jdbc.queryForObject("""
+            SELECT COUNT(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+            WHERE NOT t.tgisinternal AND (
+                (c.relname IN ('team_alias_permissions', 'api_key_alias_permissions')
+                 AND t.tgname IN ('permission_audit_row', 'permission_audit_truncate'))
+                OR (c.relname = 'model_aliases' AND t.tgname = 'permission_audit_parent_delete'))
+            """, Integer.class);
+        assertThat(triggers).isEqualTo(5);
+        String check = jdbc.queryForObject("""
+            SELECT pg_get_constraintdef(oid) FROM pg_constraint
+            WHERE conname = 'permission_audit_log_target_type_check'
+            """, String.class);
+        assertThat(check).contains("'alias'");
+    }
+
+    @Test
+    void migration137_permissionAuditActorNameFillsExistingChangesAndRollsBack() throws Exception {
+        String database = "actor_name_" + UUID.randomUUID().toString().replace("-", "");
+        jdbc.execute("CREATE DATABASE " + database);
+        String url = postgres.getJdbcUrl().replace("/logosdb", "/" + database);
+        try (var releaseConnection = DriverManager.getConnection(url, postgres.getUsername(), postgres.getPassword());
+                var connection = DriverManager.getConnection(url, postgres.getUsername(), postgres.getPassword());
+                var resources = new ClassLoaderResourceAccessor();
+                var release = new Liquibase("liquibase/changelog/master.xml", resources,
+                    new JdbcConnection(releaseConnection));
+                var change = new Liquibase("liquibase/changelog/143_permission_audit_actor_name.xml",
+                    resources, new JdbcConnection(connection))) {
+            var isolated = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+            String hasColumn = """
+                SELECT count(*) FROM information_schema.columns
+                WHERE table_name = 'permission_audit_log' AND column_name = 'actor_name'""";
+            // Creating the second Liquibase object leaves a transaction with a snapshot open on this connection. The
+            // release migration would wait for it for ever in its first CREATE INDEX CONCURRENTLY.
+            connection.rollback();
+            release.update(new Contexts(), new LabelExpression());
+            change.rollback(1, new Contexts(), new LabelExpression());
+            assertThat(isolated.queryForObject(hasColumn, Integer.class)).isZero();
+            // Changes of a user with a name, of a user without one, of a user who is gone, and of the system.
+            isolated.execute("""
+                INSERT INTO users (id, username, prename, name, role) VALUES
+                    (7, 'alice', 'Alice', 'Example', 'app_admin'), (8, 'nameless', '', '', 'app_developer');
+                INSERT INTO permission_audit_log
+                    (actor_user_id, actor_role, scope_type, scope_id, target_type, target_id, action, cause) VALUES
+                    (7, 'app_admin', 'team', 1, 'model', 1, 'grant', 'direct'),
+                    (8, 'app_developer', 'team', 1, 'model', 2, 'grant', 'direct'),
+                    (99, 'app_admin', 'team', 1, 'model', 3, 'grant', 'direct'),
+                    (NULL, 'system', 'team', 1, 'model', 4, 'revoke', 'cascade')""");
+            connection.commit();
+
+            change.update(new Contexts(), new LabelExpression());
+            // A change has the name that its user has when the changelog runs; no user, no name.
+            assertThat(isolated.queryForList(
+                "SELECT actor_name FROM permission_audit_log ORDER BY target_id", String.class))
+                .containsExactly("Alice Example", "nameless", null, null);
+
+            change.rollback(1, new Contexts(), new LabelExpression());
+            assertThat(isolated.queryForObject(hasColumn, Integer.class)).isZero();
+            assertThat(isolated.queryForObject("SELECT count(*) FROM permission_audit_log", Integer.class))
+                .isEqualTo(4);
+            assertThat(isolated.queryForObject(
+                "SELECT pg_get_functiondef('logos_record_permission_change(text,text,jsonb,text)'::regprocedure)",
+                String.class)).doesNotContain("actor_name", "actor_label");
+        } finally {
+            jdbc.execute("DROP DATABASE " + database + " WITH (FORCE)");
+        }
     }
 
     @Test
@@ -570,17 +642,13 @@ class LiquibaseBaselineTest {
 
         assertThat(developerKeyCount(userId, teamId)).isEqualTo(1);
         var key = jdbc.queryForMap(
-            "SELECT key_value, name, is_active, environment, default_priority, use_custom_permissions "
+            "SELECT key_value, name, is_active, environment, use_custom_permissions "
                 + "FROM api_keys WHERE user_id=? AND team_id=? AND key_type='developer'",
             userId, teamId);
         assertThat((String) key.get("key_value")).startsWith("lg-team-alpha-ada-lovelace-");
         assertThat(key.get("name")).isEqualTo("Ada Lovelace-Team Alpha-key");
         assertThat(key.get("is_active")).isEqualTo(true);
         assertThat(key.get("environment")).isEqualTo("-");
-        // The 002 backfill SQL writes the legacy default 1, which is preserved
-        // as-is (changeset 039 deliberately does not rewrite existing rows;
-        // 1 keeps acting as an explicit LOW override until an admin resets it).
-        assertThat(((Number) key.get("default_priority")).intValue()).isEqualTo(1);
         assertThat(key.get("use_custom_permissions")).isEqualTo(false);
     }
 
@@ -617,49 +685,6 @@ class LiquibaseBaselineTest {
         assertThat(developerKeyCount(inactiveUser, teamId)).isEqualTo(0);
     }
 
-    @Test
-    void migration039_preservesExistingPrioritiesAndUnsetsFutureDefaults() {
-        // A stored 1 on a developer key is ambiguous: legacy factory/backfill
-        // default or a deliberately pinned LOW override. There is no reliable
-        // provenance, so 039 must leave every existing row untouched (a bulk
-        // reset would silently lift pinned-LOW keys to team/policy priority
-        // without owner intent) and only re-point the column default so
-        // future raw inserts use the "unset" marker 0.
-        Integer userId = jdbc.queryForObject(
-            "INSERT INTO users (username, role, is_active) VALUES ('key-reset', 'app_developer', true) RETURNING id",
-            Integer.class);
-        Integer teamId = jdbc.queryForObject(
-            "INSERT INTO teams (name) VALUES ('Reset') RETURNING id", Integer.class);
-        jdbc.update("INSERT INTO api_keys (key_value, name, key_type, team_id, user_id, default_priority, is_active) "
-            + "VALUES ('lg-pinned-low-dev', 'pinned low dev', 'developer', ?, ?, 1, true)", teamId, userId);
-        jdbc.update("INSERT INTO api_keys (key_value, name, key_type, team_id, user_id, default_priority, is_active) "
-            + "VALUES ('lg-explicit-dev', 'explicit dev', 'developer', ?, ?, 5, true)", teamId, userId);
-        jdbc.update("INSERT INTO api_keys (key_value, name, key_type, team_id, user_id, default_priority, is_active) "
-            + "VALUES ('lg-app-key', 'app key', 'application', ?, ?, 1, true)", teamId, userId);
-
-        runMigration039();
-
-        // Existing values survive, including a developer key pinned to LOW.
-        assertThat(keyPriority("lg-pinned-low-dev")).isEqualTo(1);
-        assertThat(keyPriority("lg-explicit-dev")).isEqualTo(5);
-        assertThat(keyPriority("lg-app-key")).isEqualTo(1);
-
-        // A new row that omits default_priority gets the new default 0.
-        jdbc.update("INSERT INTO api_keys (key_value, name, key_type, team_id, user_id, is_active) "
-            + "VALUES ('lg-default-dev', 'default dev', 'developer', ?, ?, true)", teamId, userId);
-        assertThat(keyPriority("lg-default-dev")).isEqualTo(0);
-    }
-
-    private int keyPriority(String keyValue) {
-        Number priority = jdbc.queryForObject(
-            "SELECT default_priority FROM api_keys WHERE key_value=?", Number.class, keyValue);
-        return priority.intValue();
-    }
-
-    private void runMigration039() {
-        jdbc.update("ALTER TABLE api_keys ALTER COLUMN default_priority SET DEFAULT 0");
-    }
-
     private int developerKeyCount(Integer userId, Integer teamId) {
         Integer count = jdbc.queryForObject(
             "SELECT COUNT(*) FROM api_keys WHERE user_id=? AND team_id=? AND key_type='developer'",
@@ -670,13 +695,13 @@ class LiquibaseBaselineTest {
     private void runBackfill() {
         jdbc.execute(
             "INSERT INTO api_keys (key_value, name, key_type, team_id, user_id, "
-                + "environment, log, settings, default_priority, is_active, use_custom_permissions) "
+                + "environment, log, settings, is_active, use_custom_permissions) "
                 + "SELECT 'lg-' || left("
                 + "  regexp_replace(regexp_replace(regexp_replace(lower(t.name), '[^a-z0-9-]', '-', 'g'), '-+', '-', 'g'), '^-|-$', '', 'g') "
                 + "  || '-' || regexp_replace(regexp_replace(regexp_replace(lower(u.username), '[^a-z0-9-]', '-', 'g'), '-+', '-', 'g'), '^-|-$', '', 'g'), 35) "
                 + "  || '-' || replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '') "
                 + "  || replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', ''), "
-                + "  u.username || '-' || t.name || '-key', 'developer', t.id, u.id, '-', 'BILLING', '{}', 1, true, false "
+                + "  u.username || '-' || t.name || '-key', 'developer', t.id, u.id, '-', 'BILLING', '{}', true, false "
                 + "FROM team_members tm JOIN users u ON u.id = tm.user_id JOIN teams t ON t.id = tm.team_id "
                 + "WHERE u.username <> 'root' AND u.is_active = true AND t.name IS NOT NULL AND btrim(t.name) <> '' "
                 + "AND NOT EXISTS (SELECT 1 FROM api_keys k WHERE k.user_id = tm.user_id AND k.team_id = tm.team_id AND k.key_type = 'developer')");

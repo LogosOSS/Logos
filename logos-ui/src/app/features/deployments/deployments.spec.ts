@@ -1,20 +1,34 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
+import { ActivatedRoute, ParamMap, Router, convertToParamMap, provideRouter } from '@angular/router';
+import { BehaviorSubject } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DeploymentService } from '../../core/services/deployment.service';
 import {
+  Build,
   Deployer,
   DeploymentOverview,
   DeploymentPlan,
   DeploymentStep,
   phaseStates,
+  shortTag,
   stepStatusText,
 } from '../../shared/models/deployment.model';
 import { DeploymentDetail } from './deployment-detail';
 import { Deployments } from './deployments';
 
 const NOW = '2026-11-07T10:00:00.000Z';
+const MAIN_SHA = 'b15c83c4bfde4bc9188e32afdb1b706e56f526e0';
+const PR_SHA = 'fdbf646c7c703d01ff8c4d0fd8ece7e264bb37dc';
+
+const makeBuild = (overrides: Partial<Build> = {}): Build => ({
+  tag: MAIN_SHA,
+  sha: MAIN_SHA,
+  title: 'Tune prefix caching',
+  committed_at: NOW,
+  pull_request: null,
+  ...overrides,
+});
 
 const makeDeployer = (overrides: Partial<Deployer> = {}): Deployer => ({
   id: 'd-core',
@@ -32,7 +46,6 @@ const makeOverview = (overrides: Partial<DeploymentOverview> = {}): DeploymentOv
   deployers: [makeDeployer()],
   can_start: true,
   blocked_reason: null,
-  suggested_tags: ['latest', 'pr-93'],
   ...overrides,
 });
 
@@ -88,6 +101,7 @@ describe('Deployments', () => {
   let service: Record<string, ReturnType<typeof vi.fn>>;
   let overview: DeploymentOverview;
   let plans: DeploymentPlan[];
+  let builds: Build[];
 
   const text = (): string => (fixture.nativeElement as HTMLElement).textContent ?? '';
 
@@ -96,14 +110,22 @@ describe('Deployments', () => {
     component = fixture.componentInstance;
     fixture.detectChanges();
     await vi.waitFor(() => expect(component.loading()).toBe(false));
+    await vi.waitFor(() => expect(component.buildsLoading()).toBe(false));
     fixture.detectChanges();
   }
 
   beforeEach(async () => {
     overview = makeOverview();
     plans = [makePlan()];
+    // A pull request build is the newest, so that the field shows that it prefers main.
+    builds = [
+      makeBuild({ tag: `pr-263-${PR_SHA}`, sha: PR_SHA, title: 'Download images early', pull_request: 263 }),
+      makeBuild(),
+    ];
     service = {
       getOverview: vi.fn().mockImplementation(async () => overview),
+      getBuilds: vi.fn().mockImplementation(async () => ({ builds, error: null })),
+      checkTag: vi.fn().mockImplementation(async (tag: string) => ({ tag, refusal: null, warnings: [] })),
       getPlans: vi.fn().mockImplementation(async () => plans),
       getPlan: vi.fn().mockImplementation(async (id: string) => ({
         ...(plans.find((p) => p.id === id) ?? makePlan({ id })),
@@ -197,7 +219,7 @@ describe('Deployments', () => {
 
     await component.start();
 
-    expect(service['startPlan']).toHaveBeenCalledWith('latest');
+    expect(service['startPlan']).toHaveBeenCalledWith(MAIN_SHA);
     expect(component.confirmOpen()).toBe(false);
     expect(navigate).toHaveBeenCalledWith(['/deployments', 'new']);
   });
@@ -212,10 +234,11 @@ describe('Deployments', () => {
     fixture.detectChanges();
 
     // The dialog is drawn into an overlay on document.body, outside the fixture's own DOM subtree.
-    expect(document.body.textContent).toContain('Deploy latest?');
+    expect(document.body.textContent).toContain('Deploy b15c83c?');
+    expect(document.body.textContent).toContain('Tune prefix caching');
     expect(service['startPlan']).not.toHaveBeenCalled();
     (document.querySelector('.confirm-footer .btn-danger') as HTMLButtonElement).click();
-    await vi.waitFor(() => expect(service['startPlan']).toHaveBeenCalledWith('latest'));
+    await vi.waitFor(() => expect(service['startPlan']).toHaveBeenCalledWith(MAIN_SHA));
   });
 
   it('starts nothing when the admin cancels the dialog', async () => {
@@ -249,8 +272,83 @@ describe('Deployments', () => {
     await component.deploy();
 
     expect(component.confirmOpen()).toBe(false);
-    expect(service['startPlan']).toHaveBeenCalledWith('latest');
+    expect(service['startPlan']).toHaveBeenCalledWith(MAIN_SHA);
     expect(navigate).toHaveBeenCalledWith(['/deployments', 'new']);
+  });
+
+  it('asks about warnings on a Logos that is not protected, and deploys the checked tag', async () => {
+    service['checkTag'].mockResolvedValue({
+      tag: `pr-263-${PR_SHA}`,
+      refusal: null,
+      warnings: ['This build lacks database changes of the version that runs now (110_x.xml).'],
+    });
+    await create();
+    vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    component.chooseTag('pr-263');
+
+    await component.deploy();
+    fixture.detectChanges();
+
+    expect(service['checkTag']).toHaveBeenCalledWith('pr-263');
+    expect(component.confirmOpen()).toBe(true);
+    expect(document.body.textContent).toContain('Check the warnings before you deploy.');
+    expect(document.body.textContent).toContain('lacks database changes');
+    await component.start();
+    expect(service['startPlan']).toHaveBeenCalledWith(`pr-263-${PR_SHA}`);
+  });
+
+  it('shows why a build is refused, and starts and asks nothing', async () => {
+    overview = makeOverview({ requires_confirmation: true });
+    service['checkTag'].mockResolvedValue({ tag: MAIN_SHA, refusal: 'This Logos refuses the build.', warnings: [] });
+    await create();
+
+    await component.deploy();
+    fixture.detectChanges();
+
+    expect(component.confirmOpen()).toBe(false);
+    expect(service['startPlan']).not.toHaveBeenCalled();
+    expect(text()).toContain('This Logos refuses the build.');
+  });
+
+  it('shows why a tag could not be checked', async () => {
+    service['checkTag'].mockRejectedValueOnce({ error: { error: 'This Logos accepts only builds of main.' } });
+    await create();
+
+    await component.deploy();
+
+    expect(component.startError()).toBe('This Logos accepts only builds of main.');
+    expect(component.starting()).toBe(false);
+    expect(service['startPlan']).not.toHaveBeenCalled();
+  });
+
+  it('follows the newest build of main until the admin chooses another tag', async () => {
+    await create();
+    expect(component.tag()).toBe(MAIN_SHA);
+    expect(text()).toContain('Tune prefix caching');
+
+    builds = [makeBuild({ tag: PR_SHA, sha: PR_SHA, title: 'Newer' }), ...builds];
+    await component.loadBuilds(true);
+    expect(service['getBuilds']).toHaveBeenLastCalledWith(true);
+    expect(component.tag()).toBe(PR_SHA);
+
+    component.chooseTag('1.0.2');
+    await component.loadBuilds(true);
+    expect(component.tag()).toBe('1.0.2');
+  });
+
+  it('says why the list of builds may be incomplete', async () => {
+    service['getBuilds'].mockResolvedValue({ builds: [], error: 'GitHub could not be reached.' });
+    await create();
+    expect(component.tag()).toBe('');
+    expect(text()).toContain('The list of builds may be old or empty. GitHub could not be reached.');
+  });
+
+  it('shows commit hashes short, with the full one as the title', async () => {
+    plans = [makePlan({ tag: MAIN_SHA })];
+    await create();
+    const cell = fixture.nativeElement.querySelector('.cell--tag') as HTMLElement;
+    expect(cell.textContent?.trim()).toBe('b15c83c');
+    expect(cell.title).toBe(MAIN_SHA);
   });
 
   it('shows why the page could not load', async () => {
@@ -270,8 +368,9 @@ describe('Deployments', () => {
 
   it('refuses to start without a tag', async () => {
     await create();
-    component.tag.set('  ');
+    component.chooseTag('  ');
     await component.deploy();
+    expect(service['checkTag']).not.toHaveBeenCalled();
     expect(service['startPlan']).not.toHaveBeenCalled();
     expect(component.startError()).toContain('image tag');
   });
@@ -331,7 +430,7 @@ describe('Deployments', () => {
 
       await component.createDeployer();
 
-      expect(service['createDeployer']).toHaveBeenCalledWith('prod-core');
+      expect(service['createDeployer']).toHaveBeenCalledWith('prod-core', 'core');
       expect(component.createdKey()).toEqual(created);
       expect(component.addOpen()).toBe(false);
       expect(component.newName()).toBe('');
@@ -339,9 +438,22 @@ describe('Deployments', () => {
       expect(component.createdKey()).toBeNull();
     });
 
-    it('offers a new key for a core deployer only, because a worker uses its worker key', async () => {
+    it('identifies Macs before deployment and keeps their automatic registration separate from keys', async () => {
+      const mac = makeDeployer({ id: 'm', name: 'Sample Mac', kind: 'worker', native_mlx: true, online: false, version: MAIN_SHA });
+      overview = makeOverview({ deployers: [makeDeployer(), mac] });
+      await create();
+      expect(text()).toContain('Native MLX updates');
+      expect(text()).toContain('Offline and still included in the plan: Sample Mac');
+      expect(text()).toContain('MLX worker');
+      expect(text()).toContain(MAIN_SHA.slice(0, 7));
+      expect(fixture.nativeElement.querySelectorAll('.deployers__actions button')).toHaveLength(3);
+      component.removeTarget.set(mac);
+      expect(component.removeMessage()).toContain('Mac registers again');
+    });
+
+    it('offers key rotation for the core and agent worker', async () => {
       overview = makeOverview({
-        deployers: [makeDeployer(), makeDeployer({ id: 'd-worker', name: 'deioma', kind: 'worker' })],
+        deployers: [makeDeployer(), makeDeployer({ id: 'd-agent', name: 'Agent', kind: 'agent_worker' }), makeDeployer({ id: 'd-worker', name: 'GPU', kind: 'worker' })],
       });
       await create();
 
@@ -349,8 +461,8 @@ describe('Deployments', () => {
         (fixture.nativeElement as HTMLElement).querySelectorAll('.deployers__actions button'),
       ).map((button) => button.textContent?.trim());
 
-      expect(labels.filter((label) => label === 'New key')).toHaveLength(1);
-      expect(labels.filter((label) => label === 'Remove')).toHaveLength(2);
+      expect(labels.filter((label) => label === 'New key')).toHaveLength(2);
+      expect(labels.filter((label) => label === 'Remove')).toHaveLength(3);
     });
 
     it('asks for a name', async () => {
@@ -420,13 +532,17 @@ describe('Deployments', () => {
       try {
         await create();
         component.createdKey.set(created);
-        await component.copyKey();
+        fixture.detectChanges();
+        const button = document.querySelector<HTMLButtonElement>('.reveal button.btn-copy')!;
+        button.click();
+        await fixture.whenStable();
         expect(writeText).toHaveBeenCalledWith('secret-key');
-        expect(component.keyCopied()).toBe(true);
+        expect(button.textContent).toContain('Copied');
 
         writeText.mockRejectedValueOnce(new Error('denied'));
-        await component.copyKey();
-        expect(component.keyCopied()).toBe(false);
+        button.click();
+        await fixture.whenStable();
+        expect(button.textContent).toContain('Copy failed');
       } finally {
         Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
       }
@@ -434,24 +550,38 @@ describe('Deployments', () => {
 
     it('copies nothing when there is no key', async () => {
       await create();
-      await component.copyKey();
-      expect(component.keyCopied()).toBe(false);
+      expect(document.querySelector('.reveal button.btn-copy')).toBeNull();
     });
   });
 });
 
+/** A route that keeps its component when the id changes, as the router does between two deployments. */
+function routeOf(id: string) {
+  const params = new BehaviorSubject<ParamMap>(convertToParamMap({ id }));
+  return {
+    snapshot: { paramMap: params.value },
+    paramMap: params.asObservable(),
+    goTo(next: string) {
+      this.snapshot = { paramMap: convertToParamMap({ id: next }) };
+      params.next(this.snapshot.paramMap);
+    },
+  };
+}
+
 describe('DeploymentDetail', () => {
   let fixture: ComponentFixture<DeploymentDetail>;
   let service: Record<string, ReturnType<typeof vi.fn>>;
+  let route: ReturnType<typeof routeOf>;
 
   async function create(plan: DeploymentPlan): Promise<void> {
     service = { getPlan: vi.fn().mockResolvedValue(plan), abandonPlan: vi.fn() };
+    route = routeOf(plan.id);
     await TestBed.configureTestingModule({
       imports: [DeploymentDetail],
       providers: [
         provideRouter([]),
         { provide: DeploymentService, useValue: service },
-        { provide: ActivatedRoute, useValue: { snapshot: { paramMap: convertToParamMap({ id: plan.id }) } } },
+        { provide: ActivatedRoute, useValue: route },
       ],
     }).compileComponents();
     fixture = TestBed.createComponent(DeploymentDetail);
@@ -459,6 +589,20 @@ describe('DeploymentDetail', () => {
     await vi.waitFor(() => expect(fixture.componentInstance.loading()).toBe(false));
     fixture.detectChanges();
   }
+
+  it('shows native installation and recovery guidance on a failed Mac', async () => {
+    const step = makeStep({
+      kind: 'worker', native_mlx: true, status: 'failed', failure: 'rollback_failed',
+      events: [{ at: NOW, phase: 'swapping', note: 'Installing the MLX worker.' }],
+    });
+    await create(makePlan({ status: 'failed', step_details: [step] }));
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.textContent).toContain('MLX worker');
+    expect(page.textContent).toContain('logs/update.log');
+    expect(page.querySelector('.timeline__title')?.textContent).toContain('Install');
+    expect(page.querySelector('[role="img"]')?.getAttribute('aria-label')).toContain('Install');
+    expect(phaseStates({ ...step, failure: 'drain_failed' })).toEqual(['done', 'failed', 'pending', 'pending']);
+  });
 
   it('shows the node events and the container log of a rolled-back deployment', async () => {
     await create(
@@ -523,13 +667,15 @@ describe('DeploymentDetail', () => {
           step_details: [makeStep({ status: 'failed', failure: 'swap_failed', failure_logs: 'port in use' })],
         }),
       );
-      const component = fixture.componentInstance;
-      await component.copyLog();
+      const button = fixture.nativeElement.querySelector('button.btn-copy') as HTMLButtonElement;
+      button.click();
+      await fixture.whenStable();
       expect(writeText).toHaveBeenCalledWith('port in use');
-      expect(component.copied()).toBe(true);
+      expect(button.textContent).toContain('Copied');
       writeText.mockRejectedValueOnce(new Error('denied'));
-      await component.copyLog();
-      expect(component.copied()).toBe(false);
+      button.click();
+      await fixture.whenStable();
+      expect(button.textContent).toContain('Copy failed');
     } finally {
       Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
     }
@@ -537,8 +683,7 @@ describe('DeploymentDetail', () => {
 
   it('copies nothing when the deployment has no log', async () => {
     await create(makePlan({ step_details: [makeStep()] }));
-    await fixture.componentInstance.copyLog();
-    expect(fixture.componentInstance.copied()).toBe(false);
+    expect(fixture.nativeElement.querySelector('button.btn-copy')).toBeNull();
   });
 
   it('says how long a deployment took, in seconds, minutes or hours', async () => {
@@ -570,7 +715,7 @@ describe('DeploymentDetail', () => {
       providers: [
         provideRouter([]),
         { provide: DeploymentService, useValue: service },
-        { provide: ActivatedRoute, useValue: { snapshot: { paramMap: convertToParamMap({ id: 'x' }) } } },
+        { provide: ActivatedRoute, useValue: routeOf('x') },
       ],
     }).compileComponents();
     fixture = TestBed.createComponent(DeploymentDetail);
@@ -583,6 +728,56 @@ describe('DeploymentDetail', () => {
     await create(makePlan({ step_details: [makeStep()] }));
     const link = fixture.nativeElement.querySelector('a.lg-breadcrumb') as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe('/deployments');
+  });
+
+  it('loads the other deployment when a link changes the id while the page stays open', async () => {
+    const first = makePlan({ id: 'plan-9', number: 9, step_details: [makeStep()] });
+    const second = makePlan({ id: 'plan-10', number: 10, step_details: [makeStep()] });
+    await create(first);
+    expect(fixture.nativeElement.textContent).toContain('Deployment #9');
+    service['getPlan'].mockResolvedValue(second);
+
+    route.goTo('plan-10');
+    await vi.waitFor(() => expect(fixture.componentInstance.plan()?.number).toBe(10));
+    fixture.detectChanges();
+
+    expect(service['getPlan']).toHaveBeenLastCalledWith('plan-10');
+    expect(fixture.nativeElement.textContent).toContain('Deployment #10');
+  });
+
+  it('drops the answer for a deployment that the page no longer shows', async () => {
+    const first = makePlan({ id: 'plan-9', number: 9, step_details: [makeStep()] });
+    const second = makePlan({ id: 'plan-10', number: 10, step_details: [makeStep()] });
+    await create(first);
+    let answerLate!: (plan: DeploymentPlan) => void;
+    service['getPlan'].mockReturnValueOnce(new Promise<DeploymentPlan>((resolve) => (answerLate = resolve)));
+    service['getPlan'].mockResolvedValue(second);
+
+    route.goTo('plan-11');
+    route.goTo('plan-10');
+    await vi.waitFor(() => expect(fixture.componentInstance.plan()?.number).toBe(10));
+    answerLate(first);
+    await Promise.resolve();
+
+    expect(fixture.componentInstance.plan()?.number).toBe(10);
+  });
+
+  it('says once who abandoned the deployment', async () => {
+    await create(
+      makePlan({
+        status: 'failed',
+        reason: 'Abandoned by Ada Admin.',
+        abandoned_by: 'Ada Admin',
+        step_details: [makeStep({ status: 'cancelled' })],
+      }),
+    );
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text.match(/Abandoned by Ada Admin/g)).toHaveLength(1);
+  });
+
+  it('names who abandoned the deployment when there is no reason', async () => {
+    await create(makePlan({ status: 'failed', reason: null, abandoned_by: 'Ada Admin', step_details: [makeStep()] }));
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Abandoned by Ada Admin.');
   });
 
   it('has no log panel and no abandon button for a deployment that succeeded', async () => {
@@ -614,6 +809,15 @@ describe('phaseStates', () => {
 
   it('marks every segment of a node that ended well as done', () => {
     expect(phaseStates({ status: 'succeeded', phase: 'done', failure: null })).toEqual(['done', 'done', 'done', 'done']);
+  });
+});
+
+describe('shortTag', () => {
+  it('cuts a commit hash and leaves other tags as they are', () => {
+    expect(shortTag(MAIN_SHA)).toBe('b15c83c');
+    expect(shortTag(`pr-263-${PR_SHA}`)).toBe('pr-263-fdbf646');
+    expect(shortTag('1.0.2')).toBe('1.0.2');
+    expect(shortTag('latest')).toBe('latest');
   });
 });
 

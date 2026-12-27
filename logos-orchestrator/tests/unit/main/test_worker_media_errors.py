@@ -12,6 +12,7 @@ from tests.unit.main.test_worker_stream_cancellation import PROVIDER_ID, _regist
 
 import logos as main
 from logos.errors import UpstreamStreamError
+from logos.stream_keepalive import instream_error_frames
 
 ERROR_BODY = {
     "error": {
@@ -68,7 +69,7 @@ async def test_sync_media_rejection_reaches_client_as_400(monkeypatch, pipeline)
         return_value={"status_code": 400, "body": ERROR_BODY, "headers": {"content-type": "application/json"}}
     )
     monkeypatch.setattr(main, "_logosnode_registry", SimpleNamespace(send_command=send))
-    response = await main._sync_response(_context("logosnode"), PAYLOAD, 42, 12, 27, -1, {}, _scheduling("logosnode"))
+    response = await main._sync_response(_context("logosnode"), PAYLOAD, 42, 12, 27, {}, _scheduling("logosnode"))
     assert response.status_code == 400
     assert json.loads(response.body) == ERROR_BODY
     send.assert_awaited_once()
@@ -88,12 +89,10 @@ async def test_stream_media_rejection_is_invalid_request_without_retry(monkeypat
     monkeypatch.setattr(
         main, "_logosnode_registry", SimpleNamespace(send_stream_command=send, select_lane_for_model=select)
     )
-    response = await main._streaming_response(
-        _context("logosnode"), PAYLOAD, 42, 12, 27, -1, {}, _scheduling("logosnode")
-    )
+    response = await main._streaming_response(_context("logosnode"), PAYLOAD, 42, 12, 27, {}, _scheduling("logosnode"))
     with pytest.raises(UpstreamStreamError) as exc:
         _ = [chunk async for chunk in response.body_iterator]
-    frames = main._instream_error_frames(path, exc.value)
+    frames = instream_error_frames(path, exc.value)
     body = b"".join(frames)
     assert b'"type": "invalid_request_error"' in body
     assert b'"code": "invalid_media_url"' in body

@@ -1,7 +1,7 @@
 """The only way out of the session network: an allowlisting HTTPS proxy.
 
-Agent sessions run on an internal network whose only other peer is the model
-gateway. Some repositories cannot be worked on without downloading things —
+Agent sessions run on an internal network with a model gateway and this
+proxy. Some repositories cannot be worked on without downloading things —
 a language toolchain, a prebuilt dependency cache. An administrator can name
 the HTTPS hosts sessions of a linked repository may reach; this proxy is
 where that list is enforced.
@@ -10,10 +10,9 @@ where that list is enforced.
 * The caller authenticates as its session with a random token the runner
   created at launch; only the token's hash is stored. A session that is not
   running gets nothing.
-* The host must match the repository's list, read live from the database,
-  so withdrawing a host takes effect within seconds — for new connections
-  and for open tunnels alike, which are checked again at the same interval
-  and closed when their grant is gone. A Logos administrator can instead
+* The runner returns the authenticated session's current repository policy
+  over a private Unix socket. New connections and open tunnels are checked
+  again within seconds. A Logos administrator can instead
   opt a repository into unrestricted access: then any host passes this
   check, and every other rule here still applies.
 * Every address the host resolves to must be public. A name that resolves
@@ -24,7 +23,7 @@ where that list is enforced.
 The proxy sees only the encrypted stream; it carries no credentials of its
 own into that stream.
 
-Run as ``python -m app.egress_proxy`` from the runner image.
+Run as ``python -m app.egress_proxy --worker`` on the dedicated worker.
 """
 
 from __future__ import annotations
@@ -35,15 +34,15 @@ import binascii
 import hashlib
 import hmac
 import ipaddress
+import json
 import logging
 import os
 import re
 import socket
+import sys
 import time
 from collections import defaultdict
 from typing import Any
-
-from . import db
 
 logger = logging.getLogger("logos-agent.egress")
 
@@ -109,30 +108,42 @@ async def public_addresses(host: str, port: int) -> list[str]:
     return addresses
 
 
-def authorised(grant: dict[str, Any] | None, token: str, host: str) -> bool:
-    """Whether a grant still lets this token reach this host."""
-    return bool(
-        grant is not None
-        and grant.get("status") == "running"
-        and grant.get("token_hash")
-        and hmac.compare_digest(str(grant["token_hash"]), token_hash(token))
-        and (grant.get("unrestricted") is True or host_allowed(host, list(grant.get("hosts") or [])))
-    )
+def authorised(policy: dict[str, Any] | None, host: str) -> bool:
+    return bool(policy and (policy.get("unrestricted") is True or host_allowed(host, policy["hosts"])))
+
+
+async def _read_policy(session_id: int, digest: str) -> dict[str, Any] | None:
+    path = os.environ.get("LOGOS_AGENT_EGRESS_GRANT_SOCKET")
+    if not path:
+        return None
+    try:
+        async with asyncio.timeout(3):
+            reader, writer = await asyncio.open_unix_connection(path)
+            try:
+                writer.write(f"{session_id} {digest}\n".encode("ascii"))
+                await writer.drain()
+                return json.loads(await reader.readline())
+            finally:
+                writer.close()
+    except (OSError, TimeoutError, ValueError):
+        return None
 
 
 class EgressProxy:
     def __init__(self) -> None:
-        self._grants: dict[int, tuple[float, dict[str, Any] | None]] = {}
+        self._grants: dict[int, tuple[float, str, dict[str, Any]]] = {}
         self._open: dict[int, int] = defaultdict(int)
 
-    async def _grant(self, session_id: int) -> dict[str, Any] | None:
+    async def _grant(self, session_id: int, token: str) -> dict[str, Any] | None:
+        digest = token_hash(token)
         cached = self._grants.get(session_id)
         now = time.monotonic()
-        if cached and now - cached[0] < GRANT_TTL_S:
-            return cached[1]
-        grant = await db.egress_grant(session_id)
-        self._grants[session_id] = (now, grant)
-        return grant
+        if cached and now - cached[0] < GRANT_TTL_S and hmac.compare_digest(cached[1], digest):
+            return cached[2]
+        policy = await _read_policy(session_id, digest)
+        if policy is not None:
+            self._grants[session_id] = (now, digest, policy)
+        return policy
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         session_id: int | None = None
@@ -162,16 +173,11 @@ class EgressProxy:
                 await self._refuse(writer, 407, "session credentials required")
                 return
             session_id, token = credentials
-            grant = await self._grant(session_id)
-            if (
-                grant is None
-                or grant.get("status") != "running"
-                or not grant.get("token_hash")
-                or not hmac.compare_digest(str(grant["token_hash"]), token_hash(token))
-            ):
+            grant = await self._grant(session_id, token)
+            if grant is None:
                 await self._refuse(writer, 407, "unknown or inactive session")
                 return
-            if not authorised(grant, token, host):
+            if not authorised(grant, host):
                 logger.info("session %s refused %s: not on the repository's list", session_id, host)
                 await self._refuse(writer, 403, f"{host} is not an allowed host for this repository")
                 return
@@ -221,7 +227,7 @@ class EgressProxy:
         """Return once the tunnel's grant is gone: the session ended or the host was withdrawn."""
         while True:
             await asyncio.sleep(GRANT_TTL_S)
-            if not authorised(await self._grant(session_id), token, host):
+            if not authorised(await self._grant(session_id, token), host):
                 logger.info("session %s lost its grant for %s; closing the tunnel", session_id, host)
                 return
 
@@ -269,6 +275,8 @@ class EgressProxy:
 
 
 async def serve() -> None:
+    if not os.environ.get("LOGOS_AGENT_EGRESS_GRANT_SOCKET"):
+        raise RuntimeError("The egress proxy requires the worker grant socket configuration")
     proxy = EgressProxy()
     server = await asyncio.start_server(proxy.handle, LISTEN_HOST, LISTEN_PORT, limit=HEAD_LIMIT)
     logger.info("egress proxy listening on %s:%s", LISTEN_HOST, LISTEN_PORT)
@@ -278,4 +286,6 @@ async def serve() -> None:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
+    if sys.argv[1:] not in ([], ["--worker"]):
+        raise SystemExit("usage: python -m app.egress_proxy [--worker]")
     asyncio.run(serve())

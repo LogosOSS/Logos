@@ -106,7 +106,7 @@ async def test_logosnode_stream_resends_once_with_the_effort_adapted(monkeypatch
     sent, completion_calls, release_calls = _install_logosnode_stream(monkeypatch, REJECTION_BODY)
 
     response = await main._streaming_response(
-        _context("logosnode"), dict(PAYLOAD), 42, 12, 27, -1, {}, _scheduling("logosnode")
+        _context("logosnode"), dict(PAYLOAD), 42, 12, 27, {}, _scheduling("logosnode")
     )
     body = await _read_stream_response(response)
 
@@ -125,7 +125,7 @@ async def test_logosnode_stream_forwards_any_other_error_body_as_before(monkeypa
     sent, completion_calls, _r = _install_logosnode_stream(monkeypatch, OTHER_ERROR_BODY)
 
     response = await main._streaming_response(
-        _context("logosnode"), dict(PAYLOAD), 42, 12, 27, -1, {}, _scheduling("logosnode")
+        _context("logosnode"), dict(PAYLOAD), 42, 12, 27, {}, _scheduling("logosnode")
     )
     with pytest.raises(LogosNodeCommandError):
         await _read_stream_response(response)
@@ -191,9 +191,7 @@ def _install_cloud(monkeypatch, first_error_body):
 async def test_cloud_stream_resends_once_with_the_effort_adapted(monkeypatch):
     executor, completion_calls, release_calls = _install_cloud(monkeypatch, REJECTION_BODY)
 
-    response = await main._streaming_response(
-        _context("cloud"), dict(PAYLOAD), 42, 12, 27, -1, {}, _scheduling("cloud")
-    )
+    response = await main._streaming_response(_context("cloud"), dict(PAYLOAD), 42, 12, 27, {}, _scheduling("cloud"))
     body = await _read_stream_response(response)
 
     assert [payload["reasoning_effort"] for payload in executor.payloads] == ["xhigh", "high"]
@@ -206,9 +204,7 @@ async def test_cloud_stream_resends_once_with_the_effort_adapted(monkeypatch):
 async def test_cloud_stream_answers_any_other_error_as_before(monkeypatch):
     executor, completion_calls, release_calls = _install_cloud(monkeypatch, OTHER_ERROR_BODY)
 
-    response = await main._streaming_response(
-        _context("cloud"), dict(PAYLOAD), 42, 12, 27, -1, {}, _scheduling("cloud")
-    )
+    response = await main._streaming_response(_context("cloud"), dict(PAYLOAD), 42, 12, 27, {}, _scheduling("cloud"))
 
     assert len(executor.payloads) == 1
     assert response.status_code == 400
@@ -229,7 +225,7 @@ async def test_cloud_sync_resends_once_with_the_effort_adapted(monkeypatch):
     executor, completion_calls, _r = _install_cloud(monkeypatch, REJECTION_BODY)
     monkeypatch.setattr(main, "write_queue", _FakeWriteQueueFactory(), raising=False)
 
-    response = await main._sync_response(_context("cloud"), dict(PAYLOAD), 42, 12, 27, -1, {}, _scheduling("cloud"))
+    response = await main._sync_response(_context("cloud"), dict(PAYLOAD), 42, 12, 27, {}, _scheduling("cloud"))
 
     assert [payload["reasoning_effort"] for payload in executor.payloads] == ["xhigh", "high"]
     assert response.status_code == 200
@@ -247,7 +243,7 @@ async def test_cloud_retry_consults_the_current_spend_status_before_resending(mo
             raise HTTPException(402, "Provider monthly spend limit reached")
 
     monkeypatch.setattr(main.provider_spend, "check", check)
-    args = (_context("cloud"), dict(PAYLOAD), 42, 12, 27, -1, {}, _scheduling("cloud"))
+    args = (_context("cloud"), dict(PAYLOAD), 42, 12, 27, {}, _scheduling("cloud"))
     if stream:
         response = await main._streaming_response(*args)
         assert response.status_code == 402
@@ -264,7 +260,7 @@ async def test_cloud_sync_answers_any_other_error_as_before(monkeypatch):
     executor, _c, _r = _install_cloud(monkeypatch, OTHER_ERROR_BODY)
     monkeypatch.setattr(main, "write_queue", _FakeWriteQueueFactory(), raising=False)
 
-    response = await main._sync_response(_context("cloud"), dict(PAYLOAD), 42, 12, 27, -1, {}, _scheduling("cloud"))
+    response = await main._sync_response(_context("cloud"), dict(PAYLOAD), 42, 12, 27, {}, _scheduling("cloud"))
 
     assert len(executor.payloads) == 1
     assert response.status_code == 400
@@ -297,9 +293,7 @@ async def test_logosnode_sync_resends_once_only_for_an_effort_rejection(
     pipeline, _c, _r = _make_pipeline()
     monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
 
-    response = await main._sync_response(
-        _context("logosnode"), dict(PAYLOAD), 42, 12, 27, -1, {}, _scheduling("logosnode")
-    )
+    response = await main._sync_response(_context("logosnode"), dict(PAYLOAD), 42, 12, 27, {}, _scheduling("logosnode"))
 
     assert [payload["reasoning_effort"] for payload in sent] == expected_efforts
     assert response.status_code == expected_status
@@ -314,7 +308,7 @@ async def test_cloud_sync_resends_a_responses_request_with_the_effort_adapted(mo
     monkeypatch.setattr(main, "write_queue", _FakeWriteQueueFactory(), raising=False)
 
     response = await main._sync_response(
-        _context("cloud"), dict(RESPONSES_PAYLOAD), 42, 12, 27, -1, {}, _scheduling("cloud")
+        _context("cloud"), dict(RESPONSES_PAYLOAD), 42, 12, 27, {}, _scheduling("cloud")
     )
 
     assert [payload["reasoning"] for payload in executor.payloads] == [
@@ -329,7 +323,7 @@ async def test_cloud_stream_resends_a_responses_request_with_the_effort_adapted(
     executor, completion_calls, _r = _install_cloud(monkeypatch, REJECTION_BODY)
 
     response = await main._streaming_response(
-        _context("cloud"), dict(RESPONSES_PAYLOAD), 42, 12, 27, -1, {}, _scheduling("cloud")
+        _context("cloud"), dict(RESPONSES_PAYLOAD), 42, 12, 27, {}, _scheduling("cloud")
     )
     await _read_stream_response(response)
 
@@ -358,7 +352,7 @@ async def test_a_logosnode_stream_records_the_resent_effort_last(monkeypatch):
     efforts = _record_efforts(monkeypatch)
 
     response = await main._streaming_response(
-        _context("logosnode"), dict(PAYLOAD), 42, 12, 27, -1, {}, _scheduling("logosnode")
+        _context("logosnode"), dict(PAYLOAD), 42, 12, 27, {}, _scheduling("logosnode")
     )
     await _read_stream_response(response)
 
@@ -370,9 +364,7 @@ async def test_a_cloud_stream_records_the_resent_effort_last(monkeypatch):
     _install_cloud(monkeypatch, REJECTION_BODY)
     efforts = _record_efforts(monkeypatch)
 
-    response = await main._streaming_response(
-        _context("cloud"), dict(PAYLOAD), 42, 12, 27, -1, {}, _scheduling("cloud")
-    )
+    response = await main._streaming_response(_context("cloud"), dict(PAYLOAD), 42, 12, 27, {}, _scheduling("cloud"))
     await _read_stream_response(response)
 
     assert efforts == [("req-effort", "xhigh"), ("req-effort", "high")]
@@ -384,7 +376,7 @@ async def test_a_cloud_sync_request_records_the_resent_effort_last(monkeypatch):
     monkeypatch.setattr(main, "write_queue", _FakeWriteQueueFactory(), raising=False)
     efforts = _record_efforts(monkeypatch)
 
-    await main._sync_response(_context("cloud"), dict(PAYLOAD), 42, 12, 27, -1, {}, _scheduling("cloud"))
+    await main._sync_response(_context("cloud"), dict(PAYLOAD), 42, 12, 27, {}, _scheduling("cloud"))
 
     assert efforts == [("req-effort", "xhigh"), ("req-effort", "high")]
 
@@ -405,7 +397,7 @@ async def test_a_logosnode_sync_request_records_the_resent_effort_last(monkeypat
     monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
     efforts = _record_efforts(monkeypatch)
 
-    await main._sync_response(_context("logosnode"), dict(PAYLOAD), 42, 12, 27, -1, {}, _scheduling("logosnode"))
+    await main._sync_response(_context("logosnode"), dict(PAYLOAD), 42, 12, 27, {}, _scheduling("logosnode"))
 
     assert efforts == [("req-effort", "xhigh"), ("req-effort", "high")]
 
@@ -442,7 +434,7 @@ async def test_the_recorded_effort_is_the_remapped_one_not_the_clients(monkeypat
     efforts = _record_efforts(monkeypatch)
 
     response = await main._streaming_response(
-        _context("logosnode"), dict(PAYLOAD), 42, 12, 27, -1, {}, _scheduling("logosnode")
+        _context("logosnode"), dict(PAYLOAD), 42, 12, 27, {}, _scheduling("logosnode")
     )
     await _read_stream_response(response)
 

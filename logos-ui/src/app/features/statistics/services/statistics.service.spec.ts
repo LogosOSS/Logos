@@ -17,6 +17,7 @@ describe('request feed REST filters', () => {
         userId: 1,
         teamId: 2,
         providerId: 3,
+        providerType: 'cloud',
         apiKeyId: 7,
         errorsOnly: true,
         status: 'error',
@@ -34,6 +35,7 @@ describe('request feed REST filters', () => {
       user_id: 1,
       team_id: 2,
       provider_id: 3,
+      provider_type: 'cloud',
       api_key_id: 7,
       errors_only: true,
       status: 'error',
@@ -117,8 +119,8 @@ describe('manual lane calibration API', () => {
 
   it('requests calibration for the selected worker', async () => {
     const http = TestBed.inject(HttpTestingController);
-    const pending = TestBed.inject(StatisticsService).getLaneKvInsights(7);
-    const request = http.expectOne({ method: 'POST', url: '/api/logosdb/node_config/insights' });
+    const pending = TestBed.inject(StatisticsService).getLaneKvInsights(7, 'org/model-a');
+    const request = http.expectOne({ method: 'POST', url: '/api/logosdb/node_config/insights?laneModel=org/model-a' });
     expect(request.request.body).toEqual({ provider_id: 7 });
     request.flush({ models: [] });
     expect((await pending).models).toEqual([]);

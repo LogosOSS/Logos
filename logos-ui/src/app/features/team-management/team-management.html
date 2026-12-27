@@ -30,6 +30,10 @@
   <app-data-table
     [columns]="['TEAM', 'OWNERS', 'MEMBERS', 'MODELS', 'PRIORITY', '']"
     gridCols="240fr 200fr 100fr 100fr 110fr 88px"
+    [sortableColumn]="sortColumn()"
+    [sortableColumns]="sortableColumns"
+    [sortDirection]="sortDirection()"
+    (sortToggle)="toggleSort($event)"
     [loading]="loading()"
     [empty]="filteredTeams().length === 0"
     emptyMessage="No teams match your search."

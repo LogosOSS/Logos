@@ -222,7 +222,6 @@ async def test_cloud_response_settles_using_provider_outcome(monkeypatch, outcom
         42,
         12,
         27,
-        -1,
         {},
         {"request_id": "drain-test", "provider_type": "cloud"},
     )

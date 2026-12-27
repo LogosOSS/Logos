@@ -24,6 +24,7 @@ import de.tum.cit.aet.logos.logoswebservice.configuration.dto.DeleteModelRequest
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.GetModelCalibrationLogRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.GetModelCapabilitiesRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.GetModelRequestDTO;
+import de.tum.cit.aet.logos.logoswebservice.configuration.dto.MoveModelAliasRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.UpdateModelRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.UpdateModelWeightRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.service.ModelPriceService;
@@ -166,6 +167,27 @@ public class ModelController {
                 : 400;
             return ResponseEntity.status(status).body(Map.of("error", e.getMessage()));
         }
+    }
+
+    /**
+     * Moves an alias to another model in one transaction. The alias keeps its
+     * id, so team and API key grants on it follow it to the new model.
+     */
+    @PostMapping("/move_model_alias")
+    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
+    public ResponseEntity<?> moveModelAlias(@RequestBody MoveModelAliasRequestDTO req) {
+        try {
+            return ResponseEntity.ok(modelService.moveAlias(req.alias(), req.modelId()));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    /** Every alias with its current model and the number of grants on it. */
+    @PostMapping("/get_model_aliases")
+    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
+    public ResponseEntity<?> getModelAliases() {
+        return ResponseEntity.ok(modelService.listAliasesWithGrants());
     }
 
     @PostMapping("/delete_model")

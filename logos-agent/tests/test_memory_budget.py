@@ -90,38 +90,47 @@ class TestBudget:
 
         await REAL_ESTABLISH()
 
-        assert memory_budget.ceiling(4096) == 1
+        assert memory_budget.parallel_ceiling(4096) == 1
 
 
 class TestCeilingInForce:
     def test_the_ceiling_follows_the_memory_per_session(self, monkeypatch):
-        configured(monkeypatch, max_parallel_sessions=10, session_memory_mb=4096)
+        configured(monkeypatch, session_memory_mb=4096)
         memory_budget.set_for_tests(budget(8192))
 
         assert controls.Controls().max_parallel == 2
         assert controls.Controls(session_memory_override=1024).max_parallel == 8
         assert controls.Controls(session_memory_override=1024).session_memory_mb == 1024
 
-    def test_the_configured_cap_still_bounds_it(self, monkeypatch):
-        configured(monkeypatch, max_parallel_sessions=3, session_memory_mb=1024)
+    def test_only_the_budget_bounds_it(self, monkeypatch):
+        configured(monkeypatch, session_memory_mb=1024)
         memory_budget.set_for_tests(budget(65_536))
 
-        assert controls.Controls().max_parallel_available == 3
+        assert controls.Controls().max_parallel_available == 64
+
+    def test_a_session_with_its_own_memory_is_bounded_by_the_smallest_session(self, monkeypatch):
+        configured(monkeypatch, session_memory_mb=4096)
+        memory_budget.set_for_tests(budget(8192))
+
+        assert controls.Controls().parallel_for(1024) == 16
+        assert controls.Controls(max_parallel_override=3).parallel_for(1024) == 3
+
+    def test_the_operator_api_admits_nothing_before_a_worker_reports(self):
+        assert controls.Controls(remote=True).max_parallel == 0
+        assert controls.Controls(remote=True, reported_budget=budget(8192)).parallel_for(None) > 0
 
     def test_an_operator_can_lower_it_but_not_raise_it(self, monkeypatch):
-        configured(monkeypatch, max_parallel_sessions=10, session_memory_mb=4096)
+        configured(monkeypatch, session_memory_mb=4096)
         memory_budget.set_for_tests(budget(12_288))
 
         assert controls.Controls(max_parallel_override=8).max_parallel == 3
         assert controls.Controls(max_parallel_override=2).max_parallel == 2
 
-    def test_without_a_budget_the_configured_ceiling_stands(self, monkeypatch):
-        configured(monkeypatch, max_parallel_sessions=10)
-
-        assert controls.Controls().max_parallel == 10
+    def test_without_a_budget_the_fallback_ceiling_stands(self):
+        assert controls.Controls().max_parallel == memory_budget.UNBUDGETED_PARALLEL
 
     def test_a_budget_that_holds_no_session_says_so(self, monkeypatch):
-        configured(monkeypatch, max_parallel_sessions=10, session_memory_mb=8192)
+        configured(monkeypatch, session_memory_mb=8192)
         memory_budget.set_for_tests(budget(4000, 8000))
 
         reason = controls.Controls().admission_block()

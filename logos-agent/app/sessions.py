@@ -48,6 +48,7 @@ from . import (
     repository_context,
     upstream,
     verification_scratch,
+    worker_runtime,
 )
 from .artifacts import read_artifact_text
 from .asyncio_tasks import cancel_and_wait
@@ -57,9 +58,11 @@ from .config import (
     REPLY_DIR,
     REPLY_FILE,
     REVIEW_COMMENTS_FILE,
+    REVIEW_FINDING_CHARS,
     REVIEWED_SHA_FILE,
     settings,
 )
+from .db import cache_volume_for
 from .schemas import TERMINAL_STATUSES, EventKind, SessionStatus
 
 logger = logging.getLogger(__name__)
@@ -291,9 +294,13 @@ def _memory_of(session: dict[str, Any] | None) -> int:
     return int((session or {}).get("memory_mb") or settings.session_memory_mb)
 
 
+def held_memory_mb() -> int:
+    return sum(_held_memory.values())
+
+
 async def reserved_memory_mb() -> int:
     """The memory live sessions and the held containers of finished ones reserve."""
-    return await db.reserved_memory_mb(settings.session_memory_mb) + sum(_held_memory.values())
+    return await db.reserved_memory_mb(settings.session_memory_mb) + held_memory_mb()
 
 
 async def memory_admission_block(control: controls.Controls, *, override_mb: int | None = None) -> str:
@@ -345,11 +352,6 @@ async def _session_memory_mb(session_id: int) -> int | None:
     return value
 
 
-def cache_volume_for(workspace: dict[str, Any]) -> str:
-    """The workspace's cache volume: toolchains and downloads kept between its sessions."""
-    return f"logos_agent_cache_{workspace['name']}"
-
-
 def _proxy_url(base: str, session_id: int, token: str) -> str:
     """The proxy address with the session's credentials in it."""
     parts = urlsplit(base)
@@ -360,12 +362,11 @@ def _proxy_url(base: str, session_id: int, token: str) -> str:
 
 
 def resumption_base(session: dict[str, Any]) -> str:
-    """The branch a workspace moves to when it takes this session's work up again.
-
-    The work's own branch when it exists on GitHub — published by the
-    session, or a pull request handed over — and otherwise the repository's
-    base branch the work started from.
-    """
+    """Resume a requested review at the PR head and other work at its published branch or base."""
+    if session.get("trigger_kind") == "review-request":
+        target = re.fullmatch(r"issue:(\d+)", str(session.get("reply_target") or ""))
+        if target:
+            return f"refs/pull/{target.group(1)}/head"
     branch = str(session.get("branch_name") or "")
     if branch and (session.get("pr_url") or not branch.startswith(settings.branch_prefix)):
         return branch
@@ -383,8 +384,15 @@ def _fork_environment(push_repo_slug: str | None) -> dict[str, str]:
 
 
 def _uses_repository_sandbox(session: dict[str, Any]) -> bool:
-    """Whether a session works on a linked repository (cache, proxy, GitHub requests)."""
-    return bool(session.get("repo_slug")) and session.get("team_repository_id") is not None
+    """Whether a session works on a linked repository (cache, proxy, GitHub requests).
+
+    Never a fleet session: it holds the whole fleet's evidence, and its link only supplies a checkout.
+    """
+    return (
+        bool(session.get("repo_slug"))
+        and session.get("team_repository_id") is not None
+        and session.get("trigger_kind") != "security-fleet"
+    )
 
 
 def container_name(session_id: int) -> str:
@@ -656,6 +664,7 @@ class SessionManager:
     # --- lifecycle --------------------------------------------------------
 
     async def start(self) -> None:
+        await worker_runtime.bind_engine()
         # The session network is internal: no external egress at all, so the
         # only peer an agent container can reach is the model gateway that
         # sits on the same network. The egress network exists for the
@@ -679,9 +688,17 @@ class SessionManager:
         await cancel_and_wait(self._memory_task)
         await cancel_and_wait(self._maintenance_task)
         await cancel_and_wait(self._github_broker_task)
-        await self._stand_down()
-        for task in list(self._supervisors.values()):
+        passes = list(self._requested_passes)
+        for task in passes:
             task.cancel()
+        await asyncio.gather(*passes, return_exceptions=True)
+        await self._stand_down()
+        supervisors = list(self._supervisors.values())
+        for task in supervisors:
+            task.cancel()
+        # The next worker may acquire the installation lock as soon as stop
+        # returns. Finish removing interrupted helpers before that handover.
+        await asyncio.gather(*supervisors, return_exceptions=True)
         await db.dispose()
 
     async def _stand_down(self) -> None:
@@ -807,10 +824,21 @@ class SessionManager:
             else:
                 await self._remove_recovered_leftover(container["Id"], active_session=sid in active_ids)
 
+        unstarted = []
         for status, session in occupying:
             sid = session["id"]
             container = live.pop(sid, None)
             if container is None:
+                if (
+                    status is SessionStatus.STARTING
+                    and worker_runtime.active()
+                    and not (state_dir(sid) / "agent-create-intent").exists()
+                ):
+                    # The claim can commit before the worker receives its reply.
+                    # Only preparation may have run. Recover the same assignment
+                    # after adopting all the other containers on this engine.
+                    unstarted.append(session)
+                    continue
                 if status is SessionStatus.FINALIZING:
                     # The agent already exited cleanly — finalizing is only
                     # ever claimed on a clean exit — and the restart killed
@@ -908,6 +936,12 @@ class SessionManager:
                 # finalizing edge.
                 _, exit_code = await docker_engine.container_state(container_id)
                 await self._settle(sid, exit_code=exit_code, error=None)
+
+        if any(not inference_settings.is_remote(session) for session in unstarted):
+            # A fresh worker process has no cached local model policy yet.
+            await model_policy.refresh()
+        for session in unstarted:
+            await self._launch(session)
 
     @staticmethod
     async def _remove_recovered_leftover(container_id: str, *, active_session: bool) -> None:
@@ -1039,7 +1073,7 @@ class SessionManager:
         """Carry out what the given sessions asked of GitHub (see github_broker)."""
         for session in sessions:
             link = session.get("team_repository_id")
-            if link is None or not session.get("repo_slug"):
+            if link is None or not session.get("repo_slug") or session.get("trigger_kind") == "security-fleet":
                 # The platform repository's sessions answer through the
                 # runner's settlement only, as they always have.
                 continue
@@ -1126,6 +1160,9 @@ class SessionManager:
         policy = await model_policy.refresh()
         control = await controls.current()
         running = await db.sessions_in_status(SessionStatus.RUNNING)
+        if control.paused and running:
+            await self._yield_for_capacity(capacity.UNKNOWN, control)
+            return
         # With nothing running, the watch's observations still update the
         # resume quiet window. Use the scheduler's paused lanes so unrelated
         # waiters elsewhere in the key's policy cannot keep resetting it.
@@ -1245,6 +1282,9 @@ class SessionManager:
         await self._honor_cancel_requests()
 
         running = await db.sessions_in_status(SessionStatus.RUNNING)
+        if control.paused and running:
+            await self._yield_for_capacity(capacity.UNKNOWN, control)
+            return
         paused = await db.sessions_in_status(SessionStatus.PAUSED)
 
         # Two readings of the same moment, because the two decisions are
@@ -1866,6 +1906,11 @@ class SessionManager:
                 grant_env = {"inference_grant": grant}
                 network = {"network": inference_settings.remote_network()}
 
+            if worker_runtime.active():
+                # Recovery may replay an interrupted checkout, but once Docker
+                # could have run the agent a missing container is ambiguous.
+                # Preserve this runner-owned marker across worker restarts.
+                worker_runtime.mark_agent_creation(state_dir(sid))
             container_id = await docker_engine.create_session_container(
                 name=container_name(sid),
                 image=settings.workspace_image,
@@ -2298,13 +2343,14 @@ class SessionManager:
         kept: list[str] = []
         try:
             async for line in docker_engine.stream_logs(container_id, follow=False):
-                text = line.strip()
+                # Some tools spell ESC as the printable pair "^[".
+                text = re.sub(r"(?:\x1b|\^\[)\[[0-?]*[ -/]*[@-~]", "", line).strip()
                 if text:
                     kept.append(text[:200])
                     del kept[:-lines]
         except Exception as exc:
             return f"(its output could not be read: {exc})"
-        return " / ".join(kept)
+        return "\n".join(kept)
 
     @staticmethod
     async def _push_environment(session: dict[str, Any]) -> dict[str, str]:
@@ -2391,6 +2437,14 @@ class SessionManager:
         # nothing to clone: the helper builds an empty repository and the
         # session holds no credential at all.
         no_checkout = str(session.get("trigger_kind") or "") == "security-fleet" and not session.get("repo_url")
+        # Fleet evidence with the fleet's configuration repository: cloned
+        # with that link's read-only deploy key, never with the bot token.
+        # The trigger_ref marks it even after the link is deleted and its
+        # team_repository_id is NULL; the key request then fails closed.
+        fleet_configuration = str(session.get("trigger_kind") or "") == "security-fleet" and (
+            session.get("team_repository_id") is not None
+            or str(session.get("trigger_ref") or "").endswith(":configuration")
+        )
         push_env = {} if no_checkout else await self._push_environment(session)
         checkout_fork = None
         if (
@@ -2445,7 +2499,7 @@ class SessionManager:
         # Only an active per-link deploy key authenticates private checkout;
         # otherwise the helper uses anonymous HTTPS.
         team_repo_id = session.get("team_repository_id")
-        if settings.session_github_token and not is_analysis and not no_checkout:
+        if settings.session_github_token and not is_analysis and not no_checkout and not fleet_configuration:
             env["GITHUB_TOKEN"] = settings.session_github_token
 
         # Deploy keys live in runner-owned state and are mounted read-only
@@ -2453,10 +2507,26 @@ class SessionManager:
         key_runner_path: Path | None = None
         if no_checkout:
             pass
-        elif is_analysis and team_repo_id is not None:
+        elif fleet_configuration:
             from . import repo_credentials
 
-            pem = await repo_credentials.load_deploy_key_pem(int(team_repo_id))
+            pem = None
+            if session.get("team_repository_id") is not None:
+                pem = await repo_credentials.fleet_configuration_key(int(session["id"]))
+            if not pem:
+                raise RuntimeError("the fleet configuration repository changed or has no usable deploy key")
+            env["LOGOS_REPO_URL"] = _deploy_key_url(env["LOGOS_REPO_URL"])
+            key_runner_path = state_dir(int(session["id"])) / "deploy_key"
+            repo_credentials.write_deploy_key_file(pem, key_runner_path)
+            _give_to_session_user(key_runner_path)
+            env["LOGOS_SSH_DEPLOY_KEY"] = "1"
+        elif is_analysis and team_repo_id is not None:
+            from . import repo_credentials, worker_rpc
+
+            if worker_rpc.enabled:
+                pem = await repo_credentials.analysis_checkout_key(int(session["id"]))
+            else:
+                pem = await repo_credentials.load_deploy_key_pem(int(team_repo_id))
             if pem:
                 env["LOGOS_REPO_URL"] = _deploy_key_url(env["LOGOS_REPO_URL"])
                 key_runner_path = state_dir(int(session["id"])) / "deploy_key"
@@ -2787,6 +2857,20 @@ class SessionManager:
             artifact_host_path=artifact_host_path,
         )
         published = self._read_result(session_id)
+        if code == 0 and isinstance(closed_pr := published.get("closed_pr_number"), int):
+            # The trusted finalizer observed a closed PR, possibly after the
+            # retry was already running. A cancellation owes no reply or retry.
+            reason = f"Stopped publication because pull request #{closed_pr} was closed."
+            moved = await db.transition_session(
+                session_id,
+                SessionStatus.CANCELLED,
+                expected_status=SessionStatus.FINALIZING,
+                finished_at=datetime.now(timezone.utc),
+                error=reason,
+            )
+            if moved:
+                await db.add_event(session_id, EventKind.STATUS, {"status": "cancelled", "reason": reason})
+            return True
         pushed_sha = published.get("pushed_sha")
         published_tree = published.get("published_tree")
         pr_base = published.get("pr_base_branch")
@@ -3230,6 +3314,17 @@ class SessionManager:
             logger.info("the checks of session %s passed", session.get("id"))
             await self._checks_settled(int(session["id"]))
             return
+        number = github.pr_number_from_url(session.get("pr_url"))
+        if number is not None:
+            try:
+                with repository_context.scope(session):
+                    pull = await github.pull_request(number)
+            except Exception as exc:
+                logger.info("could not check PR #%s before retrying CI: %s", number, exc)
+                return  # The pending watch will be retried.
+            if pull["state"] == "closed" or pull["head"]["sha"] != pushed_sha:
+                await self._checks_settled(int(session["id"]))
+                return
         logger.info("the checks of session %s did not pass; taking the work up again", session.get("id"))
         taken = await self.take_up_again(
             session,
@@ -3246,7 +3341,9 @@ class SessionManager:
             # that blinked, which the next pass tries again.
             await self._checks_settled(int(session["id"]))
 
-    async def take_up_again(self, session: dict[str, Any], *, by: str = "the runner", note: str = "") -> int | None:
+    async def take_up_again(
+        self, session: dict[str, Any], *, by: str = "the runner", note: str = "", wake_scheduler: bool = True
+    ) -> int | None:
         """Queue this session's work once more, from where it came from.
 
         The same task, workspace, branch, thread and urgency; a new row, so
@@ -3256,6 +3353,12 @@ class SessionManager:
 
         Returns the new session's id, or None when it was not taken up.
         """
+        from . import worker_rpc
+
+        if worker_rpc.enabled:
+            from .worker_store import retry_session
+
+            return await retry_session(int(session["id"]), note)
         if session.get("trigger_kind") in {"security-analysis", "security-fix", "security-fleet"}:
             return None
         ref = str(session.get("trigger_ref") or "")
@@ -3304,7 +3407,8 @@ class SessionManager:
             return None
         await db.add_event(new_id, EventKind.STATUS, {"status": "queued", "retry_of": session.get("id")})
         logger.info("session %s queued as another attempt at %s", new_id, ref or session.get("id"))
-        self.request_scheduler_pass()
+        if wake_scheduler:
+            self.request_scheduler_pass()
         return new_id
 
     async def _react(self, session: dict[str, Any] | None, content: str) -> None:
@@ -3479,8 +3583,8 @@ class SessionManager:
         # GitHub credential, so it wrote the answer into its artefact
         # directory and this is where the answer is posted — by the process
         # that does hold the token. Posted even for a failed session: a
-        # partial answer beats silence on a thread where a person is
-        # waiting.
+        # partial answer can help someone waiting in a thread. Requested
+        # reviews require a successful session before submitting a verdict.
         await self._post_reply(session_id)
 
     @staticmethod
@@ -3537,6 +3641,12 @@ class SessionManager:
         for workspace in disposable:
             name, volume = workspace.get("name"), workspace.get("volume_name")
             if await self._still_wanted(workspace):
+                continue
+            if worker_runtime.active():
+                # Core retires this exact volume generation under the queue
+                # lock. The worker's cleanup loop retries its removal.
+                if await db.archive_workspace(int(workspace["id"]), expected_volume=volume):
+                    logger.info("retired finished workspace '%s' and queued its volumes for removal", name)
                 continue
             # The volume goes first, the row is retired second: a failure in
             # between leaves the workspace un-archived, so the next sweep
@@ -3613,60 +3723,47 @@ class SessionManager:
         await self._post_single_reply(session_id, session or {}, target)
 
     async def _post_requested_review(self, session_id: int, session: dict[str, Any], target: str) -> None:
-        """Deliver a review the agent was asked for: a summary plus inline comments.
-
-        The comments go on the lines they are about, as one review that only
-        comments. When GitHub refuses them (a line outside the diff), the
-        same remarks are posted as one ordinary answer instead, so nothing
-        the review found is lost. Without inline comments it is an ordinary
-        answer from the start.
-        """
-        read = self._read_review_comments(session_id)
-        if read is None:
+        """Submit one explicit verdict for a completed review of the current head."""
+        match = re.fullmatch(r"issue:(\d+)", target)
+        if match is None or session.get("status") != SessionStatus.SUCCEEDED.value:
+            # Settlement already handles retries for failed sessions. Never vote on partial output.
+            await db.abandon_reply(session_id, attempts=_MAX_REPLY_ATTEMPTS)
+            return
+        answer = await self._read_answer(session_id)
+        if answer is None:
+            return
+        verdict = answer.capitalize()
+        commit_id = self._reviewed_sha(session_id)
+        try:
+            comments = self._read_review_comments(session_id)
+        except (ValueError, RecursionError):
+            logger.info("session %s wrote invalid review findings", session_id)
+            await self._no_answer(session_id, session)
+            return
+        if comments is None:
             await db.record_reply_attempt(session_id, delivered=False)
             return
-        comments, unplaced = read
-        if not comments or not target.startswith("issue:"):
-            await self._post_single_reply(
-                session_id, session, target, extra=self._render_review_comments(comments) + unplaced
-            )
+        # A missing answer or a legacy summary must never count as approval.
+        if not commit_id or verdict != ("Rejected" if comments else "Accepted"):
+            await self._no_answer(session_id, session)
             return
-        body = await self._read_answer(session_id)
-        if body is None:
-            return
-        number = int(target.partition(":")[2])
-        commit_id = self._reviewed_sha(session_id)
-        if not commit_id:
-            # Without the commit that was read, the line numbers would be
-            # read against whatever the pull request's head is now.
-            await self._post_single_reply(
-                session_id, session, target, extra=self._render_review_comments(comments) + unplaced
-            )
-            return
+
+        number = int(match.group(1))
         marker = _answer_marker(session_id)
-        review_body = "\n\n".join(part for part in (body, unplaced.strip(), marker) if part)
-        if len(review_body) > _MAX_REPLY_CHARS:
-            await self._post_single_reply(
-                session_id, session, target, extra=self._render_review_comments(comments) + unplaced
-            )
-            return
         try:
             url = ""
             if not await github.pull_review_contains(number, marker):
-                url = await github.create_pull_review(
-                    number, review_body, comments, commit_id=commit_id, footer=_footer(session_id, session)
+                pull = await github.pull_request(number)
+                if pull["state"] != "open":
+                    await db.abandon_reply(session_id, attempts=_MAX_REPLY_ATTEMPTS)
+                    return
+                if pull["head"]["sha"] != commit_id:
+                    logger.info("pull request #%s moved since session %s reviewed it", number, session_id)
+                    await self._no_answer(session_id, session)
+                    return
+                url = await self._submit_verdict(
+                    number, verdict, comments, commit_id=commit_id, marker=marker, footer=_footer(session_id, session)
                 )
-        except github.GitHubError as exc:
-            if exc.status == 422:
-                logger.info("session %s: GitHub refused the inline comments, posting them as text: %s", session_id, exc)
-                await self._post_single_reply(
-                    session_id, session, target, extra=self._render_review_comments(comments) + unplaced
-                )
-                return
-            await db.record_reply_attempt(session_id, delivered=False)
-            logger.warning("could not post the review of session %s (will retry): %s", session_id, exc)
-            await db.add_event(session_id, EventKind.ERROR, {"error": f"could not post the review: {exc}"})
-            return
         except Exception as exc:
             await db.record_reply_attempt(session_id, delivered=False)
             logger.warning("could not post the review of session %s (will retry): %s", session_id, exc)
@@ -3677,6 +3774,35 @@ class SessionManager:
         logger.info("session %s reviewed at %s", session_id, url)
 
     @staticmethod
+    async def _submit_verdict(
+        number: int, verdict: str, comments: list[dict[str, Any]], *, commit_id: str, marker: str, footer: str
+    ) -> str:
+        """Keep the change request even when GitHub cannot anchor an inline finding."""
+        try:
+            return await github.create_pull_review(
+                number,
+                f"{verdict}\n\n{marker}",
+                comments,
+                event="APPROVE" if verdict == "Accepted" else "REQUEST_CHANGES",
+                commit_id=commit_id,
+                footer=footer,
+            )
+        except github.GitHubError as exc:
+            if exc.status != 422 or not comments:
+                raise
+        reasons = "\n".join(f"- `{c['path']}:{c['line']}` {c['body']}" for c in comments)
+        if len(reasons) > REVIEW_FINDING_CHARS:
+            reasons = reasons[: REVIEW_FINDING_CHARS - 1].rstrip() + "…"
+        return await github.create_pull_review(
+            number,
+            f"Rejected\n\n{reasons}\n\n{marker}",
+            [],
+            event="REQUEST_CHANGES",
+            commit_id=commit_id,
+            footer=footer,
+        )
+
+    @staticmethod
     def _reviewed_sha(session_id: int) -> str:
         """The commit a requested review read, as the trusted checkout recorded it."""
         try:
@@ -3684,55 +3810,33 @@ class SessionManager:
         except OSError:
             return ""
 
-    def _read_review_comments(self, session_id: int) -> tuple[list[dict[str, Any]], str] | None:
-        """The inline comments a requested review wrote, and the text of any that cannot be placed.
-
-        None when the file could not be read (the next pass tries again). A
-        file that is not valid JSON, or an entry without a usable path, line
-        and body, is not dropped: it comes back as text, so it is still said.
-        """
+    def _read_review_comments(self, session_id: int) -> list[dict[str, Any]] | None:
+        """Read blocking findings. Malformed output requires a fresh review, I/O errors a retry."""
         try:
             raw = read_artifact_text(artifact_dir(session_id), REVIEW_COMMENTS_FILE, limit=settings.artifact_max_bytes)
         except FileNotFoundError:
-            return [], ""
+            return []
         except OSError as exc:
             logger.warning("could not read the review comments of session %s (will retry): %s", session_id, exc)
             return None
-        try:
-            entries = json.loads(raw)
-        except ValueError:
-            entries = None
+        entries = json.loads(raw)
         if not isinstance(entries, list):
-            return ([], f"\n\n```\n{raw.strip()}\n```") if raw.strip() else ([], "")
+            raise ValueError("review findings must be a list")
         comments: list[dict[str, Any]] = []
-        leftover: list[str] = []
         for entry in entries:
             if not isinstance(entry, dict):
-                leftover.append(str(entry))
-                continue
+                raise ValueError("review finding must be an object")
             file, line, text = entry.get("path"), entry.get("line"), entry.get("body")
-            if not isinstance(text, str) or not text.strip():
-                continue
-            if (
-                isinstance(file, str)
-                and file.strip()
-                and isinstance(line, int)
-                and not isinstance(line, bool)
-                and line > 0
-            ):
-                comments.append({"path": file.strip(), "line": line, "body": text.strip()})
-            else:
-                leftover.append(f"**`{file}`**\n\n{text.strip()}" if file else text.strip())
-        return comments, "".join(f"\n\n{item}" for item in leftover)
+            if not isinstance(file, str) or not file.strip():
+                raise ValueError("review finding needs a path")
+            if not isinstance(text, str) or not 0 < len(text.strip()) <= REVIEW_FINDING_CHARS:
+                raise ValueError("review finding needs a short body")
+            if not isinstance(line, int) or isinstance(line, bool) or line <= 0:
+                raise ValueError("review finding needs a positive line number")
+            comments.append({"path": file.strip(), "line": line, "body": text.strip()})
+        return comments
 
-    @staticmethod
-    def _render_review_comments(comments: list[dict[str, Any]]) -> str:
-        """Inline comments said as text, each under the line it is about."""
-        return "".join(f"\n\n**`{c['path']}:{c['line']}`**\n\n{c['body']}" for c in comments)
-
-    async def _post_single_reply(
-        self, session_id: int, session: dict[str, Any], target: str, *, extra: str = ""
-    ) -> None:
+    async def _post_single_reply(self, session_id: int, session: dict[str, Any], target: str) -> None:
         """One answer, posted where its question was asked.
 
         A review whose threads are gone (the review was deleted) owes its
@@ -3749,7 +3853,6 @@ class SessionManager:
         body = await self._read_answer(session_id)
         if body is None:
             return
-        body = (body + extra).strip()
         answers = await self._combined_review_answers(session_id)
         if answers is None:
             return
@@ -3876,7 +3979,14 @@ class SessionManager:
             await db.abandon_reply(session_id, attempts=_MAX_REPLY_ATTEMPTS)
             return
         logger.info("session %s left no answer; taking the work up again instead of saying so", session_id)
-        replacement = await self.take_up_again(session or {})
+        if session.get("trigger_kind") == "review-request" and conventions.REVIEW_OUTPUT not in session.get("task", ""):
+            # A queued task can still contain the old instructions to publish a summary.
+            replacement = await self.take_up_again(
+                session,
+                note=f"This review format overrides any request for a summary.\n\n{conventions.REVIEW_OUTPUT}",
+            )
+        else:
+            replacement = await self.take_up_again(session)
         if replacement is None and await self._may_try_again(session or {}):
             # The replacement could not be created — a database that blinked,
             # not a decision. Left owing an answer, so the next sweep tries

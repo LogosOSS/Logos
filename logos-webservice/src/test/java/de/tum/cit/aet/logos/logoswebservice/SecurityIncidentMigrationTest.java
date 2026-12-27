@@ -37,12 +37,14 @@ class SecurityIncidentMigrationTest {
         try (var stream = getClass().getResourceAsStream("/liquibase/changelog/master.xml")) {
             master = new String(Objects.requireNonNull(stream).readAllBytes(), StandardCharsets.UTF_8);
         }
-        // The fleet tables reference security_repositories, so they arrive with the security family.
+        // The fleet tables reference security_repositories, so they and their later extensions arrive with the
+        // security family.
         List<String> securityMigrations = List.of(
             "liquibase/changelog/080_security_incidents.xml",
             "liquibase/changelog/081_security_manual_updates.xml",
             "liquibase/changelog/094_security_feed_retry_window.xml",
-            "liquibase/changelog/112_fleet_security.xml");
+            "liquibase/changelog/112_fleet_security.xml",
+            "liquibase/changelog/129_fleet_container_exposure.xml");
         for (String migration : securityMigrations) {
             master = master.replace("    <include file=\"" + migration + "\"/>\n", "");
             assertThat(master).doesNotContain(migration);
@@ -80,6 +82,12 @@ class SecurityIncidentMigrationTest {
                 .isEqualTo(1);
             assertThat(jdbc.queryForList("SELECT id FROM databasechangelog WHERE filename = ?", String.class,
                 securityMigrations.get(3))).containsExactly("112-fleet-security");
+            assertThat(jdbc.queryForList("SELECT id FROM databasechangelog WHERE filename = ?", String.class,
+                securityMigrations.get(4))).containsExactly("129-fleet-container-exposure");
+            assertThat(jdbc.queryForList("SELECT column_name FROM information_schema.columns "
+                + "WHERE table_schema='public' AND table_name='security_fleet_containers' "
+                + "AND column_name IN ('published_ports', 'networks') ORDER BY column_name", String.class))
+                .containsExactly("networks", "published_ports");
         }
     }
 
@@ -88,7 +96,8 @@ class SecurityIncidentMigrationTest {
             + "WHERE filename NOT IN ('liquibase/changelog/080_security_incidents.xml', "
             + "'liquibase/changelog/081_security_manual_updates.xml', "
             + "'liquibase/changelog/094_security_feed_retry_window.xml', "
-            + "'liquibase/changelog/112_fleet_security.xml') ORDER BY orderexecuted", String.class);
+            + "'liquibase/changelog/112_fleet_security.xml', "
+            + "'liquibase/changelog/129_fleet_container_exposure.xml') ORDER BY orderexecuted", String.class);
     }
 
     private static void migrate(Path directory, String master) throws Exception {

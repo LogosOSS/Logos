@@ -26,6 +26,13 @@ export class ProviderManagementService {
     return firstValueFrom(this.http.post<Provider[]>('/api/logosdb/get_providers', {}));
   }
 
+  setCloudProviderOrder(expectedIds: number[], providerIds: number[]): Promise<void> {
+    return firstValueFrom(this.http.put<void>('/api/logosdb/providers/cloud-order', {
+      expected_provider_ids: expectedIds,
+      provider_ids: providerIds,
+    }));
+  }
+
   getMonthlySpendCap(id: number): Promise<ProviderSpendStatus> {
     return firstValueFrom(this.http.get<ProviderSpendStatus>(
       `/api/logosdb/providers/${id}/monthly-spend-cap`,
@@ -162,6 +169,19 @@ export class ProviderManagementService {
   calibrateModel(providerId: number, model: string): Promise<{ message?: string; count?: number }> {
     return firstValueFrom(
       this.http.post<{ message?: string; count?: number }>('/api/logosdb/providers/logosnode/calibrate_uncalibrated', {
+        provider_id: providerId,
+        model,
+      }),
+    );
+  }
+
+  /**
+   * Drops the verdict "unsupported" of one model and calibrates it again in the same request; the server does both
+   * so that the worker's state, which still names the model unsupported for a moment, cannot refuse the start.
+   */
+  retryCalibration(providerId: number, model: string): Promise<{ message?: string; count?: number; models?: string[] }> {
+    return firstValueFrom(
+      this.http.post<{ message?: string; count?: number; models?: string[] }>('/api/logosdb/node_config/retry_calibration', {
         provider_id: providerId,
         model,
       }),

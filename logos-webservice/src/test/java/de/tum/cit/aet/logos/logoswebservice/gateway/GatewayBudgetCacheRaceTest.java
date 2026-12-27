@@ -189,7 +189,7 @@ class GatewayBudgetCacheRaceTest {
 
     private static GatewayKey applicationKey(int id) {
         return new GatewayKey(id, "lg-x", "k", ApiKeyType.application,
-            null, null, "test", false, null, 0, "BILLING");
+            null, null, "test", false, null, "BILLING");
     }
 
     private static final class MutableClock extends Clock {

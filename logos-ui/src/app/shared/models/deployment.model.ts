@@ -15,7 +15,8 @@ export type StepStatus =
   | 'failed'
   | 'cancelled';
 
-export type DeployerKind = 'core' | 'worker';
+export type KeyedDeployerKind = 'core' | 'agent_worker';
+export type DeployerKind = KeyedDeployerKind | 'worker';
 
 export interface StepBrief {
   name: string;
@@ -47,6 +48,7 @@ export interface DeploymentStep {
   position: number;
   kind: DeployerKind;
   deployer_name: string;
+  native_mlx?: boolean;
   status: StepStatus;
   phase: string | null;
   failure: string | null;
@@ -81,6 +83,7 @@ export interface Deployer {
   id: string;
   name: string;
   kind: DeployerKind;
+  native_mlx?: boolean;
   /** Seen recently. The button to deploy is off while the core deployer is not online. */
   online: boolean;
   last_seen_at: string | null;
@@ -104,7 +107,42 @@ export interface DeploymentOverview {
   can_start: boolean;
   /** Why a deployment cannot start now, in a sentence. */
   blocked_reason: string | null;
-  suggested_tags: string[];
+}
+
+/** A published build: of main, or on Dev and Test also of an open pull request. */
+export interface Build {
+  /** What a deployment of this build uses. */
+  tag: string;
+  /** The full commit hash. */
+  sha: string;
+  title: string;
+  committed_at: string;
+  /** Null for a build of main. */
+  pull_request: number | null;
+}
+
+export interface BuildList {
+  /** The newest commit first. */
+  builds: Build[];
+  /** Why the list may be old or empty, in a sentence. Null if it is current. */
+  error: string | null;
+}
+
+/** What a deployment of a tag would do. */
+export interface TagCheck {
+  /** The tag that the deployment uses: for a moving tag on Dev and Test, the tag of its newest build. */
+  tag: string;
+  /** Why this Logos refuses the tag, or null. */
+  refusal: string | null;
+  warnings: string[];
+}
+
+const COMMIT_TAG = /^(pr-\d+-)?([0-9a-f]{40})$/;
+
+/** The tag as the page shows it: a commit hash is cut to its first 7 characters. */
+export function shortTag(tag: string): string {
+  const match = COMMIT_TAG.exec(tag);
+  return match ? `${match[1] ?? ''}${match[2].slice(0, 7)}` : tag;
 }
 
 export const PLAN_STATUS_LABEL: Record<PlanStatus, string> = {
@@ -167,6 +205,7 @@ const PHASE_INDEX: Record<string, number> = {
 /** The segment in which a failure happened, by the kind of failure that the deployer reports. */
 const FAILURE_INDEX: Record<string, number> = {
   pull_failed: 0,
+  drain_failed: 1,
   drain_timeout: 1,
   drain_blocked: 1,
   drain_unknown: 1,
@@ -210,8 +249,31 @@ export function phaseStates(step: PhaseInput): PhaseState[] {
 }
 
 /** The kind of a node as the page says it. */
-export function nodeKindLabel(kind: DeployerKind): string {
-  return kind === 'core' ? 'Core node' : 'GPU worker';
+export function nodeKindLabel(kind: DeployerKind, nativeMlx = false): string {
+  if (kind === 'worker' && nativeMlx) return 'MLX worker';
+  return { core: 'Core node', worker: 'GPU worker', agent_worker: 'Agent worker' }[kind];
+}
+
+/** What each kind of failure says, as a phrase for a status line. Logos sets `timed_out` itself, for a silent deployer. */
+const FAILURE_LABEL: Record<string, string> = {
+  pull_failed: 'Image pull failed',
+  drain_failed: 'Drain failed',
+  drain_timeout: 'Drain timed out',
+  drain_blocked: 'Drain blocked',
+  drain_unknown: 'Drain state unknown',
+  swap_failed: 'Swap failed',
+  verify_failed: 'Verification failed',
+  rollback_failed: 'Rollback failed',
+  internal_error: 'Internal error',
+  timed_out: 'Timed out',
+};
+
+/** A kind of failure as a short phrase. A kind that this page does not know reads as its code in words. */
+export function failureLabel(failure: string): string {
+  // A deployer reports the kind as free text, so any word may arrive: only a label of our own counts.
+  if (Object.hasOwn(FAILURE_LABEL, failure)) return FAILURE_LABEL[failure];
+  const words = failure.replace(/_/g, ' ').trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : failure;
 }
 
 /** The first line of a text, for a status line that must stay short. */
@@ -246,9 +308,9 @@ export function stepStatusText(step: DeploymentStep, tag: string): string {
         : STEP_STATUS_LABEL.running;
     }
     case 'succeeded':
-      return `Done, runs ${tag}`;
+      return `Done, runs ${shortTag(tag)}`;
     case 'unchanged':
-      return `Unchanged, already runs ${tag}`;
+      return `Unchanged, already runs ${shortTag(tag)}`;
     case 'failed':
     case 'rolled_back':
       return firstLine(step.message) || STEP_STATUS_LABEL[step.status];
@@ -262,6 +324,7 @@ export function stepStatusText(step: DeploymentStep, tag: string): string {
 
 /** What a node says while it waits, with how its early download stands. */
 function waitingText(step: DeploymentStep): string {
+  if (step.native_mlx) return step.status === 'waiting' ? 'Waiting for the core' : 'Waiting for the Mac to start the update';
   const label = STEP_STATUS_LABEL[step.status];
   const state = step.details?.early_download?.state;
   return state ? `${label}\n${EARLY_DOWNLOAD_LINE[state]}` : label;
@@ -301,7 +364,7 @@ export function clockTime(iso: string): string {
 }
 
 /** The title of an event in the timeline of a node. */
-export function eventTitle(phase: string, status: StepStatus): string {
+export function eventTitle(phase: string, status: StepStatus, nativeMlx = false): string {
   switch (phase) {
     case 'queued':
       return 'Queued';
@@ -310,7 +373,7 @@ export function eventTitle(phase: string, status: StepStatus): string {
     case 'draining':
       return 'Drain';
     case 'swapping':
-      return 'Swap';
+      return nativeMlx ? 'Install' : 'Swap';
     case 'verifying':
       return 'Verify';
     case 'rolling_back':

@@ -216,6 +216,13 @@ def main(argv: list[str]) -> int:
         except ValueError:
             max_model_len = None
 
+    engine_limits = {}
+    if os.environ.get("LOGOS_SIM_TIMING_PROFILE"):
+        for name in ("max_num_seqs", "max_num_batched_tokens", "block_size"):
+            value = _flag(argv, "--" + name.replace("_", "-"))
+            if value is not None:
+                engine_limits[name] = int(value)
+
     # Readiness is served, not slept: the port opens immediately and /health
     # answers 503 until `ready_after_s` has passed. That matches how the worker
     # observes a slow cold load, and lets a "never becomes ready" scenario be
@@ -227,6 +234,7 @@ def main(argv: list[str]) -> int:
         vram_by_device=vram_by_device,
         startup_gmu=startup_gmu,
         max_model_len=max_model_len,
+        **engine_limits,
     )
 
 

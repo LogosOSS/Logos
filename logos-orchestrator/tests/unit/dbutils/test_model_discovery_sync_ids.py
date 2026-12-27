@@ -92,11 +92,12 @@ def test_sync_cloud_models_reports_ids_for_existing_model_new_link():
         MagicMock(fetchall=MagicMock(return_value=[])),  # existing links
         MagicMock(fetchone=MagicMock(return_value=MockRow({"id": 9}))),  # SELECT id m3
         MagicMock(),  # link insert
+        MagicMock(rowcount=1),  # confirmed route
         MagicMock(),  # queue discovery notification
     ]
     db, _ = _db_with_execute_side_effects(side_effects)
 
-    result = db.sync_cloud_models(provider_id=1, model_names=["m3"])
+    result = db.sync_cloud_models(provider_id=1, model_names=["m3"], provider_base_url="https://example.test")
 
     assert result == {
         "new_models": [],
@@ -105,18 +106,36 @@ def test_sync_cloud_models_reports_ids_for_existing_model_new_link():
     }
 
 
+def test_cloud_sync_confirms_existing_links_without_new_discovery_notifications():
+    url = "https://example.test/v1"
+    for updates in (1, 0):
+        db, session = _db_with_execute_side_effects(
+            [
+                MagicMock(fetchall=MagicMock(return_value=[MockRow({"model_id": 9, "name": "m3"})])),
+                MagicMock(rowcount=updates),
+            ]
+        )
+
+        result = db.sync_cloud_models(1, ["m3"], provider_base_url=url)
+
+        assert session.execute.call_args.args[1] == {"pid": 1, "url": url, "names": ["m3"]}
+        assert result == {"new_models": [], "new_model_ids": [], "changed": bool(updates)}
+        session.commit.assert_called_once()
+
+
 def test_all_catalogue_writers_skip_control_characters(caplog):
     bad_names = ["bad" + chr(i) for i in [*range(32), *range(127, 160)]]
     for method in ("sync_cloud_models", "sync_azure_deployments", "sync_logosnode_capabilities"):
         db = DBManager.__new__(DBManager)
         db.session = MagicMock()
         db.session.execute.return_value.fetchall.return_value = []
+        db.session.execute.return_value.rowcount = 0
         values = (
             [{"model_name": name, "endpoint": "https://example.test"} for name in bad_names]
             if method == "sync_azure_deployments"
             else bad_names
         )
-        kwargs = {"provider_base_url": "https://example.test"} if method == "sync_azure_deployments" else {}
+        kwargs = {"provider_base_url": "https://example.test"} if method != "sync_logosnode_capabilities" else {}
         getattr(db, method)(1, values, **kwargs)
         # No invalid name reaches a query, insert or link operation.
         for call in db.session.execute.call_args_list:

@@ -159,7 +159,7 @@ export function servingValidationIssues(settings: BenchmarkSettings, limits: Ben
   const cache = String(overrides['kv_cache_memory_bytes'] ?? '');
   if (cache) {
     const match = /^(\d+(?:\.\d+)?)([KMG]?)$/i.exec(cache);
-    const bytes = match ? Number(match[1]) * ({ K: 1024, M: 1024 ** 2, G: 1024 ** 3 }[match[2].toUpperCase()] ?? 1) : NaN;
+    const bytes = match ? Number(match[1]) * ({ K: 1024, M: 1024 ** 2, G: 1024 ** 3 }[match[2].toUpperCase()] ?? 1) : Number.NaN;
     if (!Number.isFinite(bytes) || bytes <= 0) add(['kv_cache_memory_bytes'], 'KV cache memory: use a positive byte count or a value such as 512M or 4G.');
     else if (limits.gpu_memory_bytes != null && bytes >= limits.gpu_memory_bytes) add(['kv_cache_memory_bytes'], 'KV cache memory must be smaller than GPU memory; model weights also need space.');
   }

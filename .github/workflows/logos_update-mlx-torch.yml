@@ -1,0 +1,169 @@
+name: Logos - Update MLX Torch nightlies
+
+# The macOS installer (logos-workernode/scripts/install-macos.sh) pins PyTorch
+# nightlies for the Metal lanes in TORCH_PINS. PyTorch deletes nightlies after
+# about two months, and a fresh Mac install fails as soon as one pinned build is
+# gone. This workflow checks the pins every day. When a pinned build is missing
+# or older than MAX_AGE_DAYS, it moves TORCH_PINS to the newest nightly date
+# that has a macOS arm64 build of torch, torchvision and torchaudio, checks that
+# the builds resolve on macOS arm64, and opens a pull request. The age limit leaves
+# about three weeks to test and merge that pull request before the old builds
+# disappear. A failing run opens a tracking issue, which a healthy run closes.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * *"
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  update-mlx-torch:
+    runs-on: ubuntu-latest
+    env:
+      INSTALLER: logos-workernode/scripts/install-macos.sh
+      MAX_AGE_DAYS: "35"
+      MARKER: "<!-- logos-update-mlx-torch -->"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The PAT attributes the push to a real user, so CI runs on the pull
+          # request. Branch from the default branch, also for a manual run.
+          token: ${{ secrets.LOGOS_VLLM_UPDATE_PAT || github.token }}
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Check the pinned nightlies
+        id: pins
+        run: python3 -I logos-workernode/tools/mlx_torch_pins.py --max-age-days "$MAX_AGE_DAYS" --write
+
+      - name: Install uv
+        if: steps.pins.outputs.needed == 'true'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.9"
+
+      - name: Check that the new pins resolve on macOS arm64
+        if: steps.pins.outputs.needed == 'true'
+        env:
+          PINS: ${{ steps.pins.outputs.pins }}
+        run: |
+          set -euo pipefail
+          index="$(sed -n 's/^TORCH_INDEX_URL="\(.*\)"$/\1/p' "$INSTALLER")"
+          # Every pinned build must exist for Python 3.12 on macOS 15 arm64 (the
+          # installer's minimum) and resolve with its dependencies. The nightly
+          # metadata does not tie torchvision to one torch build, so the tool
+          # above enforces one date for all three.
+          tr ' ' '\n' <<< "$PINS" > "$RUNNER_TEMP/torch-pins.in"
+          MACOSX_DEPLOYMENT_TARGET=15.0 uv pip compile --no-cache --python-version 3.12 --python-platform aarch64-apple-darwin \
+            --extra-index-url "$index" "$RUNNER_TEMP/torch-pins.in"
+
+      - name: Create branch, commit and pull request
+        id: pr
+        if: steps.pins.outputs.needed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.LOGOS_VLLM_UPDATE_PAT || github.token }}
+          DATE: ${{ steps.pins.outputs.date }}
+          PINS: ${{ steps.pins.outputs.pins }}
+          REASON: ${{ steps.pins.outputs.reason }}
+        run: |
+          set -euo pipefail
+          branch="logos/mlx-torch-$DATE"
+          existing="$(gh pr list --state open --head "$branch" --json number --jq '.[0].number // empty')"
+          if [[ -n "$existing" ]]; then
+            echo "Pull request #$existing already moves TORCH_PINS to $DATE."
+            echo "branch=$branch" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            branch="$branch-run$GITHUB_RUN_ID"
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add "$INSTALLER"
+          git commit -m "Update the MLX Torch nightlies to $DATE"
+          git push -u origin "$branch"
+          body_file="$(mktemp)"
+          cat > "$body_file" <<EOF
+          $MARKER
+          ## Summary
+
+          Moves \`TORCH_PINS\` in \`$INSTALLER\` to the newest PyTorch nightly date that has a macOS arm64 build of all three packages, because $REASON.
+
+          \`\`\`
+          $PINS
+          \`\`\`
+
+          The three pins resolve for Python 3.12 on macOS 15 arm64 (\`uv pip compile\`).
+
+          ## Test before merging
+
+          CI has no Apple GPU. Bootstrap a Mac with the image of this pull request (\`./bootstrap-macos.sh ghcr.io/logososs/logos-workernode-mlx:pr-<number>\`) and serve one request. The installer checks that torch and torchvision match and that the Metal plugin loads. A new torch minor version is the case to look at most closely.
+
+          Deployed nodes keep their venv until \`bootstrap-macos.sh\` runs again.
+
+          ---
+          *Created by the \`Logos - Update MLX Torch nightlies\` workflow.*
+          EOF
+          sed -i 's/^          //' "$body_file"
+          url="$(gh pr create --title "Update the MLX Torch nightlies to $DATE" --body-file "$body_file")"
+          echo "Created $url"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
+      - name: Close superseded update pull requests
+        if: steps.pins.outputs.needed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.LOGOS_VLLM_UPDATE_PAT || github.token }}
+          BRANCH: ${{ steps.pr.outputs.branch }}
+        run: |
+          set -euo pipefail
+          # Only pull requests of this workflow: same author and the marker.
+          me="$(gh api user --jq .login 2>/dev/null || echo 'github-actions[bot]')"
+          gh pr list --state open --search "head:logos/mlx-torch-" --json number,headRefName,body,author \
+            | jq -r --arg branch "$BRANCH" --arg marker "$MARKER" --arg me "$me" '
+                .[] | select(.headRefName != $branch)
+                    | select(.headRefName | startswith("logos/mlx-torch-"))
+                    | select(.body | contains($marker))
+                    | select(.author.login == $me or .author.login == "app/github-actions")
+                    | .number' \
+            | while read -r pr; do
+                gh pr close "$pr" --delete-branch --comment "Superseded by the pull request on \`$BRANCH\`."
+              done
+
+      - name: Report the failure as a tracking issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="MLX Torch nightlies cannot be updated automatically"
+          issue="$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          if [[ -n "$issue" ]]; then
+            gh issue comment "$issue" --body "Failed again: $RUN_URL"
+          else
+            gh issue create --title "$title" --body "$MARKER
+          The \`Logos - Update MLX Torch nightlies\` workflow failed: $RUN_URL
+
+          Until \`TORCH_PINS\` in \`$INSTALLER\` point at nightlies that the index still has, fresh MLX installs fail. Check the run log, pick a date with all three packages on the nightly index and update the pins by hand."
+          fi
+
+      - name: Close the tracking issue when a run is healthy again
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          title="MLX Torch nightlies cannot be updated automatically"
+          gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[].number' \
+            | while read -r issue; do
+                gh issue close "$issue" --comment "The workflow ran successfully again."
+              done

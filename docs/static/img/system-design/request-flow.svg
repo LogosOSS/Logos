@@ -15,38 +15,40 @@
 <text x="830.0" y="102.0" text-anchor="middle" font-size="20" font-weight="700" fill="#241c3b">traefik</text>
 <text x="830.0" y="124.0" text-anchor="middle" font-size="18" font-weight="400" fill="#5f5688">routes by path, balances</text>
 <rect x="1020" y="60" width="380" height="90" rx="18" fill="#fff" stroke="#7c3aed" stroke-width="2"/>
-<text x="1210.0" y="102.0" text-anchor="middle" font-size="20" font-weight="700" fill="#241c3b">logos-webservice</text>
-<text x="1210.0" y="124.0" text-anchor="middle" font-size="18" font-weight="400" fill="#5f5688">authenticates, checks budget</text>
+<text x="1210.0" y="102.0" text-anchor="middle" font-size="20" font-weight="700" fill="#241c3b">logos-gateway</text>
+<text x="1210.0" y="124.0" text-anchor="middle" font-size="18" font-weight="400" fill="#5f5688">checks API key and route</text>
 <path d="M 300 105.0 H 360" fill="none" stroke="#241c3b" stroke-width="2" marker-end="url(#open)"/>
 <path d="M 640 105.0 H 690" fill="none" stroke="#241c3b" stroke-width="2" marker-end="url(#open)"/>
 <path d="M 970 105.0 H 1020" fill="none" stroke="#241c3b" stroke-width="2" marker-end="url(#open)"/>
 <path d="M 1210 150 V 250" fill="none" stroke="#241c3b" stroke-width="2" marker-end="url(#open)"/>
 <path d="M 1210 250 L 1320 310 L 1210 370 L 1100 310 Z" fill="#fff" stroke="#7c3aed" stroke-width="2.5"/>
-<text x="1210" y="306" text-anchor="middle" font-size="19" font-weight="700" fill="#241c3b">cloud-only</text>
-<text x="1210" y="330" text-anchor="middle" font-size="19" font-weight="700" fill="#241c3b">model?</text>
+<text x="1210" y="306" text-anchor="middle" font-size="19" font-weight="700" fill="#241c3b">direct cloud</text>
+<text x="1210" y="330" text-anchor="middle" font-size="19" font-weight="700" fill="#241c3b">route?</text>
 <path d="M 1100 310 H 300 V 440" fill="none" stroke="#241c3b" stroke-width="2" marker-end="url(#open)"/>
 <text x="314" y="400" text-anchor="start" font-size="19" font-weight="700" fill="#7c3aed">[yes]</text>
 <rect x="130" y="440" width="340" height="90" rx="18" fill="#fff" stroke="#241c3b" stroke-width="2"/>
-<text x="300.0" y="482.0" text-anchor="middle" font-size="20" font-weight="700" fill="#241c3b">logos-webservice</text>
-<text x="300.0" y="504.0" text-anchor="middle" font-size="18" font-weight="400" fill="#5f5688">forwards directly</text>
+<text x="300.0" y="482.0" text-anchor="middle" font-size="20" font-weight="700" fill="#241c3b">logos-gateway</text>
+<text x="300.0" y="504.0" text-anchor="middle" font-size="18" font-weight="400" fill="#5f5688">checks limits, calls provider</text>
 <path d="M 300 530 V 590" fill="none" stroke="#241c3b" stroke-width="2" marker-end="url(#open)"/>
 <rect x="130" y="590" width="340" height="90" rx="18" fill="#fff" stroke="#241c3b" stroke-width="2"/>
 <text x="300.0" y="632.0" text-anchor="middle" font-size="20" font-weight="700" fill="#241c3b">Cloud AI provider</text>
 <text x="300.0" y="654.0" text-anchor="middle" font-size="18" font-weight="400" fill="#5f5688">Azure, OpenAI</text>
 <path d="M 1210 370 V 440" fill="none" stroke="#241c3b" stroke-width="2" marker-end="url(#open)"/>
-<text x="1224" y="410" text-anchor="start" font-size="19" font-weight="700" fill="#7c3aed">[no: local or mixed]</text>
+<text x="1224" y="410" text-anchor="start" font-size="19" font-weight="700" fill="#7c3aed">[schedule]</text>
 <rect x="1040" y="440" width="340" height="90" rx="18" fill="#fff" stroke="#241c3b" stroke-width="2"/>
 <text x="1210.0" y="482.0" text-anchor="middle" font-size="20" font-weight="700" fill="#241c3b">logos-orchestrator</text>
 <text x="1210.0" y="504.0" text-anchor="middle" font-size="18" font-weight="400" fill="#5f5688">classifies, schedules</text>
 <path d="M 1210 530 V 590" fill="none" stroke="#241c3b" stroke-width="2" marker-end="url(#open)"/>
 <rect x="1040" y="590" width="340" height="90" rx="18" fill="#fff" stroke="#241c3b" stroke-width="2"/>
-<text x="1210.0" y="632.0" text-anchor="middle" font-size="20" font-weight="700" fill="#241c3b">GPU worker node</text>
-<text x="1210.0" y="654.0" text-anchor="middle" font-size="18" font-weight="400" fill="#5f5688">vLLM lane</text>
+<text x="1210.0" y="632.0" text-anchor="middle" font-size="20" font-weight="700" fill="#241c3b">Selected deployment</text>
+<text x="1210.0" y="654.0" text-anchor="middle" font-size="18" font-weight="400" fill="#5f5688">worker lane or cloud</text>
 <path d="M 300 680 V 770 H 540" fill="none" stroke="#241c3b" stroke-width="2" marker-end="url(#open)"/>
+<text x="314" y="742" text-anchor="start" font-size="18" font-weight="400" fill="#241c3b">Gateway records usage</text>
 <path d="M 1210 680 V 770 H 860" fill="none" stroke="#241c3b" stroke-width="2" marker-end="url(#open)"/>
+<text x="1196" y="742" text-anchor="end" font-size="18" font-weight="400" fill="#241c3b">Orchestrator records usage</text>
 <rect x="540" y="725.0" width="320" height="90" rx="18" fill="#fff" stroke="#241c3b" stroke-width="2"/>
 <text x="700.0" y="767.0" text-anchor="middle" font-size="20" font-weight="700" fill="#241c3b">logos-db</text>
-<text x="700.0" y="789.0" text-anchor="middle" font-size="18" font-weight="400" fill="#5f5688">logs and settles usage</text>
+<text x="700.0" y="789.0" text-anchor="middle" font-size="18" font-weight="400" fill="#5f5688">stores usage and cost</text>
 <path d="M 700 815.0 V 855.0" fill="none" stroke="#241c3b" stroke-width="2" marker-end="url(#open)"/>
 <circle cx="700" cy="873.0" r="16" fill="#fff" stroke="#241c3b" stroke-width="2"/>
 <circle cx="700" cy="873.0" r="9" fill="#241c3b"/>

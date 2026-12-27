@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the E2E workflow's Java images once and transfer them without a registry.
+# Build the E2E workflow's schema, gateway and webservice images once and transfer them without a registry.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -15,12 +15,12 @@ case "${1:-}" in
         cd "$repo"
         # A single Bake invocation deduplicates the shared Maven stages.
         COMPOSE_BAKE=true docker compose -p logos-e2e-ci --profile ui \
-            -f e2e/harness/stack/docker-compose.e2e.yaml build migrate logos-webservice
+            -f e2e/harness/stack/docker-compose.e2e.yaml build migrate logos-gateway logos-webservice
 
-        for component in migrate webservice; do
+        for component in migrate gateway webservice; do
             service="$component"
-            if [[ "$component" == webservice ]]; then
-                service=logos-webservice
+            if [[ "$component" != migrate ]]; then
+                service="logos-$component"
             fi
             image="logos-e2e-${component}:$revision"
             docker image tag "logos-e2e-ci-$service" "$image"
@@ -34,14 +34,14 @@ case "${1:-}" in
         ;;
     load)
         component="${2:-}"
-        [[ "$component" == migrate || "$component" == webservice ]] || exit 2
+        [[ "$component" == migrate || "$component" == gateway || "$component" == webservice ]] || exit 2
         cd "$artifact_dir/$component"
         sha256sum --check image.tar.gz.sha256
         docker image load --input image.tar.gz
         docker image inspect "logos-e2e-${component}:$revision" --format '{{.Id}}'
         ;;
     *)
-        echo "Usage: $0 build | load {migrate|webservice}" >&2
+        echo "Usage: $0 build | load {migrate|gateway|webservice}" >&2
         exit 2
         ;;
 esac

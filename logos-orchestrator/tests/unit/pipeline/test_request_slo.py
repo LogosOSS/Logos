@@ -146,3 +146,68 @@ def test_resolve_falls_back_to_background():
     assert calls == [(7, "iris-answer")]
     assert resolve_slo_tier(headers, 7, boom) == _BACKGROUND
     assert BACKGROUND_RESOLUTION == _BACKGROUND
+
+
+@pytest.fixture
+def log_clock(monkeypatch):
+    """Isolated tag log state and a controllable clock."""
+    from logos.pipeline import request_slo
+
+    now = [1000.0]
+    monkeypatch.setattr(request_slo, "_log_state", {})
+    monkeypatch.setattr(request_slo.time, "monotonic", lambda: now[0])
+    return now
+
+
+def _reports(caplog, text):
+    return [r.getMessage() for r in caplog.records if text in r.getMessage()]
+
+
+def test_unmatched_tags_are_logged_once_per_team_and_interval(caplog, log_clock):
+    def unmatched(headers, team_id):
+        return resolve_slo_tier(headers, team_id, lambda _team_id, _tag: None)
+
+    with caplog.at_level("INFO", logger="logos.pipeline.request_slo"):
+        # Made-up tags of one team share one report instead of one line each.
+        for n in range(3):
+            assert unmatched({"X-Logos-Workflow-Tag": f"stale-{n}"}, 7) == _BACKGROUND
+        assert len(_reports(caplog, "matches no confirmed workflow step")) == 1
+        # Another team is reported on its own.
+        assert unmatched({"X-Logos-Workflow-Tag": "stale-0"}, 8) == _BACKGROUND
+        assert len(_reports(caplog, "matches no confirmed workflow step")) == 2
+        # After the interval the team is reported again, with the requests demoted in between.
+        log_clock[0] += 61
+        assert unmatched({"X-Logos-Workflow-Tag": "stale-0"}, 7) == _BACKGROUND
+    reports = _reports(caplog, "matches no confirmed workflow step")
+    assert len(reports) == 3
+    assert "(2 more such requests" in reports[-1]
+    # An expected state, not a warning.
+    assert all(r.levelname == "INFO" for r in caplog.records if "matches no confirmed" in r.getMessage())
+
+
+def test_failed_lookups_are_logged_once_per_team_and_interval(caplog, log_clock):
+    def boom(_team_id, _tag):
+        raise RuntimeError("db down")
+
+    with caplog.at_level("INFO", logger="logos.pipeline.request_slo"):
+        for _ in range(4):
+            assert resolve_slo_tier({"X-Logos-Workflow-Tag": "chat"}, 7, boom) == _BACKGROUND
+        assert len(_reports(caplog, "lookup failed")) == 1
+        log_clock[0] += 61
+        assert resolve_slo_tier({"X-Logos-Workflow-Tag": "chat"}, 7, boom) == _BACKGROUND
+    reports = _reports(caplog, "lookup failed")
+    assert len(reports) == 2
+    assert "(3 more such requests" in reports[-1]
+    assert all(r.levelname == "WARNING" and r.exc_info for r in caplog.records if "lookup failed" in r.getMessage())
+
+
+def test_suppressed_count_of_a_silent_team_is_reported_by_a_later_report(caplog, log_clock):
+    def unmatched(team_id):
+        return resolve_slo_tier({"X-Logos-Workflow-Tag": "stale"}, team_id, lambda _team_id, _tag: None)
+
+    with caplog.at_level("INFO", logger="logos.pipeline.request_slo"):
+        for _ in range(3):
+            unmatched(7)
+        log_clock[0] += 61
+        unmatched(8)  # team 7 stopped sending
+    assert any("Team 7: 2 more workflow tag requests" in m for m in _reports(caplog, "more workflow tag requests"))

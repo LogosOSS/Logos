@@ -13,6 +13,7 @@ public record DeployerDTO(
     UUID id,
     String name,
     String kind,
+    @JsonProperty("native_mlx") boolean nativeMlx,
     boolean online,
     @JsonProperty("last_seen_at") Instant lastSeenAt,
     String version,

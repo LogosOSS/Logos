@@ -21,10 +21,8 @@
         <input id="batch-input-file" type="file" accept=".jsonl,application/jsonl,text/plain" (change)="onFileSelected($event)" />
         <p class="agent-prompt">
           <span>Using an agent?</span>
-          <button class="copy-prompt" type="button" (click)="copyPreparationPrompt()">
-            <i [class]="copyPromptStatus() === 'copied' ? 'pi pi-check' : 'pi pi-copy'" aria-hidden="true"></i>
-            <span>Copy the batch setup prompt</span>
-          </button>
+          <app-copy-button label="Copy the batch setup prompt" [text]="preparationPrompt"
+            (copied)="copyPromptStatus.set('copied')" (failed)="copyPromptStatus.set('manual')" />
         </p>
         <div role="status">
           @if (copyPromptStatus() === 'copied') {

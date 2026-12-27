@@ -67,10 +67,14 @@ public interface TeamProviderPermissionRepository
         WHERE team_id = :teamId AND provider_id = :providerId
         """, nativeQuery = true)
     void revoke(@Param("teamId") int teamId, @Param("providerId") int providerId);
+
+    // The historical table name keeps existing opt-ins and exported permissions compatible.
     @Query(value = """
-        SELECT provider_id FROM team_azure_model_auto_access WHERE team_id = :teamId ORDER BY provider_id
+        SELECT a.provider_id FROM team_azure_model_auto_access a
+        JOIN providers p ON p.id = a.provider_id
+        WHERE a.team_id = :teamId AND p.provider_type = 'cloud' ORDER BY a.provider_id
         """, nativeQuery = true)
-    List<Integer> findAzureAutoAccess(@Param("teamId") int teamId);
+    List<Integer> findCloudAutoAccess(@Param("teamId") int teamId);
 
     @Modifying
     @Query(value = """
@@ -78,11 +82,11 @@ public interface TeamProviderPermissionRepository
         VALUES (:teamId, :providerId)
         ON CONFLICT DO NOTHING
         """, nativeQuery = true)
-    int enableAzureAutoAccess(@Param("teamId") int teamId, @Param("providerId") int providerId);
+    int enableCloudAutoAccess(@Param("teamId") int teamId, @Param("providerId") int providerId);
 
     @Modifying
     @Query(value = """
         DELETE FROM team_azure_model_auto_access WHERE team_id = :teamId AND provider_id = :providerId
         """, nativeQuery = true)
-    int disableAzureAutoAccess(@Param("teamId") int teamId, @Param("providerId") int providerId);
+    int disableCloudAutoAccess(@Param("teamId") int teamId, @Param("providerId") int providerId);
 }

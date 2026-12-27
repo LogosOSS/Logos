@@ -302,7 +302,6 @@ async def test_closing_the_response_closes_the_worker_stream_at_once(monkeypatch
         42,
         12,
         27,
-        -1,
         {"policy": "ok"},
         {
             "request_id": "req-abandoned",
@@ -358,7 +357,6 @@ async def test_an_abandoned_response_reaches_the_worker_as_a_cancellation(monkey
         42,
         PROVIDER_ID,
         27,
-        -1,
         {"policy": "ok"},
         {
             "request_id": "req-abandoned",
@@ -524,7 +522,6 @@ async def _run_streamer(
         42,
         12,
         27,
-        -1,
         {"policy": "ok"},
         {
             "request_id": "req-stream",

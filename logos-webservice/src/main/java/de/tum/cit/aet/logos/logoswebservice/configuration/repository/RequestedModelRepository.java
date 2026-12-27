@@ -82,4 +82,16 @@ public interface RequestedModelRepository extends JpaRepository<RequestedModel, 
      */
     @Query(value = "SELECT pg_advisory_xact_lock(:key)", nativeQuery = true)
     void lockRequestedModelsNamespace(@Param("key") long key);
+
+    /**
+     * Acquires a transaction-scoped advisory lock on a single requested model,
+     * blocking until any other holder's transaction commits or rolls back.
+     * Serializes the license-acceptance check-and-write against a global
+     * revocation of the same model, so a team acceptance can never be recorded
+     * after the global acceptance it depends on has been removed; released
+     * automatically with the surrounding transaction.
+     */
+    @Query(value = "SELECT pg_advisory_xact_lock(hashtextextended('logos:requested-model:' || :modelId, 0))",
+        nativeQuery = true)
+    void lockRequestedModel(@Param("modelId") long modelId);
 }

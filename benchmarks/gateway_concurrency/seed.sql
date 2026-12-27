@@ -52,11 +52,11 @@ VALUES (501, 501, true);
 -- ---------------------------------------------------------------------------
 INSERT INTO api_keys (
     id, key_value, name, key_type, team_id, user_id, environment, log,
-    settings, default_priority, is_active, use_custom_permissions
+    settings, is_active, use_custom_permissions
 )
 VALUES (
     501, 'lg-bench-gw-0000', 'bench-gw-key', 'developer', 501, 501, 'test', 'BILLING',
-    '{}'::jsonb, 1, true, false
+    '{}'::jsonb, true, false
 );
 
 -- ---------------------------------------------------------------------------
@@ -74,7 +74,7 @@ INSERT INTO providers (
 )
 VALUES (
     501, 'bench-cloud-upstream', 'http://host.docker.internal:19100', 'cloud', 'openai',
-    'CLOUD_IN_EU_BY_US_PROVIDER', 'Authorization', 'Bearer {api_key}', 'bench-upstream-key'
+    'CLOUD_IN_EU_BY_US_PROVIDER', 'Authorization', 'Bearer {}', ''
 );
 
 INSERT INTO model_provider (id, provider_id, model_id) VALUES (501, 501, 501);

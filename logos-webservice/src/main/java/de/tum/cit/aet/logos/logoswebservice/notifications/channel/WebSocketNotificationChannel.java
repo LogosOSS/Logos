@@ -4,6 +4,7 @@ import java.util.List;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.event.TransactionalEventListener;
 
 import de.tum.cit.aet.logos.logoswebservice.notifications.entity.Notification;
 import de.tum.cit.aet.logos.logoswebservice.notifications.entity.NotificationRecipient;
@@ -27,6 +28,12 @@ public class WebSocketNotificationChannel implements NotificationChannel {
                                         NotificationMapper mapper) {
         this.fanout = fanout;
         this.mapper = mapper;
+    }
+
+    /** A resolved incident updates the same inbox item on every connected replica after commit. */
+    @TransactionalEventListener
+    public void onReadUpdate(NotificationEvent event) {
+        fanout.publish(event);
     }
 
     @Override

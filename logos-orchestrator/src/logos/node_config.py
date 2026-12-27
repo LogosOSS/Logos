@@ -85,6 +85,42 @@ def error_items(messages: Iterable[str], models: Iterable[str] = ()) -> list[dic
     return items
 
 
+def _same_value_stored_form(new: Any, old: Any) -> Any:
+    """``new``, with numbers equal to the stored ones in their stored form."""
+    if isinstance(new, bool) or isinstance(old, bool):
+        return new
+    if isinstance(new, (int, float)) and isinstance(old, (int, float)):
+        return old if new == old else new
+    if isinstance(new, dict) and isinstance(old, dict):
+        return {key: _same_value_stored_form(value, old[key]) if key in old else value for key, value in new.items()}
+    if isinstance(new, list) and isinstance(old, list):
+        return [_same_value_stored_form(value, old[i]) if i < len(old) else value for i, value in enumerate(new)]
+    return new
+
+
+def keep_stored_number_forms(rows: list[dict[str, Any]], stored: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Rows in which an unchanged number keeps the form it was stored in.
+
+    A browser reads 1.0 as 1 and writes it back as 1. The calibration key
+    tells the two apart, so a save that changed nothing would turn every
+    measurement of such a model outdated.
+    """
+    by_name = {entry["model_name"]: entry for entry in stored}
+    kept = []
+    for row in rows:
+        old = by_name.get(row["model_name"])
+        kept.append(
+            row
+            if old is None
+            else {
+                **row,
+                "capability": _same_value_stored_form(row["capability"], old.get("capability") or {}),
+                "overrides": _same_value_stored_form(row["overrides"], old.get("overrides") or {}),
+            }
+        )
+    return kept
+
+
 def name_errors(entries: Iterable[Any]) -> list[str]:
     """Blank or repeated model names, which the table cannot hold."""
     errors: list[str] = []

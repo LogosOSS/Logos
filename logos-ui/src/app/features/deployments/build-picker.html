@@ -1,0 +1,80 @@
+<!-- The keys work from the field and from the list: a click on the scroll bar moves the focus into the list. -->
+<div class="picker" (focusout)="onFocusOut($event)" (keydown)="onKeydown($event)">
+  <div class="picker__field">
+    <input
+      #field
+      [id]="inputId()"
+      class="lg-input lg-input--mono picker__input"
+      type="text"
+      role="combobox"
+      autocomplete="off"
+      spellcheck="false"
+      placeholder="Choose a build or type a tag"
+      aria-autocomplete="list"
+      [attr.aria-expanded]="open()"
+      [attr.aria-controls]="open() ? listId() : null"
+      [attr.aria-activedescendant]="activeId()"
+      [value]="value()"
+      [disabled]="disabled()"
+      (input)="onInput(field.value)"
+      (click)="show()"
+    />
+    <!-- The buttons keep the focus in the field: a focus that left it would close the list first. -->
+    <button
+      type="button"
+      class="picker__button picker__toggle"
+      tabindex="-1"
+      [attr.aria-label]="open() ? 'Hide the builds' : 'Show the builds'"
+      [disabled]="disabled()"
+      (mousedown)="$event.preventDefault()"
+      (click)="field.focus(); toggle()"
+    >
+      <i class="pi" [class.pi-chevron-down]="!open()" [class.pi-chevron-up]="open()" aria-hidden="true"></i>
+    </button>
+    <button
+      type="button"
+      class="picker__button picker__refresh"
+      aria-label="Refresh the list of builds"
+      title="Refresh the list of builds"
+      [disabled]="loading()"
+      (mousedown)="$event.preventDefault()"
+      (click)="refresh.emit()"
+    >
+      <i class="pi pi-refresh" [class.pi-spin]="loading()" aria-hidden="true"></i>
+    </button>
+  </div>
+
+  @if (open()) {
+    <!-- Focusable, so that a click in the list, also on its scroll bar, keeps the list open. -->
+    <div class="picker__panel" tabindex="-1">
+      <ul class="picker__list" role="listbox" [id]="listId()" aria-label="Builds">
+        @for (build of matches(); track build.tag; let i = $index) {
+          <li
+            role="option"
+            class="picker__option"
+            [id]="optionId(i)"
+            [class.picker__option--active]="i === activeIndex()"
+            [attr.aria-selected]="build.tag === value()"
+            (mousemove)="activeIndex.set(i)"
+            (mousedown)="$event.preventDefault()"
+            (click)="choose(build)"
+          >
+            <span class="picker__title" [title]="build.title">{{ build.title }}</span>
+            <span class="picker__meta">
+              <time [attr.datetime]="build.committed_at" [title]="fullDate(build.committed_at)">
+                {{ formatDateTime(build.committed_at) }}
+              </time>
+              @if (build.pull_request) {
+                <span class="picker__pr">PR {{ build.pull_request }}</span>
+              }
+              <code class="picker__sha" [title]="build.sha">{{ build.sha.slice(0, 7) }}</code>
+            </span>
+          </li>
+        }
+      </ul>
+      @if (matches().length === 0) {
+        <p class="picker__empty">{{ emptyText() }}</p>
+      }
+    </div>
+  }
+</div>

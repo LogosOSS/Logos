@@ -64,25 +64,29 @@ log()  { printf '\033[1;36m[bootstrap]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[bootstrap]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[bootstrap]\033[0m %s\n' "$*" >&2; exit 1; }
 
-[ "$(uname -s)" = "Darwin" ] || die "macOS only (found $(uname -s))."
-[ "$(uname -m)" = "arm64" ] || die "Apple Silicon required (found $(uname -m)). An x86_64/Rosetta Python cannot load MLX."
+[[ "$(uname -s)" = "Darwin" ]] || die "macOS only (found $(uname -s))."
+[[ "$(uname -m)" = "arm64" ]] || die "Apple Silicon required (found $(uname -m)). An x86_64/Rosetta Python cannot load MLX."
 
 # ── 0. Prerequisites ─────────────────────────────────────────────────────────
 # Everything here is skipped when already present, so this costs nothing on a
 # re-run. --no-deps opts out entirely for machines whose toolchain is managed
 # elsewhere (Ansible, MDM).
-if [ "$INSTALL_DEPS" -eq 1 ]; then
+if [[ "$INSTALL_DEPS" -eq 1 ]]; then
     if ! command -v brew >/dev/null 2>&1; then
         # Apple Silicon installs to /opt/homebrew; check there too before
         # concluding it is missing, since a non-login shell may simply not
         # have run brew shellenv yet.
-        if [ -x /opt/homebrew/bin/brew ]; then
+        if [[ -x /opt/homebrew/bin/brew ]]; then
             eval "$(/opt/homebrew/bin/brew shellenv)"
         else
             log "Installing Homebrew (asks for your password — it needs sudo)"
-            /bin/bash -c "$(curl --proto =https -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" \
+            # NONINTERACTIVE skips the installer's "Press RETURN" prompt, but
+            # then it only uses sudo without a prompt and fails if no sudo
+            # credentials are cached. Ask for the password once here instead.
+            sudo -v || die "Homebrew needs sudo; the password was not accepted."
+            NONINTERACTIVE=1 /bin/bash -c "$(curl --proto =https -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" \
                 || die "Homebrew installation failed."
-            [ -x /opt/homebrew/bin/brew ] || die "Homebrew installed but /opt/homebrew/bin/brew is missing."
+            [[ -x /opt/homebrew/bin/brew ]] || die "Homebrew installed but /opt/homebrew/bin/brew is missing."
             eval "$(/opt/homebrew/bin/brew shellenv)"
             # Make it stick for future logins; the installer prints this as a
             # manual step, which a one-shot setup script should not leave to
@@ -99,7 +103,10 @@ if [ "$INSTALL_DEPS" -eq 1 ]; then
             log "$formula already installed"
         else
             log "Installing $formula"
-            brew install "$formula" || die "brew install $formula failed."
+            # Homebrew asks for confirmation before each install by default.
+            # HOMEBREW_NO_ASK turns that off; Homebrew versions without ask
+            # mode ignore it, whereas they reject the --yes flag.
+            HOMEBREW_NO_ASK=1 brew install "$formula" || die "brew install $formula failed."
         fi
     done
 fi
@@ -133,14 +140,18 @@ registry_ref() {
 }
 registry_ref "$IMAGE"
 
+CURL=(curl --proto =https -fsSL)
+if [[ -n "${LOGOS_MLX_UPDATE_READY:-}" ]]; then
+    CURL=(curl -q --proto =https --connect-timeout 10 --max-time 120 -fsSL)
+fi
 log "Fetching $IMAGE"
-TOKEN="$(curl --proto =https -fsSL "https://${REGISTRY}/token?scope=repository:${REPO}:pull&service=${REGISTRY}" \
+TOKEN="$("${CURL[@]}" "https://${REGISTRY}/token?scope=repository:${REPO}:pull&service=${REGISTRY}" \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])' 2>/dev/null)" \
     || die "Could not obtain a pull token for ${REPO} from ${REGISTRY}."
 
 ACCEPT="application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json"
 
-curl --proto =https -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" \
+"${CURL[@]}" -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" \
     "https://${REGISTRY}/v2/${REPO}/manifests/${REFERENCE}" -o "$UNPACK/manifest.json" \
     || die "Could not fetch the manifest for ${IMAGE}."
 
@@ -156,8 +167,8 @@ for entry in m.get("manifests", []):
         break
 PY
 )"
-if [ -n "$SUB_DIGEST" ]; then
-    curl --proto =https -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" \
+if [[ -n "$SUB_DIGEST" ]]; then
+    "${CURL[@]}" -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" \
         "https://${REGISTRY}/v2/${REPO}/manifests/${SUB_DIGEST}" -o "$UNPACK/manifest.json" \
         || die "Could not fetch the arm64 manifest for ${IMAGE}."
 fi
@@ -174,14 +185,14 @@ PY
 
 log "Unpacking $(printf '%s\n' "$LAYERS" | wc -l | tr -d ' ') layers"
 while IFS= read -r layer; do
-    [ -n "$layer" ] || continue
+    [[ -n "$layer" ]] || continue
     # Download first, extract second. Piping curl into tar would conflate a
     # failed transfer with "this layer has no payload/", and only the latter is
     # acceptable: the payload is spread over several layers, so a half-fetched
     # one yields an incomplete tree that the --delete sync below would then
     # publish over a working installation.
     blob="$UNPACK/layer.tar.gz"
-    curl --proto =https -fsSL -H "Authorization: Bearer $TOKEN" \
+    "${CURL[@]}" -H "Authorization: Bearer $TOKEN" \
         "https://${REGISTRY}/v2/${REPO}/blobs/${layer}" -o "$blob" \
         || die "Failed to download layer ${layer%%:*}:${layer#*:} — aborting rather than deploying a partial payload."
 
@@ -196,7 +207,7 @@ while IFS= read -r layer; do
         sha512) actual="$(shasum -a 512 "$blob" | cut -d' ' -f1)" ;;
         *) die "Layer uses unsupported digest algorithm '${layer%%:*}' — refusing to trust it." ;;
     esac
-    if [ "$actual" != "${layer#*:}" ]; then
+    if [[ "$actual" != "${layer#*:}" ]]; then
         die "Digest mismatch on layer ${layer#*:}
   expected ${layer#*:}
   got      $actual
@@ -234,14 +245,14 @@ Refusing to unpack an artifact that is not what the manifest describes."
             || die "Failed to extract payload/ from layer ${layer#*:}."
 
         while IFS= read -r marker; do
-            [ -n "$marker" ] || continue
+            [[ -n "$marker" ]] || continue
             rel="${marker#"$LAYER_DIR"/}"
             rel_dir="$(dirname "$rel")"
             marker_name="$(basename "$marker")"
-            if [ "$marker_name" = ".wh..wh..opq" ]; then
+            if [[ "$marker_name" = ".wh..wh..opq" ]]; then
                 # Opaque: drop everything inherited in this directory. What the
                 # current layer puts there is merged back in below.
-                [ -d "$LOWER/$rel_dir" ] && \
+                [[ -d "$LOWER/$rel_dir" ]] && \
                     find "$LOWER/$rel_dir" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
             else
                 rm -rf "$LOWER/$rel_dir/${marker_name#.wh.}"
@@ -254,7 +265,7 @@ WHITEOUTS
         # Overlay the layer's own contents; later layers win, as a runtime
         # composes them.
         mkdir -p "$LOWER"
-        rsync -a "$LAYER_DIR/" "$LOWER/" \
+        rsync -ac "$LAYER_DIR/" "$LOWER/" \
             || die "Failed to merge layer ${layer#*:} into the staging tree."
     fi
     rm -f "$blob"
@@ -262,16 +273,27 @@ done <<EOF
 $LAYERS
 EOF
 
-[ -d "$LOWER/payload" ] || die "The image contains no /payload directory — is $IMAGE the MLX worker image?"
-[ -f "$LOWER/payload/requirements-standalone.lock" ] || die "Extracted payload looks incomplete (requirements-standalone.lock missing)."
+[[ -d "$LOWER/payload" ]] || die "The image contains no /payload directory — is $IMAGE the MLX worker image?"
+[[ -f "$LOWER/payload/requirements-standalone.lock" ]] || die "Extracted payload looks incomplete (requirements-standalone.lock missing)."
 mv "$LOWER/payload/." "$STAGING/" 2>/dev/null || cp -R "$LOWER/payload/." "$STAGING/"
 log "Payload staged in $STAGING"
+
+# For a remote update the separate launchd job holds the write end of stdin.
+# EOF, a failed download or a refused drain leaves the running agent untouched.
+if [[ -n "${LOGOS_MLX_UPDATE_READY:-}" ]]; then
+    cp "$STAGING/BUILD_COMMIT" "$LOGOS_MLX_UPDATE_READY.tmp"
+    mv "$LOGOS_MLX_UPDATE_READY.tmp" "$LOGOS_MLX_UPDATE_READY"
+    IFS= read -r decision && [[ "$decision" = install ]] || die "MLX update cancelled before the swap."
+fi
 
 # Stop the agent before swapping code underneath it, so a half-copied
 # logos_worker_node/ can never be imported by a live process.
 if launchctl list "$LAUNCH_AGENT_LABEL" >/dev/null 2>&1; then
     log "Stopping running worker"
-    launchctl bootout "gui/$(id -u)/$LAUNCH_AGENT_LABEL" 2>/dev/null || true
+    launchctl bootout "gui/$(id -u)/$LAUNCH_AGENT_LABEL" 2>/dev/null \
+        || die "Could not stop the running worker. Leaving the installation unchanged."
+elif [[ -n "${LOGOS_MLX_UPDATE_READY:-}" ]]; then
+    die "Cannot find the worker launch agent. Leaving the installation unchanged."
 fi
 
 mkdir -p "$INSTALL_ROOT"
@@ -282,7 +304,9 @@ mkdir -p "$INSTALL_ROOT"
 # <install root>/cache, so leaving it out of this list silently discards every
 # downloaded model (tens of GB) on each upgrade.
 log "Syncing code into $INSTALL_ROOT"
-rsync -a --delete \
+# A build can preserve file sizes and timestamps across revisions. In particular,
+# BUILD_COMMIT is always 40 bytes. Compare contents before skipping a file.
+rsync -ac --delete \
     --exclude 'data/' \
     --exclude 'logs/' \
     --exclude 'config.yml' \
@@ -300,12 +324,12 @@ rsync -a --delete \
 # would fail the lane spawn. Seed and merge with the config.yml rule: files
 # the host does not have yet are copied in from the package, files that are
 # already present (operator-managed) are never touched.
-if [ -d "$STAGING/chat-templates" ]; then
+if [[ -d "$STAGING/chat-templates" ]]; then
     log "Merging packaged chat templates into $INSTALL_ROOT/chat-templates"
     mkdir -p "$INSTALL_ROOT/chat-templates"
     while IFS= read -r -d '' template; do
         target="$INSTALL_ROOT/chat-templates/${template#"$STAGING/chat-templates/"}"
-        if [ ! -e "$target" ]; then
+        if [[ ! -e "$target" ]]; then
             mkdir -p "$(dirname "$target")"
             cp -p "$template" "$target"
         fi
@@ -340,8 +364,8 @@ launchctl bootstrap "gui/$(id -u)" "$LAUNCH_AGENT_PLIST" 2>/dev/null \
 # closing the lid does the same immediately. Both are fatal for a worker that
 # is supposed to answer whenever the orchestrator routes to it. disablesleep
 # also covers the closed-lid case, which the per-source timers do not.
-if [ "$POWER_SETTINGS" -eq 1 ]; then
-    if [ "$(pmset -g 2>/dev/null | awk '/SleepDisabled/ {print $2}')" = "1" ]; then
+if [[ "$POWER_SETTINGS" -eq 1 ]]; then
+    if [[ "$(pmset -g 2>/dev/null | awk '/SleepDisabled/ {print $2}')" = "1" ]]; then
         log "Sleep already disabled"
     else
         log "Configuring the machine to keep running (asks for your password)"
@@ -356,7 +380,7 @@ if [ "$POWER_SETTINGS" -eq 1 ]; then
         POWER_STATE_DIR="$HOME/Library/Application Support/$LAUNCH_AGENT_LABEL"
         power_record_ok=1
         mkdir -p "$POWER_STATE_DIR"
-        if [ -s "$POWER_STATE_DIR/power-state.saved" ]; then
+        if [[ -s "$POWER_STATE_DIR/power-state.saved" ]]; then
             # An existing record is the pre-Logos snapshot and must not be
             # overwritten. This is reachable: an uninstall that restores
             # disablesleep but fails on the AC timers deliberately keeps the
@@ -445,7 +469,7 @@ if [ "$POWER_SETTINGS" -eq 1 ]; then
             fi
         fi
         # Only change what can be changed back.
-        if [ "${power_record_ok:-1}" -eq 0 ]; then
+        if [[ "${power_record_ok:-1}" -eq 0 ]]; then
             :
         elif sudo pmset -a disablesleep 1 2>/dev/null \
            && sudo pmset -c sleep 0 displaysleep 0 disksleep 0 standby 0 autopoweroff 0 powernap 0 2>/dev/null; then
@@ -461,7 +485,7 @@ fi
 echo
 log "Done — the worker is running and waiting for credentials."
 echo
-echo "  Two things are left, both server-side:"
+echo "  Three things are left:"
 echo
 echo "  1. Register this Mac as a provider in the Logos UI and copy its worker key."
 echo "     Pick the privacy level that matches where the machine physically is:"
@@ -469,7 +493,12 @@ echo "     LOCAL for your own datacentre, THIRD_PARTY_HARDWARE for a machine"
 echo "     whose operator is not you — a Metal lane is a native process, so its"
 echo "     operator can read the prompts it serves."
 echo
-echo "  2. Write the credentials and restart the agent:"
+echo "  2. Review $INSTALL_ROOT/config.yml first: capabilities_models and"
+echo "     model_profile_overrides decide which models this node advertises."
+echo "     The first start with credentials imports these models into Logos;"
+echo "     after that, change them in the Logos UI, not in config.yml."
+echo
+echo "  3. Write the credentials and restart the agent:"
 echo
 echo "       cat > $INSTALL_ROOT/.env <<'ENV'"
 echo "       LOGOS_URL=https://logos.example.tum.de"
@@ -477,9 +506,6 @@ echo "       LOGOS_API_KEY=<worker key from step 1>"
 echo "       ENV"
 echo "       chmod 600 $INSTALL_ROOT/.env"
 echo "       launchctl kickstart -k gui/\$(id -u)/$LAUNCH_AGENT_LABEL"
-echo
-echo "  Then review $INSTALL_ROOT/config.yml — capabilities_models and"
-echo "  model_profile_overrides decide which models this node advertises."
 echo
 log "  logs:     tail -f $INSTALL_ROOT/logs/worker.log"
 log "  status:   launchctl print gui/$(id -u)/$LAUNCH_AGENT_LABEL | head -20"

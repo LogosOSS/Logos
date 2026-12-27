@@ -5,6 +5,10 @@ from dataclasses import dataclass
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import text
+
+from logos.dbutils.dbmanager import DBManager
+
 
 def maintenance_node_limit() -> int:
     """Maximum simultaneous maintenance workers; one keeps maintenance sequential."""
@@ -45,6 +49,19 @@ class MaintenanceWindow:
             end=time.fromisoformat(_env("LOGOS_MAINTENANCE_WINDOW_END", defaults.end.isoformat())),
             timezone=_env("LOGOS_MAINTENANCE_TIMEZONE", defaults.timezone),
         )
+
+    @classmethod
+    def current(cls) -> "MaintenanceWindow":
+        """Read the cluster-wide setting, inheriting deployment defaults until configured."""
+        with DBManager() as db:
+            return cls.read(db)
+
+    @classmethod
+    def read(cls, db, *, for_share: bool = False) -> "MaintenanceWindow":
+        sql = "SELECT window_start, window_end FROM maintenance_window WHERE singleton"
+        start, end = db.session.execute(text(sql + (" FOR SHARE" if for_share else ""))).one()
+        default = cls.from_env()
+        return cls(start, end, default.timezone) if start is not None else default
 
     def bounds(self, now: datetime) -> tuple[datetime, datetime]:
         """Return the shared start and end on the local calendar date."""

@@ -194,9 +194,12 @@ class Daemon:
                 "NODE_MANAGER_LOGOS_URL or the key for orders is empty (NODE_MANAGER_DEPLOYER_KEY on a core host, "
                 "NODE_MANAGER_NODE_KEY on a worker): only the command line gives orders"
             )
+        if s.kind == "agent_worker":
+            logger.info("Agent worker: deploying the runner, workspace and relays on the dedicated engine")
+            return
         if s.kind == "core":
             logger.info(
-                "A core host: no drain and no rollback; %s must answer after a deployment",
+                "A core host: no drain, rollback to the images that ran before; %s must answer after a deployment",
                 s.core_health_url or "no address",
             )
             return

@@ -1,7 +1,7 @@
 ---
 name: Logos - Gateway Concurrency Benchmark
 
-# Benchmarks the inference gateway's own path (webservice -> cloud provider),
+# Benchmarks the inference gateway's own path (Go gateway -> cloud provider),
 # not the local path per_request_overhead.yml covers: how many streaming
 # requests it holds open concurrently, added latency vs. a direct call to a
 # fake upstream, behaviour at the concurrency limit, and (2 replicas) whether
@@ -20,6 +20,7 @@ on:
       - reopened
       - ready_for_review
     paths:
+      - "logos-gateway/**"
       - "logos-webservice/**"
       - "docker-compose.dev.yaml"
       - "docker-compose.yaml"
@@ -41,6 +42,7 @@ jobs:
     # A cold Maven image build can take 22 minutes before the 10-minute benchmark starts.
     timeout-minutes: 45
     env:
+      LOGOS_BENCH_GW_WEBSERVICE_IMAGE: logos-gateway-bench-webservice:${{ github.sha }}
       LOGOS_BENCH_GW_DB_STORAGE: tmpfs-ci-ephemeral
       LOGOS_BENCH_GW_URL: http://localhost:18081
       LOGOS_BENCH_GW_OUTPUT: ${{ github.workspace }}/benchmarks/gateway_concurrency/reports/ci
@@ -59,91 +61,41 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Disable the fixed webservice host port (conflicts with --scale)
-        # docker-compose.dev.yaml publishes 127.0.0.1:18082:8081 for direct
-        # webservice access; a fixed host port cannot be shared across scaled
-        # replicas (see the comment above it). Editing the runner's checked-out
-        # copy only — same fix the deployment docs ask a human to do by hand.
-        # Removes the `ports:` key together with its one list item — leaving
-        # a bare `ports:` behind parses as null, not an empty array, and
-        # `docker compose config` then refuses the file.
-        run: |
-          sed -i '/^\s*ports:$/{N;/127\.0\.0\.1:18082:8081/d}' docker-compose.dev.yaml
-          docker compose -f docker-compose.dev.yaml -f benchmarks/gateway_concurrency/docker-compose.ci.yaml config -q
-        working-directory: .
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Bring up the webservice stack (one replica)
-        # Only the services the gateway path needs, plus their own
-        # dependencies (Traefik, Postgres, Keycloak) — not the full dev
-        # stack (UI, agent runner, orchestrator). logos-rate-gateway IS
-        # required despite the name: the published port (18081) is Traefik's
-        # web8080 entrypoint, whose only router forwards to
-        # logos-rate-gateway, which then reaches Traefik's internal8090
-        # entrypoint where /v1 actually lives — without it 18081 has no path
-        # to the gateway at all, no matter how ready webservice is. Liquibase
-        # runs on webservice startup (spring.liquibase.change-log), no
-        # separate migration step needed.
-        #
-        # One replica on purpose: the second one joins only once this one
-        # has migrated — see the scale step below.
-        run: |
-          docker compose -f docker-compose.dev.yaml -f benchmarks/gateway_concurrency/docker-compose.ci.yaml up -d --build \
-            traefik logos-rate-gateway logos-db keycloak logos-webservice
-        working-directory: .
+      - name: Build the benchmark webservice
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./logos-webservice
+          github-token: ""
+          load: true
+          tags: ${{ env.LOGOS_BENCH_GW_WEBSERVICE_IMAGE }}
+          # The regular webservice image build exports its Maven stages here.
+          cache-from: type=gha,scope=logos-webservice
 
-      - name: Wait for the gateway
-        # An allowlist, not a denylist: Traefik answers its own 404 as soon
-        # as the router exists but before any webservice replica is ready to
-        # receive traffic (labels register at container start, well before
-        # the JVM finishes booting + migrating) — that 404 is easy to mistake
-        # for "up" if you only reject the codes you expect from a *down*
-        # backend (000/502/503). Only a response the webservice itself would
-        # send counts: 200 (seeded) or 401/403 (reachable, not yet seeded).
+      - name: Start two Go gateways and the schema owner
         run: |
-          for i in $(seq 1 90); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:18081/v1/models || echo 000)
-            case "$code" in
-              200|401|403)
-                echo "gateway up (HTTP $code)"
+          compose=(docker compose -f docker-compose.dev.yaml -f benchmarks/gateway_concurrency/docker-compose.ci.yaml)
+          "${compose[@]}" build logos-rate-gateway logos-db logos-gateway
+          "${compose[@]}" up -d --no-build --scale logos-gateway=2 traefik logos-rate-gateway logos-db keycloak logos-webservice logos-gateway
+
+      - name: Wait for both gateways and the public inference route
+        run: |
+          compose=(docker compose -f docker-compose.dev.yaml -f benchmarks/gateway_concurrency/docker-compose.ci.yaml)
+          for _ in $(seq 1 120); do
+            mapfile -t ready < <("${compose[@]}" ps --status running -q logos-gateway | xargs -r docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}')
+            if [[ ${#ready[@]} -eq 2 && "${ready[0]}" == healthy && "${ready[1]}" == healthy ]]; then
+              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://localhost:18081/v1/models || true)
+              if [[ "$code" == 401 ]]; then
                 exit 0
-                ;;
-            esac
+              fi
+            fi
             sleep 2
           done
-          echo "gateway did not come up" >&2
-          docker compose -f docker-compose.dev.yaml -f benchmarks/gateway_concurrency/docker-compose.ci.yaml logs logos-webservice logos-db keycloak traefik
+          "${compose[@]}" ps --all
+          "${compose[@]}" logs logos-gateway logos-webservice logos-db traefik logos-rate-gateway
           exit 1
-        working-directory: .
-
-      - name: Scale the webservice to 2 replicas
-        # Only now, with the schema migrated: two replicas started together
-        # against an empty database both run Spring's Liquibase at once, both
-        # try to CREATE TABLE public.databasechangelog, and the loser dies
-        # with `relation "databasechangelog" already exists` — the changelog
-        # lock lives in a table Liquibase has to create first, so it cannot
-        # cover its own creation. `restart: unless-stopped` does bring the
-        # loser back (the table exists by then), but ~20 s later, and the
-        # failover leg counts containers, not live replicas — it would
-        # happily kill the only healthy one inside that window.
-        run: |
-          docker compose -f docker-compose.dev.yaml -f benchmarks/gateway_concurrency/docker-compose.ci.yaml up -d             --scale logos-webservice=2 logos-webservice
-          for cid in $(docker compose -f docker-compose.dev.yaml -f benchmarks/gateway_concurrency/docker-compose.ci.yaml ps -q logos-webservice); do
-            up=""
-            for i in $(seq 1 90); do
-              if docker logs "$cid" 2>&1 | grep -q "Started LogosWebserviceApplication"; then
-                up="yes"
-                break
-              fi
-              sleep 2
-            done
-            if [ -z "$up" ]; then
-              echo "replica $cid did not finish starting" >&2
-              docker logs "$cid" >&2
-              exit 1
-            fi
-            echo "replica $cid up"
-          done
-        working-directory: .
 
       - name: Verify ephemeral database storage
         run: |
@@ -172,7 +124,7 @@ jobs:
           python-version: "3.13.18"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           # Same uv release as the images (ghcr.io/astral-sh/uv:0.13.9).
           version: "0.13.9"
@@ -194,7 +146,7 @@ jobs:
 
       - name: Dump stack logs on failure
         if: failure()
-        run: docker compose -f docker-compose.dev.yaml -f benchmarks/gateway_concurrency/docker-compose.ci.yaml logs logos-webservice logos-db traefik logos-rate-gateway
+        run: docker compose -f docker-compose.dev.yaml -f benchmarks/gateway_concurrency/docker-compose.ci.yaml logs logos-gateway logos-webservice logos-db traefik logos-rate-gateway
         working-directory: .
 
       - name: Upload benchmark report
@@ -208,7 +160,7 @@ jobs:
       - name: Comment on PR
         # continue-on-error: fork PRs run with a read-only token — the
         # artifact above still carries the numbers.
-        if: always()
+        if: ${{ !cancelled() && hashFiles('benchmarks/gateway_concurrency/reports/ci/result.json') != '' }}
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
