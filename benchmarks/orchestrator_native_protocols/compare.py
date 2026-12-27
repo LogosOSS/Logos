@@ -13,7 +13,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "gpu_worker" / "warm_inference"))
-from measure import docker, quantile, run  # noqa: E402
+from measure import REPO, docker, quantile, run  # noqa: E402
 
 
 def summarize(rounds):
@@ -34,10 +34,10 @@ def summarize(rounds):
     }
     failures = []
     if len(medians) == 2:
-        for k, candidate in medians["candidate"].items():
-            reference = medians["reference"][k]
-            if (k.endswith(("p95_ms", "p99_ms")) and candidate > max(reference * 1.1, reference + 1)) or (
-                k.endswith("_rps") and candidate < reference * 0.9
+        for k, value in medians["candidate"].items():
+            baseline = medians["reference"][k]
+            if (k.endswith(("p95_ms", "p99_ms")) and value > max(baseline * 1.1, baseline + 1)) or (
+                k.endswith("_rps") and value < baseline * 0.9
             ):
                 failures.append(k)
     return metrics, medians, failures
@@ -49,8 +49,7 @@ def main(workload=None, summarize_rounds=summarize):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--base", default="origin/main")
     parser.add_argument("--native-orchestrator")
-    parser.add_argument("--client-image", help="Python replay client image with httpx and psycopg2")
-    parser.add_argument("--reference-worker", type=Path, help="Go worker binary for a native reference release")
+    parser.add_argument("--client-image", help="Python replay client with httpx and psycopg2")
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--aisim", type=Path, required=True)
     parser.add_argument("--output", required=True, type=Path)
@@ -81,15 +80,19 @@ def main(workload=None, summarize_rounds=summarize):
             parser.error("node checks require a native-only smoke run")
         workload = HERE / "node_client.py"
     args.base = revision(args.base + "^{commit}")
-    if args.reference_worker:
-        paths = ("logos-orchestrator/go", "logos-workernode/control")
-    else:
-        paths = ("logos-orchestrator/src", "logos-workernode/logos_worker_node")
-    source_trees = {source: revision(args.base + ":" + source) for source in paths}
+    native_reference = bool(subprocess.check_output(["git", "-C", REPO, "ls-tree", args.base, "logos-orchestrator/go"]))
+    if native_reference and not args.client_image:
+        parser.error("a Go reference requires --client-image")
+    sources = (
+        ("logos-orchestrator/go", "logos-workernode/control")
+        if native_reference
+        else ("logos-orchestrator/src", "logos-workernode/logos_worker_node")
+    )
+    source_trees = {source: revision(args.base + ":" + source) for source in sources}
     images = {}
     for arg, label in (
         ("worker_image", "worker_fixture"),
-        ("client_image", "replay_client"),
+        ("client_image", "client"),
         ("orchestrator_image", "reference_controller"),
         ("native_orchestrator", "candidate_controller"),
     ):
@@ -100,12 +103,7 @@ def main(workload=None, summarize_rounds=summarize):
     binaries = {}
     with tempfile.TemporaryDirectory() as tmp:
         scratch = Path(tmp)
-        artifacts = ["aisim"]
-        if args.reference_worker:
-            artifacts.append("reference_worker")
-        if not args.reference_only:
-            artifacts.append("candidate")
-        for arg in artifacts:
+        for arg in (("aisim",) if args.reference_only else ("aisim", "candidate")):
             snapshot = scratch / arg
             shutil.copy2(getattr(args, arg), snapshot)
             setattr(args, arg, snapshot)
@@ -127,6 +125,7 @@ def main(workload=None, summarize_rounds=summarize):
                 )
             ),
             native_protocols=True,
+            native_reference=native_reference,
         )
         fixtures = {
             path.relative_to(scratch / "harness").as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -165,7 +164,6 @@ def main(workload=None, summarize_rounds=summarize):
         "non_comparable": non_comparable,
         "images": images,
         "reference_source_trees": source_trees,
-        "reference_worker_sha256": binaries.get("reference_worker"),
         "go_worker_sha256": binaries.get("candidate"),
         "aisim_sha256": binaries["aisim"],
         "lane_fixture_sha256": fixtures,

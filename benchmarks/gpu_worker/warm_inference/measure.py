@@ -68,7 +68,7 @@ def arm_receipt(args, arm, index):
         (output / f"{index}-{arm}-error.json").write_text(json.dumps(failure) + "\n")
 
 
-def run(args, scratch, *, workload=None, native_protocols=False):
+def run(args, scratch, *, workload=None, native_protocols=False, native_reference=False):
     if docker("network", "inspect", "-f", "{{.Internal}}", args.network) != "true":
         raise ValueError("use an isolated E2E network")
     coverage = getattr(args, "coverage_dir", None)
@@ -76,25 +76,24 @@ def run(args, scratch, *, workload=None, native_protocols=False):
         if not (args.smoke and native_protocols and not args.reference_only and args.native_orchestrator):
             raise ValueError("coverage requires a native-only smoke run")
         coverage = coverage.resolve()
-    reference_worker = getattr(args, "reference_worker", None)
+    paths = ["logos-orchestrator/src"]
     fixture_mounts = []
     if native_protocols:
+        paths.append("logos-workernode/logos_worker_node")
         for simulated in ("gpusim/server.py", "fake_vllm/native.py", "fake_vllm/structured.py", "fake_vllm/audio.py"):
             snapshot = scratch / "harness" / simulated
             snapshot.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REPO / "e2e/harness" / simulated, snapshot)
             fixture_mounts.extend(["-v", f"{snapshot}:/app/harness/{simulated}:ro"])
-    if not reference_worker:
-        paths = ["logos-orchestrator/src"]
-        if native_protocols:
-            paths.append("logos-workernode/logos_worker_node")
+    # Native reference binaries are already in the release and nodesim images.
+    if not native_reference:
         archive = subprocess.check_output(["git", "-C", REPO, "archive", args.base, *paths])
         subprocess.run(["tar", "-xf", "-", "-C", scratch], input=archive, check=True)
     runs = []
-    before, after = ("reference", "candidate") if native_protocols else ("python", "go")
-    arms = [before, after, after, before, before, after]
+    reference, candidate = ("reference", "candidate") if native_protocols else ("python", "go")
+    arms = [reference, candidate, candidate, reference, reference, candidate]
     if args.smoke or args.reference_only:
-        arms = [before] if args.reference_only else [after]
+        arms = [reference] if args.reference_only else [candidate]
     client_script = "client.py"
     worker_memory = []
     if args.cold or (workload and workload.name == "lifecycle_client.py"):
@@ -128,15 +127,15 @@ def run(args, scratch, *, workload=None, native_protocols=False):
         ):
             common = ["--network", args.network, "--cpus", "2", "-e", "HF_HUB_OFFLINE=1"]
             controller = args.orchestrator_image
-            server_code = [] if reference_worker else ["-v", f"{scratch}/logos-orchestrator/src:/app/src:ro"]
-            if arm == before and args.reference_model:
+            server_code = [] if native_reference else ["-v", f"{scratch}/logos-orchestrator/src:/app/src:ro"]
+            if arm == reference and args.reference_model:
                 server_code += [
                     "-v",
                     str(args.reference_model.resolve()) + ":/opt/python-encoder:ro",
                     "-e",
                     "LOGOS_CLASSIFIER_MODEL_DIR=/opt/python-encoder",
                 ]
-            if arm == after and args.native_orchestrator:
+            if arm == candidate and args.native_orchestrator:
                 controller = args.native_orchestrator
                 server_code = []
             if workload and workload.name == "lifecycle_client.py":
@@ -275,17 +274,19 @@ def run(args, scratch, *, workload=None, native_protocols=False):
             worker = name + "-gpu"
             if not args.batch_gateway:
                 command = [args.worker_image]
-                if arm == before and native_protocols and not reference_worker:
+                if arm == reference and native_protocols and not native_reference:
                     command = [
                         "-v",
                         f"{scratch}/logos-workernode/logos_worker_node:/app/logos_worker_node:ro",
                         *command,
                     ]
-                binary = reference_worker if arm == before else getattr(args, "candidate", None)
-                if binary and (workload is None or native_protocols):
+                if arm == candidate and native_reference:
+                    # Keep nodesim's GPU and memory setup identical for both Go workers.
+                    command = ["-v", f"{args.candidate.resolve()}:/usr/local/bin/logos-worker:ro", *command]
+                elif arm == candidate and (workload is None or native_protocols):
                     command = [
                         "-v",
-                        str(binary.resolve()) + ":/bench-worker:ro",
+                        str(args.candidate.resolve()) + ":/bench-worker:ro",
                         "-v",
                         str(HERE.parent / "native_fixture.py") + ":/native_fixture.py:ro",
                         "--entrypoint",

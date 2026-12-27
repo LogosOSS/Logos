@@ -1,4 +1,4 @@
-FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS download
+FROM python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f AS download
 COPY logos-orchestrator/go/embeddings/fetch_runtime.py /fetch.py
 
 FROM download AS native-library
@@ -12,7 +12,7 @@ FROM scratch AS graph
 COPY --from=fetch-graph /opt/encoder/ /
 COPY logos-gateway/licenses/Apache-2.0.txt /LICENSE-model
 
-FROM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS build
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS build
 # Build the isolated SQL correctness checks used by synthetic benchmark replays.
 RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update \
  && apt-get install -y --no-install-recommends libsqlite3-dev \
