@@ -7,10 +7,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import java.io.IOException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -23,6 +23,10 @@ import org.junit.jupiter.api.Test;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import de.tum.cit.aet.logos.logoswebservice.configuration.entity.CloudProviderType;
+import de.tum.cit.aet.logos.logoswebservice.configuration.entity.Model;
+import de.tum.cit.aet.logos.logoswebservice.configuration.entity.ModelProvider;
+import de.tum.cit.aet.logos.logoswebservice.configuration.entity.Provider;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.TokenPrice;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.TokenType;
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.ModelProviderRepository;
@@ -62,7 +66,7 @@ class PriceUpdaterServiceTest {
             return inv.getArgument(0);
         });
 
-        service = new PriceUpdaterService(new ObjectMapper(),
+        service = new PriceUpdaterService(mock(LiteLlmModelCatalog.class),
             mock(ModelRepository.class), mock(ModelProviderRepository.class),
             mock(ProviderRepository.class), tokenTypeRepository, tokenPriceRepository);
     }
@@ -87,6 +91,10 @@ class PriceUpdaterServiceTest {
 
     private List<SavedPrice> ingest(Map<String, Object> catalog) {
         service.ingestCatalog(1, 1, "m", catalog, Instant.parse("2026-09-01T00:00:00Z"));
+        return savedPrices();
+    }
+
+    private List<SavedPrice> savedPrices() {
         return saved.stream()
             .map(p -> new SavedPrice(typeNames.get(p.getTypeId()), p.getUnit(),
                 p.getMinContextTokens(), p.getServiceTier(), p.getPricePerKUnit()))
@@ -369,43 +377,46 @@ class PriceUpdaterServiceTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void loadsProviderSpecificImagePricesFromOneCatalogSnapshot() throws Exception {
+    void pricesAndCapabilitiesShareOneDownloadAcrossScheduledAndAsyncUpdates() throws Exception {
         HttpClient client = mock(HttpClient.class);
         HttpResponse<String> response = mock(HttpResponse.class);
         when(response.statusCode()).thenReturn(200);
         when(response.body()).thenReturn("""
             {"azure/example-image":{"cache_read_input_image_token_cost":0.000002,
                                     "output_cost_per_image_token":0.000032},
-             "example-image":{"output_cost_per_image_token":0.000099}}
+             "example-image":{"output_cost_per_image_token":0.000099,"supports_vision":true,"max_input_tokens":8192}}
             """);
         when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
-        assertThat(ingest(service.fetchModelData(client, "azure/example-image"))).containsExactlyInAnyOrder(
+        var catalog = new LiteLlmModelCatalog(new ObjectMapper(), client, Clock.systemUTC(), true);
+        var models = mock(ModelRepository.class);
+        var links = mock(ModelProviderRepository.class);
+        var providers = mock(ProviderRepository.class);
+        var capabilities = mock(ModelCapabilitiesPersistenceService.class);
+        Model model = mock(Model.class);
+        when(model.getId()).thenReturn(1);
+        when(model.getName()).thenReturn("Example-Image");
+        when(models.findById(1)).thenReturn(Optional.of(model));
+        when(models.findAll()).thenReturn(List.of(model));
+        Provider provider = mock(Provider.class);
+        when(provider.getId()).thenReturn(2);
+        when(provider.getCloudProviderType()).thenReturn(CloudProviderType.azure);
+        when(providers.findByCloudProviderTypeIsNotNull()).thenReturn(List.of(provider));
+        ModelProvider link = new ModelProvider();
+        link.setModelId(1);
+        when(links.findByProviderId(2)).thenReturn(List.of(link));
+
+        var prices = new PriceUpdaterService(catalog, models, links, providers, tokenTypeRepository, tokenPriceRepository);
+        var updater = new ModelCapabilitiesUpdaterService(catalog, models, capabilities);
+        prices.updateAllModelPrices();
+        updater.updateAllModelCapabilities();
+        updater.updateCapabilitiesForModelAsync(3, "local/example-image-it");
+
+        assertThat(savedPrices()).containsExactlyInAnyOrder(
             new SavedPrice("billed_input_image_cache_read", "token", 0, "default", 200000),
             new SavedPrice("billed_output_image_tokens", "token", 0, "default", 3200000));
-        assertThat(service.fetchModelData(client, "missing-model")).isNull();
+        verify(capabilities).updateModelCapabilities(1, false, true, false, 8192);
+        verify(capabilities).updateModelCapabilities(3, false, true, false, 8192);
         verify(client).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
-    }
-
-    @Test
-    void anInterruptedFetchKeepsTheInterruptFlagAndReturnsNothing() throws Exception {
-        HttpClient client = mock(HttpClient.class);
-        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
-            .thenThrow(new InterruptedException());
-        try {
-            assertThat(service.fetchModelData(client, "gpt-4o")).isNull();
-            assertThat(Thread.currentThread().isInterrupted()).isTrue();
-        } finally {
-            Thread.interrupted();
-        }
-    }
-
-    @Test
-    void aFailedFetchReturnsNothing() throws Exception {
-        HttpClient client = mock(HttpClient.class);
-        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
-            .thenThrow(new IOException("connection reset"));
-        assertThat(service.fetchModelData(client, "gpt-4o")).isNull();
-        assertThat(Thread.currentThread().isInterrupted()).isFalse();
     }
 
     @Test

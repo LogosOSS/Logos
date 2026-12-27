@@ -209,5 +209,5 @@ runtime CUDA minor. Test fixtures, vendored code and model revisions require a m
 ## License
 
 Logos is released under the [MIT License](LICENSE) by TUM Applied Education Technologies.
-For the attribution and provenance of the LiteLLM model catalog data, see
-[litellm-model-catalog.NOTICE](logos-webservice/src/main/resources/litellm-model-catalog.NOTICE).
+The webservice fetches the [LiteLLM model catalog](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json)
+under the [LiteLLM license](https://github.com/BerriAI/litellm/blob/main/LICENSE).
