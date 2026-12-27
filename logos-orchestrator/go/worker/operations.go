@@ -186,7 +186,7 @@ func (o Operations) workerAcceptsEntries(w http.ResponseWriter, ctx context.Cont
 }
 
 func (o Operations) saveNodeConfig(w http.ResponseWriter, ctx context.Context, s *session, id int64, config NodeConfig, in configurationInput) {
-	if problems := validateOperatorEntries(in.Entries); len(problems) > 0 {
+	if problems := configNames(in.Entries); len(problems) > 0 {
 		configError(w, problems, in.Entries)
 		return
 	}
@@ -199,7 +199,7 @@ func (o Operations) saveNodeConfig(w http.ResponseWriter, ctx context.Context, s
 		configError(w, problems, in.Entries)
 		return
 	}
-	if !o.workerAcceptsEntries(w, ctx, s, plan.Entries) {
+	if !o.workerAcceptsEntries(w, ctx, s, plan.validationEntries(plan.Entries)) {
 		return
 	}
 	rev, saved, effects, err := o.Store.SaveConfig(ctx, id, *in.Revision, in.User, plan)

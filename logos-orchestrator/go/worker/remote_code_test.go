@@ -37,6 +37,8 @@ func TestRemoteCodePinIsLocalToEachSourceAndMatchesTheLastOption(t *testing.T) {
 	cases := []ConfigEntry{
 		modelArgs("demo", trustFlag),
 		modelArgs("demo", trustFlag, "--revision=main"),
+		modelArgs("demo", "--trust_remote_code=true", "--revision="+reviewedCommit, "--code-revision="+reviewedCommit),
+		modelArgs("demo", trustFlag, "--revision="+reviewedCommit, "--code-revision="+reviewedCommit, "--revision"),
 		modelArgs("demo", trustFlag, "--revision="+reviewedCommit, "--code_revision="+updatedCommit),
 		modelArgs("demo", trustFlag, "--revision="+reviewedCommit, "--code-revision", reviewedCommit, "--revision", "moving"),
 		{Model: "demo", Capability: map[string]any{"extra_args": []any{"--trust-remote_code"}}, Overrides: map[string]any{"extra_args": []string{"--revision=" + reviewedCommit, "--code-revision=" + reviewedCommit}}},
@@ -68,6 +70,9 @@ func TestRemoteCodeInheritancePreservesEffectiveFlagsAndRespectsExplicitPins(t *
 		t.Fatal("validation mutated submitted arguments")
 	}
 	independent := modelArgs("demo", "--revision="+updatedCommit)
+	if _, changed := modelArgs("demo", "--trust-remote-code=false").approve(reviewedCommit, ""); changed {
+		t.Fatal("an invalid boolean option cannot inherit trust")
+	}
 	if _, changed := independent.approve(reviewedCommit, ""); changed {
 		t.Fatal("overrode a separate revision")
 	}
@@ -123,6 +128,34 @@ func TestRemoteCodeLegacyArgumentsAreRecheckedWhenEdited(t *testing.T) {
 	}
 	if _, issues, err := newConfigPlan(stored, []ConfigEntry{modelArgs("demo", trustFlag, "--new")}); err != nil || len(issues) != 1 || !strings.HasPrefix(issues[0], "demo: extra_args: ") {
 		t.Fatal(issues, err)
+	}
+}
+
+func TestRemoteCodeValidationSkipsOnlyUnchangedInvalidEntries(t *testing.T) {
+	stored := NodeConfig{Entries: json.RawMessage(`[
+		{"model_name":"review","overrides":{"extra_args":["--trust-remote-code"]}},
+		{"model_name":"pending","capability":{"extra_args":["--trust_remote_code"]}},
+		{"model_name":"edited","overrides":{"extra_args":["--trust-remote-code"]}},
+		{"model_name":"valid"}
+	]`)}
+	var entries []ConfigEntry
+	if err := json.Unmarshal(stored.Entries, &entries); err != nil {
+		t.Fatal(err)
+	}
+	entries[0] = approvedEntry("review", reviewedCommit)
+	entries[2].Overrides["dtype"] = "auto"
+	entries = append(entries, modelArgs("added"))
+	plan, issues, err := newConfigPlan(stored, entries)
+	if err != nil || len(issues) != 0 {
+		t.Fatal(issues, err)
+	}
+	plan.Entries = plan.carry(nil)
+	got := modelList(plan.validationEntries(plan.Entries))
+	if !slices.Equal(got, []string{"review", "edited", "valid", "added"}) {
+		t.Fatal(got)
+	}
+	if len(plan.Entries) != 5 || plan.Entries[1].Model != "pending" || !plan.Entries[1].allowsRemoteCode() {
+		t.Fatal("validation mutated the full configuration", plan.Entries)
 	}
 }
 

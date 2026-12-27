@@ -187,14 +187,22 @@
       </div>
     }
 
-    @if (remoteCodeRequired()) {
+    @if (remoteCodeRequired() && (!codeReview().required || !editing())) {
       <div class="banner banner--approval" role="status">
         <div>
-          <b>Custom model code needs your approval</b>
-          <p class="approval-text">
-            This model requires <code>--trust-remote-code</code>. Allowing it pins the model to the commit you reviewed,
-            so later changes of the repository need a new approval.
-          </p>
+          @if (codeReview().required) {
+            <b>Review custom model code</b>
+            <p class="approval-text">
+              The worker cannot load this model because its custom code has no valid approval.
+              Review the code before you approve this commit. Approval can also apply to other workers with this model.
+            </p>
+          } @else {
+            <b>Custom model code needs your approval</b>
+            <p class="approval-text">
+              This model requires <code>--trust-remote-code</code>. Allowing it pins the model to the commit you reviewed,
+              so later changes of the repository need a new approval.
+            </p>
+          }
           <p class="approval-text">
             Commit:
             @if (reviewedCommit(); as commit) {
@@ -209,7 +217,7 @@
               Looking up the newest commit …
             }
           </p>
-          @if (!remoteCodeAllowed() && commitLookupFailed()) {
+          @if (!remoteCodeAllowed() && commitLookupFailed() && !codeReview().candidate) {
             <input
               class="approval-commit"
               type="text"
@@ -222,18 +230,35 @@
               (input)="commitInput.set($any($event.target).value)"
             />
           }
-          <div class="approval-row">
-            <label class="approval">
-              <input
-                type="checkbox"
-                role="switch"
-                [checked]="remoteCodeAllowed()"
-                [disabled]="!canEditSettings() || saving() || !canAllowRemoteCode()"
-                (change)="setRemoteCode($any($event.target).checked)"
-              />
-              <span class="approval-label">Allow custom code for this model</span>
-            </label>
-          </div>
+          @if (codeReview().required) {
+            <div class="approval-row">
+              @if (reviewedCommit(); as revision) {
+                <a class="commit-link" [href]="'https://huggingface.co/' + modelName() + '/tree/' + revision"
+                   (click)="openedRevision.set(revision)"
+                   target="_blank" rel="noopener noreferrer">Review code <i class="pi pi-external-link" aria-hidden="true"></i></a>
+              }
+              <button type="button" class="btn-primary" [disabled]="!canApproveAndSave()"
+                      (click)="approveAndSave(openedRevision())">Approve and save</button>
+              @if (!workerOnline()) {
+                <span>Wait for the worker to reconnect.</span>
+              } @else if (calibrating() || calibrationStarting()) {
+                <span>Wait for calibration to finish.</span>
+              }
+            </div>
+          } @else {
+            <div class="approval-row">
+              <label class="approval">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  [checked]="remoteCodeAllowed()"
+                  [disabled]="!canEditSettings() || saving() || !canAllowRemoteCode()"
+                  (change)="setRemoteCode($any($event.target).checked)"
+                />
+                <span class="approval-label">Allow custom code for this model</span>
+              </label>
+            </div>
+          }
         </div>
       </div>
     }

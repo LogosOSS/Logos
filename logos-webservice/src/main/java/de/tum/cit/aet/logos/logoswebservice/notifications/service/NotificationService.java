@@ -260,6 +260,12 @@ public class NotificationService {
         markLicenseReviewsResolved(notifications.findOpenRemoteCodeApprovals(modelName, providerId));
     }
 
+    /** Close only the warnings for the saved configuration that no longer needs review. */
+    @Transactional
+    public void resolveRemoteCodeConfig(long configId) {
+        markLicenseReviewsResolved(notifications.findOpenRemoteCodeConfigNotices(configId));
+    }
+
     /**
      * Mark the notices of a newer commit for a model read once an admin decided about the commit: the task is done
      * for every Logos admin, including those who were offline.

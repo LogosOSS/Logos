@@ -115,6 +115,15 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
         """, nativeQuery = true)
     List<Notification> findOpenRemoteCodeApprovals(@Param("model") String model, @Param("providerId") Integer providerId);
 
+    @Query(value = """
+        SELECT n.* FROM notifications n
+        WHERE n.source = 'orchestrator'
+          AND n.type = 'trust_remote_code_required'
+          AND n.payload->'config_id' = to_jsonb(CAST(:configId AS bigint))
+          AND n.resolved = false
+        """, nativeQuery = true)
+    List<Notification> findOpenRemoteCodeConfigNotices(@Param("configId") long configId);
+
     /** The open notices of a newer commit for a model approved to run custom code, on any worker. */
     @Query(value = """
         SELECT n.* FROM notifications n

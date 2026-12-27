@@ -97,6 +97,53 @@ export const COMMIT_HASH = /^[0-9a-f]{40}$/;
 export const REVISION_FLAG = '--revision';
 export const CODE_REVISION_FLAG = '--code-revision';
 
+// vLLM accepts dashes and underscores in option names. Leave values intact.
+function codeOption(arg: string): string {
+  const [name] = arg.split('=', 1);
+  return name.replaceAll('_', '-') + arg.slice(name.length);
+}
+
+function remoteCodeSource(settings: Record<string, unknown>) {
+  const args = settings['extra_args'];
+  if (!Array.isArray(args)) return null;
+  const flags = args.map((arg) => codeOption(String(arg)));
+  const inline = flags.some((arg) => arg.startsWith(TRUST_REMOTE_CODE_FLAG + '='));
+  if (!inline && !flags.includes(TRUST_REMOTE_CODE_FLAG)) return null;
+  const revision = flagValueOf(flags, REVISION_FLAG) ?? '';
+  const candidate = COMMIT_HASH.test(revision) ? revision : '';
+  return { candidate, approved: !inline && !!candidate && flagValueOf(flags, CODE_REVISION_FLAG) === candidate };
+}
+
+/** Each source must have its own approval, even when the other source masks its arguments. */
+export function remoteCodeReview(entry: NodeConfigEntry | undefined) {
+  const sources = entry ? [entry.capability, entry.overrides].map(remoteCodeSource) : [];
+  const pending = sources.find((source) => source && !source.approved);
+  return {
+    required: !!pending,
+    candidate: pending?.candidate ?? '',
+    approved: pending ? '' : sources.find((source) => source?.approved)?.candidate ?? '',
+  };
+}
+
+/** Keep the effective argument list. Imported capability arguments mask overrides, but saves require overrides. */
+export function approveRemoteCode(entry: NodeConfigEntry, commit: string): NodeConfigEntry {
+  const args = entrySettings(entry)['extra_args'];
+  if (!Array.isArray(args) || !COMMIT_HASH.test(commit)) return entry;
+  const kept: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const option = codeOption(String(args[i])).split('=', 1)[0];
+    if (option === REVISION_FLAG || option === CODE_REVISION_FLAG) {
+      if (!String(args[i]).includes('=') && !String(args[i + 1]).startsWith('--')) i++;
+    } else if (option !== TRUST_REMOTE_CODE_FLAG) {
+      kept.push(args[i]);
+    }
+  }
+  const capability = { ...entry.capability };
+  delete capability['extra_args'];
+  const extra_args = [...kept, REVISION_FLAG + '=' + commit, CODE_REVISION_FLAG + '=' + commit, TRUST_REMOTE_CODE_FLAG];
+  return { ...entry, capability, overrides: { ...entry.overrides, extra_args } };
+}
+
 /** The commit that the lines of extra arguments pin as revision, or '' for none or no full hash. */
 export function pinnedCommit(lines: string): string {
   const value = flagValueOf(

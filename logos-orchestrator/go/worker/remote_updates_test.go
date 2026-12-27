@@ -19,6 +19,7 @@ type remoteUpdatesFixture struct {
 	checked   []string
 	failure   error
 	passes    int
+	open      map[int64]bool
 }
 
 func (s *remoteUpdatesFixture) RemoteCodeEntries(context.Context) ([]RemoteEntry, error) {

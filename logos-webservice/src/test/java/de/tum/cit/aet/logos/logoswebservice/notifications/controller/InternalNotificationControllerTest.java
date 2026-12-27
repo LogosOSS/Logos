@@ -5,6 +5,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.util.List;
+import java.util.Map;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -18,9 +21,14 @@ import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
 
 import de.tum.cit.aet.logos.logoswebservice.TestContainersConfig;
+import de.tum.cit.aet.logos.logoswebservice.identity.entity.Role;
+import de.tum.cit.aet.logos.logoswebservice.notifications.dto.NotificationTargetDTO;
+import de.tum.cit.aet.logos.logoswebservice.notifications.dto.PublishNotificationRequestDTO;
+import de.tum.cit.aet.logos.logoswebservice.notifications.entity.Notification;
 import de.tum.cit.aet.logos.logoswebservice.notifications.entity.NotificationType;
 import de.tum.cit.aet.logos.logoswebservice.notifications.repository.NotificationRecipientRepository;
 import de.tum.cit.aet.logos.logoswebservice.notifications.repository.NotificationRepository;
+import de.tum.cit.aet.logos.logoswebservice.notifications.service.NotificationService;
 
 /**
  * The orchestrator's emission door: it authenticates with the internal secret
@@ -48,6 +56,7 @@ class InternalNotificationControllerTest {
 
     @Autowired MockMvc mvc;
     @Autowired NotificationRepository notifications;
+    @Autowired NotificationService service;
     @Autowired NotificationRecipientRepository recipients;
     @MockitoBean JwtDecoder jwtDecoder;
 
@@ -160,6 +169,57 @@ class InternalNotificationControllerTest {
         assertThat(notifications.findAll().stream()
             .filter(n -> n.getType() == NotificationType.trust_remote_code_required)
             .allMatch(n -> n.isResolved())).isTrue();
+    }
+
+    @Test
+    void resolveConfigOnlyClosesMatchingOrchestratorWarningsEvenOnRetry() throws Exception {
+        var type = NotificationType.trust_remote_code_required;
+        long first = publishNotice(type, "orchestrator", 3000000000L);
+        long second = publishNotice(type, "orchestrator", 3000000000L);
+        publishNotice(type, "orchestrator", null);
+        publishNotice(type, "orchestrator", 3000000001L);
+        publishNotice(type, "orchestrator", "3000000000");
+        publishNotice(type, "webservice", 3000000000L);
+        publishNotice(NotificationType.trust_remote_code_update, "orchestrator", 3000000000L);
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mvc.perform(post("/internal/notifications/resolve-config")
+                    .header("Authorization", "Bearer test-internal-secret")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"config_id\":3000000000}"))
+                .andExpect(status().isOk());
+            assertThat(notifications.findAll()).filteredOn(Notification::isResolved)
+                .extracting(Notification::getId).containsExactlyInAnyOrder(first, second);
+        }
+    }
+
+    private long publishNotice(NotificationType type, String source, Object configId) {
+        Map<String, Object> payload = configId == null
+            ? Map.of("model", "acme/custom", "provider_id", 7)
+            : Map.of("model", "acme/custom", "provider_id", 7, "config_id", configId);
+        return service.publish(new PublishNotificationRequestDTO(type.name(), "Review code", null, payload,
+            source, null, List.of(NotificationTargetDTO.role(Role.LOGOS_ADMIN))));
+    }
+
+    @Test
+    void resolveConfigRequiresAnInternalSecretAndAPositiveInteger() throws Exception {
+        mvc.perform(post("/internal/notifications/resolve-config")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"config_id\":34}"))
+            .andExpect(status().isUnauthorized());
+        mvc.perform(post("/internal/notifications/resolve-config")
+                .header("Authorization", "Bearer wrong-secret")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"config_id\":34}"))
+            .andExpect(status().isUnauthorized());
+        for (String id : List.of("0", "-1", "null", "1.5", "\"34\"", "9223372036854775808")) {
+            mvc.perform(post("/internal/notifications/resolve-config")
+                    .header("Authorization", "Bearer test-internal-secret")
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"config_id\":" + id + "}"))
+                .andExpect(status().isBadRequest());
+        }
+        mvc.perform(post("/internal/notifications/resolve-config")
+                .header("Authorization", "Bearer test-internal-secret")
+                .contentType(MediaType.APPLICATION_JSON).content("{}"))
+            .andExpect(status().isBadRequest());
     }
 
     @Test

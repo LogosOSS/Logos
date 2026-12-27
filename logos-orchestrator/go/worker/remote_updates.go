@@ -27,6 +27,7 @@ const (
 
 type remoteCodeStore interface {
 	RemoteCodeEntries(context.Context) ([]RemoteEntry, error)
+	OpenPinNotices(context.Context) (map[int64]bool, error)
 	RemoteCodeRejections(context.Context, []string) (map[string]string, error)
 }
 

@@ -51,7 +51,7 @@ func (p Postgres) RemoteCodeEntries(ctx context.Context) ([]RemoteEntry, error) 
 	return loadEntries(ctx, p.DB, readEntries+`WHERE EXISTS (
       SELECT FROM (VALUES (capability->'extra_args'),(overrides->'extra_args')) AS src(args)
       CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(src.args)='array' THEN src.args ELSE '[]'::jsonb END) arg
-      WHERE arg ~ '^--trust[-_]remote[-_]code$')
+      WHERE arg ~ '^--trust[-_]remote[-_]code($|=)')
       ORDER BY provider_id,model_name`)
 }
 
@@ -82,6 +82,15 @@ type ConfigPlan struct {
 	withdrawn map[string]string
 }
 
+// Workers validate each model separately. An unchanged entry with a missing
+// code pin must not block repairs to other models. Save and sync still use
+// the whole list, and the worker checks the pins again before each launch.
+func (plan ConfigPlan) validationEntries(entries []ConfigEntry) []ConfigEntry {
+	return slices.DeleteFunc(slices.Clone(entries), func(entry ConfigEntry) bool {
+		return len(entry.pinErrors()) != 0 && reflect.DeepEqual(entry, plan.old[entry.Model])
+	})
+}
+
 func newConfigPlan(stored NodeConfig, entries []ConfigEntry) (ConfigPlan, []string, error) {
 	plan := ConfigPlan{revision: stored.Revision, submitted: entries, old: map[string]ConfigEntry{}, withdrawn: map[string]string{}}
 	var previous []ConfigEntry
@@ -92,6 +101,9 @@ func newConfigPlan(stored NodeConfig, entries []ConfigEntry) (ConfigPlan, []stri
 	}
 	for _, entry := range previous {
 		plan.old[entry.Model] = entry
+	}
+	if problems := validateOperatorEntries(plan.validationEntries(entries)); len(problems) > 0 {
+		return plan, problems, nil
 	}
 	var issues []string
 	for _, entry := range entries {
@@ -140,14 +152,16 @@ func (plan ConfigPlan) spread(other []RemoteEntry) []RemoteEntry {
 		if before == entry.pinnedCommit() {
 			movedFrom = before
 		}
-		var removed, added bool
+		var changed bool
 		if withdrawn {
-			entry.ConfigEntry, removed = entry.withdraw(before)
+			entry.ConfigEntry, changed = entry.withdraw(before)
 		}
 		if commit := allowed[entry.Model]; commit != "" {
-			entry.ConfigEntry, added = entry.approve(commit, movedFrom)
+			// A replacement is atomic. If a peer has a different explicit
+			// revision, keep its settings and pending review intact.
+			entry.ConfigEntry, changed = entry.approve(commit, movedFrom)
 		}
-		if removed || added {
+		if changed {
 			changes = append(changes, entry)
 		}
 	}
@@ -204,9 +218,16 @@ func insertEntries(ctx context.Context, tx *sql.Tx, id int64, entries []ConfigEn
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO node_model_config(provider_id,model_name,position,capability,overrides,source,updated_by)
+	// Preserve the row identity used by admin notifications, and the source
+	// and audit fields of settings that another model's edit left unchanged.
+	_, err = tx.ExecContext(ctx, `INSERT INTO node_model_config AS saved(provider_id,model_name,position,capability,overrides,source,updated_by)
         SELECT $1,entry->>'model_name',idx-1,entry->'capability',entry->'overrides',$3,(SELECT id FROM users WHERE id=$4)
-        FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS rows(entry,idx)`, id, string(raw), source, user)
+        FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS rows(entry,idx)
+        ON CONFLICT (provider_id,model_name) DO UPDATE SET
+            position=excluded.position, capability=excluded.capability, overrides=excluded.overrides,
+            source=excluded.source, updated_by=excluded.updated_by, updated_at=CURRENT_TIMESTAMP
+        WHERE (saved.position,saved.capability,saved.overrides)
+           IS DISTINCT FROM (excluded.position,excluded.capability,excluded.overrides)`, id, string(raw), source, user)
 	return err
 }
 
@@ -317,7 +338,7 @@ func (p Postgres) SaveConfig(ctx context.Context, id, expected int64, user *int6
 	if _, err = tx.ExecContext(ctx, `UPDATE node_config_state SET config_revision=config_revision+1,yaml_imported_at=coalesce(yaml_imported_at,CURRENT_TIMESTAMP) WHERE provider_id=$1`, id); err != nil {
 		return 0, false, effects, err
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM node_model_config WHERE provider_id=$1`, id); err != nil {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM node_model_config WHERE provider_id=$1 AND NOT (model_name=ANY($2))`, id, pq.Array(names)); err != nil {
 		return 0, false, effects, err
 	}
 	if err = insertEntries(ctx, tx, id, plan.Entries, "ui", user); err != nil {

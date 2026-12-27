@@ -73,6 +73,68 @@ func TestRemoteCodeReviewResolvesUnpinnedSettingsOnEveryUpdatedWorker(t *testing
 	}
 }
 
+func TestRemoteCodeReviewKeepsAnotherWorkersExplicitRevisionPending(t *testing.T) {
+	const model = "demo/review"
+	raw, err := json.Marshal([]ConfigEntry{modelArgs(model, trustFlag)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, issues, err := newConfigPlan(NodeConfig{Entries: raw}, []ConfigEntry{approvedEntry(model, reviewedCommit)})
+	if err != nil || len(issues) != 0 {
+		t.Fatal(issues, err)
+	}
+	peers := []RemoteEntry{
+		{Provider: 2, ConfigEntry: modelArgs(model, trustFlag, "--revision="+updatedCommit)},
+		{Provider: 3, ConfigEntry: modelArgs(model, trustFlag, "--revision="+reviewedCommit)},
+	}
+	plan.Entries = plan.carry(peers)
+	changes := plan.spread(peers)
+	if len(changes) != 1 || changes[0].Provider != 3 || changes[0].pinnedCommit() != reviewedCommit {
+		t.Fatal(changes)
+	}
+}
+
+func TestRemoteCodeReviewKeepsOtherPendingNoticeAndSettings(t *testing.T) {
+	pg := Postgres{DB: operatorDB(t)}
+	ctx := t.Context()
+	id := newOperatorNode(t, pg)
+	a, b := "demo/"+randomID(), "demo/"+randomID()
+	legacy := []ConfigEntry{modelArgs(a, trustFlag), modelArgs(b, "--trust_remote_code", "--dtype=auto")}
+	if ok, _, err := pg.ImportConfig(ctx, id, legacy); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	row := func() string {
+		t.Helper()
+		var raw string
+		if err := pg.DB.QueryRowContext(ctx, `SELECT to_jsonb(c)::text FROM node_model_config c
+            WHERE provider_id=$1 AND model_name=$2`, id, b).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	before := row()
+	stored, err := pg.Config(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []ConfigEntry
+	if err := json.Unmarshal(stored.Entries, &entries); err != nil {
+		t.Fatal(err)
+	}
+	entries[0] = approvedEntry(a, reviewedCommit)
+	plan, issues, err := pg.PrepareConfig(ctx, id, stored, entries)
+	if err != nil || len(issues) != 0 {
+		t.Fatal(issues, err)
+	}
+	_, saved, effects, err := pg.SaveConfig(ctx, id, stored.Revision, nil, plan)
+	if err != nil || !saved || !slices.Equal(effects.resolve, []coldKey{{id, a}}) {
+		t.Fatal(err, saved, effects)
+	}
+	if after := row(); after != before {
+		t.Fatal("review changed another model's settings, audit metadata or notice identity", before, after)
+	}
+}
+
 func TestRemoteCodeSaveImportSpreadAndConcurrentWithdrawal(t *testing.T) {
 	pg := Postgres{DB: operatorDB(t)}
 	ctx := t.Context()
