@@ -22,6 +22,17 @@ Browser / logos-ui / API clients
 
 Spring sees management paths **without** the `/api` prefix (Traefik strips it). Inference paths (`/v1`, …) keep their public prefix. The database is shared with the Python service — schema is managed by Liquibase.
 
+## Model catalog
+
+Each webservice instance downloads the [LiteLLM model catalog](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json)
+over HTTPS from `raw.githubusercontent.com`. It matches model names locally. The daily price and capability
+updates run at startup and share a 12-hour in-memory cache with updates triggered by model changes.
+
+If a download fails, the instance keeps its last valid catalog. The next lookup after five minutes can retry.
+Until the first successful download, Logos leaves stored prices and capabilities unchanged. New models may
+lack metadata during this time. Set `logos.model-catalog.enabled=false` to disable both downloads and
+automatic updates in an offline installation.
+
 ## Prerequisites
 
 | Tool | Version |

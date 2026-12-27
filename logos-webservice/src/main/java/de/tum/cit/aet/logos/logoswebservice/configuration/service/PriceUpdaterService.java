@@ -1,10 +1,5 @@
 package de.tum.cit.aet.logos.logoswebservice.configuration.service;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -21,9 +16,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.Model;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.ModelProvider;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.Provider;
@@ -39,8 +31,6 @@ import de.tum.cit.aet.logos.logoswebservice.configuration.repository.TokenTypeRe
 public class PriceUpdaterService {
 
     private static final Logger log = LoggerFactory.getLogger(PriceUpdaterService.class);
-    private static final URI PRICE_CATALOG = URI.create(
-        "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json");
 
     /** A litellm per-unit price maps to one billable-quantity type and its unit. */
     private record TypeUnit(String quantity, String unit) {}
@@ -136,24 +126,20 @@ public class PriceUpdaterService {
     private static final Pattern DURATION_INTERVAL_SUFFIX =
         Pattern.compile("^input_cost_per_video_per_second_above_(?<seconds>8|15)s_interval$");
 
-    private final ObjectMapper objectMapper;
-    private final HttpClient httpClient;
+    private final LiteLlmModelCatalog catalog;
     private final ModelRepository modelRepository;
     private final ModelProviderRepository modelProviderRepository;
     private final ProviderRepository providerRepository;
     private final TokenTypeRepository tokenTypeRepository;
     private final TokenPriceRepository tokenPriceRepository;
-    private Map<String, Map<String, Object>> catalog = Map.of();
-    private Instant nextCatalogFetch = Instant.MIN;
 
-    public PriceUpdaterService(ObjectMapper objectMapper,
+    public PriceUpdaterService(LiteLlmModelCatalog catalog,
                                ModelRepository modelRepository,
                                ModelProviderRepository modelProviderRepository,
                                ProviderRepository providerRepository,
                                TokenTypeRepository tokenTypeRepository,
                                TokenPriceRepository tokenPriceRepository) {
-        this.objectMapper = objectMapper;
-        this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+        this.catalog = catalog;
         this.modelRepository = modelRepository;
         this.modelProviderRepository = modelProviderRepository;
         this.providerRepository = providerRepository;
@@ -170,6 +156,8 @@ public class PriceUpdaterService {
             return;
         }
 
+        var snapshot = catalog.snapshot();
+        if (snapshot.isEmpty()) return;
         int count = 0;
         for (Provider provider : cloudProviders) {
             List<ModelProvider> links = modelProviderRepository.findByProviderId(provider.getId());
@@ -177,7 +165,7 @@ public class PriceUpdaterService {
                 Model model = modelRepository.findById(link.getModelId()).orElse(null);
                 if (model == null || model.getName() == null || model.getName().isBlank()) continue;
                 try {
-                    storePricesForPair(httpClient, model.getId(), model.getName(),
+                    storePricesForPair(snapshot, model.getId(), model.getName(),
                         provider.getId(), provider.getCloudProviderType().name());
                     count++;
                 } catch (Exception e) {
@@ -223,9 +211,11 @@ public class PriceUpdaterService {
                 log.info("price_updater: no cloud providers for '{}' (id={}), skipping", modelName, modelId);
                 return;
             }
+            var snapshot = catalog.snapshot();
+            if (snapshot.isEmpty()) return;
             for (ModelProvider link : cloudLinks) {
                 Provider provider = providerRepository.findById(link.getProviderId()).orElseThrow();
-                storePricesForPair(httpClient, modelId, modelName,
+                storePricesForPair(snapshot, modelId, modelName,
                     provider.getId(), provider.getCloudProviderType().name());
             }
         } catch (Exception e) {
@@ -233,15 +223,15 @@ public class PriceUpdaterService {
         }
     }
 
-    private void storePricesForPair(HttpClient client,
+    private void storePricesForPair(Map<String, Map<String, Object>> snapshot,
                                     int modelId, String modelName,
                                     int providerId, String cloudType) {
         String candidate = (cloudType == null || "openai".equals(cloudType))
             ? modelName : cloudType + "/" + modelName;
 
-        Map<String, Object> data = fetchModelData(client, candidate);
+        Map<String, Object> data = fetchModelData(snapshot, candidate);
         if (data == null && !candidate.equals(modelName)) {
-            data = fetchModelData(client, modelName);
+            data = fetchModelData(snapshot, modelName);
         }
         if (data == null) {
             log.info("price_updater: no catalog entry for '{}' (provider_id={}), keeping existing price history",
@@ -418,33 +408,9 @@ public class PriceUpdaterService {
         log.info("price_updater: prices updated for '{}' (id={}, provider_id={})", modelName, modelId, providerId);
     }
 
-    synchronized Map<String, Object> fetchModelData(HttpClient client, String modelName) {
-        Instant now = Instant.now();
-        if (!now.isBefore(nextCatalogFetch)) {
-            // A refresh may visit hundreds of deployments. Share the snapshot across
-            // lookups, including misses, and keep the last good data across an outage.
-            nextCatalogFetch = now.plus(Duration.ofMinutes(5));
-            HttpRequest req = HttpRequest.newBuilder(PRICE_CATALOG).timeout(Duration.ofSeconds(30)).GET().build();
-            try {
-                HttpResponse<String> response = client.send(req, HttpResponse.BodyHandlers.ofString());
-                if (response.statusCode() == 200) {
-                    Map<String, Map<String, Object>> updated = objectMapper.readValue(response.body(), new TypeReference<>() {});
-                    if (updated != null && !updated.isEmpty()) {
-                        catalog = updated;
-                        nextCatalogFetch = now.plus(Duration.ofHours(12));
-                    }
-                } else {
-                    log.warn("price_updater: catalog returned HTTP {}", response.statusCode());
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return null;
-            } catch (java.io.IOException e) {
-                log.warn("price_updater: cannot refresh catalog: {}", e.getMessage());
-            }
-        }
-        Map<String, Object> exact = catalog.get(modelName);
-        return exact != null ? exact : catalog.get(modelName.toLowerCase(Locale.ROOT));
+    private static Map<String, Object> fetchModelData(Map<String, Map<String, Object>> snapshot, String modelName) {
+        Map<String, Object> exact = snapshot.get(modelName);
+        return exact != null ? exact : snapshot.get(modelName.toLowerCase(Locale.ROOT));
     }
 
     @Transactional
