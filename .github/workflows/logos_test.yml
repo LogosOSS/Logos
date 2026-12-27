@@ -97,6 +97,9 @@ jobs:
           coverage xml -o coverage.xml
         working-directory: logos-workernode
 
+      - name: Test the NVIDIA startup benchmarks on CPU fixtures
+        run: python3 -m unittest discover -s benchmarks/nvidia_startup/tests
+
       - name: Test the native GPU worker control plane
         run: |
           out="$RUNNER_TEMP/worker-control-coverage"

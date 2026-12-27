@@ -122,18 +122,11 @@ individually to override just one cache (precedence is per-env-var > root).
 
 ### FlashInfer pre-warmup
 
-Worker boot runs `flashinfer_warmup.py` once before any vLLM lane spawns.
-It compiles the kernels vLLM uses at runtime (`single_prefill_with_kv_cache`
-and `batch_prefill_with_kv_cache`) for each capability model's head shape
-and writes them to `<root>/.cache/flashinfer/<version>/<sm>/cached_ops/`.
-The boot log line confirms reuse:
+The Linux worker warms the configured FlashInfer kernel shapes before starting its vLLM lanes. A full single-prefill and batch-prefill pass records the shared kernel objects it actually loaded from the persistent FlashInfer cache. On the next boot the helper checks their SHA-256 digests, the visible GPU and driver, CUDA compiler, package versions, warmup code and selected shapes. A verified hit logs `FlashInfer warmup cache hit` and skips the Torch import and CUDA initialization for this helper.
 
-```
-FlashInfer warmup completed in 0.3s (single_prefill=3/3, batch_prefill=1/1, 2 kernels resident on disk, +0 new this boot)
-```
+A missing or changed kernel, software or device configuration triggers the regular warmup. The image fingerprints the GPU package pins in its dependency lock at build time. The helper also checks installed runtime versions and the Torch build metadata. Two worker releases with identical warmup code, runtime and hardware reuse the same receipt. Partial warmups and runs without a verifiable persistent kernel produce no receipt. The per-cache `FLASHINFER_WORKSPACE_BASE` override takes precedence over the worker cache root. This optimization affects worker boot. A cold vLLM lane still starts its engine and loads its weights.
 
-`+0 new this boot` means every kernel was already on disk and reused.
-A non-zero value indicates either a fresh worker or a new model head shape.
+See the [NVIDIA startup benchmarks](../benchmarks/nvidia_startup/README.md) for a reproducible warmup comparison.
 
 ## Updating with the node manager
 On a host with `COMPOSE_PROFILES=node-manager` in `.env`, the `logos-node-manager` service replaces the worker

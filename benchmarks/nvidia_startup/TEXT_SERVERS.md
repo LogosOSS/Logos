@@ -1,0 +1,30 @@
+# Compare the Python and Rust vLLM text API servers
+
+Run one command per trial inside a disposable Linux worker container with one idle NVIDIA GPU, an isolated network with loopback only, and the same vLLM installation for both servers. The vLLM 0.36.0 runtime must include its matching Rust executable. The comparison runs one engine process group per invocation. It leaves the model cache contents in place and shuts down the group at the end of the run.
+
+Set `HF_HOME` to an existing Hugging Face cache containing the model, tokenizer and weights at one full model commit. Set `MODEL_REPO` to its `owner/repository` and `MODEL_COMMIT` to that lowercase 40-character revision. Run from the repository root with the worker image's Python interpreter. The program binds the server to loopback, disables Hugging Face online access and uses only generated text prompts. Both JSON reports go to stdout. Server diagnostics go to stderr.
+
+```sh
+python3 benchmarks/nvidia_startup/compare_text_servers.py \
+  --model "$MODEL_REPO" --revision "$MODEL_COMMIT" --server python > python.json
+python3 benchmarks/nvidia_startup/compare_text_servers.py \
+  --model "$MODEL_REPO" --revision "$MODEL_COMMIT" --server rust > rust.json
+```
+
+The two trials use the same engine arguments, including the tokenizer revision, one GPU, eager execution, a 1 GiB KV cache, a 4096-token context, the Triton attention implementation and text-only serving. The program reports the engine arguments and verifies the selected server against its live `/version` response. Both servers receive a media allowlist containing a single reserved, unresolvable domain. The redirect setting is enabled for Rust compatibility. The network-isolated container and text-only workload keep media retrieval outside the measurement.
+
+| JSON field | Measurement |
+| --- | --- |
+| `process_start.ready_seconds` | Process launch until the first successful loopback health check. |
+| `process_start.first_completion_seconds` | Process launch through the first validated single-token completion, including health, version and awake-state checks. |
+| `process_start.first_completion_request_seconds` | The single completion request alone. |
+| `warm_before_sleep` | Ten sequential eight-token chat streams after two untimed warmup streams. Each sample records time to the first nonempty text delta and duration through the terminal SSE event, in milliseconds. |
+| `sleep_seconds` | Level-1 sleep request through observed sleeping state. |
+| `wake_and_reset_seconds` | Wake request through observed awake state and a successful `/reset_mm_cache`. |
+| `warm_after_wake` | Ten more streams after a validated post-wake completion. The report gives separate medians for this phase. |
+
+Each stream must return the requested model, visible text, a finish reason, exactly eight generated tokens in the usage event and `[DONE]`. A model that ends the fixed prompt early fails the workload check. Missing stages produce an error and a nonzero exit. The startup deadline defaults to 210 seconds and can be set with `--startup-timeout`.
+
+Here “process start” means a newly launched vLLM instance. Host page caches, persistent compiler caches and model files are separate. For paired trials, use the same prepared caches and hardware, alternate launch order and report that cache preparation with both results. The workload repeats one prompt with prefix caching enabled. These latencies describe sequential text inference at that cache state.
+
+Run the GPU-free contract tests with `python3 -m unittest discover -s benchmarks/nvidia_startup/tests -p test_compare_text_servers.py`.
