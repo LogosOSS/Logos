@@ -29,8 +29,8 @@ The algorithm is deterministic — same inputs always produce the same output:
      At boot nobody is asleep (``asleep`` is empty) and the full reserve
      applies, as before.
   2. ``budget_mb = (available_host_ram_mb + cache_held_mb) − reserve_mb −
-     safety_margin_mb``. The cache's own footprint is added back because it
-     is reclaimable: a budget measured from ``MemAvailable`` alone is a
+     reserved_for_load_mb − safety_margin_mb``. The cache's own footprint
+     is reclaimable. A budget measured from ``MemAvailable`` alone is a
      budget measured after the cache already spent it, so a full cache
      reports no room, declines to cache anything more, and keeps every byte
      it has. Adding it back asks the question that matters — how much may
@@ -94,6 +94,7 @@ class CachePlan:
     cached_sleepable: list[str]
     skipped_sleepable: list[str]
     asleep: frozenset[str] = frozenset()
+    reserved_for_load_mb: float = 0.0
 
 
 def plan_cache_order(
@@ -102,6 +103,7 @@ def plan_cache_order(
     available_host_ram_mb: float,
     safety_margin_mb: float,
     cache_held_mb: float = 0.0,
+    reserved_for_load_mb: float = 0.0,
     asleep: dict[str, int] | set[str] | frozenset[str] | None = None,
 ) -> CachePlan:
     """Decide which models to pre-cache and in what order.
@@ -116,6 +118,8 @@ def plan_cache_order(
       - ``cache_held_mb``: what the tmpfs cache already holds. Added back
         into the pool because it is reclaimable — see the module docstring.
         Zero reproduces the original from-scratch behaviour.
+      - ``reserved_for_load_mb``: measured RAM needed by incoming lanes and
+        probes above their share of the sleep reserve.
       - ``asleep``: per-model count of lanes asleep right now (a
         ``dict`` of model -> count, or a set/frozenset of model names, each
         counting as one). An asleep lane's RAM is already out of
@@ -158,7 +162,7 @@ def plan_cache_order(
         c.sleeping_host_ram_mb * max(0, c.sleeping_replicas - asleep_counts.get(c.name, 0)) for c in sleepable
     )
     pool_mb = available_host_ram_mb + max(cache_held_mb, 0.0)
-    sleepable_tmpfs_budget_mb = pool_mb - reserved_for_sleep_mb - safety_margin_mb
+    sleepable_tmpfs_budget_mb = pool_mb - reserved_for_sleep_mb - reserved_for_load_mb - safety_margin_mb
 
     # Unsleepable models are always queued — they can't sleep, so they cannot
     # reduce anyone else's sleep capacity by being in the cache (the rule
@@ -184,6 +188,7 @@ def plan_cache_order(
     return CachePlan(
         order=order,
         reserved_for_sleep_mb=reserved_for_sleep_mb,
+        reserved_for_load_mb=reserved_for_load_mb,
         available_host_ram_mb=available_host_ram_mb,
         cache_held_mb=cache_held_mb,
         safety_margin_mb=safety_margin_mb,

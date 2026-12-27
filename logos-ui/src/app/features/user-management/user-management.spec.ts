@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { HttpClient } from '@angular/common/http';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthService } from '../../core/auth/services/auth.service';
 import { User } from '../../core/auth/models/user.model';
@@ -256,8 +256,6 @@ describe('UserManagement dialogs', () => {
     component = fixture.componentInstance;
   });
 
-  afterEach(() => vi.unstubAllGlobals());
-
   it('loads the teams to pick from when the create dialog opens', async () => {
     component.openCreateDialog();
     await vi.waitFor(() => expect(getTeams).toHaveBeenCalled());
@@ -268,17 +266,23 @@ describe('UserManagement dialogs', () => {
     await vi.waitFor(() => expect(getTeams).toHaveBeenCalled());
   });
 
-  it('does not report the keys as copied when the clipboard refuses the write', async () => {
-    const writeText = vi.fn().mockRejectedValue(new Error('denied'));
-    vi.stubGlobal('navigator', { clipboard: { writeText } });
+  it('directs the user to My Workspace without displaying even a legacy key response', () => {
     component.openCreateDialog();
-    component.createResult.set({ username: 'testuser', logos_keys: ['key-one', 'key-two'] } as NonNullable<ReturnType<typeof component.createResult>>);
+    component.createResult.set({
+      ...platformUser({ teams: [{ id: 1, name: 'Example' }] }),
+      logos_keys: ['private-key'],
+    });
     fixture.detectChanges();
-    const button = document.querySelector<HTMLButtonElement>('button.btn-copy')!;
-    button.click();
-    await fixture.whenStable();
-    expect(writeText).toHaveBeenCalledWith('key-one\nkey-two');
-    expect(button.textContent).toContain('Copy failed');
+    expect(document.querySelector('.success-hint')?.textContent).toContain('My Workspace');
+    expect(document.body.textContent).not.toContain('private-key');
+    expect(document.querySelector('button.btn-copy')).toBeNull();
+  });
+
+  it('explains when a user has no team assignment', () => {
+    component.openCreateDialog();
+    component.createResult.set({ ...platformUser(), logos_keys: [] });
+    fixture.detectChanges();
+    expect(document.querySelector('.success-hint')?.textContent).toContain('Assign the user to a team');
   });
 });
 

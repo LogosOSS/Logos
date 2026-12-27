@@ -1087,6 +1087,7 @@ The option is off by default. It applies to current models and models that Logos
 Only models that Logos confirms during a sync with this provider qualify.
 The team privacy setting still applies. The option does not change custom key permissions.
 Clear the option to remove automatic access. Manual model grants and alias grants remain in effect.
+The **Models** tab of the team shows these models in the [**Auto-Allowed Models**](app-admin.md#auto-allowed-models) section, not in the **Team Models** table.
 
 In this example, the team allows all synced models from 2 cloud providers.
 For the third cloud provider, select individual models or aliases in **Models**.

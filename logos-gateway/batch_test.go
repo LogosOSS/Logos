@@ -173,7 +173,9 @@ func TestProviderBatchPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(`INSERT INTO teams(id,name,default_cloud_rpm_limit,default_cloud_tpm_limit) VALUES ($1,'gateway-batch-integration',NULL,NULL)`, id)
+	// An explicit budget: the schema default is 0, which admission enforces
+	// as "exhausted" and would reject every request with HTTP 402.
+	exec(`INSERT INTO teams(id,name,default_cloud_rpm_limit,default_cloud_tpm_limit,default_monthly_budget_micro_cents) VALUES ($1,'gateway-batch-integration',NULL,NULL,100000000)`, id)
 	defer func() {
 		for _, q := range []string{"DELETE FROM batch_objects WHERE provider_id=$1 OR api_key_id=$1", "DELETE FROM log_entry WHERE api_key_id=$1", "DELETE FROM token_prices WHERE provider_id=$1", "DELETE FROM team_model_permissions WHERE team_id=$1", "DELETE FROM team_provider_permissions WHERE team_id=$1", "DELETE FROM api_keys WHERE id=$1", "DELETE FROM model_provider WHERE provider_id=$1", "DELETE FROM providers WHERE id=$1", "DELETE FROM models WHERE id=$1", "DELETE FROM users WHERE id=$1", "DELETE FROM teams WHERE id=$1"} {
 			if _, err := db.Exec(q, id); err != nil {
@@ -412,4 +414,9 @@ func TestProviderBatchPostgres(t *testing.T) {
 	if _, ok := verifyBatchToken(token+"x", "fixture-signing-secret", time.Now()); ok {
 		t.Fatal("tampered token accepted")
 	}
+	t.Run("direct images", func(t *testing.T) {
+		exec("UPDATE api_keys SET is_active=true WHERE id=$1", id)
+		exec("INSERT INTO team_provider_permissions(team_id,provider_id) VALUES($1,$1)", id)
+		checkDirectImageBatches(t, &g, k, policy)
+	})
 }

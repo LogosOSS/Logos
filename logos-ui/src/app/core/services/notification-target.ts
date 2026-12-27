@@ -39,6 +39,18 @@ export function notificationTarget(item: AppNotification) {
       label: 'Review license',
     };
   }
+  if (item.type === 'trust_remote_code_required' || item.type === 'trust_remote_code_update') {
+    const payload = (item.payload ?? {}) as Record<string, unknown>;
+    const provider = identifier(payload['provider_id']);
+    const model = payload['model'];
+    if (provider === null || typeof model !== 'string' || model.trim() === '') return null;
+    // The model page of the worker, where the approval is a switch and a newer commit is offered.
+    return {
+      commands: ['/providers', provider, 'models'],
+      queryParams: { model },
+      label: item.type === 'trust_remote_code_update' ? 'Review newer commit' : 'Review model',
+    };
+  }
   if (isDeploymentNotice(item.type)) {
     const payload = (item.payload && typeof item.payload === 'object' ? item.payload : {}) as Record<string, unknown>;
     const plan = payload['plan_id'];

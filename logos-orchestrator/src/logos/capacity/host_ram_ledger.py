@@ -22,11 +22,34 @@ Semantics of operations:
 from __future__ import annotations
 
 import logging
+import math
 import time
 import uuid
 from dataclasses import dataclass
 
+from logos.sdi.models import ModelProfile
+
 logger = logging.getLogger(__name__)
+
+
+def profile_host_ram_mb(profile: ModelProfile | None, tp: int | None = None) -> float:
+    """Whole-lane awake footprint, falling back to known host-resident shards."""
+
+    def positive(value: object) -> float:
+        return float(value) if isinstance(value, (int, float)) and math.isfinite(value) and value > 0 else 0.0
+
+    measured = positive(getattr(profile, "host_ram_mb", None))
+    runs = getattr(profile, "calibrations_by_tp", None)
+    if "host_ram_mb" in (getattr(profile, "overridden_fields", None) or []):
+        return measured
+    # The worker may have changed TP since calibration. Each row already
+    # covers the complete process tree, including every tensor-parallel rank.
+    tp = tp or getattr(profile, "tensor_parallel_size", None) or 1
+    if isinstance(runs, list):
+        for run in runs:
+            if isinstance(run, dict) and run.get("tp") == tp:
+                measured = max(measured, positive(run.get("host_ram_mb")))
+    return measured or positive(getattr(profile, "host_resident_bytes", None)) / (1024 * 1024)
 
 
 @dataclass

@@ -98,16 +98,59 @@ async def _reply(command: dict) -> None:
         logger.warning("Worker operator reply failed (%s)", type(exc).__name__)
 
 
+async def _remove_retired_volume(name: str) -> None:
+    """Remove a volume that Core retired, together with stopped session containers that still mount it.
+
+    Core queues a volume only once its workspace has no active session, so a stopped container on it is
+    a leftover, for example of a session that another installation ran on this engine. Docker refuses to
+    remove a volume while any container mounts it. A running container is left alone and the removal fails.
+    """
+    try:
+        await docker_engine.remove_volume(name)
+        return
+    except docker_engine.DockerError as exc:
+        if exc.status != 409:
+            raise
+    for container in await docker_engine.containers_using_volume(name):
+        stopped = container.get("State") in ("created", "exited", "dead")
+        if not stopped or (container.get("Labels") or {}).get("logos.agent.managed") != "true":
+            raise RuntimeError("the volume is mounted by a container that is not a stopped session container")
+        await docker_engine.remove_container(container["Id"], force=False)
+    await docker_engine.remove_volume(name)
+
+
+async def _sweep_volumes() -> None:
+    """Go through the whole cleanup queue once.
+
+    Each entry is handled on its own. One that cannot be removed stays queued for the next sweep and does
+    not keep the entries behind it from being removed.
+    """
+    after, failed, reason = 0, 0, ""
+    while True:
+        # A Core that does not know `after` answers with the start of the queue again: no entry is newer.
+        rows = [row for row in await worker_client.post("volumes/pending", {"after": after}) if int(row["id"]) > after]
+        if not rows:
+            break
+        for row in rows:
+            after = int(row["id"])
+            try:
+                names = [row["volume_name"], row["cache_name"]]
+                for name, prefix in zip(names, ("logos_agent_ws_", "logos_agent_cache_")):
+                    if not name.startswith(prefix) or "/" in name:
+                        raise ValueError("Invalid managed volume name")
+                for name in names:
+                    await _remove_retired_volume(name)
+                await worker_client.post(f"volumes/{after}/removed", {})
+            except Exception as exc:
+                failed, reason = failed + 1, reason or type(exc).__name__
+    if failed:
+        logger.warning("Workspace cleanup deferred for %d volume(s) (%s)", failed, reason)
+
+
 async def _cleanup_volumes() -> None:
     while True:
         try:
-            for row in await worker_client.post("volumes/pending", {}):
-                for key, prefix in (("volume_name", "logos_agent_ws_"), ("cache_name", "logos_agent_cache_")):
-                    name = row[key]
-                    if not name.startswith(prefix) or "/" in name:
-                        raise ValueError("Invalid managed volume name")
-                    await docker_engine.remove_volume(name)
-                await worker_client.post(f"volumes/{int(row['id'])}/removed", {})
+            await _sweep_volumes()
         except Exception as exc:
             logger.warning("Workspace cleanup deferred (%s)", type(exc).__name__)
         await asyncio.sleep(30)

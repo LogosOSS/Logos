@@ -10,6 +10,7 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -96,12 +97,13 @@ public class GitHubBuildSource {
 
     /** The latest successful builds of main, newest first. */
     public List<Run> mainRuns() {
-        return runs(BUILD_RUNS + "&event=push&branch=main&per_page=40");
+        return runs(BUILD_RUNS + "&event=push&branch=main&per_page=40", Set.of("push"));
     }
 
     /** The latest successful builds of pull requests, newest first. */
     public List<Run> pullRequestRuns() {
-        return runs(BUILD_RUNS + "&event=pull_request&per_page=100");
+        // Older images of open pull requests were published on pull_request. Read both events in one request.
+        return runs(BUILD_RUNS + "&per_page=100", Set.of("pull_request_target", "pull_request"));
     }
 
     /** A file as it is in a commit or a git tag, or empty if GitHub knows no such file there. */
@@ -119,13 +121,14 @@ public class GitHubBuildSource {
             .filter(status -> !status.isEmpty());
     }
 
-    private List<Run> runs(String path) {
+    private List<Run> runs(String path, Set<String> events) {
         String body = github("application/vnd.github+json", path)
             .orElseThrow(() -> new BuildSourceException("GitHub knows no build workflow of " + REPOSITORY + "."));
         List<Run> found = new ArrayList<>();
         for (JsonNode run : read(body).path("workflow_runs")) {
             // A run of a fork publishes nothing, and neither does a run of Dependabot.
-            if (!REPOSITORY.equalsIgnoreCase(run.path("head_repository").path("full_name").asText())
+            if (!events.contains(run.path("event").asText())
+                    || !REPOSITORY.equalsIgnoreCase(run.path("head_repository").path("full_name").asText())
                     || "dependabot[bot]".equals(run.path("actor").path("login").asText())) {
                 continue;
             }
@@ -134,20 +137,36 @@ public class GitHubBuildSource {
             if (sha.isEmpty() || startedAt == null) {
                 continue;
             }
-            String message = run.path("head_commit").path("message").asText("").strip();
-            String title = message.isEmpty()
-                ? run.path("display_title").asText(sha)
-                : message.lines().findFirst().orElse(sha).strip();
-            Instant committedAt = instant(run.path("head_commit").path("timestamp").asText(""));
-            List<Integer> pullRequests = new ArrayList<>();
-            for (JsonNode pullRequest : run.path("pull_requests")) {
-                if (pullRequest.path("number").canConvertToInt()) {
-                    pullRequests.add(pullRequest.path("number").asInt());
-                }
-            }
-            found.add(new Run(sha, title, committedAt == null ? startedAt : committedAt, startedAt, pullRequests));
+            build(run, sha, startedAt).ifPresent(found::add);
         }
         return found;
+    }
+
+    private static Optional<Run> build(JsonNode run, String sha, Instant startedAt) {
+        List<Integer> pullRequests = new ArrayList<>();
+        for (JsonNode pullRequest : run.path("pull_requests")) {
+            if (pullRequest.path("number").canConvertToInt()) {
+                pullRequests.add(pullRequest.path("number").asInt());
+            }
+        }
+        String displayTitle = run.path("display_title").asText(sha);
+        if ("pull_request_target".equals(run.path("event").asText())) {
+            // The workflow names the run after the exact image it built. The associated PR can have moved on,
+            // and the workflow's base commit is not the source of a PR image.
+            Integer number = ImageTags.build(displayTitle).pullRequest();
+            if (number == null || !pullRequests.contains(number)) {
+                return Optional.empty();
+            }
+            pullRequests = List.of(number);
+            String built = ImageTags.commitHash(displayTitle).orElseThrow();
+            if (!built.equals(sha)) {
+                return Optional.of(new Run(built, "Pull request #" + number, startedAt, startedAt, pullRequests));
+            }
+        }
+        String message = run.path("head_commit").path("message").asText("").strip();
+        String title = message.isEmpty() ? displayTitle : message.lines().findFirst().orElse(sha).strip();
+        Instant committedAt = instant(run.path("head_commit").path("timestamp").asText(""));
+        return Optional.of(new Run(sha, title, committedAt == null ? startedAt : committedAt, startedAt, pullRequests));
     }
 
     /** The answer of GitHub, or empty for "not found". */

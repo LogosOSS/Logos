@@ -8,7 +8,7 @@
     <!-- A recommendation is reviewed by accepting or overriding it; there is no reject action any more.
          A recommendation rejected earlier goes back to pending so the owner can decide it again.
          The rollback restores only the constraint; the rejections themselves are not restored. -->
-    <changeSet id="149-recommendation-review-status-drop-rejected" author="logos">
+    <changeSet id="151-recommendation-review-status-drop-rejected" author="logos">
         <sql><![CDATA[
             UPDATE ai_llm_call_recommendations
             SET review_status = 'pending', confirmed_slo = NULL, confirmed_objective_priority = NULL,

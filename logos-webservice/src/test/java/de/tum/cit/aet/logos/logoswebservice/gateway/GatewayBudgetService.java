@@ -154,7 +154,7 @@ public class GatewayBudgetService {
                     }
                 } else {
                     Long teamLimit = teamMonthlyBudget(key.teamId());
-                    if (teamLimit != null && teamLimit > 0) {
+                    if (teamLimit != null) {
                         long teamUsed = teamDefaultBudgetUsage(key.teamId(), monthStart);
                         if (teamUsed >= teamLimit) {
                             throw new ResponseStatusException(
@@ -165,7 +165,7 @@ public class GatewayBudgetService {
                 }
             } else {
                 Long teamLimit = teamMonthlyBudget(key.teamId());
-                if (teamLimit != null && teamLimit > 0) {
+                if (teamLimit != null) {
                     long teamUsed = teamBudgetUsage(key.teamId(), monthStart);
                     if (teamUsed >= teamLimit) {
                         throw new ResponseStatusException(

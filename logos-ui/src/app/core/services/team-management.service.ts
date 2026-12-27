@@ -20,6 +20,14 @@ export interface PermissionCatalogProvider {
   models: { model_id: number; model_name: string }[];
 }
 
+/** One synced cloud deployment that automatic access adds to the team defaults. */
+export interface AutoAllowedModel {
+  model_id: number;
+  model_name: string;
+  provider_id: number;
+  provider_name: string;
+}
+
 export interface CustomKeyPermissions {
   provider_ids: number[];
   model_ids: number[];
@@ -296,6 +304,11 @@ export class TeamManagementService {
     return firstValueFrom(this.http.get<number[]>(`/api/admin/teams/${teamId}/cloud-model-auto-access`));
   }
 
+  /** Models the team defaults include through **Allow all synced models**, without an individual grant. */
+  getTeamAutoAllowedModels(teamId: number): Promise<AutoAllowedModel[]> {
+    return firstValueFrom(this.http.get<AutoAllowedModel[]>(`/api/admin/teams/${teamId}/auto-allowed-models`));
+  }
+
   setTeamCloudAutoAccess(teamId: number, providerId: number, enabled: boolean): Promise<void> {
     const path = `/api/admin/teams/${teamId}/cloud-model-auto-access/${providerId}`;
     return firstValueFrom(this.http.put<void>(path, { enabled }));
@@ -323,8 +336,8 @@ export class TeamManagementService {
     return firstValueFrom(this.http.get<AdminUser[]>('/api/users'));
   }
 
-  addTeamMember(teamId: number, userId: number, role: 'owner' | 'member'): Promise<void> {
-    const body: Record<string, unknown> = { user_id: userId };
+  addTeamMember(teamId: number, user: number | string, role: 'owner' | 'member'): Promise<void> {
+    const body: Record<string, unknown> = typeof user === 'number' ? { user_id: user } : { email: user.trim() };
     if (role === 'owner') body['is_owner'] = true;
     return firstValueFrom(this.http.post<void>(`/api/teams/${teamId}/members`, body));
   }

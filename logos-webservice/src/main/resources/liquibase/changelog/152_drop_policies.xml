@@ -8,7 +8,7 @@
     <!-- Stored policies are gone: queue priority comes from the SLO tier, and the privacy threshold from the
          request or the gateway default. The column on log_entry always stayed empty in practice.
          The rollback restores the empty structures only; policy rows are not restored. -->
-    <changeSet id="150-drop-policies" author="logos">
+    <changeSet id="152-drop-policies" author="logos">
         <sql><![CDATA[
             ALTER TABLE log_entry DROP COLUMN IF EXISTS policy_id;
             DROP TABLE IF EXISTS policies;

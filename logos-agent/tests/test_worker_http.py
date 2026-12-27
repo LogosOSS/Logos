@@ -154,6 +154,8 @@ async def test_volume_acknowledgement_is_authenticated_before_deletion(worker_ap
     worker_api.execute.return_value = result
     worker_api.scalar.return_value = 1
     assert await worker_client.post("volumes/pending", {}) == [row]
+    assert await worker_client.post("volumes/pending", {"after": 4}) == [row]
+    assert worker_api.execute.await_args.args[1] == {"after": 4}
     worker_api.scalar.return_value = None
     with pytest.raises(httpx.HTTPStatusError) as denied:
         await worker_client.post("volumes/5/removed", {})

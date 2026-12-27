@@ -415,6 +415,35 @@ async def assigned_pull_requests(login: str) -> list[dict[str, Any]]:
     return [item for item in await _assigned(login) if "pull_request" in item]
 
 
+async def who_assigned(number: int, login: str) -> tuple[str, int | None] | None:
+    """The account that most recently assigned ``login`` to an issue.
+
+    Current assignee state says who is assigned, but not who authorized the
+    work.  The timeline supplies that actor and the event identity.  A
+    truncated timeline answers ``None`` because its missing newest events
+    could contain a later, untrusted assignment; a complete timeline with no
+    matching event names no actor instead.
+
+    GitHub represents pull-request assignments in the same issue timeline,
+    so callers use this for both new issues and pull-request handovers.
+    """
+    events, truncated = await _get_all_bounded(f"/repos/{_repo_slug()}/issues/{number}/timeline")
+    if truncated:
+        return None
+    wanted = login.strip().lower()
+    actor = ""
+    event_id: int | None = None
+    for event in events:
+        if not isinstance(event, dict) or event.get("event") != "assigned":
+            continue
+        assignee = str(((event.get("assignee") or {}).get("login")) or "").lower()
+        if assignee != wanted:
+            continue
+        actor = str(((event.get("actor") or {}).get("login")) or "")
+        event_id = event.get("id") if isinstance(event.get("id"), int) else None
+    return actor, event_id
+
+
 async def authored_pull_requests(login: str) -> list[dict[str, Any]]:
     """Open pull requests an account opened.
 

@@ -392,8 +392,9 @@ _pick_request_target_lane()
                    │ (serializes concurrent requests for same model)
                    ├── re-check (another request may have loaded it)
                    └── _cold_load_for_request()
+                         ├── check host RAM before reclaim
                          ├── _ensure_request_capacity() — reclaim VRAM
-                         └── execute load action (timeout = max(caller_timeout, 180s))
+                         └── reserve host RAM and VRAM, then execute the load
 ```
 
 ### Per-model prepare lock
@@ -401,6 +402,23 @@ _pick_request_target_lane()
 `_model_prepare_lock(provider_id, model_name)` at `capacity_planner.py:175` is an `asyncio.Lock` keyed by `(provider_id, model_name)`. Two concurrent requests for the same cold model are serialized: the first triggers the load, the second re-checks after acquiring the lock and finds the lane already loaded.
 
 Two requests for *different* models proceed concurrently — different keys means different locks.
+
+### Host RAM for cold loads
+
+The planner checks host RAM separately from GPU memory. The awake process tree's
+`host_ram_mb` covers the entire lane, including every tensor-parallel rank.
+It uses the highest of the profile's measurement, the measurement for the chosen
+tensor-parallel size and the largest awake copy of the model on the worker.
+An operator override replaces the profile measurements. Before a measurement
+exists, the planner can use the size of known host-resident checkpoint shards.
+When both are unknown, request-time loads and Simple replica checks retain
+their disk-size estimate.
+
+On workers reporting Linux `MemAvailable`, the planner leaves 4 GiB free and
+accounts for concurrent loads and other loads in the same cycle. It rechecks
+at dispatch, including manual loads and restores, and holds the reservation
+through confirmation. Waking a resident lane incurs no new cold-load charge.
+Workers without this telemetry keep their previous GPU placement checks.
 
 ### VRAM reclaim loop
 

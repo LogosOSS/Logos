@@ -65,7 +65,7 @@ def test_the_probe_line_addresses_the_deployment_on_its_operation():
     line = json.loads(probe_line("gpt-41-batch", "chat/completions"))
     assert line["url"] == "/chat/completions"
     assert line["body"]["model"] == "gpt-41-batch"
-    assert probe_line("img", "images/generations") is None
+    assert probe_line("audio", "audio/transcriptions") is None
 
 
 async def test_a_standard_deployment_is_refused_and_the_upload_is_removed():
@@ -167,10 +167,80 @@ async def test_cancellation_and_cleanup_do_not_pass_through_spend_admission(monk
 async def test_an_operation_batch_does_not_run_is_not_batchable_without_a_request():
     seen = []
     async with _client(lambda request: httpx.Response(500), seen) as client:
-        answer, _ = await probe_deployment(PROVIDER, "img", "images/generations", client)
+        answer, _ = await probe_deployment(PROVIDER, "audio", "audio/transcriptions", client)
 
     assert answer is False
     assert seen == []
+
+
+@pytest.mark.parametrize(
+    "result,expected",
+    [
+        ({"status": "in_progress"}, True),
+        ({"status": "validating"}, None),
+        ({"status": "failed", "errors": {"data": [{"code": "unsupported_endpoint"}]}}, False),
+        ({"status": "failed", "error": {"message": "A prompt is required."}}, None),
+        ({"status": "completed", "request_counts": {"failed": 1}}, None),
+        (None, None),
+    ],
+)
+async def test_image_probe_checks_validation_without_submitting_a_prompt(result, expected):
+    seen = []
+
+    def handler(request):
+        if request.method == "POST" and request.url.path.endswith("/files"):
+            line = next(json.loads(line) for line in request.content.splitlines() if line.startswith(b"{"))
+            assert line["url"] == "/images/generations"
+            assert line["body"] == {"model": "image-candidate"}
+            return httpx.Response(200, json={"id": "file-probe"})
+        if request.url.path.endswith("/batches"):
+            assert json.loads(request.content)["endpoint"] == "/images/generations"
+            return httpx.Response(200, json={"id": "batch-probe", "status": "validating"})
+        if request.method == "GET":
+            if result is None:
+                raise httpx.ReadTimeout("no status")
+            return httpx.Response(200, json={"id": "batch-probe", **result})
+        return httpx.Response(200, json={})
+
+    async with _client(handler, seen) as client:
+        answer, _ = await probe_deployment(PROVIDER, "image-candidate", "images/generations", client)
+
+    assert answer is expected
+    assert seen[-3:] == [
+        ("GET", "/openai/v1/batches/batch-probe"),
+        ("POST", "/openai/v1/batches/batch-probe/cancel"),
+        ("DELETE", "/openai/v1/files/file-probe"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "status,body,expected",
+    [
+        (400, SKU_REFUSAL, False),
+        (400, {"error": {"code": "unsupported_batch_endpoint"}}, False),
+        (400, {"error": {"message": "Endpoint /images/generations is not supported."}}, False),
+        (400, {"error": {"message": "The endpoint '/v1/images/generations' is not supported."}}, False),
+        (400, {"error": {"message": "Size is not supported for /images/generations."}}, None),
+        (400, {"error": {"message": "Size is not supported for /images/generations in batch mode."}}, None),
+        (400, {"error": {"message": "Endpoint /images/generations: quality is not supported."}}, None),
+        (400, {"error": {"message": "A prompt is required."}}, None),
+        (429, {"error": {"message": "Quota exceeded."}}, None),
+    ],
+)
+async def test_image_probe_distinguishes_refusal_from_inconclusive_creation(status, body, expected):
+    seen = []
+    async with _client(_upstream(lambda request: httpx.Response(status, json=body)), seen) as client:
+        answer, _ = await probe_deployment(PROVIDER, "image-candidate", "images/generations", client)
+    assert answer is expected
+    assert seen[-1] == ("DELETE", "/openai/v1/files/file-probe")
+
+
+async def test_image_probe_recognizes_an_unsupported_endpoint_during_upload():
+    seen = []
+    async with _client(lambda _: httpx.Response(400, json={"error": {"code": "unsupported_endpoint"}}), seen) as client:
+        answer, _ = await probe_deployment(PROVIDER, "image-candidate", "images/generations", client)
+    assert answer is False
+    assert seen == [("POST", "/openai/v1/files")]
 
 
 def test_a_model_is_probed_again_when_its_deployment_changed_or_the_answer_is_old():
@@ -225,6 +295,30 @@ class _ProbeDB:
     ):
         self.records.append((provider_id, model_id, eligible, batch_deployment))
         self.ids.append(list(batch_deployment_ids or []))
+
+
+async def test_image_sync_replaces_a_local_exclusion_with_a_confirmed_batch_deployment(monkeypatch):
+    db = _ProbeDB()
+    db.get_provider_model_deployments = lambda _: [{"model_id": 25, "model_name": "sample-image"}]
+    db.get_batch_model_support = lambda _: {
+        25: {
+            "source": "probe",
+            "eligible": False,
+            "checked_at": datetime.datetime.now(datetime.timezone.utc),
+            "detail": "image-standard: The Batch API does not run images/generations requests.",
+        }
+    }
+    monkeypatch.setitem(probe_provider.__globals__, "DBManager", lambda: db)
+    raw = [{"id": name, "model": "sample-image"} for name in ("image-standard", "image-batch")]
+    creations = iter(
+        [httpx.Response(200, json={"id": "job", "status": "in_progress"}), httpx.Response(400, json=SKU_REFUSAL)]
+    )
+    async with _client(_upstream(lambda _: next(creations)), []) as client:
+        assert await probe_provider(PROVIDER, raw, client) == 1
+    assert db.records == [(8, 25, True, "image-batch")]
+    assert db.ids == [["image-batch"]]
+    planned = plan_sync(PROVIDER["base_url"], raw, set(db.ids[0]))
+    assert "/deployments/image-standard/images/generations" in planned[0]["endpoint"]
 
 
 async def test_a_model_is_batchable_through_whichever_deployment_accepted(monkeypatch):

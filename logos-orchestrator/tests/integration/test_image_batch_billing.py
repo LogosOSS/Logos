@@ -96,6 +96,27 @@ def image_models(database):
     return provider, chat, image, request, response
 
 
+def test_only_the_settler_reads_provider_pricing_inputs(database, image_models):
+    provider, _, _, _, _ = image_models
+    upstream = "batch-" + uuid4().hex
+    pricing = {"item": {"url": "images/generations", "model": "image-batch", "size": "64x32"}}
+    database.register_batch_object(
+        kind="batch",
+        upstream_id=upstream,
+        provider_id=provider,
+        api_key_id=None,
+        team_id=None,
+        user_id=None,
+        request_metadata={"billing": pricing},
+    )
+    owner = database.get_batch_object("batch", upstream)
+    assert owner["request_metadata"] is None
+    assert database.claim_batch_for_settlement(owner["id"])
+    assert database.get_batch_billing_inputs(owner["id"]) == pricing
+    database.mark_batch_settled(owner["id"])
+    assert database.get_batch_billing_inputs(owner["id"]) is None
+
+
 def test_image_batch_jsonl_settles_both_models_once_and_preserves_unknown_price(database, image_models, monkeypatch):
     from sqlalchemy import text
 
@@ -201,6 +222,7 @@ async def test_locally_run_image_batch_returns_and_books_the_same_price(database
     from importlib import import_module
     from threading import Thread
     from types import SimpleNamespace
+    from unittest.mock import AsyncMock
 
     from sqlalchemy import text
 
@@ -274,7 +296,7 @@ async def test_locally_run_image_batch_returns_and_books_the_same_price(database
         monkeypatch.setattr(main, "_execute_resource_mode", route)
         monkeypatch.setattr(main, "_context_resolver", ContextResolver(), raising=False)
         monkeypatch.setattr(main, "_pipeline", SimpleNamespace(executor=Executor()))
-        monkeypatch.setattr(provider_spend, "_snapshot", provider_spend.SpendSnapshot(frozenset(), float("inf")))
+        monkeypatch.setattr(provider_spend, "check", AsyncMock(return_value=None))
         monkeypatch.setattr(
             main.write_queue, "get_write_queue", lambda: SimpleNamespace(enqueue=lambda f, *a, **k: f(*a, **k))
         )

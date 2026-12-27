@@ -19,6 +19,7 @@ Usage::
         --tensor-parallel-size N \\
         --output /path/to/sharded/dir \\
         [--dtype auto] [--quantization awq] [--trust-remote-code] \\
+        [--revision COMMIT] [--code-revision COMMIT] \\
         [--max-file-size BYTES] [--file-pattern PATTERN]
 
 On success it prints a confirmation line and exits 0; the caller writes the
@@ -38,14 +39,16 @@ _WEIGHT_SUFFIXES = (".bin", ".pt", ".safetensors")
 _REDUNDANT_DIRS = ("original",)
 
 
-def _resolve_local_model_dir(model: str) -> str:
-    """Return a local directory for ``model``, downloading from HF if needed."""
+def _resolve_local_model_dir(model: str, revision: str | None = None) -> str:
+    """Return a local directory for ``model`` at ``revision``, downloading from HF if needed."""
     if Path(model).is_dir():
         return model
     from huggingface_hub import snapshot_download  # noqa: PLC0415
 
     # Respects HF_HOME / HF_TOKEN from the environment, which the caller sets.
-    return snapshot_download(model, token=os.environ.get("HF_TOKEN") or None, ignore_patterns=["original/*"])
+    return snapshot_download(
+        model, revision=revision, token=os.environ.get("HF_TOKEN") or None, ignore_patterns=["original/*"]
+    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -56,6 +59,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dtype", default="auto")
     parser.add_argument("--quantization", default="")
     parser.add_argument("--trust-remote-code", action="store_true")
+    # The commits an admin reviewed; without them the repository would be fetched at its moving default branch.
+    parser.add_argument("--revision", default=None)
+    parser.add_argument("--code-revision", default=None)
     parser.add_argument("--max-file-size", type=int, default=5 * 1024**3)
     parser.add_argument("--file-pattern", default=None)
     return parser.parse_args()
@@ -67,7 +73,7 @@ def main() -> int:
     from vllm import LLM, EngineArgs  # noqa: PLC0415
     from vllm.model_executor.model_loader import ShardedStateLoader  # noqa: PLC0415
 
-    model_path = _resolve_local_model_dir(args.model)
+    model_path = _resolve_local_model_dir(args.model, args.revision)
     if not Path(model_path).is_dir():
         print(
             f"[sharded-convert] model path is not a local directory: {model_path}",
@@ -77,6 +83,7 @@ def main() -> int:
 
     pattern = args.file_pattern or ShardedStateLoader.DEFAULT_PATTERN
 
+    pins = {key: value for key, value in (("revision", args.revision), ("code_revision", args.code_revision)) if value}
     engine_args = EngineArgs(
         model=model_path,
         tensor_parallel_size=args.tensor_parallel_size,
@@ -85,6 +92,7 @@ def main() -> int:
         trust_remote_code=args.trust_remote_code,
         # Match FALLBACK_GMU without requiring the worker package in this interpreter.
         gpu_memory_utilization=0.9,
+        **pins,
     )
 
     # Loads the full checkpoint across ``tensor_parallel_size`` ranks on GPU.

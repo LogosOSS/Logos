@@ -187,7 +187,95 @@
       </div>
     }
 
-    @if (unsupported() && !editing()) {
+    @if (remoteCodeRequired()) {
+      <div class="banner banner--approval" role="status">
+        <div>
+          <b>Custom model code needs your approval</b>
+          <p class="approval-text">
+            This model requires <code>--trust-remote-code</code>. Allowing it pins the model to the commit you reviewed,
+            so later changes of the repository need a new approval.
+          </p>
+          <p class="approval-text">
+            Commit:
+            @if (reviewedCommit(); as commit) {
+              <a class="commit-link" [href]="reviewedCommitUrl()" target="_blank" rel="noopener noreferrer">
+                <code>{{ commit }}</code>
+              </a>
+            } @else if (commitLookupFailed()) {
+              The Hub did not answer for this repository. Open its
+              <a class="commit-link" [href]="commitsUrl()" target="_blank" rel="noopener noreferrer">commits</a>, review the code and paste the
+              full 40-character commit hash.
+            } @else {
+              Looking up the newest commit …
+            }
+          </p>
+          @if (!remoteCodeAllowed() && commitLookupFailed()) {
+            <input
+              class="approval-commit"
+              type="text"
+              aria-label="Commit hash to approve"
+              placeholder="Full commit hash"
+              autocomplete="off"
+              spellcheck="false"
+              [value]="commitInput()"
+              [disabled]="!canEditSettings() || saving()"
+              (input)="commitInput.set($any($event.target).value)"
+            />
+          }
+          <div class="approval-row">
+            <label class="approval">
+              <input
+                type="checkbox"
+                role="switch"
+                [checked]="remoteCodeAllowed()"
+                [disabled]="!canEditSettings() || saving() || !canAllowRemoteCode()"
+                (change)="setRemoteCode($any($event.target).checked)"
+              />
+              <span class="approval-label">Allow custom code for this model</span>
+            </label>
+          </div>
+        </div>
+      </div>
+    }
+
+    @if (newerCommit(); as newer) {
+      <div class="banner banner--approval" role="status">
+        <div>
+          <b>A newer commit of this model is available</b>
+          <p class="approval-text">
+            This model runs custom code pinned to commit
+            <a class="commit-link" [href]="'https://huggingface.co/' + modelName() + '/commit/' + approvedCommit()" target="_blank" rel="noopener noreferrer"><code>{{ approvedCommit() }}</code></a>.
+            The repository has moved on to
+            <a class="commit-link" [href]="'https://huggingface.co/' + modelName() + '/commit/' + newer" target="_blank" rel="noopener noreferrer"><code>{{ newer }}</code></a>
+            (<a class="commit-link" [href]="newerCommitUrl()" target="_blank" rel="noopener noreferrer">changes</a>).
+            It is not loaded unless you review its code and approve it; until then the pinned commit stays in use.
+          </p>
+          <div class="approval-row">
+            <button
+              type="button"
+              class="btn-primary"
+              [disabled]="!canEditSettings() || saving() || rejecting() || newerCommitPinned()"
+              (click)="approveNewerCommit()"
+            >
+              {{ newerCommitPinned() ? 'Save the settings to apply it' : 'Approve new commit' }}
+            </button>
+            <button
+              type="button"
+              class="btn-secondary"
+              [disabled]="saving() || rejecting() || newerCommitPinned()"
+              (click)="rejectNewerCommit()"
+            >
+              Reject new commit
+            </button>
+          </div>
+          @if (rejectError(); as problem) {
+            <p class="approval-text" role="alert">{{ problem }}</p>
+          }
+        </div>
+      </div>
+    }
+
+    @if (unsupported() && !editing() && !remoteCodeRequired()) {
       <div class="banner banner--err" role="status">
         <i class="pi pi-times-circle" aria-hidden="true"></i>
         <div>
@@ -336,7 +424,19 @@
                   </ul>
                 }
                 @if (lane.view.differs) {
-                  <p class="lane-note"><b>Saving does not change a running lane.</b> It uses the values it started with until it restarts.</p>
+                  <p class="lane-note"><b>Saving a config does not change a running lane.</b> It uses the values it started with until it restarts.</p>
+                  @if (lane.view.id; as laneId) {
+                    <button
+                      type="button"
+                      class="btn-secondary lane-action"
+                      [disabled]="!workerOnline() || reloadingLane() !== null || editing()"
+                      [attr.aria-busy]="reloadingLane() === laneId"
+                      (click)="reloadAsk.set(laneId)"
+                    >
+                      <i class="pi" [class.pi-refresh]="reloadingLane() !== laneId" [class.pi-spinner]="reloadingLane() === laneId" [class.pi-spin]="reloadingLane() === laneId" aria-hidden="true"></i>
+                      {{ reloadingLane() === laneId ? 'Restarting…' : 'Restart with config' }}
+                    </button>
+                  }
                 }
               </details>
             }
@@ -882,6 +982,16 @@
   confirmLabel="Retry calibration"
   [danger]="false"
   (confirmed)="retryCalibration()"
+/>
+
+<app-modal-confirm
+  [visible]="reloadAsk() !== null"
+  (visibleChange)="$event || reloadAsk.set(null)"
+  title="Restart this lane with the configuration?"
+  message="The lane restarts with the saved configuration and keeps its GPUs and lock. It takes no new requests meanwhile, waits up to 30 seconds for running requests to finish, and is not restarted if they do not. The model is unavailable on it until the start has finished."
+  icon="pi-refresh"
+  confirmLabel="Restart lane"
+  (confirmed)="reloadLane()"
 />
 
 <app-modal-confirm

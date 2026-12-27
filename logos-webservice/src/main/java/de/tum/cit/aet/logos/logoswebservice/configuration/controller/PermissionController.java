@@ -190,6 +190,15 @@ public class PermissionController {
 
     public record CloudAutoAccessRequest(Boolean enabled) {}
 
+    @GetMapping("/teams/{teamId}/auto-allowed-models")
+    @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
+    public ResponseEntity<?> getTeamAutoAllowedModels(
+            @PathVariable Integer teamId,
+            @RequestAttribute("authContext") AuthContext auth) {
+        enforceTeamAccess(teamId, auth);
+        return ResponseEntity.ok(permissionService.getTeamAutoAllowedModels(teamId));
+    }
+
     /**
      * One-click repair from the model access page: atomically adds a single
      * team-provider grant without replacing the team's other grants.

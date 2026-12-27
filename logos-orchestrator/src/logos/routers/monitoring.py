@@ -2,6 +2,7 @@
 
 import hmac
 import logging
+import os
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -41,9 +42,9 @@ async def health(request: Request):
 
     This endpoint stays a lean liveness signal: it is public (its own Traefik
     router on the secure entrypoint, and liveness probes call it), so it
-    carries counts only — no model catalogue, provider names or errors. The
-    per-model view applications need lives on the secret-gated
-    /internal/model_health endpoint instead.
+    includes the build version but omits the model catalogue, provider
+    names and errors. The per-model view applications need lives on the
+    secret-gated /internal/model_health endpoint instead.
 
     It is also reachable without any credential, and every call runs the
     database query and the gateway call below, so it is rate limited per
@@ -113,6 +114,8 @@ async def health(request: Request):
     healthy = local_ok and (cloud == "UP" or not cloud_configured)
     serving = local_ok or cloud in ("UP", "DEGRADED")
     payload = {"status": "UP" if healthy else "DEGRADED" if serving else "DOWN", **payload}
+    if version := os.getenv("LOGOS_VERSION"):
+        payload["version"] = version
     if details:
         payload["detail"] = " ".join(details)
     return JSONResponse(status_code=200 if healthy else 503, content=payload)

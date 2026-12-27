@@ -481,6 +481,22 @@ public class PermissionService {
         return teamProviderRepo.findCloudAutoAccess(teamId).stream().filter(allowed::contains).toList();
     }
 
+    /**
+     * The synced cloud deployments that the team defaults include through
+     * automatic access, each with the provider that supplies it. Individual
+     * model grants and alias grants are not part of this list.
+     */
+    public List<Map<String, Object>> getTeamAutoAllowedModels(int teamId) {
+        return teamProviderRepo.findAutoAllowedModels(teamId).stream().map(row -> {
+            Map<String, Object> model = new LinkedHashMap<>();
+            model.put("model_id", row.getModelId());
+            model.put("model_name", row.getModelName());
+            model.put("provider_id", row.getProviderId());
+            model.put("provider_name", row.getProviderName());
+            return model;
+        }).toList();
+    }
+
     @Transactional
     public void setTeamCloudAutoAccess(int teamId, int providerId, boolean enabled) {
         teamProviderRepo.lockTeamProviderPermissions(teamProviderPermsLockKey(teamId));

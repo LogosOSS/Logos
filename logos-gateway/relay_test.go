@@ -182,6 +182,7 @@ func TestNativeProviderUsageAndDisconnectEstimate(t *testing.T) {
 func TestLimitedResponseCaptureAndBillingPrivacy(t *testing.T) {
 	g := new(Gateway)
 	jsonBody := []byte(`{"usage":{"input_tokens":2},"value":"secret"}`)
+	largeJSON := []byte(`{"value":"` + strings.Repeat("x", jsonCaptureLimit) + `","usage":{"input_tokens":2}}`)
 	for _, tc := range []struct {
 		name        string
 		body        []byte
@@ -192,7 +193,7 @@ func TestLimitedResponseCaptureAndBillingPrivacy(t *testing.T) {
 	}{
 		{"billing", jsonBody, false, false, false, true},
 		{"full", jsonBody, true, false, true, true},
-		{"large", bytes.Repeat([]byte("x"), jsonCaptureLimit+2), true, false, false, false},
+		{"large", largeJSON, true, false, false, true},
 		{"wrong-content-type", jsonBody, true, true, true, true},
 		{"binary", []byte{0, 2, 254, 1}, false, true, false, false},
 	} {
@@ -217,6 +218,85 @@ func TestLimitedResponseCaptureAndBillingPrivacy(t *testing.T) {
 				t.Errorf("usage %v", c.counts)
 			}
 		})
+	}
+}
+
+func TestLargeJSONReportedUsage(t *testing.T) {
+	padding := strings.Repeat("x", jsonCaptureLimit)
+	embedding := strings.Repeat("0,", jsonCaptureLimit/2) + "0"
+	stub := new(priceStub)
+	db := sql.OpenDB(stub)
+	defer db.Close()
+	g := &Gateway{db: db}
+	for _, tc := range []struct {
+		name    string
+		body    []byte
+		counts  usage
+		nothing bool
+	}{
+		{"embedding input only", []byte(`{"data":[{"embedding":[` + embedding + `]}],"\u0075sage":{"input_tokens":7}}`), usage{"prompt_tokens": 7}, false},
+		{"nested response usage", []byte(`{"response":{"padding":"` + padding + `","usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":5}}}`), usage{"prompt_tokens": 11, "completion_tokens": 5}, false},
+		{"measured zero", []byte(`{"usage":{"total_tokens":0},"padding":"` + padding + `"}`), usage{}, true},
+		{"unmetered embedding", []byte(`{"data":[{"embedding":[` + embedding + `]}]}`), usage{}, false},
+		{"unrelated nested usage", []byte(`{"data":[{"usage":{"input_tokens":5}}],"padding":"` + padding + `"}`), usage{}, false},
+		{"truncated response", []byte(`{"usage":{"total_tokens":5},"padding":"` + padding + `"`), usage{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c := capture{tokenOperation: true}
+			rd := readUpstream(t.Context(), bytes.NewReader(tc.body))
+			if err := g.relayJSON(t.Context(), w, deployment{}, rd, &c, &timing{}, true); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(w.Body.Bytes(), tc.body) || c.responseBody != nil {
+				t.Fatalf("wire body changed or private body retained: wire=%d capture=%d", w.Body.Len(), len(c.responseBody))
+			}
+			if !reflect.DeepEqual(ledgerCounts(c), tc.counts) || c.nothing != tc.nothing {
+				t.Fatalf("usage %v, measured zero %v", c.counts, c.nothing)
+			}
+			if len(stub.calls) != 0 {
+				t.Fatal("passthrough response triggered an extra price lookup")
+			}
+		})
+	}
+}
+
+func TestBillingProjectionAcrossChunks(t *testing.T) {
+	input := []byte(` {
+		"service_tier" : "flex", "duration": 12.5,
+		"response":{"output":[{"text":"ignore \"usage\""}],
+		"usage":{"input_tokens":8,"input_tokens_details":{"cached_tokens":3}}}
+	} `)
+	for _, size := range []int{1, 17, len(input)} {
+		var projection billingJSONProjection
+		for i := 0; i < len(input); i += size {
+			_, _ = projection.Write(input[i:min(i+size, len(input))])
+		}
+		root := objectOf(projection.projected())
+		response := objectOf(root["response"])
+		counts := normalize(objectOf(response["usage"]))
+		if len(root) != 3 || textOf(root["service_tier"]) != "flex" || string(root["duration"]) != "12.5" ||
+			len(response) != 1 || counts["prompt_tokens"] != 8 || counts["prompt_cached_tokens"] != 3 {
+			t.Fatalf("chunk size %d: unexpected projection %s", size, projection.projected())
+		}
+	}
+}
+
+func TestBillingProjectionBounds(t *testing.T) {
+	var projection billingJSONProjection
+	longKey := strings.Repeat("x", projectedJSONKeyLimit+1)
+	longError := strings.Repeat("x", projectionFieldLimit("error")+1)
+	_, _ = fmt.Fprintf(&projection, `{%q:1,"error":%q,"usage":{"input_tokens":9}}`, longKey, longError)
+	root := objectOf(projection.projected())
+	if len(root) != 1 || string(root["usage"]) != `{"input_tokens":9}` {
+		t.Fatal("oversized metadata must not prevent capture of later usage")
+	}
+	for _, raw := range []string{`[{"usage":{"input_tokens":9}}]`, `{"usage":{"input_tokens":9}}{}`, `{"usage":null]`} {
+		var invalid billingJSONProjection
+		_, _ = io.WriteString(&invalid, raw)
+		if invalid.projected() != nil {
+			t.Fatalf("accepted invalid billing envelope %s", raw)
+		}
 	}
 }
 

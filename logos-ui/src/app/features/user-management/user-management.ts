@@ -20,7 +20,6 @@ import { DataTableComponent } from '../../shared/components/data-table/data-tabl
 import { ModalFormComponent } from '../../shared/components/modal/modal-form/modal-form';
 import { ModalConfirmComponent } from '../../shared/components/modal/modal-confirm/modal-confirm';
 import { ErrorMessageComponent } from '../../shared/components/error-message/error-message';
-import { CopyButton } from '../../shared/components/copy-button/copy-button';
 
 const EMPTY_CREATE = { prename: '', name: '', email: '', role: 'app_developer' as UserRole };
 const EMPTY_EDIT = { prename: '', name: '', email: '' };
@@ -29,7 +28,6 @@ const EMPTY_EDIT = { prename: '', name: '', email: '' };
   selector: 'app-user-management',
   standalone: true,
   imports: [
-    CopyButton,
     FormsModule,
     RoleBadgeComponent,
     IconTileComponent,

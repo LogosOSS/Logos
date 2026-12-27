@@ -12,7 +12,7 @@ import (
 )
 
 func TestBatchOutputMetersReportedWork(t *testing.T) {
-	input := map[string]batchRequestUsage{"ok": {model: "model-large"}, "bad": {model: "model"}}
+	input := map[string]batchRequestUsage{"ok": {Model: "model-large"}, "bad": {Model: "model"}}
 	models := batchModels{primary: map[string]int{"model": 10, "model-large": 11}}
 	line := []byte(`{"custom_id":"ok","response":{"status_code":200,"body":{"model":"model-large-preview","output":[{"type":"message","content":[{"text":"🙌é"},{"content":["!" ]}]},{"type":"web_search_call","action":{"queries":["a","b"]}},{"type":"web_search"}],"pages":[{},{}],"usage":{"input_tokens":18,"output_tokens":4,"contentPolicyUnits":2,"wordPolicyUnits":0,"topicPolicyUnits":-1}}}}`)
 	r, ok := batchOutputLine(line, 7, 93, models, input)
@@ -103,6 +103,40 @@ func TestBatchSettlementRetriesUnreadableOutputOnce(t *testing.T) {
 	 FROM log_entry WHERE request_id LIKE $1 AND cost_finalized AND service_tier='batch'`, prefix).Scan(&total, &success, &failed, &models)
 	if err != nil || total != 501 || success != 500 || failed != 1 || models != 501 {
 		t.Fatalf("chunked retry produced %d rows, %d successful, %d failed, %d with model: %v", total, success, failed, models, err)
+	}
+}
+
+func TestLegacyTextSettlementSurvivesDeletedInput(t *testing.T) {
+	g := Gateway{db: queueTestDatabase(t)}
+	ctx := t.Context()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/files/output/content" {
+			fmt.Fprintln(w, `{"custom_id":"text","response":{"status_code":200,"body":{"model":"bench-cloud-model","usage":{"input_tokens":3}}}}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	g.client = *srv.Client()
+	b := batchOwner{kind: "batch", upstream: queueID("legacy"), key: 501, team: 501, provider: 501, inputFile: "deleted"}
+	if err := g.registerMinted(ctx, b, "completed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.db.QueryRowContext(ctx, "SELECT id FROM batch_objects WHERE upstream_id=$1", b.upstream).Scan(&b.id); err != nil {
+		t.Fatal(err)
+	}
+	rid := fmt.Sprintf("batch-%d-text", b.id)
+	t.Cleanup(func() {
+		if _, err := g.db.Exec("DELETE FROM log_entry WHERE request_id=$1", rid); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := g.settleBatch(ctx, batchProvider{id: 501, base: srv.URL}, b, parseObject([]byte(`{"output_file_id":"output"}`))); err != nil {
+		t.Fatal(err)
+	}
+	var model int
+	if err := g.db.QueryRowContext(ctx, "SELECT model_id FROM log_entry WHERE request_id=$1 AND cost_finalized", rid).Scan(&model); err != nil || model != 501 {
+		t.Fatalf("legacy output model=%d, err=%v", model, err)
 	}
 }
 

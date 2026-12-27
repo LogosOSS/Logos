@@ -10,7 +10,7 @@ import math
 import os
 from dataclasses import dataclass
 
-import httpx
+import httpx2
 
 logger = logging.getLogger(__name__)
 
@@ -51,8 +51,9 @@ class HfReachability:
     checked_at: str
 
 
-def _new_client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(timeout=_TIMEOUT_S)
+def _new_client() -> httpx2.AsyncClient:
+    # Hub 2 translates access errors only for responses from httpx2.
+    return httpx2.AsyncClient(timeout=_TIMEOUT_S)
 
 
 async def _check(hf_repo_id: str, token: str | None) -> tuple[str, str | None, str | None]:
@@ -84,7 +85,7 @@ async def _check(hf_repo_id: str, token: str | None) -> tuple[str, str | None, s
             REASON_MODEL_NOT_FOUND_OR_UNAUTHORIZED,
             "Repository does not exist or is not visible to the configured HF_TOKEN.",
         )
-    except httpx.TimeoutException:
+    except httpx2.TimeoutException:
         return STATUS_UNKNOWN, None, f"Hugging Face Hub did not answer within {_TIMEOUT_S:g}s."
     except Exception:  # noqa: BLE001
         # Library/network errors can name internal hosts or proxies; log only.

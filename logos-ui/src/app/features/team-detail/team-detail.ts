@@ -178,7 +178,7 @@ export class TeamDetail implements OnInit {
     }
   }
 
-  applyPublicStats(settings: Pick<TeamDetailModel, 'show_on_public_stats' | 'public_category'>): void {
+  applySettings(settings: Partial<TeamDetailModel>): void {
     this.team.update((team) => team ? { ...team, ...settings } : team);
   }
 

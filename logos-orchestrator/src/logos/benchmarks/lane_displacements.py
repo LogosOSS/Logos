@@ -77,6 +77,21 @@ def forget(provider_id: int, lane_id: str | None = None) -> int:
         return result.rowcount
 
 
+def forget_model(model_name: str) -> list[tuple[int, str]]:
+    """Drop every journaled lane of a model that left the catalog; returns the (worker, lane) pairs."""
+    with DBManager() as db:
+        result = db.session.execute(
+            text(
+                "DELETE FROM lane_displacements WHERE model_name = :model OR lane_config->>'model' = :model "
+                "RETURNING provider_id, lane_id"
+            ),
+            {"model": model_name},
+        )
+        gone = [(int(row.provider_id), str(row.lane_id)) for row in result]
+        db.session.commit()
+        return gone
+
+
 def mark_failed(provider_id: int, lane_id: str, delay_s: float) -> None:
     """Count a failed attempt; the next is due after ``delay_s``."""
     with DBManager() as db:

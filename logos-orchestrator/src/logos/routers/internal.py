@@ -6,6 +6,7 @@ import hmac
 import json
 import logging
 import secrets
+import time
 from dataclasses import asdict
 from typing import Any, Dict, List
 
@@ -69,11 +70,13 @@ from logos.dbutils.dbrequest import (
     InternalNodeSettingsReplaceRequest,
     InternalReleaseCalibrationClaimRequest,
     InternalReleaseRecoveryRequest,
+    InternalRestartLaneRequest,
     InternalRetryCalibrationRequest,
     InternalSleepLaneRequest,
     InternalStopCalibrationRequest,
     InternalWakeLaneRequest,
     LaneLockChangedRequest,
+    ModelDeletedRequest,
     RefreshPipelineRequest,
     ReleaseNodeMaintenanceRequest,
 )
@@ -107,14 +110,11 @@ from logos.model_profile_store import effective_profile
 from logos.model_profile_sync import ProfileDeliveryError, profile_sync
 from logos.node_config import SYNC_NODE_CONFIG_ACTION, VALIDATE_NODE_CONFIG_ACTION
 from logos.node_config_insights import benchmark_view, build_insights
+from logos.notifications import resolve_notifications
 from logos.request_content import sanitized_payload_for_logging
-from logos.routers.logosnode import (
-    _load_node_config,
-    _load_node_settings,
-    clear_unsupported_in_db,
-    save_node_config,
-    save_node_settings,
-)
+from logos.routers.logosnode import _load_node_config, _load_node_settings
+from logos.routers.logosnode import _push_node_config as push_node_config
+from logos.routers.logosnode import clear_unsupported_in_db, save_node_config, save_node_settings
 
 logger = logging.getLogger("LogosLogger")
 
@@ -238,6 +238,104 @@ async def internal_lane_lock_changed(data: LaneLockChangedRequest, request: Requ
     else:
         _main._capacity_planner.apply_lane_lock(data.provider_id, data.lane_id, data.locked, data.revision)
     return {"status": "ok"}
+
+
+@router.post("/internal/model_deleted", tags=["admin"])
+async def internal_model_deleted(data: ModelDeletedRequest, request: Request):
+    """Take a model that left the catalog out of every node's list, and tell the workers.
+
+    Called by the application server after it committed the deletion. The stored configuration and profiles of
+    the name go, and each affected worker is sent the shorter list and the emptied profile.
+    """
+    _require_internal_secret(request, disabled_detail="Internal model deletion endpoint disabled")
+    name = data.model_name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="model_name is required")
+
+    def _forget() -> tuple[list[int], dict[int, list[str]]]:
+        with DBManager() as db:
+            result = db.forget_deleted_model(name)
+            db.session.commit()
+            return result
+
+    def _forget_restore_records() -> dict[tuple[int, str], dict]:
+        with DBManager() as db:
+            changed = db.forget_model_restore_records(name)
+            db.session.commit()
+            return changed
+
+    configured, reset = await asyncio.to_thread(_forget)
+    # Saved lanes, the calibration journal and the intended lane set must not bring the model back, also on a
+    # worker with no live lane.
+    planner = _main._capacity_planner
+    if planner is not None:
+        # With the restore records held, no writer can store a record it prepared before the deletion.
+        async with planner.restore_records_held():
+            planner.forget_restore_records(await asyncio.to_thread(_forget_restore_records))
+    coordinator = _main._maintenance_coordinator
+    if coordinator is not None and getattr(coordinator, "lane_restore", None) is not None:
+        await asyncio.to_thread(coordinator.lane_restore.forget_model, name)
+    if _main._logosnode_registry is not None:
+        _main._logosnode_registry.forget_desired_lanes_of_model(name)
+    for provider_id, models in reset.items():
+        for model in models:
+            profile_sync.write_cache.forget(provider_id, model)
+            profile_sync.recorded_calibrations.pop((provider_id, model), None)
+        if models:
+            await profile_sync.push_profiles(provider_id, models)
+    for provider_id in configured:
+        await push_node_config(provider_id)
+    # Nobody can approve a model that is gone: its open notices are done for every admin.
+    for provider_id in sorted(set(configured) | set(reset)):
+        await resolve_notifications("trust_remote_code_required", {"model": name, "provider_id": provider_id})
+    await resolve_notifications("trust_remote_code_update", {"model": name})
+    stopped = await _stop_model_lanes(name)
+    logger.info(
+        "Model %s left the catalog: configuration of %d node(s) updated, %d lane(s) stopped",
+        name,
+        len(configured),
+        stopped,
+    )
+    return {"status": "ok", "nodes": configured}
+
+
+async def _stop_model_lanes(model_name: str) -> int:
+    """Unload every lane that serves the model, on every connected worker; returns how many were stopped.
+
+    A worker that takes the shorter configuration does not stop a running lane, which would keep its GPUs. The
+    deletion is committed already, so a lane that cannot be stopped is logged and the others go on.
+    """
+    registry = _main._logosnode_registry
+    if registry is None:
+        return 0
+    stopped = 0
+    for provider_id in registry.active_provider_ids():
+        snapshot = registry.peek_runtime_snapshot(provider_id)
+        lanes = ((snapshot or {}).get("runtime") or {}).get("lanes") or []
+        for lane in lanes:
+            if not isinstance(lane, dict) or str(lane.get("model") or "").strip() != model_name:
+                continue
+            lane_id = str(lane.get("lane_id") or "")
+            if not lane_id:
+                continue
+            try:
+                result = await _delete_lane(provider_id, lane_id, expected_model=model_name)
+            except Exception:  # noqa: BLE001 - the deletion is committed; one lane must not stop the others
+                logger.warning(
+                    "Lane %s of deleted model %s on worker %s was not stopped",
+                    lane_id,
+                    model_name,
+                    provider_id,
+                    exc_info=True,
+                )
+                continue
+            if getattr(result, "status_code", 200) >= 400:
+                logger.warning(
+                    "Lane %s of deleted model %s on worker %s was not stopped", lane_id, model_name, provider_id
+                )
+            else:
+                stopped += 1
+    return stopped
 
 
 @router.post("/internal/refresh_pipeline", tags=["admin"])
@@ -1469,20 +1567,29 @@ async def internal_release_recovery(data: InternalReleaseRecoveryRequest, reques
 async def internal_logosnode_delete_lane(data: InternalDeleteLaneRequest, request: Request):
     """Unload a lane on a worker, called by Spring after JWT validation."""
     _require_internal_secret(request)
+    return await _delete_lane(data.provider_id, data.lane_id)
+
+
+async def _delete_lane(provider_id: int, lane_id: str, expected_model: str | None = None):
+    """Unload a lane on purpose: it leaves the restore records, and a locked lane does not come back.
+
+    With ``expected_model`` the worker unloads the lane only while it still serves that model: a lane reconfigured
+    to another model after the caller looked is left alone.
+    """
     attempt = None
     if _main._capacity_planner is not None:
         # An operator unloads on purpose: a locked lane must not come back.
         try:
-            attempt = await _main._capacity_planner.forget_restored_lane(data.provider_id, data.lane_id)
+            attempt = await _main._capacity_planner.forget_restored_lane(provider_id, lane_id)
         except RestoreRecordError as exc:
             return admin_error_response(503, str(exc))
     dispatched = []
     planner = _main._capacity_planner
     try:
         result = await _dispatch_logosnode_command(
-            provider_id=data.provider_id,
+            provider_id=provider_id,
             action="delete_lane",
-            params={"lane_id": data.lane_id},
+            params={"lane_id": lane_id, **({"expected_model": expected_model} if expected_model else {})},
             on_dispatched=dispatched.append,
         )
     except BaseException:
@@ -1490,17 +1597,13 @@ async def internal_logosnode_delete_lane(data: InternalDeleteLaneRequest, reques
         # live lane would stay out of the restore records.
         if planner is not None and attempt is not None:
             await asyncio.shield(
-                planner.settle_unload_attempt(
-                    data.provider_id, data.lane_id, attempt, dispatched[0] if dispatched else None
-                )
+                planner.settle_unload_attempt(provider_id, lane_id, attempt, dispatched[0] if dispatched else None)
             )
         raise
     # Not unloaded, or not known yet: one never sent records the lane again,
     # a sent one is decided by its answer, also a late one.
     if planner is not None and attempt is not None and getattr(result, "status_code", 200) >= 400:
-        await planner.settle_unload_attempt(
-            data.provider_id, data.lane_id, attempt, dispatched[0] if dispatched else None
-        )
+        await planner.settle_unload_attempt(provider_id, lane_id, attempt, dispatched[0] if dispatched else None)
     return result
 
 
@@ -1652,6 +1755,130 @@ async def internal_logosnode_sleep_lane(data: InternalSleepLaneRequest, request:
         action="sleep_lane",
         params={"lane_id": data.lane_id, "level": 1, "mode": "wait"},
     )
+
+
+# A restart answers within this budget; a longer start goes on in the background.
+_LANE_RESTART_ANSWER_S = 100.0
+# How long a lane taken out of the rotation may take to finish its requests.
+_LANE_RESTART_IDLE_WAIT_S = 30.0
+_LANE_RESTART_COMMAND_S = 900
+_restarting_lanes: set[tuple[int, str]] = set()
+
+
+def _snapshot_lane(provider_id: int, lane_id: str) -> dict | None:
+    snap = _main._logosnode_registry.peek_runtime_snapshot(provider_id)
+    lanes = ((snap or {}).get("runtime") or {}).get("lanes") or []
+    return next((item for item in lanes if isinstance(item, dict) and str(item.get("lane_id", "")) == lane_id), None)
+
+
+_BENCHMARK_RESERVED = "Worker is reserved for benchmarks. The lane was not restarted."
+
+
+async def _restart_lane_from_config(provider_id: int, lane_id: str) -> dict:
+    """Take the lane out of the rotation, wait until it is idle, and restart it from the node config.
+
+    The planner's hold and the restart marker last until the worker has answered, also when the caller stopped
+    waiting: a command that timed out here goes on restarting on the worker, and another restart or a request
+    must not meet the lane meanwhile.
+    """
+    planner = _main._capacity_planner
+    dispatched: list[asyncio.Future] = []
+    planner._hold_lane_cold(provider_id, lane_id)
+
+    def unmark() -> None:
+        _restarting_lanes.discard((provider_id, lane_id))
+
+    try:
+        deadline = time.monotonic() + _LANE_RESTART_IDLE_WAIT_S
+        while True:
+            lane = _snapshot_lane(provider_id, lane_id)
+            if lane is None:
+                raise HTTPException(status_code=404, detail=f"Lane '{lane_id}' not found on this worker")
+            busy = int(lane.get("active_requests", 0) or 0)
+            if busy == 0:
+                break
+            if time.monotonic() >= deadline:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Lane '{lane_id}' still serves {busy} request(s). It was not restarted.",
+                )
+            await asyncio.sleep(1.0)
+        # A benchmark may have reserved the worker while the lane drained.
+        if benchmark_reservations.provider_owner(provider_id) is not None:
+            raise HTTPException(status_code=409, detail=_BENCHMARK_RESERVED)
+        try:
+            return await _main._logosnode_registry.send_command(
+                provider_id,
+                action="reconfigure_lane",
+                params={
+                    "lane_id": lane_id,
+                    "updates": {},
+                    "require_idle": True,
+                    "force_restart": True,
+                    "from_node_config": True,
+                },
+                timeout_seconds=_LANE_RESTART_COMMAND_S,
+                on_dispatched=dispatched.append,
+            )
+        except LogosNodeOfflineError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except LogosNodeCommandError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+    finally:
+        # The guards go once the worker has answered (also a late answer, after the caller stopped waiting) and a
+        # runtime status shows the outcome: a replacement that failed may have removed the lane, which the cached
+        # status still advertises until then.
+        settling = planner.release_lane_after_command(provider_id, lane_id, dispatched[0] if dispatched else None)
+        if settling is None:
+            unmark()
+        else:
+            settling.add_done_callback(lambda _task: unmark())
+
+
+@router.post("/internal/logosnode/lanes/restart", tags=["admin"])
+async def internal_logosnode_restart_lane(data: InternalRestartLaneRequest, request: Request):
+    """Restart a lane in place from the stored node configuration, called by Spring after JWT validation.
+
+    The lane keeps its id, GPUs, lock and place in the planner's records.
+    Everything that makes a restart wrong is refused before the lane is
+    touched: a benchmark reservation, a calibration, a cordoned worker or a
+    lane that does not drain. A start that takes longer than the answer
+    budget is answered 202 and finishes in the background.
+    """
+    _require_internal_secret(request)
+    registry = _main._logosnode_registry
+    snap = registry.peek_runtime_snapshot(data.provider_id)
+    if snap is None:
+        return admin_error_response(503, "Worker not connected")
+    if not snap.get("first_status_received"):
+        return admin_error_response(503, "Worker has not sent its first status yet")
+    if _snapshot_lane(data.provider_id, data.lane_id) is None:
+        return admin_error_response(404, f"Lane '{data.lane_id}' not found on this worker")
+    if _main._capacity_planner is None:
+        raise HTTPException(status_code=503, detail="Capacity planner not ready")
+    # Any reservation of the worker counts: a manual benchmark holds one model, a nightly run the whole worker.
+    if benchmark_reservations.provider_owner(data.provider_id) is not None:
+        return admin_error_response(409, _BENCHMARK_RESERVED)
+    if registry.is_calibrating(data.provider_id):
+        return admin_error_response(409, "Worker is calibrating. The lane was not restarted.")
+    if registry.is_cordoned(data.provider_id):
+        return admin_error_response(409, "Worker is cordoned for maintenance. The lane was not restarted.")
+    key = (data.provider_id, data.lane_id)
+    if key in _restarting_lanes:
+        return admin_error_response(409, f"Lane '{data.lane_id}' is already restarting.")
+    _restarting_lanes.add(key)
+    task = asyncio.create_task(_restart_lane_from_config(data.provider_id, data.lane_id))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    # An outcome nobody waits for any more is only logged.
+    task.add_done_callback(lambda done: done.cancelled() or done.exception())
+    try:
+        result = await asyncio.wait_for(asyncio.shield(task), timeout=_LANE_RESTART_ANSWER_S)
+    except asyncio.TimeoutError:
+        return JSONResponse(status_code=202, content={"ok": True, "restarting": True, "lane_id": data.lane_id})
+    except HTTPException as exc:
+        return admin_error_response(exc.status_code, str(exc.detail))
+    return JSONResponse(status_code=200, content={"ok": True, "restarted": True, "lane": result})
 
 
 @router.post("/internal/logosnode/lanes/drain", tags=["admin"])

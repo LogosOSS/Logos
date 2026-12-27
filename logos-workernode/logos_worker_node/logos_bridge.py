@@ -72,7 +72,7 @@ from logos_worker_node.request_content import (
     validate_media_references,
 )
 from logos_worker_node.runtime import build_runtime_status
-from logos_worker_node.vllm_compat import DEFAULT_VLLM
+from logos_worker_node.vllm_compat import DEFAULT_VLLM, REASON_REQUIRES_TRUST_REMOTE_CODE
 from logos_worker_node.vllm_metrics_export import collect_vllm_metrics_text
 
 logger = logging.getLogger("logos_worker_node.logos_bridge")
@@ -1241,7 +1241,13 @@ class LogosBridgeClient:
                 )
                 return {**status.model_dump(mode="json"), **({"restarted": True} if force else {})}
             if params.get("force_restart"):
-                status = await lane_manager.reconfigure_lane(lane_id, updates, require_idle=True, force_restart=True)
+                status = await lane_manager.reconfigure_lane(
+                    lane_id,
+                    updates,
+                    require_idle=True,
+                    force_restart=True,
+                    from_node_config=params.get("from_node_config") is True,
+                )
                 return {**status.model_dump(mode="json"), "restarted": True}
             elif params.get("require_idle"):
                 status = await lane_manager.reconfigure_lane(lane_id, updates, require_idle=True)
@@ -1627,6 +1633,7 @@ class LogosBridgeClient:
             "hf_source": hf_meta.source if hf_meta is not None else "error:precheck-failed",
             # What lands in VRAM: sizes the TP choice and the KV search ceiling.
             "weight_bytes": hf_meta.device_weight_bytes if hf_meta is not None else None,
+            "host_resident_bytes": hf_meta.host_resident_bytes if hf_meta is not None else None,
             "kv_per_token_bytes": hf_meta.kv_per_token_bytes if hf_meta is not None else None,
             "max_context_length": hf_meta.max_context_length if hf_meta is not None else None,
             "quantization_method": hf_meta.quantization_method if hf_meta is not None else None,
@@ -1808,6 +1815,7 @@ class LogosBridgeClient:
                 model_profiles.apply_hf_precheck,
                 model_name,
                 disk_size_bytes=hf_meta.weight_bytes,
+                host_resident_bytes=hf_meta.host_resident_bytes,
                 base_residency_mb=device_weight_bytes / (1024 * 1024),
                 kv_per_token_bytes=kv_per_token_bytes,  # effective (dtype-adjusted), not hf_meta's raw value
                 num_key_value_heads=hf_meta.num_key_value_heads,
@@ -2112,6 +2120,7 @@ class LogosBridgeClient:
                     "kv_cache_sent_mb": round(result.kv_cache_sent_mb, 1),
                     "base_residency_mb": round(result.base_residency_mb, 1),
                     "loaded_vram_mb": round(result.loaded_vram_mb, 1),
+                    "host_ram_mb": round(result.host_ram_mb, 1) if result.host_ram_mb is not None else None,
                     "sleeping_residual_mb": (
                         round(result.sleeping_residual_mb, 1) if result.sleeping_residual_mb is not None else None
                     ),
@@ -2160,6 +2169,19 @@ class LogosBridgeClient:
         )
         self._record_calibration_probe_log(model_name, result, None)
 
+    def _model_allows_remote_code(self, model_name: str) -> bool:
+        """True when the model's own configuration carries ``--trust-remote-code``.
+
+        Worker-wide arguments do not count: the admin enables it per model.
+        """
+        from logos_worker_node.node_config import plans_from_entries  # noqa: PLC0415
+        from logos_worker_node.sharded_checkpoint import allows_remote_code  # noqa: PLC0415
+
+        logos = self._app.state.config.logos
+        entries = [e for e in (logos.node_entries or []) if e["model_name"] == model_name]
+        plans = plans_from_entries(entries, [])
+        return any(allows_remote_code(plan.get("extra_args")) for plan in plans)
+
     def _list_uncalibrated_models(self, log_skips: bool = True) -> list[str]:
         """Pick configured models that still need calibration.
 
@@ -2205,6 +2227,15 @@ class LogosBridgeClient:
                     )
                 continue
             profile = model_profiles.get_profile(model_name)
+            if (
+                profile is not None
+                and profile.calibration_unsupported
+                and profile.calibration_unsupported_reason == REASON_REQUIRES_TRUST_REMOTE_CODE
+                and self._model_allows_remote_code(model_name)
+            ):
+                # The admin enabled the flag for this model: the verdict no longer holds.
+                model_profiles.mark_calibration_unsupported(model_name, False)
+                profile = model_profiles.get_profile(model_name)
             if profile is not None and profile.calibration_unsupported:
                 continue
             sleep_na = bool(profile is not None and profile.sleep_mode_disabled)
@@ -2513,7 +2544,14 @@ class LogosBridgeClient:
                 # it every 2s and bails immediately.
                 loop = asyncio.get_running_loop()
 
-                def _establish_host_ram_floor_for_probe() -> bool:
+                def _host_ram_for_tp(tp: int) -> float:
+                    # Before the first measurement protect known CPU-resident
+                    # weights. Measured RAM already includes those weights.
+                    return model_profiles.host_ram_for_load_mb(model_name, tp) or (
+                        (precheck.get("host_resident_bytes") or 0) / (1024 * 1024)
+                    )
+
+                def _establish_host_ram_floor_for_probe(required_mb: float) -> bool:
                     # The probe reserves its tmpfs entry on the executor
                     # thread and immediately admits a synchronous copy, with
                     # no re-plan tick in between: run one re-plan pass for
@@ -2534,7 +2572,9 @@ class LogosBridgeClient:
                         from logos_worker_node.main import _replan_ram_cache_once  # noqa: PLC0415
 
                         fut = asyncio.run_coroutine_threadsafe(
-                            _replan_ram_cache_once(self._app),
+                            _replan_ram_cache_once(
+                                self._app, calibration_model=model_name, calibration_ram_mb=required_mb
+                            ),
                             loop,
                         )
                         fut.result(timeout=30.0)
@@ -2588,6 +2628,7 @@ class LogosBridgeClient:
                                 nccl_p2p_available=nccl_p2p,
                                 model_cache=_mc,
                                 cancel_event=session.cancel_event,
+                                host_ram_for_tp=_host_ram_for_tp,
                                 establish_host_ram_floor=_establish_host_ram_floor_for_probe,
                                 proc_callback=session.set_current_proc,
                             ),
@@ -2764,7 +2805,8 @@ class LogosBridgeClient:
             cache_root = sc.resolve_cache_root(models_path)
             if not cache_root:
                 return
-            target = sc.sharded_checkpoint_dir(cache_root, model_name, tp)
+            revision, code_revision = sc.revisions_from_args(plan.get("extra_args"))
+            target = sc.sharded_checkpoint_dir(cache_root, model_name, tp, revision, code_revision)
             if sc.is_sharded_checkpoint_ready(target):
                 return
 
@@ -2791,7 +2833,7 @@ class LogosBridgeClient:
             gpu_devices = str(getattr(result, "gpu_devices", "") or plan.get("gpu_devices") or "")
             dtype = str(plan.get("dtype", "auto") or "auto")
             quant = str(plan.get("quantization") or "")
-            trust = "--trust-remote-code" in (plan.get("extra_args") or [])
+            trust = sc.allows_remote_code(plan.get("extra_args"))
 
             self._record_calibration_event("sharded_conversion_started", model=model_name, details=f"tp={tp}")
             logger.info("[Calibration] Converting %s to sharded checkpoint (tp=%d)", model_name, tp)
@@ -2808,6 +2850,8 @@ class LogosBridgeClient:
                     dtype=dtype,
                     quantization=quant,
                     trust_remote_code=trust,
+                    revision=revision,
+                    code_revision=code_revision,
                     nccl_p2p_available=vc_engine.nccl_p2p_available,
                     max_file_size_bytes=int(
                         getattr(vc_engine, "sharded_checkpoint_max_file_size_bytes", sc.DEFAULT_MAX_FILE_SIZE_BYTES)

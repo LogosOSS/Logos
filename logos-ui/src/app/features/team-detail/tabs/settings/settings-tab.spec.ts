@@ -4,7 +4,8 @@ import { TestBed } from '@angular/core/testing';
 
 import { TeamManagementService } from '../../../../core/services/team-management.service';
 import { TeamDetail } from '../../../../shared/models/team.model';
-import { parseProviderCap, SettingsTabComponent } from './settings-tab';
+import { budgetAmount, parseBudgetAmount } from '../budget';
+import { SettingsTabComponent } from './settings-tab';
 
 function teamDetail(overrides: Partial<TeamDetail> = {}): TeamDetail {
   return {
@@ -28,21 +29,22 @@ function teamDetail(overrides: Partial<TeamDetail> = {}): TeamDetail {
   };
 }
 
-describe('parseProviderCap', () => {
-  it('reads blank as no cap', () => {
-    expect(parseProviderCap('')).toBeNull();
-    expect(parseProviderCap('   ')).toBeNull();
+describe('parseBudgetAmount', () => {
+  it('preserves fractional cents when a budget is reopened', () => {
+    for (const mc of [0, 1, 200, 1_234_567_890]) {
+      expect(parseBudgetAmount(budgetAmount(mc))).toBe(mc);
+    }
   });
 
   it('reads a dollar amount as micro-cents', () => {
-    expect(parseProviderCap('0')).toBe(0);
-    expect(parseProviderCap('12.50')).toBe(1_250_000_000);
-    expect(parseProviderCap('12,5')).toBe(1_250_000_000);
+    expect(parseBudgetAmount('0')).toBe(0);
+    expect(parseBudgetAmount('12.50')).toBe(1_250_000_000);
+    expect(parseBudgetAmount('12,5')).toBe(1_250_000_000);
   });
 
   it('rejects anything that is not a complete non-negative amount', () => {
-    for (const input of ['abc', '12abc', '-5', '1.2.3', '$5', '9'.repeat(310)]) {
-      expect(parseProviderCap(input)).toBeUndefined();
+    for (const input of ['', '   ', '0.000000001', 'abc', '12abc', '-5', '1.2.3', '$5', '9'.repeat(310)]) {
+      expect(parseBudgetAmount(input)).toBeUndefined();
     }
   });
 });
@@ -137,7 +139,7 @@ describe('SettingsTabComponent provider budgets', () => {
 
   it('does not save an invalid cap as unlimited', async () => {
     const component = create();
-    component.newProviderBudget.set('abc');
+    component.newProviderBudget.amount.set('abc');
 
     await component.addProviderBudget();
 
@@ -145,18 +147,28 @@ describe('SettingsTabComponent provider budgets', () => {
     expect(component.providerBudgetError()).toContain('dollar amount');
   });
 
-  it('saves a blank cap as unlimited', async () => {
+  it('requires an explicit choice to grant unlimited provider access', async () => {
     const component = create();
-    component.newProviderBudget.set('');
+    await component.addProviderBudget();
+    expect(upsertTeamProviderBudget).not.toHaveBeenCalled();
+    component.newProviderBudget.unlimited.set(true);
 
     await component.addProviderBudget();
 
     expect(upsertTeamProviderBudget).toHaveBeenCalledWith(7, 3, null);
+    expect(component.newProviderBudget.unlimited()).toBe(false);
+  });
+
+  it('keeps zero as the provider cap', async () => {
+    const component = create();
+    component.newProviderBudget.amount.set('0');
+    await component.addProviderBudget();
+    expect(upsertTeamProviderBudget).toHaveBeenCalledWith(7, 3, 0);
   });
 });
 
 
-describe('SettingsTabComponent public stats', () => {
+describe('SettingsTabComponent independent saves', () => {
   const updateTeamLimits = vi.fn();
   const getPublicCategories = vi.fn();
 
@@ -195,9 +207,9 @@ describe('SettingsTabComponent public stats', () => {
   it('saves public settings within their section without submitting or clearing budget drafts', async () => {
     const fixture = await setup();
     const component = fixture.componentInstance;
-    component.teamBudget.set('123');
+    component.teamBudget.amount.set('123');
     const refreshed = vi.spyOn(component.refresh, 'emit');
-    const saved = vi.spyOn(component.publicStatsSaved, 'emit');
+    const saved = vi.spyOn(component.settingsSaved, 'emit');
     const checkbox: HTMLInputElement = fixture.nativeElement.querySelector('#s-public-stats');
     checkbox.click();
     const select: HTMLSelectElement = fixture.nativeElement.querySelector('#s-public-category');
@@ -214,13 +226,13 @@ describe('SettingsTabComponent public stats', () => {
       show_on_public_stats: true,
       public_category: 'Research',
     });
-    expect(component.teamBudget()).toBe('123');
+    expect(component.teamBudget.amount()).toBe('123');
     expect(refreshed).not.toHaveBeenCalled();
     expect(saved).toHaveBeenCalledWith({ show_on_public_stats: true, public_category: 'Research' });
     // The parent feeds its updated model back into this tab and later tab visits.
     fixture.componentRef.setInput('team', { ...component.team, show_on_public_stats: true, public_category: 'Research' });
     fixture.detectChanges();
-    expect(component.teamBudget()).toBe('123');
+    expect(component.teamBudget.amount()).toBe('123');
     expect(component.publicStatsChanged()).toBe(false);
     expect(fixture.nativeElement.textContent).toContain('Public stats settings saved.');
     expect(save.disabled).toBe(true);
@@ -289,7 +301,7 @@ describe('SettingsTabComponent public stats', () => {
     component.publicCategory.set('Research');
     fixture.componentRef.setInput('team', { ...component.team, team_monthly_budget_micro_cents: 500_000_000 });
     fixture.detectChanges();
-    expect(component.teamBudget()).toBe('5');
+    expect(component.teamBudget.amount()).toBe('5');
     expect(component.publicCategory()).toBe('Research');
     expect(component.showOnPublicStats()).toBe(true);
     expect(component.publicStatsChanged()).toBe(true);
@@ -309,11 +321,105 @@ describe('SettingsTabComponent public stats', () => {
     expect(component.publicStatsLoading()).toBe(false);
   });
 
-  it('does not save public settings through the shared budget button', async () => {
+  it('saves only the team budget from its own card and keeps the unsaved defaults', async () => {
+    const fixture = await setup({ team_monthly_budget_micro_cents: 0, default_monthly_budget_micro_cents: 100_000_000 });
+    const component = fixture.componentInstance;
+    const input: HTMLInputElement = fixture.nativeElement.querySelector('#s-team-budget');
+    const toggle: HTMLInputElement = fixture.nativeElement.querySelector('#s-team-budget-unlimited');
+    const save = input.closest('.settings-card')!.querySelector('button')!;
+    expect(input.value).toBe('0');
+    expect(toggle.checked).toBe(false);
+    expect(save.textContent).toContain('Save Team Limit');
+    expect(save.disabled).toBe(true);
+    component.defaultBudget.amount.set('4,5');
+    component.cloudRpm.set('20');
+    toggle.click();
+    fixture.detectChanges();
+    expect(input.disabled).toBe(true);
+    expect(save.disabled).toBe(false);
+    const saved = vi.spyOn(component.settingsSaved, 'emit');
+    const refresh = vi.spyOn(component.refresh, 'emit');
+    save.click();
+    await fixture.whenStable();
+    const patch = { team_monthly_budget_micro_cents: null };
+    expect(updateTeamLimits).toHaveBeenCalledExactlyOnceWith(7, patch);
+    expect(saved).toHaveBeenCalledExactlyOnceWith(patch);
+    expect(refresh).not.toHaveBeenCalled();
+    fixture.componentRef.setInput('team', { ...component.team, ...patch });
+    fixture.detectChanges();
+    expect(toggle.checked).toBe(true);
+    expect(save.disabled).toBe(true);
+    expect(component.defaultBudget.amount()).toBe('4,5');
+    expect(component.cloudRpm()).toBe('20');
+    expect(component.saveState.defaults()).toBe('idle');
+    toggle.click();
+    component.teamBudget.amount.set('12');
+    fixture.detectChanges();
+    const defaults = fixture.nativeElement.querySelector('#s-default-budget').closest('.settings-card').querySelector('button');
+    expect(defaults.textContent).toContain('Save Default Limits');
+    defaults.click();
+    await fixture.whenStable();
+    expect(updateTeamLimits).toHaveBeenLastCalledWith(7, {
+      default_monthly_budget_micro_cents: 450_000_000, default_cloud_rpm_limit: 20,
+    });
+    expect(component.teamBudget.amount()).toBe('12');
+  });
+
+  it('requires an amount after deselecting Unlimited and saves zero as a limit', async () => {
+    const fixture = await setup();
+    const component = fixture.componentInstance;
+    for (const section of ['team', 'defaults'] as const) {
+      const field = section === 'team' ? 'team' : 'default';
+      const toggle: HTMLInputElement = fixture.nativeElement.querySelector('#s-' + field + '-budget-unlimited');
+      const input: HTMLInputElement = fixture.nativeElement.querySelector('#s-' + field + '-budget');
+      expect(toggle.checked).toBe(true);
+      expect(input.disabled).toBe(true);
+      toggle.click();
+      fixture.detectChanges();
+      expect(input.disabled).toBe(false);
+      for (const value of ['', '-1', '12bad']) {
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+        expect(component.canSaveLimits(section)).toBe(false);
+        await component.saveLimits(section);
+      }
+      expect(updateTeamLimits).not.toHaveBeenCalled();
+      input.value = '0';
+      input.dispatchEvent(new Event('input'));
+      await component.saveLimits(section);
+      expect(updateTeamLimits).toHaveBeenCalledExactlyOnceWith(7, { [field + '_monthly_budget_micro_cents']: 0 });
+      updateTeamLimits.mockClear();
+    }
+  });
+
+  it('keeps failed drafts and prevents duplicate and read-only saves', async () => {
+    const fixture = await setup({ default_monthly_budget_micro_cents: 0 });
+    const component = fixture.componentInstance;
+    component.defaultBudget.unlimited.set(true);
+    updateTeamLimits.mockRejectedValueOnce(new Error('Offline'));
+    const pending = component.saveLimits('defaults');
+    await component.saveLimits('defaults');
+    await pending;
+    expect(updateTeamLimits).toHaveBeenCalledTimes(1);
+    expect(component.saveState.defaults()).toBe('error');
+    expect(component.defaultBudget.unlimited()).toBe(true);
+    await component.saveLimits('defaults');
+    expect(updateTeamLimits).toHaveBeenLastCalledWith(7, { default_monthly_budget_micro_cents: null });
+    expect(component.saveState.defaults()).toBe('saved');
+    fixture.componentRef.setInput('canEdit', false);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('#s-team-budget-unlimited').disabled).toBe(true);
+    await component.saveLimits('defaults');
+    expect(updateTeamLimits).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not save public settings through a budget button', async () => {
     const { componentInstance: component } = await setup();
     component.showOnPublicStats.set(true);
     component.publicCategory.set('Research');
-    await component.saveSettings();
+    component.teamBudget.unlimited.set(false);
+    component.teamBudget.amount.set('5');
+    await component.saveLimits('team');
     const payload = updateTeamLimits.mock.calls[0][1];
     expect(payload).not.toHaveProperty('show_on_public_stats');
     expect(payload).not.toHaveProperty('public_category');

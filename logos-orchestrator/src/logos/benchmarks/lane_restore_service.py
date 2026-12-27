@@ -90,6 +90,24 @@ class LaneRestoreService:
         journal.forget(provider_id, lane_id)
         self._release(provider_id, lane_id)
 
+    def forget_model(self, model_name: str) -> int:
+        """A model left the catalog: its journaled lanes are not put back, on any worker.
+
+        Every lane of the model is fenced first, so a restore step that already holds its row stops at its next
+        dispatch, and then the entries go; this does not depend on a live lane being there.
+        """
+        fenced = [
+            (row["provider_id"], row["lane_id"])
+            for row in journal.rows()
+            if model_name in (row.get("model_name"), (row.get("lane_config") or {}).get("model"))
+        ]
+        self._unloaded.update(fenced)
+        gone = journal.forget_model(model_name)
+        self._unloaded.update(gone)
+        for provider_id, lane_id in {*fenced, *gone}:
+            self._release(provider_id, lane_id)
+        return len(gone)
+
     def owns(self, provider_id: int, lane_id: str) -> bool:
         """Whether the journal brings this lane back; the planner leaves it alone."""
         return lane_id in self._reserved.get(provider_id, {})

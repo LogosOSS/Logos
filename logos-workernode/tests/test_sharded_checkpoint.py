@@ -197,6 +197,98 @@ def test_ensure_success_writes_marker(tmp_path: Path, monkeypatch) -> None:
     assert sc.is_sharded_checkpoint_ready(out)
 
 
+COMMIT_A = "a" * 40
+COMMIT_B = "b" * 40
+
+
+def test_checkpoint_identity_includes_the_pinned_commits(tmp_path: Path) -> None:
+    root = str(tmp_path)
+    unpinned = sc.sharded_checkpoint_dir(root, "org/m", 2)
+    pinned_a = sc.sharded_checkpoint_dir(root, "org/m", 2, COMMIT_A, COMMIT_A)
+    pinned_b = sc.sharded_checkpoint_dir(root, "org/m", 2, COMMIT_B, COMMIT_B)
+    assert unpinned == Path(root) / ".sharded_cache" / "org__m" / "tp2"
+    assert pinned_a == Path(root) / ".sharded_cache" / "org__m" / f"rev-{COMMIT_A}" / "tp2"
+    assert len({unpinned, pinned_a, pinned_b}) == 3
+    # The code commit counts on its own.
+    assert sc.sharded_checkpoint_dir(root, "org/m", 2, COMMIT_A, COMMIT_B) != pinned_a
+
+
+def test_a_revision_name_cannot_leave_its_directory(tmp_path: Path) -> None:
+    d = sc.sharded_checkpoint_dir(str(tmp_path), "org/m", 2, "../../escape", None)
+    assert d.is_relative_to(tmp_path / ".sharded_cache" / "org__m")
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected"),
+    [
+        (None, (None, None)),
+        (["--trust-remote-code"], (None, None)),
+        (["--revision", COMMIT_A, "--code-revision", COMMIT_B], (COMMIT_A, COMMIT_B)),
+        (["--trust-remote-code", f"--revision={COMMIT_A}", f"--code-revision={COMMIT_A}"], (COMMIT_A, COMMIT_A)),
+        (["--revision", "old", "--revision", COMMIT_B], (COMMIT_B, None)),
+    ],
+)
+def test_revisions_are_read_from_the_extra_arguments(extra_args, expected) -> None:
+    assert sc.revisions_from_args(extra_args) == expected
+
+
+def test_the_underscore_spelling_counts_like_the_dash_spelling() -> None:
+    assert sc.allows_remote_code(["--trust-remote-code"])
+    assert sc.allows_remote_code(["--max-num-seqs", "4", "--trust_remote_code"])
+    assert not sc.allows_remote_code(["--trust-remote-code-not", "--max-num-seqs"])
+    assert not sc.allows_remote_code(None)
+    assert sc.revisions_from_args(["--trust_remote_code", f"--revision={COMMIT_A}", "--code_revision", COMMIT_B]) == (
+        COMMIT_A,
+        COMMIT_B,
+    )
+
+
+def test_conversion_receives_the_reviewed_commits(tmp_path: Path, monkeypatch) -> None:
+    seen: list[list[str]] = []
+
+    def _fake_convert(cmd, env, log_path, timeout_s, cancel_event):
+        seen.append(cmd)
+        out = Path(cmd[cmd.index("--output") + 1])
+        (out / "model-rank-0-part-0.safetensors").write_text("weights")
+        return True
+
+    monkeypatch.setattr(sc, "_run_conversion_subprocess", _fake_convert)
+    out = sc.ensure_sharded_checkpoint(
+        model="org/m",
+        tensor_parallel_size=2,
+        cache_root=str(tmp_path),
+        trust_remote_code=True,
+        revision=COMMIT_A,
+        code_revision=COMMIT_A,
+    )
+    assert out == sc.sharded_checkpoint_dir(str(tmp_path), "org/m", 2, COMMIT_A, COMMIT_A)
+    cmd = seen[0]
+    assert cmd[cmd.index("--revision") + 1] == COMMIT_A
+    assert cmd[cmd.index("--code-revision") + 1] == COMMIT_A
+    assert f"revision={COMMIT_A}" in (out / sc._COMPLETION_MARKER).read_text()
+
+
+def test_a_checkpoint_of_another_commit_is_not_reused(tmp_path: Path, monkeypatch) -> None:
+    built: list[Path] = []
+
+    def _fake_convert(cmd, env, log_path, timeout_s, cancel_event):
+        out = Path(cmd[cmd.index("--output") + 1])
+        built.append(out)
+        (out / "model-rank-0-part-0.safetensors").write_text("weights")
+        return True
+
+    monkeypatch.setattr(sc, "_run_conversion_subprocess", _fake_convert)
+    first = sc.ensure_sharded_checkpoint(
+        model="org/m", tensor_parallel_size=2, cache_root=str(tmp_path), revision=COMMIT_A, code_revision=COMMIT_A
+    )
+    second = sc.ensure_sharded_checkpoint(
+        model="org/m", tensor_parallel_size=2, cache_root=str(tmp_path), revision=COMMIT_B, code_revision=COMMIT_B
+    )
+    assert first != second
+    assert built == [first, second]
+    assert sc.is_sharded_checkpoint_ready(first) and sc.is_sharded_checkpoint_ready(second)
+
+
 def test_ensure_failure_cleans_up(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(sc, "_run_conversion_subprocess", lambda *a, **k: False)
     out = sc.ensure_sharded_checkpoint(model="org/m", tensor_parallel_size=2, cache_root=str(tmp_path))

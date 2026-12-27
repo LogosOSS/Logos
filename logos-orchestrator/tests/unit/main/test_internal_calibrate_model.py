@@ -256,3 +256,129 @@ async def test_retry_of_a_model_too_large_for_the_node_starts_nothing(monkeypatc
     assert "needs more memory" in result["message"]
     assert result["verdict_cleared"] is True
     registry.send_command.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_model_is_forgotten_by_every_node_and_the_workers_are_told(monkeypatch):
+    from logos.dbutils.dbrequest import ModelDeletedRequest
+
+    monkeypatch.setattr(internal_mod, "_INTERNAL_SECRET", "secret")
+    db = MagicMock()
+    db.forget_deleted_model.return_value = ([3, 7], {9: ["org/gone"]})
+    db.forget_model_restore_records.return_value = {(4, "worker"): {}}
+    planner, registry = MagicMock(), MagicMock()
+    coordinator = MagicMock()
+    monkeypatch.setattr(internal_mod._main, "_maintenance_coordinator", coordinator)
+    registry.active_provider_ids.return_value = []
+    monkeypatch.setattr(internal_mod._main, "_capacity_planner", planner)
+    monkeypatch.setattr(internal_mod._main, "_logosnode_registry", registry)
+    db_cls = MagicMock()
+    db_cls.return_value.__enter__.return_value = db
+    monkeypatch.setattr(internal_mod, "DBManager", db_cls)
+    pushed_profiles, pushed_configs = [], []
+
+    async def push_profiles(provider_id, models):
+        pushed_profiles.append((provider_id, models))
+
+    async def push_config(provider_id):
+        pushed_configs.append(provider_id)
+
+    resolved = []
+
+    async def resolve(notification_type, match):
+        resolved.append((notification_type, match))
+
+    monkeypatch.setattr(internal_mod.profile_sync, "push_profiles", push_profiles)
+    monkeypatch.setattr(internal_mod, "push_node_config", push_config)
+    monkeypatch.setattr(internal_mod, "resolve_notifications", resolve)
+
+    result = await internal_mod.internal_model_deleted(ModelDeletedRequest(model_name=" org/gone "), _request())
+
+    db.forget_deleted_model.assert_called_once_with("org/gone")
+    # The configuration and the restore records are deleted in separate transactions: the second one runs with the
+    # restore records of every worker held.
+    assert db.session.commit.call_count == 2
+    # Saved lanes of offline workers and the intended lane sets must not bring the model back.
+    db.forget_model_restore_records.assert_called_once_with("org/gone")
+    planner.forget_restore_records.assert_called_once_with({(4, "worker"): {}})
+    registry.forget_desired_lanes_of_model.assert_called_once_with("org/gone")
+    # The calibration journal forgets the model too, with or without a live lane.
+    coordinator.lane_restore.forget_model.assert_called_once_with("org/gone")
+    planner.restore_records_held.assert_called_once_with()
+    assert pushed_profiles == [(9, ["org/gone"])]
+    assert pushed_configs == [3, 7]
+    assert result == {"status": "ok", "nodes": [3, 7]}
+    # The open notices of the model are done for every admin, for each worker that knew the model.
+    assert resolved == [
+        ("trust_remote_code_required", {"model": "org/gone", "provider_id": 3}),
+        ("trust_remote_code_required", {"model": "org/gone", "provider_id": 7}),
+        ("trust_remote_code_required", {"model": "org/gone", "provider_id": 9}),
+        ("trust_remote_code_update", {"model": "org/gone"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_model_needs_the_internal_secret_and_a_name(monkeypatch):
+    from fastapi import HTTPException
+
+    from logos.dbutils.dbrequest import ModelDeletedRequest
+
+    monkeypatch.setattr(internal_mod, "_INTERNAL_SECRET", "secret")
+    unauthorized = MagicMock()
+    unauthorized.headers.get = lambda key, default="": default
+    with pytest.raises(HTTPException) as refused:
+        await internal_mod.internal_model_deleted(ModelDeletedRequest(model_name="org/gone"), unauthorized)
+    assert refused.value.status_code in (401, 403)
+
+    with pytest.raises(HTTPException) as empty:
+        await internal_mod.internal_model_deleted(ModelDeletedRequest(model_name="  "), _request())
+    assert empty.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_model_stops_its_lanes_on_every_connected_worker(monkeypatch):
+    registry = MagicMock()
+    registry.active_provider_ids.return_value = [3, 7]
+    snapshots = {
+        3: {"runtime": {"lanes": [{"lane_id": "a", "model": "org/gone"}, {"lane_id": "b", "model": "org/other"}]}},
+        7: {"runtime": {"lanes": [{"lane_id": "c", "model": " org/gone "}, {"model": "org/gone"}]}},
+    }
+    registry.peek_runtime_snapshot.side_effect = snapshots.get
+    monkeypatch.setattr(internal_mod._main, "_logosnode_registry", registry)
+    deleted = []
+
+    async def delete_lane(provider_id, lane_id, expected_model=None):
+        # The worker unloads a lane only while it still serves the deleted model.
+        assert expected_model == "org/gone"
+        deleted.append((provider_id, lane_id))
+        if lane_id == "c":
+            raise RuntimeError("worker went away")
+        return {"status": "ok"}
+
+    monkeypatch.setattr(internal_mod, "_delete_lane", delete_lane)
+
+    # One lane that cannot be stopped does not keep the others from being stopped.
+    assert await internal_mod._stop_model_lanes("org/gone") == 1
+    assert deleted == [(3, "a"), (7, "c")]
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_model_without_a_worker_registry_stops_nothing(monkeypatch):
+    monkeypatch.setattr(internal_mod._main, "_logosnode_registry", None)
+    assert await internal_mod._stop_model_lanes("org/gone") == 0
+
+
+@pytest.mark.asyncio
+async def test_a_lane_is_unloaded_only_while_it_still_serves_the_deleted_model(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    dispatched = AsyncMock(return_value={"ok": True})
+    monkeypatch.setattr(internal_mod, "_dispatch_logosnode_command", dispatched)
+    monkeypatch.setattr(internal_mod._main, "_capacity_planner", None)
+
+    await internal_mod._delete_lane(3, "lane-a", expected_model="org/gone")
+    assert dispatched.await_args.kwargs["params"] == {"lane_id": "lane-a", "expected_model": "org/gone"}
+
+    # An operator's unload of a lane names no model.
+    await internal_mod._delete_lane(3, "lane-a")
+    assert dispatched.await_args.kwargs["params"] == {"lane_id": "lane-a"}

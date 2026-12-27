@@ -344,6 +344,10 @@ class CapacityPlanAction:
     # for. The executor drops the action when that lock has changed since.
     restore_lock: Optional[Any] = None
     manual_kv_cache_mib: Optional[int] = None
+    # Planner-only estimate carried from candidate selection to load admission.
+    projected_host_ram_mb: float = 0.0
+    # A rejected load must also drop the eviction planned solely for it.
+    reclaim_for_lane: Optional[str] = None
 
     def to_dict(self) -> dict:
         return {
@@ -466,6 +470,10 @@ class ModelProfile:
     # measured under a different hardware/vLLM/config key, so the next window
     # re-calibrates it.
     calibration_stale: Optional[bool] = None
+    # Each TP size has its own process tree and can require different host RAM.
+    calibrations_by_tp: Optional[list[dict]] = None
+    overridden_fields: Optional[list[str]] = None
+    host_resident_bytes: Optional[int] = None
 
     def estimate_vram_mb(self) -> float:
         """Best estimate of model footprint (not GPU reservation).

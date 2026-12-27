@@ -154,8 +154,36 @@
 
 .settings-row-2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
+}
+
+.budget-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+
+  .field-input { min-width: 0; }
+
+  & + .settings-hint { color: rgb(var(--color-typography-700)); }
+
+  .settings-checkbox {
+    align-items: center;
+    min-height: 36px;
+    gap: 6px;
+
+    input {
+      margin: 0;
+      accent-color: rgb(var(--color-text-accent));
+    }
+  }
+}
+
+@media (max-width: 640px) {
+  .provider-fields {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
 }
 
 /** A hint that sits inside a card rather than above it. */
@@ -172,6 +200,7 @@
 // ── Save actions ────────────────────────────────────────────────────────────
 .settings-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 12px;
@@ -268,8 +297,4 @@
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
-}
-
-.public-stats-actions {
-  flex-wrap: wrap;
 }

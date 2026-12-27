@@ -15,6 +15,10 @@ from pathlib import Path
 
 _LOGOS = Path(__file__).resolve().parents[2]
 _UI_SERVICE = _LOGOS / "logos-ui" / "src" / "app" / "features" / "statistics" / "services" / "statistics.service.ts"
+_UI_SERVICE_FILES = (
+    _UI_SERVICE,
+    _LOGOS / "logos-ui" / "src" / "app" / "core" / "services" / "provider-management.service.ts",
+)
 _COMPOSE_FILES = (
     _LOGOS / "docker-compose.yaml",
     _LOGOS / "docker-compose.dev.yaml",
@@ -26,8 +30,7 @@ _ADMIN_RULE_RE = re.compile(r"traefik\.http\.routers\.(?:webservice-logosnode-ad
 
 
 def _ui_logosnode_admin_paths() -> set[str]:
-    text = _UI_SERVICE.read_text(encoding="utf-8")
-    return set(_UI_PATH_RE.findall(text))
+    return {path for service in _UI_SERVICE_FILES for path in _UI_PATH_RE.findall(service.read_text(encoding="utf-8"))}
 
 
 def _compose_admin_paths(compose: Path) -> set[str]:
@@ -41,6 +44,7 @@ def test_ui_logosnode_admin_paths_are_named_in_every_compose_admin_router() -> N
     ui_paths = _ui_logosnode_admin_paths()
     assert ui_paths, "statistics.service.ts no longer posts to logosnode admin paths"
     assert "/api/logosdb/providers/logosnode/lanes/drain" in ui_paths
+    assert "/api/logosdb/providers/logosnode/lanes/restart" in ui_paths
 
     for compose in _COMPOSE_FILES:
         named = _compose_admin_paths(compose)

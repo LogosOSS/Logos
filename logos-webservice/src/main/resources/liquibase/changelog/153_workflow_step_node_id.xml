@@ -7,7 +7,7 @@
 
     <!-- The Mermaid node id of a step in the diagram of its workflow. The workflow page links a step to its node
          through it; steps without one (older analyses) are matched by name. -->
-    <changeSet id="151-workflow-step-node-id" author="logos">
+    <changeSet id="153-workflow-step-node-id" author="logos">
         <sql><![CDATA[
             ALTER TABLE ai_workflow_steps ADD COLUMN IF NOT EXISTS node_id TEXT;
         ]]></sql>

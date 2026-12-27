@@ -307,6 +307,53 @@ class TestListingPagination:
         assert [p["page"] for p in requested] == [1, 2]
         assert requested[0]["assignee"] == "LogosOSSAgent"
 
+    async def test_an_assignment_actor_is_found_on_the_last_page(self, monkeypatch):
+        noise = [{"event": "commented", "actor": {"login": "a"}} for _ in range(100)]
+        assignment = {
+            "id": 412345678,
+            "event": "assigned",
+            "assignee": {"login": "LogosOSSAgent"},
+            "actor": {"login": "wasnertobias"},
+        }
+        self._paged_client(monkeypatch, [noise, [assignment]])
+
+        assert await github.who_assigned(812, "LogosOSSAgent") == ("wasnertobias", 412345678)
+
+    async def test_the_newest_matching_assignment_decides(self, monkeypatch):
+        self._paged_client(
+            monkeypatch,
+            [
+                [
+                    {
+                        "id": 111,
+                        "event": "assigned",
+                        "assignee": {"login": "LogosOSSAgent"},
+                        "actor": {"login": "old-maintainer"},
+                    },
+                    {
+                        "id": 222,
+                        "event": "assigned",
+                        "assignee": {"login": "LogosOSSAgent"},
+                        "actor": {"login": "triage-user"},
+                    },
+                ]
+            ],
+        )
+
+        assert await github.who_assigned(812, "LogosOSSAgent") == ("triage-user", 222)
+
+    async def test_an_assignment_lost_to_the_page_ceiling_is_unknown(self, monkeypatch):
+        oldest = {
+            "id": 111,
+            "event": "assigned",
+            "assignee": {"login": "LogosOSSAgent"},
+            "actor": {"login": "old-maintainer"},
+        }
+        full_page = [oldest] + [{"event": "commented", "actor": {"login": "a"}} for _ in range(99)]
+        self._paged_client(monkeypatch, [full_page] * (github._MAX_PAGES + 5))
+
+        assert await github.who_assigned(812, "LogosOSSAgent") is None
+
     async def test_pagination_stops_at_the_page_ceiling(self, monkeypatch):
         # A pathological thread must not turn one poll into hundreds of
         # requests — and the truncation is logged rather than silent.

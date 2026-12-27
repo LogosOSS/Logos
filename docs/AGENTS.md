@@ -297,6 +297,13 @@ the alias `local-default`, application-key requests sent with an alias, plus one
 
 4. Soft-refresh the UI (or re-login) after seeding so caches pick up the data.
 
+### Team budget example
+
+On the isolated demo stack, open **Settings** for the seeded **Logos** team.
+Set **Monthly Member Budget (USD)** to `0` and select **Save Team Limit**.
+For **Default Key Budget (USD)**, select **Unlimited**, then **Save Default Limits**.
+Capture **Overview**, **Settings**, **Members**, **Application Keys** and the key permissions dialog with these limits.
+
 ### Team access to cloud models
 
 Use the disposable database. Apply `seed/team-cloud-access.sql` after the role seed for
@@ -466,16 +473,19 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `public-stats-hourly-load.png` | no sign-in | `/usage` — **Average local requests by hour**, with `seed/public-hourly-request-load.sql` applied | `roles/app-admin.md#settings` |
 | `app-admin-models.png` | `alexandra.szuminska` | `/models` | `roles/app-admin.md` |
 | `app-admin-user-management.png` | `alexandra.szuminska` | `/user-management` | `roles/app-admin.md` |
+| `app-admin-user-created.png` | `alexandra.szuminska` | **Users → New User → User Created!**, with a team | `roles/app-admin.md#users` |
 | `app-admin-team-management.png` | `alexandra.szuminska` | `/team-management` | `roles/app-admin.md` |
 | `team-detail-overview.png` | owner or `logos_admin` | `/teams/<id>` — **Overview** | `roles/app-admin.md#teams` |
 | `team-members-csv.png` | `alexandra.szuminska` | **Members → Import CSV**, file mapped and existing team selected | `roles/app-admin.md#members` |
 | `team-detail-members.png` | same | `/teams/<id>` — **Members** | same |
+| `team-add-member.png` | same | **Members → Add Member** with a full email address | same |
+| `team-add-owner.png` | same | **Members → Add Owner** with a full email address | same |
 | `team-detail-key-permissions.png` | team owner | **Application Keys → Edit key → Override Team Permissions** with automatic cloud and local access and an individual model | same |
 | `team-detail-application-keys.png` | owner or `logos_admin` | `/teams/<id>` — **Application Keys**, **Show permissions** for a default key | same |
 | `team-detail-repositories.png` | owner or `logos_admin` | `/teams/<id>` — **Repositories** | same |
 | `team-detail-repository-agent.png` | same | `/teams/<id>` — **Repositories → Edit**, coding agent enabled and automatic workflow analysis off | `roles/app-admin.md#enable-the-coding-agent` |
 | `team-detail-workflows.png` | owner or `logos_admin` | `/teams/<id>` — **Workflows** | same |
-| `team-detail-models.png` | owner or `logos_admin` | `/teams/<id>` — **Models**, full page with **Aliases** (`local-default` granted) and the **Model requests** section | `roles/app-admin.md#alias-grants` |
+| `team-detail-models.png` | owner or `logos_admin` | `/teams/<id>` — **Models**, full page with **Auto-Allowed Models** (the synced model of the role seed), **Aliases** (`local-default` granted) and the **Model requests** section | `roles/app-admin.md#models` |
 | `team-detail-models-requests-license.png` | `alexandra.szuminska` (owner) | **License agreement** of an open model request | `roles/app-admin.md#model-requests` |
 | `team-detail-activity.png` | owner or `logos_admin` | `/teams/<id>` — **Activity**, one requester selected by name | same |
 | `team-detail-cloud-usage.png` | owner or `logos_admin` | `/teams/<id>` — **Cloud Usage** | same |

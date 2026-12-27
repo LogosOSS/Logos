@@ -37,6 +37,7 @@ class _Journal:
         monkeypatch.setattr(journal, "get", self.get)
         monkeypatch.setattr(journal, "mark_restored", self.mark_restored)
         monkeypatch.setattr(journal, "forget", self.forget)
+        monkeypatch.setattr(journal, "forget_model", self.forget_model)
         monkeypatch.setattr(journal, "mark_failed", self.mark_failed)
         monkeypatch.setattr(module.nightly_store, "calibration_claims", lambda: [])
 
@@ -76,6 +77,12 @@ class _Journal:
         for key in keys:
             del self.rows[key]
         return len(keys)
+
+    def forget_model(self, model_name):
+        keys = [k for k, row in self.rows.items() if row["model_name"] == model_name]
+        for key in keys:
+            del self.rows[key]
+        return keys
 
     def mark_failed(self, provider_id, lane_id, delay_s):  # noqa: ARG002
         row = self.rows[(provider_id, lane_id)]
@@ -406,6 +413,24 @@ def test_the_backoff_of_a_locked_lane_survives_a_thousand_failures(table, monkey
     asyncio.run(service._record_failure(PROVIDER, row, RuntimeError("no room")))
 
     assert seen == [module.MAX_LOCKED_DELAY_S]
+
+
+def test_a_deleted_model_is_not_put_back_whether_or_not_a_lane_is_live(table, monkeypatch):
+    restorer = _Restorer()
+    _use(monkeypatch, restorer)
+    service = _service([_lane()])
+    service.journal_lanes(PROVIDER)
+    # The calibration removed the lane: nothing live remains that a deletion could find.
+    service.registry.lanes = []
+
+    assert service.forget_model(_lane()["model"]) == 1
+
+    assert table.rows == {} and service.reserved_gpus() == {}
+    assert (PROVIDER, LANE) in service._unloaded
+    _pass(service)
+    assert restorer.added == []
+    # Another model of the worker is left alone.
+    assert service.forget_model("org/other") == 0
 
 
 def test_unloading_a_whole_worker_fences_every_journaled_lane(table):

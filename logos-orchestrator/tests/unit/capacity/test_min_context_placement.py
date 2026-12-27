@@ -94,6 +94,7 @@ class TestFeasibilityGate:
 
     def _gate(self, profile, available_for_kv: float | None):
         planner = _planner()
+        planner._registry = None
         # Stub out the VRAM arithmetic: this test is about the context floor,
         # and the memory path has its own tests.
         planner._estimate_model_loaded_vram = lambda p: 1000.0

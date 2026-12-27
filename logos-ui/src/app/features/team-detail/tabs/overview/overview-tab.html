@@ -42,20 +42,34 @@
   <div class="section-title">Budget</div>
   <div class="panel">
     <div class="panel-body">
+      @let limit = team.team_monthly_budget_micro_cents;
       <div class="budget-meta">
         <span class="budget-meta-label">Monthly Member Budget</span>
         <span class="budget-meta-value">
-          @if (team.team_monthly_budget_micro_cents) {
+          @if (limit === 0) {
+            {{ formatDollars(team.budget_used_micro_cents) }} spent · {{ formatDollars(limit) }} limit
+          } @else if (limit != null) {
             {{ formatDollars(team.budget_used_micro_cents) }}
             <span class="budget-sep">/</span>
-            {{ formatDollars(team.team_monthly_budget_micro_cents) }}
+            {{ formatDollars(limit) }}
           } @else {
-            {{ formatDollars(team.budget_used_micro_cents) }} spent &nbsp;·&nbsp; No limit
+            {{ formatDollars(team.budget_used_micro_cents) }} spent
           }
         </span>
       </div>
 
-      @if (team.team_monthly_budget_micro_cents) {
+      @if (limit == null) {
+        <div class="unlimited-badge">
+          <i class="pi pi-infinity" aria-hidden="true"></i>
+          Unlimited member budget
+        </div>
+        <p class="budget-note">Individual key limits still apply.</p>
+      } @else if (limit === 0) {
+        <p class="budget-note">
+          Personal keys can only use cloud providers with a separate budget.
+          Permitted local models remain available.
+        </p>
+      } @else {
         <div class="bar-track">
           <div
             class="bar-fill"
@@ -71,11 +85,6 @@
               High usage
             </span>
           }
-        </div>
-      } @else {
-        <div class="unlimited-badge">
-          <i class="pi pi-infinity" aria-hidden="true"></i>
-          Unlimited budget
         </div>
       }
     </div>
@@ -93,7 +102,10 @@
       </div>
       <div class="limit-body">
         <div class="limit-label">Key Budget / Month</div>
-        <div class="limit-value">{{ formatDollars(team.default_monthly_budget_micro_cents) }}</div>
+        <div class="limit-value">
+          @let keyLimit = team.default_monthly_budget_micro_cents;
+          {{ keyLimit == null ? 'Unlimited' : formatDollars(keyLimit) }}
+        </div>
       </div>
     </div>
 

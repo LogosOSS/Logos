@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -42,6 +41,9 @@ func (g *Gateway) handleCloudQueue(w http.ResponseWriter, r *http.Request, k gat
 		return g.createQueueObjects(w, r, k, policy, upload, owner, body, op.resource == "batches")
 	}
 	if op.sub == "content" {
+		if batchText(owner.data["status"]) == "batch_output" && batchText(owner.data["endpoint"]) == "/v1/images/generations" {
+			return g.streamImageResults(ctx, w, *owner)
+		}
 		var content []byte
 		err := g.db.QueryRowContext(ctx, "SELECT content FROM batch_file_contents WHERE batch_object_id=$1", owner.id).Scan(&content)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -70,6 +72,26 @@ func (g *Gateway) handleCloudQueue(w http.ResponseWriter, r *http.Request, k gat
 		owner = &fresh
 	}
 	return queueJSON(w, batchSummary(*owner))
+}
+
+func (g *Gateway) streamImageResults(ctx context.Context, w http.ResponseWriter, file batchOwner) error {
+	rows, err := g.db.QueryContext(ctx, `SELECT row::text || chr(10) FROM batch_line_results WHERE batch_object_id=$1 ORDER BY custom_id`, file.id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	w.Header().Set("Content-Type", "application/jsonl")
+	w.Header().Set("Content-Length", string(file.data["size_bytes"]))
+	for rows.Next() {
+		var line sql.RawBytes
+		if err := rows.Scan(&line); err != nil {
+			return err
+		}
+		if _, err := w.Write(line); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 func queueJSON(w http.ResponseWriter, value any) error {
@@ -161,7 +183,7 @@ func (g *Gateway) createQueueObjects(w http.ResponseWriter, r *http.Request, k g
 	if createBatch {
 		fields := parseObject(body)
 		endpoint := batchPath(batchText(fields["endpoint"]))
-		if endpoint != "chat/completions" && endpoint != "responses" && endpoint != "embeddings" {
+		if !supportedBatchEndpoint(endpoint) {
 			return batchFail(400, "unsupported_batch_endpoint", "Unsupported batch endpoint")
 		}
 		if batchText(fields["completion_window"]) != "24h" {
@@ -169,11 +191,8 @@ func (g *Gateway) createQueueObjects(w http.ResponseWriter, r *http.Request, k g
 		}
 		count := 0
 		models, err := inspectBatchLines(content, func(line, fields object, model, path string) error {
-			if !strings.EqualFold(batchText(line["method"]), "POST") || path != endpoint {
-				return batchFail(400, "invalid_batch_line", "Every batch line must POST to the batch endpoint")
-			}
 			count++
-			return nil
+			return validateBatchLine(line, path, endpoint)
 		})
 		if err != nil {
 			return err

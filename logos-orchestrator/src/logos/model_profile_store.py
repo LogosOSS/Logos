@@ -43,7 +43,8 @@ CALIBRATION_FIELDS = frozenset(
         "wake_from_sleep_time_s",
         "residency_source",
         "last_measured_epoch",
-        # What the calibration was measured under and found at each size.
+        # Per-TP measurements include the warmed probe's host_ram_mb. The
+        # top-level host_ram_mb is a worker-local high-water mark.
         "config_fingerprint",
         "calibrations_by_tp",
         # The cache each GPU had when the total was measured; what the total includes.

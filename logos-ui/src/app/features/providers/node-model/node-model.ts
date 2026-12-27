@@ -51,6 +51,9 @@ import {
   BATCHING_FLAGS,
   BATCHING_KEYS,
   flagValueOf,
+  COMMIT_HASH,
+  hasBareFlag,
+  pinnedCommit,
   describePlacement,
   describeRecommendation,
   entrySettings,
@@ -61,11 +64,16 @@ import {
   mbToGb,
   placementFigures,
   storedSettings,
+  TRUST_REMOTE_CODE_FLAG,
+  withRemoteCodeApproval,
   withFlag,
 } from './node-model-format';
 
 /** How often the page reads the state again while a calibration runs. It ends without an event for this page. */
 export const CALIBRATION_POLL_MS = 10000;
+/** How often the page looks whether a restarted lane has loaded, and how long it waits for that. */
+export const LANE_RELOAD_POLL_MS = 3000;
+export const LANE_RELOAD_TIMEOUT_MS = 5 * 60 * 1000;
 /** The page reads again at these delays after a save (ms). */
 export const SETTLE_REREAD_MS = [3000, 8000];
 const CONTEXT_MIN = 1024;
@@ -338,6 +346,10 @@ export class NodeModel implements OnInit {
   readonly calibrateAsk = signal(false);
   /** The question "Stop the calibration?" is open. */
   readonly stopAsk = signal(false);
+  /** The lane the question "Restart this lane with the configuration?" is about. */
+  readonly reloadAsk = signal<string | null>(null);
+  /** The lane that is being stopped and started again. */
+  readonly reloadingLane = signal<string | null>(null);
   /** The question "Retry the calibration?" is open. */
   readonly retryAsk = signal(false);
   readonly calibrationStopping = signal(false);
@@ -352,6 +364,72 @@ export class NodeModel implements OnInit {
   readonly calibrating = computed(() => this.insight()?.calibrating ?? false);
   readonly outdated = computed(() => this.insight()?.calibration.status === 'outdated');
   readonly unsupported = computed(() => this.insight()?.calibration.status === 'unsupported');
+  /** The worker stopped the calibration because vLLM needs the custom code of this model, which only an admin allows. */
+  readonly remoteCodeRequired = computed(
+    () => this.unsupported() && this.insight()?.calibration.reason === 'requires-trust-remote-code',
+  );
+  /** Whether the model's own arguments allow custom code: the draft while editing, the stored ones otherwise. */
+  readonly remoteCodeAllowed = computed(() => {
+    const draft = this.adv();
+    if (draft) {
+      return hasBareFlag(draft.values['extra_args'] ?? '', TRUST_REMOTE_CODE_FLAG);
+    }
+    const stored = storedSettings(this.entry())['extra_args'];
+    return Array.isArray(stored) && stored.map(String).includes(TRUST_REMOTE_CODE_FLAG);
+  });
+  /** The commit the model's arguments pin: the draft while editing, the stored ones otherwise; '' for none. */
+  private readonly pinnedRemoteCommit = computed(() => {
+    const draft = this.adv();
+    if (draft) {
+      return pinnedCommit(draft.values['extra_args'] ?? '');
+    }
+    const stored = storedSettings(this.entry())['extra_args'];
+    return Array.isArray(stored) ? pinnedCommit(stored.map(String).join('\n')) : '';
+  });
+  /** The commit an approval is stored for, or '' when the stored arguments do not allow custom code. */
+  readonly approvedCommit = computed(() => {
+    const stored = storedSettings(this.entry())['extra_args'];
+    if (!Array.isArray(stored) || !stored.map(String).includes(TRUST_REMOTE_CODE_FLAG)) {
+      return '';
+    }
+    return pinnedCommit(stored.map(String).join('\n'));
+  });
+  /** The newest commit of the repository on the Hub, or what the admin typed when the Hub cannot say. */
+  readonly latestCommit = signal('');
+  readonly commitLookupFailed = signal(false);
+  readonly commitInput = signal('');
+  /** The commit the approval is about: the one pinned once allowed, else the one the admin reviews. */
+  readonly reviewedCommit = computed(() => {
+    const pinned = this.pinnedRemoteCommit();
+    if (this.remoteCodeAllowed() && pinned) {
+      return pinned;
+    }
+    const typed = this.commitInput().trim().toLowerCase();
+    return COMMIT_HASH.test(typed) ? typed : this.latestCommit();
+  });
+  readonly reviewedCommitUrl = computed(() => {
+    const commit = this.reviewedCommit();
+    return commit ? `https://huggingface.co/${this.modelName()}/commit/${commit}` : '';
+  });
+  /** The commit an admin declined for this model; it is not offered again, a later one is. */
+  readonly rejectedCommit = signal('');
+  readonly rejecting = signal(false);
+  readonly rejectError = signal<string | null>(null);
+  /** The newest commit when the approved model is pinned to an older one and nobody declined it, else ''. */
+  readonly newerCommit = computed(() => {
+    const approved = this.approvedCommit();
+    const latest = this.latestCommit();
+    return approved && latest && latest !== approved && latest !== this.rejectedCommit() ? latest : '';
+  });
+  readonly newerCommitUrl = computed(() => {
+    const newer = this.newerCommit();
+    return newer ? `https://huggingface.co/${this.modelName()}/compare/${this.approvedCommit()}...${newer}` : '';
+  });
+  /** Whether the draft already pins the newer commit, so the admin only has to save. */
+  readonly newerCommitPinned = computed(() => !!this.newerCommit() && this.pinnedRemoteCommit() === this.newerCommit());
+  readonly commitsUrl = computed(() => `https://huggingface.co/${this.modelName()}/commits/main`);
+  /** The switch can be turned on only for a full commit hash; turning it off is always possible. */
+  readonly canAllowRemoteCode = computed(() => this.remoteCodeAllowed() || COMMIT_HASH.test(this.reviewedCommit()));
   private readonly failureBanner = viewChild<ElementRef<HTMLElement>>('failureBanner');
 
   /** A calibrated model can be placed while its worker can check the list. */
@@ -453,6 +531,15 @@ export class NodeModel implements OnInit {
       });
     });
     effect((onCleanup) => {
+      const model = this.modelName();
+      if (!model || !(this.remoteCodeRequired() || this.approvedCommit())) {
+        return;
+      }
+      const request = new AbortController();
+      onCleanup(() => request.abort());
+      untracked(() => void this.lookUpCommit(model, request.signal));
+    });
+    effect((onCleanup) => {
       if (!this.calibrating()) {
         return;
       }
@@ -500,6 +587,16 @@ export class NodeModel implements OnInit {
           this.calibrateAsk.set(false);
           this.stopAsk.set(false);
           this.retryAsk.set(false);
+          // What was typed or looked up about the commit of the model left must not be approved for this one.
+          this.commitInput.set('');
+          this.latestCommit.set('');
+          this.commitLookupFailed.set(false);
+          this.rejectedCommit.set('');
+          this.rejecting.set(false);
+          this.rejectError.set(null);
+          // A restart of the model left finishes without touching this page, so its flags are cleared here.
+          this.reloadAsk.set(null);
+          this.reloadingLane.set(null);
         }
         this.providerId.set(id);
         this.modelName.set(model);
@@ -770,6 +867,99 @@ export class NodeModel implements OnInit {
     return gpu.total_mb ? Math.min(100, ((gpu.used_mb ?? 0) / gpu.total_mb) * 100) : 0;
   }
 
+  /** The switch of the approval: it edits the arguments of this model only; saving the settings applies it. */
+  setRemoteCode(allowed: boolean): void {
+    const commit = this.reviewedCommit();
+    if (allowed && !COMMIT_HASH.test(commit)) {
+      return;
+    }
+    if (!this.editing()) {
+      this.startEdit();
+    }
+    this.setAdv('extra_args', withRemoteCodeApproval(this.adv()?.values['extra_args'] ?? '', allowed, commit));
+  }
+
+  private async loadRejection(model: string): Promise<void> {
+    let commit = '';
+    try {
+      commit = (await this.service.getRemoteCodeRejection(model)).commit ?? '';
+    } catch {
+      // Without the answer the admin is offered the commit again: asking twice does no harm.
+    }
+    // An answer for the model left is not about the one shown now.
+    if (model === this.modelName()) {
+      this.rejectedCommit.set(commit);
+    }
+  }
+
+  /** Decline the newer commit for every admin: no more offers for it, a later commit asks again. */
+  async rejectNewerCommit(): Promise<void> {
+    const newer = this.newerCommit();
+    if (!newer || this.rejecting()) {
+      return;
+    }
+    const model = this.modelName();
+    this.rejecting.set(true);
+    this.rejectError.set(null);
+    try {
+      await this.service.rejectRemoteCodeCommit(model, newer);
+      if (model === this.modelName()) {
+        this.rejectedCommit.set(newer);
+      }
+    } catch {
+      if (model === this.modelName()) {
+        this.rejectError.set('The decision could not be saved. Try again.');
+      }
+    } finally {
+      if (model === this.modelName()) {
+        this.rejecting.set(false);
+      }
+    }
+  }
+
+  /** Pin the newer commit in the draft: the admin reviewed the changes, and saving applies the approval. */
+  approveNewerCommit(): void {
+    const newer = this.newerCommit();
+    if (!newer) {
+      return;
+    }
+    if (!this.editing()) {
+      this.startEdit();
+    }
+    this.setAdv('extra_args', withRemoteCodeApproval(this.adv()?.values['extra_args'] ?? '', true, newer));
+  }
+
+  /** Ask the Hub for the newest commit of the repository, so the admin reviews a concrete state of the code. */
+  private async lookUpCommit(model: string, signal: AbortSignal): Promise<void> {
+    this.latestCommit.set('');
+    this.commitLookupFailed.set(false);
+    try {
+      // A plain request: the Logos session must not reach another site.
+      const response = await fetch(`https://huggingface.co/api/models/${model}`, { signal });
+      const sha = response.ok ? ((await response.json()) as { sha?: string }).sha : undefined;
+      if (signal.aborted) {
+        // The page moved on to another model while the Hub answered.
+        return;
+      }
+      if (typeof sha === 'string' && COMMIT_HASH.test(sha)) {
+        if (this.approvedCommit()) {
+          // The decision first: the newer commit is offered only once it is known not to be declined.
+          await this.loadRejection(model);
+          if (signal.aborted) {
+            return;
+          }
+        }
+        this.latestCommit.set(sha);
+      } else {
+        this.commitLookupFailed.set(true);
+      }
+    } catch {
+      if (!signal.aborted) {
+        this.commitLookupFailed.set(true);
+      }
+    }
+  }
+
   setAdv(key: string, value: string): void {
     const now = this.adv();
     if (now) this.adv.set({ ...now, values: { ...now.values, [key]: value } });
@@ -908,6 +1098,81 @@ export class NodeModel implements OnInit {
         text: `${name} has no new measurement. The calibration was stopped or failed; the log of the worker has the reason.`,
       });
     }
+  }
+
+  /** Restarts a running lane in place from the stored configuration. The admin confirmed first. */
+  async reloadLane(): Promise<void> {
+    const laneId = this.reloadAsk();
+    this.reloadAsk.set(null);
+    const id = this.providerId();
+    if (laneId === null || id === null || this.reloadingLane() !== null) {
+      return;
+    }
+    const page = this.pageKey();
+    this.reloadingLane.set(laneId);
+    this.notice.set(null);
+    let loaded = false;
+    try {
+      await this.service.restartLane(id, laneId);
+      if (page === this.pageKey()) {
+        // The button stays disabled with its loading state until the lane reports the saved values.
+        this.notice.set({
+          title: 'Lane restarting',
+          text: 'The lane starts again with the saved configuration. The page reloads once the lane has loaded.',
+        });
+        loaded = await this.waitForLane(laneId, page);
+        if (page === this.pageKey()) {
+          this.notice.set(
+            loaded
+              ? { title: 'Lane restarted', text: 'The lane runs with the saved configuration now.' }
+              : {
+                  title: 'Lane still starting',
+                  text: 'The lane has not reported the saved configuration yet. Reload the page once it has started.',
+                },
+          );
+        }
+      }
+    } catch (e) {
+      if (page === this.pageKey()) {
+        const reason = saveFailure(e).message.replace('The configuration could not be saved.', 'The request failed.');
+        this.notice.set({ title: 'Lane not restarted', text: reason });
+      }
+    } finally {
+      if (page === this.pageKey()) {
+        this.reloadingLane.set(null);
+        if (loaded) {
+          await this.load();
+        } else {
+          await this.tryRefresh();
+        }
+      }
+    }
+  }
+
+  /** Waits until the lane serves again with the saved values; false when the page moved on or it took too long. */
+  private async waitForLane(laneId: string, page: string): Promise<boolean> {
+    const deadline = Date.now() + LANE_RELOAD_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      await this.pause(LANE_RELOAD_POLL_MS);
+      if (page !== this.pageKey()) {
+        return false;
+      }
+      // What the admin types or saves must not meet a configuration that moved under it.
+      if (this.editing() || this.saving() || !(await this.tryRefresh())) {
+        continue;
+      }
+      if (page !== this.pageKey()) {
+        return false;
+      }
+      if (this.laneReports().some((lane) => lane.view.id === laneId && !lane.view.differs)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  protected pause(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   /** Stops the calibration of the node. The admin confirmed first. */

@@ -440,6 +440,34 @@ async def test_a_status_sampled_before_the_command_does_not_release_the_lane(wor
     assert await worker.selected() == IDLE_LANE
 
 
+async def test_a_command_answered_before_its_status_keeps_the_lane_out_until_the_status_shows_the_outcome(worker):
+    planner = _planner(worker)
+    planner._hold_lane_cold(PROVIDER_ID, IDLE_LANE)
+    answer: asyncio.Future = asyncio.get_running_loop().create_future()
+
+    settling = planner.release_lane_after_command(PROVIDER_ID, IDLE_LANE, answer)
+    assert settling is not None and worker.cold()
+
+    # The worker removed the lane and answered; its status has not arrived yet.
+    worker.lanes.pop(IDLE_LANE)
+    worker.revision += 1
+    answer.set_result({"success": True, "lifecycle_revision": worker.revision})
+    await _settled()
+    assert worker.cold() and not settling.done()
+
+    await worker.publish()
+    await asyncio.wait_for(settling, timeout=1)
+    assert not worker.cold()
+
+
+async def test_a_command_that_was_never_sent_releases_the_lane_at_once(worker):
+    planner = _planner(worker)
+    planner._hold_lane_cold(PROVIDER_ID, IDLE_LANE)
+
+    assert planner.release_lane_after_command(PROVIDER_ID, IDLE_LANE, None) is None
+    assert not worker.cold()
+
+
 async def test_a_sleep_cancelled_while_its_command_is_being_sent_keeps_the_lane_cold(worker):
     planner = _planner(worker)
     worker.answering = False
@@ -599,3 +627,53 @@ async def test_demand_drain_does_not_sleep_victim_when_target_queue_disappears(w
     assert not await planner._execute_action_with_confirmation(action)
     assert worker.lanes[IDLE_LANE]["sleep_state"] == "awake"
     assert not worker.cold()
+
+
+def test_a_deleted_model_leaves_the_planners_held_restore_records():
+    planner = CapacityPlanner.__new__(CapacityPlanner)
+    cache = MagicMock()
+    planner._lane_locks = cache
+
+    planner.forget_restore_records({})
+    cache.update.assert_not_called()
+
+    planner.forget_restore_records({(PROVIDER_ID, "worker"): {"b": {"lane_config": {"model": "org/kept"}}}})
+    apply = cache.update.call_args.args[0]
+    held = {(PROVIDER_ID, "worker"): (True, 4, {"a": {}, "b": {}}), (PROVIDER_ID, "other"): (True, 1, {"z": {}})}
+    assert apply(held) == {
+        (PROVIDER_ID, "worker"): (True, 4, {"b": {"lane_config": {"model": "org/kept"}}}),
+        (PROVIDER_ID, "other"): (True, 1, {"z": {}}),
+    }
+
+
+async def test_a_deleted_model_leaves_the_intended_lanes_of_every_worker(worker):
+    registry = worker.registry
+    registry.update_desired_lane_add(PROVIDER_ID, {"lane_id": "a", "model": "org/gone"})
+    registry.update_desired_lane_add(PROVIDER_ID, {"lane_id": "b", "model": "org/kept"})
+
+    assert registry.forget_desired_lanes_of_model("org/gone") == 1
+    ids = {lane["lane_id"] for lane in registry.get_desired_lane_set(PROVIDER_ID)}
+    assert "b" in ids and "a" not in ids
+    assert registry.forget_desired_lanes_of_model("org/gone") == 0
+
+
+async def test_the_restore_records_are_held_for_a_change_from_outside_until_it_is_done(worker):
+    planner = _planner(worker)
+    planner._lane_locks = MagicMock()
+    planner._lane_locks.peek.return_value = {(PROVIDER_ID, "worker"): (True, 1, {}), (3, "lane"): (True, 1, {})}
+    order = []
+
+    async def writer():
+        # A writer prepares and stores a whole record under the lock of its worker.
+        async with planner._restore_record_lock(PROVIDER_ID):
+            order.append("writer")
+
+    async with planner.restore_records_held():
+        task = asyncio.ensure_future(writer())
+        await _settled()
+        # The writer waits behind the change; it cannot store a record it prepared before.
+        assert order == [] and not task.done()
+        order.append("change")
+    await task
+
+    assert order == ["change", "writer"]

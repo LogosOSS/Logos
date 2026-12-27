@@ -213,18 +213,29 @@ def is_bot(login: str) -> bool:
 # --- what the agent is asked to do ----------------------------------------
 
 
-async def issue_task(issue: dict[str, Any], conversation: str = "") -> str:
-    """The task text for an issue assigned to the agent."""
+async def issue_task(issue: dict[str, Any], conversation: str = "", *, include_report: bool = False) -> str:
+    """The task text for an issue assigned to the agent.
+
+    Mutable title and body text is opt-in after the caller has authorized
+    its author; the fail-closed default carries only the issue identity and
+    separately filtered conversation.
+    """
     number = issue.get("number")
-    title = str(issue.get("title") or "").strip()
-    body = str(issue.get("body") or "").strip()
-    if len(body) > 6000:
-        body = body[:6000] + "\n\n[issue body truncated]"
+    if include_report:
+        title = str(issue.get("title") or "").strip()
+        body = str(issue.get("body") or "").strip()
+        if len(body) > 6000:
+            body = body[:6000] + "\n\n[issue body truncated]"
+        report = f"Issue #{number}: {title}\n\n{body or '(no description in the issue body)'}"
+    else:
+        report = (
+            f"Issue #{number}\n\n"
+            "[issue title and body omitted because their author does not currently direct this runner]"
+        )
     return await for_task(
         f"You have been assigned issue #{number}. Work on it; the harness opens "
         f"a pull request with your result.\n\n"
-        f"Issue #{number}: {title}\n\n"
-        f"{body or '(no description in the issue body)'}\n\n"
+        f"{report}\n\n"
         f"{conversation}"
         f"That is the whole issue as it stands — you cannot fetch more of it. "
         f"Scope your change to what the issue asks for: the smallest change that "
@@ -776,6 +787,27 @@ class TriggerPoller:
         except Exception as exc:
             logger.info("could not acknowledge %s: %s", candidate["ref"], exc)
 
+    async def _assignment_is_authorized(self, number: int, login: str, subject: str) -> bool:
+        """Whether a trusted account made the assignment now being handled."""
+        try:
+            answer = await github.who_assigned(number, login)
+        except Exception as exc:
+            logger.info("could not establish who assigned %s #%s: %s", subject, number, exc)
+            return False
+        if answer is None:
+            logger.info("the timeline of %s #%s is incomplete; not acting on its assignment", subject, number)
+            return False
+        actor, _event_id = answer
+        if not actor or not await self._writer(actor):
+            logger.info(
+                "%s #%s was assigned by %s, who does not direct this runner",
+                subject,
+                number,
+                actor or "an account the timeline does not name",
+            )
+            return False
+        return True
+
     async def _candidates(self, now: datetime) -> list[dict[str, Any]]:
         """Everything the repository is currently asking this account for."""
         login = settings.github_login
@@ -785,10 +817,18 @@ class TriggerPoller:
             number = issue.get("number")
             if not isinstance(number, int):
                 continue
+            if not await self._assignment_is_authorized(number, login, "issue"):
+                continue
             urgency = priority.of("issue", issue.get("labels"))
             if urgency.refused:
                 logger.info("issue %s is %s; not starting work on it", number, urgency.reason)
                 continue
+            # A trusted assignment authorizes work on the issue, but the
+            # reporter may rewrite its title or body after that gesture. The
+            # mutable report crosses the task boundary only when its own
+            # author independently passes the same writer policy.
+            author = str((issue.get("user") or {}).get("login") or "")
+            include_report = bool(author) and await self._writer(author)
             title = str(issue.get("title") or "")
             found.append(
                 {
@@ -797,6 +837,7 @@ class TriggerPoller:
                     "task": await issue_task(
                         issue,
                         conversation_block(*await self._issue_conversation(number, issue)),
+                        include_report=include_report,
                     ),
                     "workspace": workspace_name("issue", number, title),
                     "title": title,
@@ -1040,6 +1081,11 @@ class TriggerPoller:
         for entry in await github.authored_pull_requests(login):
             await remember(entry, assigned=False)
         for entry in await github.assigned_pull_requests(login):
+            number = entry.get("number")
+            if not isinstance(number, int) or number in pulls:
+                continue
+            if not await self._assignment_is_authorized(number, login, "pull request"):
+                continue
             await remember(entry, assigned=True)
         return pulls
 

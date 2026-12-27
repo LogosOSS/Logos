@@ -10,7 +10,7 @@
          The orchestrator ranks requests inside a queue tier by it. The free-text environment name is
          left as it is. No CHECK constraint: several seed and import paths write api_keys directly;
          the web service validates the value on create and update. -->
-    <changeSet id="148-api-key-environment-type-column" author="logos">
+    <changeSet id="150-api-key-environment-type-column" author="logos">
         <sql>ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS environment_type TEXT;</sql>
         <rollback>
             <sql>ALTER TABLE api_keys DROP COLUMN IF EXISTS environment_type;</sql>
@@ -18,7 +18,7 @@
     </changeSet>
 
     <!-- Developer and service keys keep a NULL type. -->
-    <changeSet id="148-api-key-environment-type-backfill" author="logos">
+    <changeSet id="150-api-key-environment-type-backfill" author="logos">
         <sql><![CDATA[
             UPDATE api_keys
             SET environment_type = CASE

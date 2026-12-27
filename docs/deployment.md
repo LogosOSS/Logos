@@ -170,6 +170,13 @@ All images use these tags in GHCR:
 - Same-repository pull requests publish `pr-<number>` and `pr-<number>-<commit hash>`. Dependabot builds without publishing.
 - A pull request build that changes nothing of the vLLM worker does not build it again. It tags the last worker image of the pull request with the new commit.
 
+The PR workflow requests images without registry permissions.
+The **Logos - PR images** workflow on `main` checks the repository, open PR, branch and exact commit with GitHub.
+It accepts no files from the requesting workflow.
+BuildKit reads the public commit directly. The Dockerfiles receive no GitHub token.
+The publisher builds the webservice image last. The Deployments page checks its tag before it offers the build.
+Check **Logos - PR images** for publication errors. A successful request alone does not confirm publication.
+
 When a PR closes, cleanup deletes versions whose tags all belong to that PR.
 Versions with other tags remain available. Untagged manifests also remain because live image indexes can reference them.
 Cleanup uses trusted default-branch code and the workflow's `GITHUB_TOKEN`.
@@ -1076,12 +1083,14 @@ COMPOSE_FILE=docker-compose.yaml \
 ## Health Endpoint
 
 `GET /health` on the orchestrator is the health signal for external monitors.
-It does not need a credential. A per-IP rate limit applies to it. The body
-contains states and counts only, and no model names, provider names or errors.
+It does not need a credential. A per-IP rate limit applies to it. The response
+includes the build version if available. It omits model names, provider
+names and internal errors.
 
 | Field | Values | Meaning |
 |---|---|---|
 | `status` | `UP`, `DEGRADED`, `DOWN` | `UP` if the instance serves completely. `DEGRADED` if a part still serves. `DOWN` if nothing serves. |
+| `version` | text | The release tag or commit ID. If the build has no version, the response omits this field. |
 | `local_models` | `UP`, `DOWN` | `UP` if an online worker node has 1 or more capable models. |
 | `cloud_models` | `UP`, `DEGRADED`, `DOWN` | The state of the cloud providers that have a model deployment. |
 | `cloud_providers_total` | number | The number of cloud providers that the inference gateway checks. |

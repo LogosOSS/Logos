@@ -20,7 +20,9 @@
       [columns]="['Model', 'Providers', '']"
       gridCols="1fr 1fr 48px"
       [empty]="assigned.length === 0"
-      emptyMessage="This team has no model access."
+      [emptyMessage]="autoAllowed().length > 0
+        ? 'This team has no individually granted models.'
+        : 'This team has no model access.'"
     >
       @for (m of assigned; track m.id) {
         <div class="table-row" role="row">
@@ -59,6 +61,44 @@
         </div>
       }
     </app-data-table>
+
+    @if (autoAllowed().length > 0) {
+      <div class="section-header section-header--auto">
+        <div class="section-title">
+          Auto-Allowed Models
+          <span class="section-count">{{ autoAllowed().length }}</span>
+        </div>
+      </div>
+      <p class="section-hint">
+        These models have no individual grant. The team can use them because a Logos Admin selected
+        <strong>Allow all synced models</strong> for the listed cloud provider. Access applies only on that
+        provider, follows its model sync and ends when the option is cleared.
+      </p>
+      <app-data-table
+        class="auto-allowed-table"
+        [columns]="['Model', 'Auto-Allowed on']"
+        gridCols="1fr 1fr"
+        [empty]="false"
+      >
+        @for (m of autoAllowed(); track m.id) {
+          <div class="table-row" role="row">
+            <div class="name-cell" role="cell">
+              <span class="model-name">{{ m.model_name }}</span>
+              @if (isIndividuallyGranted(m.id)) {
+                <span class="grant-note">Also granted individually</span>
+              }
+            </div>
+            <div class="cell-providers" role="cell">
+              @for (pname of m.provider_names; track pname) {
+                <span class="provider-chip provider-chip--auto">
+                  <i class="pi pi-sync" aria-hidden="true"></i> {{ pname }}
+                </span>
+              }
+            </div>
+          </div>
+        }
+      </app-data-table>
+    }
 
     <div class="section-header section-header--aliases">
       <div class="section-title">

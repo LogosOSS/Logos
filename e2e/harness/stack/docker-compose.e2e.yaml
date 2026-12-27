@@ -209,7 +209,7 @@ services:
 
   traefik:
     profiles: [ui]
-    image: traefik:v3.8.1
+    image: traefik:v3.8.2
     depends_on:
       - traefik-discovery
     command:
@@ -229,7 +229,7 @@ services:
 
   keycloak:
     profiles: [ui]
-    image: quay.io/keycloak/keycloak:26.8.2-5@sha256:8671e6d0c04be1cbad611282a4f01180c548af08a2b028686b00245e90c24406
+    image: quay.io/keycloak/keycloak:26.8.4-0@sha256:787cf57bff6f1b363a17e15bb87e08b9807159c67c22dc643cf794b740157504
     command: ["start-dev", "--import-realm", "--health-enabled=true"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
@@ -343,7 +343,7 @@ services:
       # reach the wrong service and answer with a validation or auth error —
       # and the browser tier would be exercising a route production does not
       # use. Mirrors docker-compose.dev.yaml; keep the two lists in step.
-      - "traefik.http.routers.ws-logosnode-admin.rule=Path(`/api/logosdb/providers/logosnode/calibrate_uncalibrated`) || Path(`/api/logosdb/providers/logosnode/stop_calibration`) || Path(`/api/logosdb/providers/logosnode/lanes/delete`) || Path(`/api/logosdb/providers/logosnode/lanes/add`) || Path(`/api/logosdb/providers/logosnode/lanes/load_status`) || Path(`/api/logosdb/providers/logosnode/lanes/sleep`) || Path(`/api/logosdb/providers/logosnode/lanes/drain`) || Path(`/api/logosdb/providers/logosnode/lanes/wake`) || Path(`/api/logosdb/providers/logosnode/lanes/locks`) || Path(`/api/logosdb/providers/logosnode/lanes/lock`) || Path(`/api/logosdb/providers/logosnode/lanes/unlock`)"
+      - "traefik.http.routers.ws-logosnode-admin.rule=Path(`/api/logosdb/providers/logosnode/calibrate_uncalibrated`) || Path(`/api/logosdb/providers/logosnode/stop_calibration`) || Path(`/api/logosdb/providers/logosnode/lanes/delete`) || Path(`/api/logosdb/providers/logosnode/lanes/add`) || Path(`/api/logosdb/providers/logosnode/lanes/load_status`) || Path(`/api/logosdb/providers/logosnode/lanes/sleep`) || Path(`/api/logosdb/providers/logosnode/lanes/drain`) || Path(`/api/logosdb/providers/logosnode/lanes/wake`) || Path(`/api/logosdb/providers/logosnode/lanes/locks`) || Path(`/api/logosdb/providers/logosnode/lanes/lock`) || Path(`/api/logosdb/providers/logosnode/lanes/unlock`) || Path(`/api/logosdb/providers/logosnode/lanes/restart`)"
       - "traefik.http.routers.ws-logosnode-admin.entrypoints=web8080"
       - "traefik.http.routers.ws-logosnode-admin.service=ws-svc"
       - "traefik.http.routers.ws-logosnode-admin.middlewares=strip-api"

@@ -412,6 +412,8 @@ def test_get_model_profiles_reads_timing_fields_from_snapshot(monkeypatch):
             "wake_from_sleep_time_s": 12.25,
             "host_ram_mb": 80_000.0,
             "host_ram_residual_mb": 42_000.0,
+            "calibrations_by_tp": [{"tp": 2, "host_ram_mb": 73_000.0}],
+            "overridden_fields": ["host_ram_mb"],
         },
         "legacy-model": {
             "base_residency_mb": 3000.0,
@@ -428,6 +430,8 @@ def test_get_model_profiles_reads_timing_fields_from_snapshot(monkeypatch):
     assert qwen.cold_load_time_s == 91.5
     assert qwen.wake_from_sleep_time_s == 12.25
     assert qwen.host_ram_mb == 80_000.0
+    assert qwen.calibrations_by_tp == [{"tp": 2, "host_ram_mb": 73_000.0}]
+    assert qwen.overridden_fields == ["host_ram_mb"]
     assert qwen.host_ram_residual_mb == 42_000.0
     # to_dict carries the fields for API consumers.
     assert qwen.to_dict()["cold_load_time_s"] == 91.5

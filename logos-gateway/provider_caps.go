@@ -84,11 +84,23 @@ func (a *admission) refreshProviderCaps(ctx context.Context) error {
 	a.caps.active.Store(&providerLease{expires, active})
 	blocked := map[int]bool{}
 	if len(ids) > 0 {
-		// Each per-provider aggregate matches idx_log_entry_provider_finalized_cost.
+		// Finalized charges use the provider cost index. The two gateway-only
+		// populations are normally small and keep reservations and delayed
+		// finalization from disappearing from the provider total.
 		rows, err = a.db.QueryContext(ctx, `SELECT provider FROM unnest($1::integer[],$2::bigint[]) AS p(provider,cap)
-   WHERE cap=0 OR cap<=(SELECT coalesce(sum(settled_cost_micro_cents),0) FROM log_entry
-   WHERE provider_id=p.provider AND timestamp_request>=$3 AND timestamp_request<$4
-    AND cost_finalized AND settled_cost_micro_cents>0 AND result_status IN ('success','error','timeout'))`,
+   WHERE cap=0 OR cap<=(
+    SELECT coalesce(sum(settled_cost_micro_cents),0) FROM log_entry
+     WHERE provider_id=p.provider AND timestamp_request>=$3 AND timestamp_request<$4
+      AND cost_finalized AND settled_cost_micro_cents>0 AND result_status IN ('success','error','timeout')
+   )+(
+    SELECT coalesce(sum(lec.cost_micro_cents),0) FROM log_entry le JOIN log_entry_cost lec ON lec.log_entry_id=le.id
+     WHERE le.provider_id=p.provider AND le.timestamp_request>=$3 AND le.timestamp_request<$4
+      AND le.cost_finalized IS NOT TRUE AND le.result_status IN ('success','error','timeout')
+   )+(
+    SELECT coalesce(sum(settled_cost_micro_cents),0) FROM log_entry
+     WHERE provider_id=p.provider AND timestamp_request>=$3 AND timestamp_request<$4
+      AND result_status IS NULL AND request_id LIKE 'gw-%' AND settled_cost_micro_cents>0
+   )`,
 			pq.Array(ids), pq.Array(limits), month.UTC(), month.UTC().AddDate(0, 1, 0))
 		if err != nil {
 			return err

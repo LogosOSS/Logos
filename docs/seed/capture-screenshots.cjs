@@ -1374,6 +1374,7 @@ const SHOTS = [
   { file: "roles/team-detail-models.png", user: APP_ADMIN, full: true, go: async (p, ids) => {
     await teamTab(p, ids, "Models");
     await p.getByText("local-default", { exact: true }).waitFor();
+    await p.getByText("Auto-Allowed Models", { exact: false }).waitFor();
     // The team's model requests render below the model list; wait for the seed's
     // open request so the full page shows a filled section, not the empty state.
     await p.getByText("logos-docs/example-vision", { exact: true }).waitFor();

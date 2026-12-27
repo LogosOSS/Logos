@@ -11,20 +11,22 @@ FROM token_types WHERE name='billed_input_cache_read';
 
 INSERT INTO teams(id,name,privacy_scope) VALUES(651,'contract-local-only','LOCAL');
 INSERT INTO team_members(user_id,team_id,is_owner) VALUES(501,651,true);
-INSERT INTO api_keys(id,key_value,name,key_type,team_id,user_id,environment,log,settings,default_priority,is_active,use_custom_permissions)
-VALUES(651,'lg-contract-local','contract-local','developer',651,501,'test','BILLING','{}',1,true,false),
-      (652,'lg-contract-custom','contract-custom','application',651,NULL,'test','FULL','{}',1,true,true);
+INSERT INTO api_keys(id,key_value,name,key_type,team_id,user_id,environment,log,settings,is_active,use_custom_permissions)
+VALUES(651,'lg-contract-local','contract-local','developer',651,501,'test','BILLING','{}',true,false),
+      (652,'lg-contract-custom','contract-custom','application',651,NULL,'test','FULL','{}',true,true);
 INSERT INTO team_model_permissions(team_id,model_id) VALUES(651,503),(651,501);
 INSERT INTO team_provider_permissions(team_id,provider_id) VALUES(651,503),(651,501);
 INSERT INTO api_key_model_permissions(api_key_id,model_id) VALUES(652,503);
 INSERT INTO api_key_provider_permissions(api_key_id,provider_id) VALUES(652,503);
 
 -- Explicit grants on an application key can exceed its team's defaults.
-INSERT INTO teams(id,name,privacy_scope) VALUES(653,'contract-custom-grants','WORLDWIDE');
+-- The budget stays explicit: the schema default is 0, which admission
+-- enforces as "exhausted" and would answer every cloud case with HTTP 402.
+INSERT INTO teams(id,name,privacy_scope,default_monthly_budget_micro_cents) VALUES(653,'contract-custom-grants','WORLDWIDE',100000000);
 INSERT INTO team_members(user_id,team_id,is_owner) VALUES(501,653,true);
-INSERT INTO api_keys(id,key_value,name,key_type,team_id,user_id,environment,log,settings,default_priority,is_active,use_custom_permissions)
-VALUES(653,'lg-contract-granted','granted','application',653,NULL,'test','FULL','{}',1,true,true),
-      (655,'lg-contract-inherited','inherited','developer',653,501,'test','BILLING','{}',1,true,false);
+INSERT INTO api_keys(id,key_value,name,key_type,team_id,user_id,environment,log,settings,is_active,use_custom_permissions)
+VALUES(653,'lg-contract-granted','granted','application',653,NULL,'test','FULL','{}',true,true),
+      (655,'lg-contract-inherited','inherited','developer',653,501,'test','BILLING','{}',true,false);
 INSERT INTO api_key_model_permissions(api_key_id,model_id) VALUES(653,501);
 INSERT INTO api_key_provider_permissions(api_key_id,provider_id) VALUES(653,501);
 

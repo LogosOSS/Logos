@@ -12,7 +12,7 @@
          1. ai_workflow_steps, plus the recommendation link to its step
          2. attribution columns on log_entry (no foreign keys: log rows must
             outlive the workflows and steps they reference) -->
-    <changeSet id="147-workflow-steps" author="logos">
+    <changeSet id="149-workflow-steps" author="logos">
         <preConditions onFail="MARK_RAN">
             <not><tableExists tableName="ai_workflow_steps"/></not>
         </preConditions>
@@ -50,7 +50,7 @@
         </rollback>
     </changeSet>
 
-    <changeSet id="147-log-entry-workflow-attribution" author="logos">
+    <changeSet id="149-log-entry-workflow-attribution" author="logos">
         <preConditions onFail="MARK_RAN">
             <not><columnExists tableName="log_entry" columnName="workflow_tag"/></not>
         </preConditions>

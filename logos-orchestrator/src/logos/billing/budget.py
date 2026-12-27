@@ -72,8 +72,8 @@ def _check_team_budget(db: "DBManager", team_id: int, month_start: str, provider
             return
 
     team_info = db.get_team(team_id)
-    if team_info and team_info.get("team_monthly_budget_micro_cents"):
-        team_limit = team_info["team_monthly_budget_micro_cents"]
+    team_limit = team_info.get("team_monthly_budget_micro_cents") if team_info else None
+    if team_limit is not None:
         if provider_id is not None:
             team_used = db.get_team_default_budget_usage(team_id, month_start)
         else:

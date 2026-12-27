@@ -176,10 +176,24 @@ async def receive_reply(
     return {"ok": True}
 
 
+class PendingVolumes(BaseModel):
+    # The last entry the worker has seen in this sweep: an entry it cannot remove must not hide the ones after it.
+    after: int = Field(default=0, ge=0)
+
+
 @router.post("/volumes/pending")
-async def pending_volumes(_: str = Depends(worker_auth.require_worker)) -> list[dict]:
+async def pending_volumes(page: PendingVolumes, _: str = Depends(worker_auth.require_worker)) -> list[dict]:
     async with db.sessionmaker()() as conn:
-        rows = (await conn.execute(text("SELECT * FROM agent_worker_cleanup ORDER BY id LIMIT 10"))).mappings().all()
+        rows = (
+            (
+                await conn.execute(
+                    text("SELECT * FROM agent_worker_cleanup WHERE id > :after ORDER BY id LIMIT 100"),
+                    {"after": page.after},
+                )
+            )
+            .mappings()
+            .all()
+        )
     return [dict(row) for row in rows]
 
 

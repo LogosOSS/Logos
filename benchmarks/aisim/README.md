@@ -1,7 +1,7 @@
 # AISim in the residency benchmark
 
 Each simulated vLLM lane in the [residency performance comparison](../../e2e/tests/benchmark/README.md#synthetic-performance-comparison)
-runs one AISim 0.14.0 vLLM scheduler. The real Logos orchestrator selects the worker and decides which models stay resident.
+runs one AISim 0.15.0 vLLM scheduler. The real Logos orchestrator selects the worker and decides which models stay resident.
 The real worker starts, sleeps and wakes each lane. When a request reaches that lane, AISim receives its prompt and generation
 lengths, schedules forward passes and releases tokens back through the HTTP stream. Concurrent requests share the same engine.
 
@@ -39,8 +39,8 @@ The [engine adapter](src/main.rs) therefore supplies AISim's public `TimingModel
 CI measures completed streaming responses, time to first and last token, and time to outcome through Logos. Its report
 also records observed cold starts, wakes, sleeps and lane switches. These measurements support comparisons among `demand`,
 `lru` and `simple` under the same synthetic load. Physical GPU sizing requires target-hardware measurements.
-The [AISim engine API](https://github.com/ai-dynamo/aisim/blob/v0.14.0/crates/core/src/engine/runtime.rs)
-and [timing interface](https://github.com/ai-dynamo/aisim/blob/v0.14.0/crates/core/src/engine/timing.rs) describe the
+The [AISim engine API](https://github.com/ai-dynamo/aisim/blob/v0.15.0/crates/core/src/engine/runtime.rs)
+and [timing interface](https://github.com/ai-dynamo/aisim/blob/v0.15.0/crates/core/src/engine/timing.rs) describe the
 engine boundary.
 
 ## Build and run
