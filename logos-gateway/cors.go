@@ -45,7 +45,7 @@ func allowedCORSMethod(m string) bool {
 }
 func allowedCORSHeader(h string) bool {
 	switch strings.ToLower(strings.TrimSpace(h)) {
-	case "authorization", "content-type", "accept", "openai-organization", "openai-project", "openai-beta", "logos_key", "logos-key", "logos-logging", "logos_logging", "logos-context", "logos_context", "policy", "x-api-key", "anthropic-version", "anthropic-beta", "x-logos-provider", "x-request-id", "x-logos-batch-execution":
+	case "authorization", "content-type", "accept", "openai-organization", "openai-project", "openai-beta", "logos_key", "logos-key", "logos-logging", "logos_logging", "logos-context", "logos_context", "x-api-key", "anthropic-version", "anthropic-beta", "x-logos-provider", "x-request-id", "x-logos-batch-execution":
 		return true
 	}
 	return false

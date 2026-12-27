@@ -282,7 +282,7 @@ def probe():
         reply = call(
             "/v1/responses",
             {"model": "contract-native-modalities", "input": QUESTION, "stream": stream},
-            {"Policy": "664"},
+            {"Logos-Context": "native-modalities"},
         )
         if stream:
             assert "usage" not in reply[0]

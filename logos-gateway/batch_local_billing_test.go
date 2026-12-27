@@ -149,6 +149,7 @@ func TestManagedBatchCloudBilling(t *testing.T) {
 			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses", bytes.NewReader(body))
 			r.Header = headers
 			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Logos-Context", "billing-test")
 			r.Header.Set("Authorization", "Bearer lg-bench-gw-0000")
 			w := httptest.NewRecorder()
 			g.ServeHTTP(w, r)
@@ -203,7 +204,7 @@ func TestManagedBatchCloudBilling(t *testing.T) {
 	t.Run("regular async job with measured zero", func(t *testing.T) {
 		run(t, "zero", "job", expected{cost: known(0)})
 	})
-	t.Run("direct policy route with measured zero", func(t *testing.T) {
+	t.Run("direct scoped route with measured zero", func(t *testing.T) {
 		run(t, "zero", "direct", expected{cost: known(0)})
 	})
 	t.Run("repeat finalization after interruption", func(t *testing.T) {

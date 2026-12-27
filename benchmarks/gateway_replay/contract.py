@@ -206,7 +206,6 @@ def cases():
         Case("replica", payload={**chat(), "model": "planner-" + MODEL + "-2"}),
         Case("permitted-local", payload={**chat(), "model": LOCAL}, **proxy),
         Case("custom-local", payload={**chat(), "model": LOCAL}, key="lg-contract-custom", **proxy),
-        Case("policy", payload=chat(), headers={"policy": "test-policy"}, **proxy),
         Case("reuse-context", payload=chat(), headers={"logos-context": "test-context"}, **proxy),
         Case("resource-mode", payload={"messages": []}, **proxy),
         Case("messages", "/v1/messages", chat(), **proxy),
@@ -389,7 +388,7 @@ def shared_cases(legacy):
     if legacy:
         return cases()
     # The Go gateway now owns these operations locally and canonicalizes cloud aliases.
-    moved = {"alias", "replica", "policy", "reuse-context", "messages", "native-dialect", "listing", "job", "multipart"}
+    moved = {"alias", "replica", "reuse-context", "messages", "native-dialect", "listing", "job", "multipart"}
     return [c for c in cases() if c.name not in moved]
 
 
