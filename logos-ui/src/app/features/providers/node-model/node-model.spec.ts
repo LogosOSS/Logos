@@ -1675,6 +1675,143 @@ describe('NodeModel', () => {
       ]);
     const approval = (root: HTMLElement) => root.querySelector<HTMLInputElement>('.approval input[role="switch"]');
 
+    describe('reviewing existing custom code settings', () => {
+      const savedConfig = (args = ['--trust-remote-code']): NodeConfig => ({
+        ...config,
+        entries: [
+          {
+            ...config.entries[0],
+            overrides: { ...config.entries[0].overrides, gpu_memory_utilization: 0.875, extra_args: ['--dtype', 'auto', ...args] },
+          },
+          { model_name: 'org/b', capability: {}, overrides: { extra_args: ['--enforce-eager'] } },
+        ],
+      });
+      const approve = (root: HTMLElement) =>
+        [...root.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Approve and save');
+      const review = (root: HTMLElement) =>
+        [...root.querySelectorAll('a')].find((link) => link.textContent?.trim() === 'Review code');
+      const openCode = (root: HTMLElement) => {
+        review(root)!.click();
+        fixture.detectChanges();
+      };
+      const pinnedArgs = (commit: string) => [`--revision=${commit}`, `--code-revision=${commit}`, '--trust-remote-code'];
+
+      beforeEach(() => {
+        service['getNodeConfig'].mockResolvedValue(savedConfig());
+        service['getRemoteCodeRejection'] = vi.fn().mockResolvedValue({ commit: null });
+      });
+
+      it('opens the exact source tree for a calibrated model and saves only the reviewed arguments on approval', async () => {
+        const root = await create();
+        await settle();
+        expect(root.textContent).toContain('Review custom model code');
+        expect(review(root)?.href).toBe(`https://huggingface.co/org/a/tree/${COMMIT}`);
+        expect(approve(root)!.disabled).toBe(true);
+        openCode(root);
+        expect(approve(root)!.disabled).toBe(false);
+        expect(service['replaceNodeConfig']).not.toHaveBeenCalled();
+
+        const expected = savedConfig(pinnedArgs(COMMIT));
+        service['getNodeConfig'].mockResolvedValue({ ...expected, revision: 4 });
+        approve(root)!.click();
+        await settle();
+
+        expect(service['replaceNodeConfig']).toHaveBeenCalledExactlyOnceWith(4, 3, expected.entries);
+        expect(fixture.componentInstance.editing()).toBe(false);
+        expect(root.textContent).not.toContain('Review custom model code');
+      });
+
+      it.each([
+        ['missing', ['--trust_remote_code', '--revision', 'b'.repeat(40)]],
+        ['mismatched', ['--trust-remote-code', '--revision=' + 'b'.repeat(40), '--code_revision=' + 'c'.repeat(40)]],
+      ] as const)('reviews the existing model revision when the code revision is %s', async (_, args) => {
+        const revision = 'b'.repeat(40);
+        service['getNodeConfig'].mockResolvedValue(savedConfig([...args]));
+        const root = await create();
+        await settle();
+
+        expect(review(root)?.href).toBe(`https://huggingface.co/org/a/tree/${revision}`);
+        openCode(root);
+        approve(root)!.click();
+        await settle();
+        expect(service['replaceNodeConfig']).toHaveBeenCalledExactlyOnceWith(4, 3, savedConfig(pinnedArgs(revision)).entries);
+      });
+
+      it('keeps the opened revision across polls and requires another review if the saved revision changes', async () => {
+        const root = await create();
+        await settle();
+        openCode(root);
+        const other = 'd'.repeat(40);
+        hub({ sha: other });
+        const page = fixture.componentInstance;
+        page.config.set(savedConfig());
+        await settle();
+        expect(fetch).not.toHaveBeenCalled();
+        expect(approve(root)!.disabled).toBe(false);
+        page.config.set(savedConfig(['--trust-remote-code', '--revision=' + other]));
+        await settle();
+        expect(review(root)?.href).toBe(`https://huggingface.co/org/a/tree/${other}`);
+        expect(approve(root)!.disabled).toBe(true);
+        await page.approveAndSave(other);
+        expect(service['replaceNodeConfig']).not.toHaveBeenCalled();
+      });
+
+      it('requires a full reviewed commit if the Hub cannot supply one', async () => {
+        hub(null);
+        const root = await create();
+        await settle();
+        const field = root.querySelector<HTMLInputElement>('input[aria-label="Commit hash to approve"]')!;
+        const type = (value: string) => {
+          field.value = value;
+          field.dispatchEvent(new Event('input'));
+          fixture.detectChanges();
+        };
+        type('abc123');
+        expect(approve(root)!.disabled).toBe(true);
+        expect(review(root)).toBeUndefined();
+        type(COMMIT);
+        expect(review(root)?.href).toBe(`https://huggingface.co/org/a/tree/${COMMIT}`);
+        openCode(root);
+        type('c'.repeat(40));
+        expect(approve(root)!.disabled).toBe(true);
+        await fixture.componentInstance.approveAndSave(COMMIT);
+        expect(service['replaceNodeConfig']).not.toHaveBeenCalled();
+        type(COMMIT);
+        approve(root)!.click();
+        await settle();
+        expect(service['replaceNodeConfig']).toHaveBeenCalledExactlyOnceWith(4, 3, savedConfig(pinnedArgs(COMMIT)).entries);
+      });
+
+      it.each(['offline', 'calibrating', 'editing'])('prevents a direct approval while %s', async (state) => {
+        service['getNodeInsights'].mockResolvedValue(insights([insight({ calibrating: state === 'calibrating' })], state !== 'offline'));
+        const root = await create();
+        await settle();
+        openCode(root);
+        if (state === 'editing') {
+          fixture.componentInstance.startEdit();
+          fixture.componentInstance.setAdv('max_num_seqs', '24');
+          fixture.detectChanges();
+          expect(approve(root)).toBeUndefined();
+        } else {
+          expect(approve(root)?.disabled).toBe(true);
+          approve(root)!.click();
+        }
+        await fixture.componentInstance.approveAndSave(COMMIT);
+        expect(service['replaceNodeConfig']).not.toHaveBeenCalled();
+      });
+
+      it('shows a configuration conflict without retrying approval on a newer revision', async () => {
+        service['replaceNodeConfig'].mockRejectedValue({ status: 409, error: { error: 'Configuration changed meanwhile' } });
+        const root = await create();
+        await settle();
+        openCode(root);
+        approve(root)!.click();
+        await settle();
+        expect(root.textContent).toContain('Configuration changed');
+        expect(service['replaceNodeConfig']).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('asks for the approval instead of offering a retry', async () => {
       service['getNodeInsights'].mockResolvedValue(waiting());
       const root = await create();

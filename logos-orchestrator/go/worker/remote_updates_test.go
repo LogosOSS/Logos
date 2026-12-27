@@ -19,6 +19,7 @@ type remoteUpdatesFixture struct {
 	checked   []string
 	failure   error
 	passes    int
+	open      map[int64]bool
 }
 
 func (s *remoteUpdatesFixture) RemoteCodeEntries(context.Context) ([]RemoteEntry, error) {
@@ -73,15 +74,18 @@ func readRemoteNotice(t *testing.T, r *http.Request, suffix, key string) map[str
 
 func TestRemoteCodeUpdateSelectsOneStaleWorkerAndHonoursRejections(t *testing.T) {
 	const model = "demo/approval"
+	mixed := approvedEntry("demo/mixed", reviewedCommit)
+	mixed.Capability["extra_args"] = []string{trustFlag}
 	store := &remoteUpdatesFixture{
 		approvals: []RemoteEntry{
-			{9, approvedEntry(model, reviewedCommit)},
-			{1, approvedEntry(model, updatedCommit)},
-			{3, approvedEntry(model, reviewedCommit)},
-			{4, approvedEntry("demo/current", updatedCommit)},
-			{5, approvedEntry("demo/rejected", reviewedCommit)},
-			{6, modelArgs("demo/no-pin", trustFlag)},
-			{7, modelArgs("demo/not-approved", "--revision="+reviewedCommit)},
+			{Provider: 9, ConfigEntry: approvedEntry(model, reviewedCommit)},
+			{Provider: 1, ConfigEntry: approvedEntry(model, updatedCommit)},
+			{Provider: 3, ConfigEntry: approvedEntry(model, reviewedCommit)},
+			{Provider: 4, ConfigEntry: approvedEntry("demo/current", updatedCommit)},
+			{Provider: 5, ConfigEntry: approvedEntry("demo/rejected", reviewedCommit)},
+			{Provider: 6, ConfigEntry: modelArgs("demo/no-pin", trustFlag)},
+			{Provider: 7, ConfigEntry: modelArgs("demo/not-approved", "--revision="+reviewedCommit)},
+			{Provider: 8, ConfigEntry: mixed},
 		},
 		declined: map[string]string{"demo/rejected": updatedCommit, model: strings.Repeat("c", 40)},
 	}

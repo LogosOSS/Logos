@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"regexp"
@@ -49,8 +50,11 @@ func optionValue(args []string, flag string) string {
 	for i, raw := range args {
 		arg := normalizedArg(raw)
 		switch {
-		case arg == flag && i+1 < len(args):
-			value = args[i+1]
+		case arg == flag:
+			value = ""
+			if i+1 < len(args) {
+				value = args[i+1]
+			}
 		case strings.HasPrefix(arg, flag+"="):
 			value = arg[len(flag)+1:]
 		}
@@ -62,6 +66,10 @@ func hasTrustFlag(args []string) bool {
 	return slices.ContainsFunc(args, func(arg string) bool { return normalizedArg(arg) == trustFlag })
 }
 
+func hasInlineTrust(args []string) bool {
+	return slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(normalizedArg(arg), trustFlag+"=") })
+}
+
 func (e ConfigEntry) allowsRemoteCode() bool {
 	return hasTrustFlag(extraArgs(e.Capability)) || hasTrustFlag(extraArgs(e.Overrides))
 }
@@ -69,6 +77,9 @@ func (e ConfigEntry) allowsRemoteCode() bool {
 // Each source must stand on its own. A worker can mask the arguments from
 // one source with the other, so a flag must never borrow a pin from elsewhere.
 func approval(args []string) (commit, problem string) {
+	if hasInlineTrust(args) {
+		return "", "--trust-remote-code does not accept a value"
+	}
 	if !hasTrustFlag(args) {
 		return "", ""
 	}
@@ -83,11 +94,14 @@ func approval(args []string) (commit, problem string) {
 }
 
 func (e ConfigEntry) pinnedCommit() string {
-	if commit, _ := approval(extraArgs(e.Overrides)); commit != "" {
-		return commit
+	// Validation covers both argument sources. An invalid one prevents
+	// the worker from launching and must not export approval to peers.
+	override, overrideProblem := approval(extraArgs(e.Overrides))
+	capability, capabilityProblem := approval(extraArgs(e.Capability))
+	if overrideProblem != "" || capabilityProblem != "" {
+		return ""
 	}
-	commit, _ := approval(extraArgs(e.Capability))
-	return commit
+	return cmp.Or(override, capability)
 }
 
 func (e ConfigEntry) pinErrors() []string {
@@ -125,7 +139,8 @@ func withoutApproval(args []string, removePins bool) []string {
 }
 
 func (e ConfigEntry) withdraw(commit string) (ConfigEntry, bool) {
-	if !e.allowsRemoteCode() || commit != "" && e.pinnedCommit() != commit {
+	// An unpinned flag can only withdraw other unpinned flags.
+	if !e.allowsRemoteCode() || e.pinnedCommit() != commit {
 		return e, false
 	}
 	e.Capability, e.Overrides = maps.Clone(e.Capability), maps.Clone(e.Overrides)
@@ -138,6 +153,10 @@ func (e ConfigEntry) withdraw(commit string) (ConfigEntry, bool) {
 }
 
 func (e ConfigEntry) approve(commit, replacing string) (ConfigEntry, bool) {
+	// A malformed setting such as --trust-remote-code=false needs its own review.
+	if hasInlineTrust(extraArgs(e.Capability)) || hasInlineTrust(extraArgs(e.Overrides)) {
+		return e, false
+	}
 	current := optionValue(slices.Concat(extraArgs(e.Capability), extraArgs(e.Overrides)), revisionFlag)
 	if !remoteCommit.MatchString(commit) || remoteCommit.MatchString(current) && current != commit && current != replacing {
 		return e, false

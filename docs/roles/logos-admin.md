@@ -726,6 +726,23 @@ A flag in **Extra arguments** decides over the field and over the global argumen
 A change of these batch values makes the calibration outdated.
 If the worker is offline, the page shows a banner and you cannot edit the model.
 
+### Review custom model code
+
+A worker cannot load custom model code without a valid approval.
+Logos sends an inbox notification to Logos administrators if a saved approval lacks matching commit hashes.
+
+1. Select **Review model** in the notification. Logos opens the model on the affected worker.
+2. Select **Review code** to inspect the files at the displayed commit in a new tab.
+   If Logos cannot find the commit, enter the full 40-character commit hash first.
+3. Return to Logos. Wait until the worker is online and calibration finishes.
+4. Select **Approve and save** only if you trust the code at this commit.
+
+Logos sets both `--revision` and `--code-revision` to the reviewed commit.
+The approval can also apply to other workers that serve this model.
+Opening the notification only marks it as read for you.
+
+![Review custom model code and approve the displayed commit](/img/roles/logos-admin-node-model-code-review.png)
+
 ### Edit the configuration of a model
 
 You can edit a model that has a calibration. The worker must be online.

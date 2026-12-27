@@ -27,6 +27,7 @@ const (
 
 type remoteCodeStore interface {
 	RemoteCodeEntries(context.Context) ([]RemoteEntry, error)
+	OpenPinNotices(context.Context) (map[int64]bool, error)
 	RemoteCodeRejections(context.Context, []string) (map[string]string, error)
 }
 
@@ -107,7 +108,7 @@ func (u *RemoteCodeUpdates) announce(ctx context.Context, id int64, model string
 		map[string]any{"provider_id": id, "node": node, "model": model})
 }
 
-// Resolve closes a worker-specific calibration notice or, for provider zero,
+// Resolve closes a worker-specific approval notice or, for provider zero,
 // the newer-commit notice shared by all workers serving the model.
 func (u *RemoteCodeUpdates) Resolve(ctx context.Context, provider int64, model string) {
 	payload := map[string]any{"type": remoteUpdate, "model": model}

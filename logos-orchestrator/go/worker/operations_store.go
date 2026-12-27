@@ -43,7 +43,7 @@ var operatorKV = regexp.MustCompile(`(?i)^[0-9]+(\.[0-9]+)?[KMG]?$`)
 var operatorKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\[\]-]*$`)
 
 func validateOperatorEntries(entries []ConfigEntry) []string {
-	problems := configNames(entries)
+	var problems []string
 	for _, entry := range entries {
 		label := entry.Model
 		if label == "" {

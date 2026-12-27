@@ -48,6 +48,7 @@ import {
 } from './node-model-edit';
 import {
   advancedSettings,
+  approveRemoteCode,
   BATCHING_FLAGS,
   BATCHING_KEYS,
   flagValueOf,
@@ -63,6 +64,7 @@ import {
   kvToGb,
   mbToGb,
   placementFigures,
+  remoteCodeReview,
   storedSettings,
   TRUST_REMOTE_CODE_FLAG,
   withRemoteCodeApproval,
@@ -364,9 +366,10 @@ export class NodeModel implements OnInit {
   readonly calibrating = computed(() => this.insight()?.calibrating ?? false);
   readonly outdated = computed(() => this.insight()?.calibration.status === 'outdated');
   readonly unsupported = computed(() => this.insight()?.calibration.status === 'unsupported');
-  /** The worker stopped the calibration because vLLM needs the custom code of this model, which only an admin allows. */
+  readonly codeReview = computed(() => remoteCodeReview(this.entry()));
+  readonly openedRevision = signal('');
   readonly remoteCodeRequired = computed(
-    () => this.unsupported() && this.insight()?.calibration.reason === 'requires-trust-remote-code',
+    () => this.codeReview().required || (this.unsupported() && this.insight()?.calibration.reason === 'requires-trust-remote-code'),
   );
   /** Whether the model's own arguments allow custom code: the draft while editing, the stored ones otherwise. */
   readonly remoteCodeAllowed = computed(() => {
@@ -374,8 +377,7 @@ export class NodeModel implements OnInit {
     if (draft) {
       return hasBareFlag(draft.values['extra_args'] ?? '', TRUST_REMOTE_CODE_FLAG);
     }
-    const stored = storedSettings(this.entry())['extra_args'];
-    return Array.isArray(stored) && stored.map(String).includes(TRUST_REMOTE_CODE_FLAG);
+    return !!this.approvedCommit();
   });
   /** The commit the model's arguments pin: the draft while editing, the stored ones otherwise; '' for none. */
   private readonly pinnedRemoteCommit = computed(() => {
@@ -387,13 +389,7 @@ export class NodeModel implements OnInit {
     return Array.isArray(stored) ? pinnedCommit(stored.map(String).join('\n')) : '';
   });
   /** The commit an approval is stored for, or '' when the stored arguments do not allow custom code. */
-  readonly approvedCommit = computed(() => {
-    const stored = storedSettings(this.entry())['extra_args'];
-    if (!Array.isArray(stored) || !stored.map(String).includes(TRUST_REMOTE_CODE_FLAG)) {
-      return '';
-    }
-    return pinnedCommit(stored.map(String).join('\n'));
-  });
+  readonly approvedCommit = computed(() => this.codeReview().approved);
   /** The newest commit of the repository on the Hub, or what the admin typed when the Hub cannot say. */
   readonly latestCommit = signal('');
   readonly commitLookupFailed = signal(false);
@@ -405,7 +401,7 @@ export class NodeModel implements OnInit {
       return pinned;
     }
     const typed = this.commitInput().trim().toLowerCase();
-    return COMMIT_HASH.test(typed) ? typed : this.latestCommit();
+    return this.codeReview().candidate || (COMMIT_HASH.test(typed) ? typed : this.latestCommit());
   });
   readonly reviewedCommitUrl = computed(() => {
     const commit = this.reviewedCommit();
@@ -430,6 +426,17 @@ export class NodeModel implements OnInit {
   readonly commitsUrl = computed(() => `https://huggingface.co/${this.modelName()}/commits/main`);
   /** The switch can be turned on only for a full commit hash; turning it off is always possible. */
   readonly canAllowRemoteCode = computed(() => this.remoteCodeAllowed() || COMMIT_HASH.test(this.reviewedCommit()));
+  readonly canApproveAndSave = computed(() =>
+    this.codeReview().required && !this.editing() && !this.saving() && this.canEditSettings() &&
+    !this.calibrating() && !this.calibrationStarting() && COMMIT_HASH.test(this.openedRevision()) &&
+    this.openedRevision() === this.reviewedCommit(),
+  );
+  // Polling calibration replaces the configuration object. Keep the same Hub result during review.
+  private readonly commitLookupKey = computed(() => {
+    if (this.codeReview().candidate) return '';
+    const approval = this.approvedCommit() || (this.remoteCodeRequired() ? 'pending' : '');
+    return approval ? `${this.pageKey()}:${approval}` : '';
+  });
   private readonly failureBanner = viewChild<ElementRef<HTMLElement>>('failureBanner');
 
   /** A calibrated model can be placed while its worker can check the list. */
@@ -532,7 +539,7 @@ export class NodeModel implements OnInit {
     });
     effect((onCleanup) => {
       const model = this.modelName();
-      if (!model || !(this.remoteCodeRequired() || this.approvedCommit())) {
+      if (!model || !this.commitLookupKey()) {
         return;
       }
       const request = new AbortController();
@@ -589,6 +596,7 @@ export class NodeModel implements OnInit {
           this.retryAsk.set(false);
           // What was typed or looked up about the commit of the model left must not be approved for this one.
           this.commitInput.set('');
+          this.openedRevision.set('');
           this.latestCommit.set('');
           this.commitLookupFailed.set(false);
           this.rejectedCommit.set('');
@@ -1026,13 +1034,24 @@ export class NodeModel implements OnInit {
     if (id === null || !cfg || (!d && !adv) || this.saving()) {
       return;
     }
+    await this.saveEntries(id, this.editRevision ?? cfg.revision, this.entriesToSave(cfg.entries));
+  }
+
+  async approveAndSave(commit: string): Promise<void> {
+    const id = this.providerId();
+    const cfg = this.config();
+    if (id === null || !cfg || !this.canApproveAndSave() || commit !== this.reviewedCommit()) return;
+    const entries = cfg.entries.map((entry) => entry.model_name === this.modelName() ? approveRemoteCode(entry, commit) : entry);
+    this.loadToken++;
+    await this.saveEntries(id, cfg.revision, entries);
+  }
+
+  private async saveEntries(id: number, revision: number, entries: NodeConfigEntry[]): Promise<void> {
     const page = this.pageKey();
     this.saving.set(true);
     this.failure.set(null);
     try {
-      await this.service.replaceNodeConfig(
-        id,
-        this.editRevision ?? cfg.revision, this.entriesToSave(cfg.entries));
+      await this.service.replaceNodeConfig(id, revision, entries);
     } catch (e) {
       if (page !== this.pageKey()) {
         return;

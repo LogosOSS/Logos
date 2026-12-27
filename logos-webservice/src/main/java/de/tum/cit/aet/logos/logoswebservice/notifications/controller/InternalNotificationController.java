@@ -82,6 +82,26 @@ public class InternalNotificationController {
         return ResponseEntity.ok(Map.of("status", "accepted"));
     }
 
+    /** Reconcile a saved configuration without closing a separate calibration notice on the same worker. */
+    @PostMapping("/notifications/resolve-config")
+    public ResponseEntity<?> resolveConfig(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestBody Map<String, Object> request) {
+        if (!authorized(authorization)) {
+            return ResponseEntity.status(401).body(Map.of("error", "unauthorized"));
+        }
+        long configId = switch (request.get("config_id")) {
+            case Integer id -> id;
+            case Long id -> id;
+            case null, default -> 0;
+        };
+        if (configId <= 0) {
+            return ResponseEntity.badRequest().body(Map.of("error", "config_id must be a positive integer"));
+        }
+        service.resolveRemoteCodeConfig(configId);
+        return ResponseEntity.ok(Map.of("status", "accepted"));
+    }
+
     private boolean authorized(String authorization) {
         return !internalSecret.isBlank()
             && authorization != null
