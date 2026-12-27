@@ -14,6 +14,7 @@ import de.tum.cit.aet.logos.logoswebservice.audit.AuditLogService;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
+import de.tum.cit.aet.logos.logoswebservice.auth.AuthContext;
 import de.tum.cit.aet.logos.logoswebservice.common.ConflictException;
 import de.tum.cit.aet.logos.logoswebservice.identity.Csv;
 import de.tum.cit.aet.logos.logoswebservice.identity.dto.AddTeamMemberRequestDTO;
@@ -46,14 +47,32 @@ public class UserService {
         this.teamService = teamService;
     }
 
-    public List<UserResponseDTO> listUsers() {
-        return userRepository.findByIsActiveTrue().stream().map(this::toDto).toList();
+    public List<UserResponseDTO> listUsers(AuthContext auth) {
+        if (Role.LOGOS_ADMIN.matches(auth.role())) {
+            return userRepository.findByIsActiveTrue().stream().map(this::toDto).toList();
+        }
+        return userRepository.findActiveUsersInTeamsOwnedBy(auth.userId()).stream()
+            .map(user -> toOwnedTeamDto(user, auth.userId()))
+            .toList();
     }
 
-    public List<UserResponseDTO> listAdmins() {
-        return userRepository.findAdmins().stream().map(this::toDto).toList();
+    public List<UserResponseDTO> listAdmins(AuthContext auth) {
+        if (Role.LOGOS_ADMIN.matches(auth.role())) {
+            return userRepository.findAdmins().stream().map(this::toDto).toList();
+        }
+        return userRepository.findActiveAdminsInTeamsOwnedBy(auth.userId()).stream()
+            .map(user -> toOwnedTeamDto(user, auth.userId()))
+            .toList();
     }
 
+    /**
+     * The account and its role-assignment audit entry commit or roll back
+     * together: without a transaction the insert of the user autocommits
+     * first, and a failed audit write would leave a privileged account behind
+     * that the trail never mentions and that cannot be recreated under the
+     * same email.
+     */
+    @Transactional
     public Map<String, Object> createUser(CreateUserRequestDTO body) {
         if (body.email() != null && !body.email().isBlank()
                 && userRepository.existsByEmailIgnoreCase(body.email())) {
@@ -70,11 +89,15 @@ public class UserService {
         user.setRole(body.role());
         User saved = userRepository.save(user);
 
-        List<String> logosKeys = new ArrayList<>();
+        // The role an account is created with grants the same privileges as a
+        // later change to it, and the account can be deleted again, so the
+        // trail keeps the grant even after the user is gone.
+        auditLog.record("user.role_assigned", "user", saved.getId(), null,
+            Map.of(), Map.of("role", saved.getRole()));
+
         if (body.team_ids() != null) {
             for (Integer teamId : body.team_ids()) {
-                teamService.addMember(teamId, new AddTeamMemberRequestDTO(saved.getId(), false))
-                    .ifPresent(logosKeys::add);
+                teamService.addMember(teamId, new AddTeamMemberRequestDTO(saved.getId(), false));
             }
         }
 
@@ -91,7 +114,9 @@ public class UserService {
         result.put("role", saved.getRole());
         result.put("teams", teams);
         result.put("managed", saved.getKeycloakId() != null);
-        result.put("logos_keys", logosKeys);
+        // Preserve the response shape for existing clients without exposing
+        // personal credentials; users retrieve their own keys through /me.
+        result.put("logos_keys", List.of());
         return result;
     }
 
@@ -220,8 +245,9 @@ public class UserService {
             if (!user.isActive()) throw new IllegalArgumentException("Account is inactive");
             boolean alreadyMember = teamService.isMember(teamId, user.getId());
             if (!alreadyMember) {
-                teamService.addMember(teamId, new AddTeamMemberRequestDTO(user.getId(), false))
-                    .orElseThrow(() -> new IllegalArgumentException("Could not assign team membership"));
+                if (!teamService.addMember(teamId, new AddTeamMemberRequestDTO(user.getId(), false))) {
+                    throw new IllegalArgumentException("Could not assign team membership");
+                }
             }
             row.put("membership", alreadyMember ? "Already a member" : "Member added");
         }
@@ -252,6 +278,13 @@ public class UserService {
             .map(t -> new TeamResponseDTO(t.getId(), t.getName()))
             .toList();
         return new UserResponseDTO(u.getId(), u.getUsername(), u.getPrename(), u.getName(), u.getRole(), u.getEmail(), teams, u.getKeycloakId() != null);
+    }
+
+    private UserResponseDTO toOwnedTeamDto(User user, Integer ownerId) {
+        List<TeamResponseDTO> teams = teamRepository.findTeamsForUserOwnedBy(user.getId(), ownerId).stream()
+            .map(team -> new TeamResponseDTO(team.getId(), team.getName()))
+            .toList();
+        return new UserResponseDTO(user.getId(), user.getUsername(), user.getPrename(), user.getName(), user.getRole(), user.getEmail(), teams, user.getKeycloakId() != null);
     }
 
     private String generateUsername(String prename, String name) {

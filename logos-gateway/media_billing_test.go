@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"logos.local/gateway/billingcounts"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -37,18 +38,18 @@ func TestWhisperDispatchUsesRequestedOrResolvedModel(t *testing.T) {
 
 func TestSubtitleRenderingAndInvalidVerboseResponses(t *testing.T) {
 	raw := []byte(`{"text":"a b","segments":[{"start":"0.0015","end":1,"text":" a "},{"start":1,"end":3600.01,"text":"b"}]}`)
-	b, ct, err := renderTranscript(raw, "srt")
+	b, ct, err := billingcounts.RenderTranscript(raw, "srt")
 	want := "1\n00:00:00,002 --> 00:00:01,000\na\n\n2\n00:00:01,000 --> 01:00:00,010\nb\n"
 	if err != nil || ct != "application/x-subrip" || string(b) != want {
 		t.Fatal(string(b), ct, err)
 	}
 	for _, v := range []string{`null`, `{}`, `{"text":"a"}`, `{"text":"a","segments":[{}]}`, `{"text":"a","segments":[{"start":0,"end":1e19}]}`} {
-		if _, _, err := renderTranscript([]byte(v), "vtt"); err == nil {
+		if _, _, err := billingcounts.RenderTranscript([]byte(v), "vtt"); err == nil {
 			t.Errorf("invalid subtitle accepted: %s", v)
 		}
 	}
 	for format, want := range map[string]string{"json": `{"text":"é"}`, "text": "é", "vtt": "WEBVTT\n\n\n"} {
-		b, _, err := renderTranscript([]byte(`{"text":"é","segments":[]}`), format)
+		b, _, err := billingcounts.RenderTranscript([]byte(`{"text":"é","segments":[]}`), format)
 		if err != nil || string(b) != want {
 			t.Errorf("%s: %s, %v", format, b, err)
 		}

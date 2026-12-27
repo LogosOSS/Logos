@@ -203,16 +203,10 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, Integer> {
     @Query(value = """
         SELECT m.id AS model_id, p.id AS provider_id,
                m.name AS model_name, p.name AS provider_name, p.provider_type::text AS provider_type
-        FROM allowed_key_provider_grants akpp
-        JOIN model_provider mp ON mp.provider_id = akpp.provider_id
-        JOIN models m ON m.id = mp.model_id
-        JOIN providers p ON p.id = mp.provider_id
-        WHERE akpp.api_key_id = :keyId
-          AND (EXISTS (SELECT 1 FROM api_key_model_permissions akmp
-                       WHERE akmp.api_key_id = akpp.api_key_id AND akmp.model_id = mp.model_id)
-               OR EXISTS (SELECT 1 FROM api_key_alias_permissions akap
-                          JOIN model_aliases alias ON alias.id = akap.alias_id
-                          WHERE akap.api_key_id = akpp.api_key_id AND alias.model_id = mp.model_id))
+        FROM custom_key_model_deployments d
+        JOIN models m ON m.id = d.model_id
+        JOIN providers p ON p.id = d.provider_id
+        WHERE d.api_key_id = :keyId
         ORDER BY m.name, p.name
         """, nativeQuery = true)
     List<ModelAccessProjection> findAccessibleModelsByKey(@Param("keyId") int keyId);
@@ -271,6 +265,13 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, Integer> {
         SELECT ak.id AS api_key_id, mp.provider_id,
                (ak.team_id IS NULL OR eligible.provider_id IS NOT NULL) AS eligible,
                (g.provider_id IS NOT NULL) AS granted,
+               (g.provider_id IS NOT NULL AND ak.all_local_providers AND p.provider_type = 'logosnode'
+                   AND p.privacy_level = 'LOCAL' AND NOT p.reserved) AS inherited_local,
+               (ak.is_active AND g.provider_id IS NOT NULL AND EXISTS (
+                   SELECT 1 FROM api_key_provider_permissions pref
+                   JOIN synced_cloud_model_deployments sync ON sync.provider_id = pref.provider_id
+                   WHERE pref.api_key_id = ak.id AND pref.provider_id = mp.provider_id
+                     AND pref.all_synced_models AND sync.model_id = mp.model_id)) AS automatic,
                (p.reserved AND NOT EXISTS (
                    SELECT 1 FROM team_provider_permissions explicit
                    WHERE explicit.team_id = ak.team_id AND explicit.provider_id = mp.provider_id

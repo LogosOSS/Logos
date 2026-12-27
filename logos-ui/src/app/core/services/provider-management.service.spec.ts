@@ -51,7 +51,7 @@ describe('ProviderManagementService node configuration', () => {
     const result = service.getNodeInsights(4);
     const request = http.expectOne('/api/logosdb/node_config/insights');
     expect(request.request.body).toEqual({ provider_id: 4 });
-    request.flush({ provider_id: 4, worker: { online: true, supports_actions: {}, config_revision: 1 }, gpus: [], models: [] });
+    request.flush({ provider_id: 4, worker: { online: true, calibrating: false, supports_actions: {}, config_revision: 1 }, gpus: [], models: [] });
 
     expect((await result).worker.online).toBe(true);
   });

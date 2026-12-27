@@ -8,9 +8,9 @@ It does four things:
 - reports runtime/device/lane status so Logos can schedule against warm/cold capacity,
 - auto-calibrates model memory profiles (observed reservation, base residency, sleeping residual); Logos stores them centrally and hands them back on restart.
 
-For optional single-GPU weight transfers between two compatible NVIDIA workers, see [ModelExpress deployment and fallback](MODELEXPRESS.md).
+The Linux Docker image starts `/usr/local/bin/logos-worker` as PID 1. Its Go process owns lane scheduling, the WebSocket bridge, metrics and recovery. vLLM, CUDA kernel warmup and individual calibration measurements use the engine's Python environment. The macOS installation runs the native Metal worker described in [MACOS.md](MACOS.md). GPU-less before-and-after measurements and hardware limits are recorded in [the worker benchmark](../benchmarks/gpu_worker/README.md).
 
-For a dedicated, pre-calibrated NVIDIA Kubernetes lane, the worker can attach to a restored vLLM engine. [Snapshot serving deployment](deploy/snapshot/README.md)
+The optional NVIDIA images use the Python worker for [ModelExpress peer loading](MODELEXPRESS.md) and [dedicated Snapshot lanes](deploy/snapshot/README.md).
 
 ## Configuration split
 
@@ -76,8 +76,8 @@ absolute path to vLLM as `--chat-template`. Values escaping the directory
 fails the lane spawn with an explicit error instead of silently reverting to
 the model's built-in template.
 
-Adding or editing a template needs no redeploy — the deploy workflow only ships
-`docker-compose.yml` and `.env` — just drop the file on the host and restart the
+Adding or editing a template needs no redeploy — a deployment replaces only the
+compose file and the container — just drop the file on the host and restart the
 lane. Set `LOGOS_CHAT_TEMPLATE_DIR` to relocate the directory (local dev, tests).
 
 ## Storage layout
@@ -203,5 +203,5 @@ pause. Restore worker connectivity and resolve the reported lane error; the
 scheduler then retries recovery. Disabling a schedule does not discard its
 recovery journal or release a worker whose original configuration is not ready.
 
-See the [nightly benchmark guide](../docs/admin/nightly-benchmarks.md)
+See the [automatic benchmark guide](../docs/admin/automatic-benchmarks.md)
 for rotation, progress rules and deployment validation.

@@ -60,7 +60,7 @@ echo "Firing requests at $BASE_URL/v1/models for ${DURATION}s; killing $KILL_TAR
 
 (
   END=$((SECONDS + DURATION))
-  while [ "$SECONDS" -lt "$END" ]; do
+  while [[ "$SECONDS" -lt "$END" ]]; do
     probe
     sleep 0.2
   done
@@ -84,7 +84,7 @@ FAILED=$(awk '$1 != "401" {c++} END{print c+0}' "$RESULTS_FILE")
 MAX_LATENCY=$(awk '{if ($2 > m) m = $2} END{printf "%.0f\n", m * 1000}' "$RESULTS_FILE")
 
 echo "Requests: $TOTAL, failed (not 401): $FAILED, max latency: ${MAX_LATENCY}ms"
-if [ "$FAILED" -gt 0 ]; then
+if [[ "$FAILED" -gt 0 ]]; then
   echo "FAIL: killing one replica was user-visible ($FAILED failed requests)." >&2
   PROBE_EXIT=1
   exit 1

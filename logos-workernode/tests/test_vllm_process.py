@@ -1130,6 +1130,10 @@ vllm:kv_cache_usage_perc{model_name="m"} 0.5
 vllm:spec_decode_num_drafts_total{model_name="m"} 300
 vllm:spec_decode_num_draft_tokens_total{model_name="m"} 1000
 vllm:spec_decode_num_accepted_tokens_total{model_name="m"} 620
+vllm:spec_decode_num_accepted_tokens_per_pos_total{model_name="m",position="0"} 240
+vllm:spec_decode_num_accepted_tokens_per_pos_total{model_name="m",position="1"} 180
+vllm:spec_decode_num_accepted_tokens_per_pos_total{model_name="m",position="2"} 200
+vllm:spec_decode_num_accepted_tokens_per_pos_created{model_name="m",position="0"} 1796661400.8
 """
 
     class DummyClient:
@@ -1144,8 +1148,39 @@ vllm:spec_decode_num_accepted_tokens_total{model_name="m"} 620
     # Cumulative counters are exposed for token-weighted aggregation upstream.
     assert metrics["mtp_draft_tokens_total"] == pytest.approx(1000)
     assert metrics["mtp_accepted_tokens_total"] == pytest.approx(620)
+    # Per draft position: accepted at that position / number of drafts.
+    assert metrics["mtp_acceptance_rate_per_position"] == pytest.approx([0.8, 0.6, 2 / 3])
     # No prefix-cache counters in this scrape.
     assert metrics["prefix_cache_hit_rate"] is None
+
+
+@pytest.mark.asyncio
+async def test_get_backend_metrics_sums_per_position_counters_across_engines() -> None:
+    """Data-parallel engines each report their own counters; a missing position counts as zero."""
+
+    class DummyResponse:
+        status_code = 200
+        text = """
+vllm:spec_decode_num_drafts_total{engine="0",model_name="m"} 100
+vllm:spec_decode_num_drafts_total{engine="1",model_name="m"} 100
+vllm:spec_decode_num_draft_tokens_total{engine="0",model_name="m"} 300
+vllm:spec_decode_num_draft_tokens_total{engine="1",model_name="m"} 300
+vllm:spec_decode_num_accepted_tokens_total{engine="0",model_name="m"} 90
+vllm:spec_decode_num_accepted_tokens_total{engine="1",model_name="m"} 70
+vllm:spec_decode_num_accepted_tokens_per_pos_total{engine="0",model_name="m",position="0"} 90
+vllm:spec_decode_num_accepted_tokens_per_pos_total{engine="1",model_name="m",position="0"} 60
+vllm:spec_decode_num_accepted_tokens_per_pos_total{engine="1",model_name="m",position="2"} 10
+"""
+
+    class DummyClient:
+        async def get(self, _url: str, timeout: float = 5.0):  # noqa: ARG002
+            return DummyResponse()
+
+    handle = VllmProcessHandle("lane-test", 19000, WorkerConfig())
+    handle._http = DummyClient()  # type: ignore[assignment]
+
+    metrics = await handle.get_backend_metrics()
+    assert metrics["mtp_acceptance_rate_per_position"] == pytest.approx([0.75, 0.0, 0.05])
 
 
 @pytest.mark.asyncio
@@ -1171,6 +1206,8 @@ vllm:spec_decode_num_accepted_tokens{model_name="m"} 90
     assert metrics["mtp_acceptance_rate"] == pytest.approx(0.45)
     assert metrics["mtp_draft_tokens_total"] == pytest.approx(200)
     assert metrics["mtp_accepted_tokens_total"] == pytest.approx(90)
+    # Without the drafts counter there is nothing to divide by.
+    assert metrics["mtp_acceptance_rate_per_position"] is None
 
 
 @pytest.mark.asyncio
@@ -1197,6 +1234,7 @@ vllm:gpu_prefix_cache_hits{model_name="m"} 10
     assert metrics["mtp_acceptance_rate"] is None
     assert metrics["mtp_draft_tokens_total"] is None
     assert metrics["mtp_accepted_tokens_total"] is None
+    assert metrics["mtp_acceptance_rate_per_position"] is None
     assert metrics["prefix_cache_hit_rate"] == pytest.approx(0.1)
 
 
@@ -2993,7 +3031,7 @@ def _write_lora_adapter(adapter_dir: Path, *, weights_name: str = "adapter_model
 def test_expand_model_path_points_at_the_local_snapshot(monkeypatch, tmp_path: Path) -> None:
     import huggingface_hub
 
-    from logos_worker_node import vllm_process
+    from logos_worker_node import vllm_launch
 
     calls = []
     snapshot = tmp_path / "snapshot"
@@ -3006,7 +3044,7 @@ def test_expand_model_path_points_at_the_local_snapshot(monkeypatch, tmp_path: P
     monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
     cmd = ["vllm", "serve", "autotrust/JEV-27B-VL", "--lora-modules", "jev-decision={model_path}/adapter_vllm"]
 
-    expanded = vllm_process.expand_model_path(cmd, "autotrust/JEV-27B-VL", str(tmp_path))
+    expanded = vllm_launch.expand_model_path(cmd, "autotrust/JEV-27B-VL", str(tmp_path))
 
     assert expanded[-1] == f"jev-decision={snapshot}/adapter_vllm"
     assert calls[0]["repo_id"] == "autotrust/JEV-27B-VL"
@@ -3019,7 +3057,7 @@ def test_expand_model_path_points_at_the_local_snapshot(monkeypatch, tmp_path: P
 def test_expand_model_path_downloads_a_missing_snapshot(monkeypatch, tmp_path: Path) -> None:
     import huggingface_hub
 
-    from logos_worker_node import vllm_process
+    from logos_worker_node import vllm_launch
 
     def snapshot_download(**kwargs):
         if kwargs.get("local_files_only"):
@@ -3027,24 +3065,24 @@ def test_expand_model_path_downloads_a_missing_snapshot(monkeypatch, tmp_path: P
         return "/hub/snapshot"
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
-    expanded = vllm_process.expand_model_path(["--x={model_path}"], "org/model", None)
+    expanded = vllm_launch.expand_model_path(["--x={model_path}"], "org/model", None)
     assert expanded == ["--x=/hub/snapshot"]
 
 
 def test_expand_model_path_leaves_commands_without_the_placeholder(monkeypatch) -> None:
     import huggingface_hub
 
-    from logos_worker_node import vllm_process
+    from logos_worker_node import vllm_launch
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", None)
     cmd = ["vllm", "serve", "org/model"]
-    assert vllm_process.expand_model_path(cmd, "org/model", None) is cmd
+    assert vllm_launch.expand_model_path(cmd, "org/model", None) is cmd
 
 
 def test_expand_model_path_uses_a_local_model_directory(tmp_path: Path) -> None:
-    from logos_worker_node import vllm_process
+    from logos_worker_node import vllm_launch
 
-    expanded = vllm_process.expand_model_path(["{model_path}/adapter"], str(tmp_path), None)
+    expanded = vllm_launch.expand_model_path(["{model_path}/adapter"], str(tmp_path), None)
     assert expanded == [f"{tmp_path.resolve()}/adapter"]
 
 
@@ -3052,7 +3090,7 @@ def test_expand_model_path_uses_the_lane_token_and_revision(monkeypatch, tmp_pat
     """Snapshot lookup must use the lane HF_TOKEN and the command's --revision pin."""
     import huggingface_hub
 
-    from logos_worker_node import vllm_process
+    from logos_worker_node import vllm_launch
 
     calls = []
     pinned = tmp_path / "pinned"
@@ -3073,7 +3111,7 @@ def test_expand_model_path_uses_the_lane_token_and_revision(monkeypatch, tmp_pat
         "jev-decision={model_path}/adapter_vllm",
     ]
 
-    expanded = vllm_process.expand_model_path(cmd, "autotrust/JEV-27B-VL", str(tmp_path), token="lane-hf-token")
+    expanded = vllm_launch.expand_model_path(cmd, "autotrust/JEV-27B-VL", str(tmp_path), token="lane-hf-token")
 
     assert expanded[-1] == f"jev-decision={pinned}/adapter_vllm"
     assert calls[0]["token"] == "lane-hf-token"
@@ -3086,7 +3124,7 @@ def test_expand_model_path_downloads_when_a_cached_snapshot_lacks_adapter_files(
     """A partial HF snapshot (e.g. only config.json) must not satisfy {model_path}/adapter_vllm."""
     import huggingface_hub
 
-    from logos_worker_node import vllm_process
+    from logos_worker_node import vllm_launch
 
     calls = []
     partial = tmp_path / "partial"
@@ -3105,7 +3143,7 @@ def test_expand_model_path_downloads_when_a_cached_snapshot_lacks_adapter_files(
     pin = "ba3f0d584994b37998f235c0a3f6f1beff32ba1e"
     cmd = ["--revision", pin, "--lora-modules=jev-decision={model_path}/adapter_vllm"]
 
-    expanded = vllm_process.expand_model_path(cmd, "autotrust/JEV-27B-VL", str(tmp_path), token="t")
+    expanded = vllm_launch.expand_model_path(cmd, "autotrust/JEV-27B-VL", str(tmp_path), token="t")
 
     assert expanded[-1] == f"--lora-modules=jev-decision={complete}/adapter_vllm"
     assert calls[0]["local_files_only"] is True
@@ -3120,7 +3158,7 @@ def test_expand_model_path_downloads_when_adapter_config_exists_without_weights(
     """adapter_config.json alone must not skip the download of adapter weights."""
     import huggingface_hub
 
-    from logos_worker_node import vllm_process
+    from logos_worker_node import vllm_launch
 
     calls = []
     partial = tmp_path / "partial"
@@ -3139,7 +3177,7 @@ def test_expand_model_path_downloads_when_adapter_config_exists_without_weights(
     monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
     cmd = ["--lora-modules=jev-decision={model_path}/adapter_vllm"]
 
-    expanded = vllm_process.expand_model_path(cmd, "org/model", str(tmp_path), token="t")
+    expanded = vllm_launch.expand_model_path(cmd, "org/model", str(tmp_path), token="t")
 
     assert expanded[-1] == f"--lora-modules=jev-decision={complete}/adapter_vllm"
     assert len(calls) == 2
@@ -3153,7 +3191,7 @@ def test_expand_model_path_accepts_supported_adapter_weight_files(
 ) -> None:
     import huggingface_hub
 
-    from logos_worker_node import vllm_process
+    from logos_worker_node import vllm_launch
 
     calls = []
     snapshot = tmp_path / "snapshot"
@@ -3166,7 +3204,7 @@ def test_expand_model_path_accepts_supported_adapter_weight_files(
     monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
     cmd = ["--lora-modules=jev-decision={model_path}/adapter_vllm"]
 
-    expanded = vllm_process.expand_model_path(cmd, "org/model", str(tmp_path))
+    expanded = vllm_launch.expand_model_path(cmd, "org/model", str(tmp_path))
 
     assert expanded[-1] == f"--lora-modules=jev-decision={snapshot}/adapter_vllm"
     assert len(calls) == 1
@@ -3175,7 +3213,7 @@ def test_expand_model_path_accepts_supported_adapter_weight_files(
 def test_expand_model_path_errors_when_adapter_still_incomplete_after_download(monkeypatch, tmp_path: Path) -> None:
     import huggingface_hub
 
-    from logos_worker_node import vllm_process
+    from logos_worker_node import vllm_launch
 
     snapshot = tmp_path / "snapshot"
     adapter = snapshot / "adapter_vllm"
@@ -3189,13 +3227,13 @@ def test_expand_model_path_errors_when_adapter_still_incomplete_after_download(m
     cmd = ["--lora-modules=jev-decision={model_path}/adapter_vllm"]
 
     with pytest.raises(FileNotFoundError, match="adapter_model.safetensors or adapter_model.bin"):
-        vllm_process.expand_model_path(cmd, "org/model", str(tmp_path))
+        vllm_launch.expand_model_path(cmd, "org/model", str(tmp_path))
 
 
 def test_resolve_model_snapshot_skips_redundant_original_weights(monkeypatch, tmp_path: Path) -> None:
     import huggingface_hub
 
-    from logos_worker_node import vllm_process
+    from logos_worker_node import vllm_launch
 
     calls = []
 
@@ -3205,7 +3243,7 @@ def test_resolve_model_snapshot_skips_redundant_original_weights(monkeypatch, tm
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
 
-    vllm_process.resolve_model_snapshot("meta-llama/Llama-3.1-8B-Instruct", str(tmp_path))
+    vllm_launch.resolve_model_snapshot("meta-llama/Llama-3.1-8B-Instruct", str(tmp_path))
 
     assert calls[0]["ignore_patterns"] == ["original/*"]
 

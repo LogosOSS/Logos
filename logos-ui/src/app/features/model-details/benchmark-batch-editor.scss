@@ -31,7 +31,8 @@ table { width: 100%; border-collapse: collapse; margin-top: 12px; }
 th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid rgb(var(--color-outline-200)); white-space: nowrap; }
 dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
 dt { color: rgb(var(--color-typography-500)); } dd { margin: 4px 0 0; overflow-wrap: anywhere; }
-:focus-visible { outline: 2px solid rgb(var(--color-primary-500)); outline-offset: 3px; }
+:focus-visible { outline: 2px solid rgb(var(--color-text-accent)); outline-offset: 3px; }
+:is(button, select, input:not([type='checkbox'])):focus-visible { outline-offset: -2px; }
 
 @media (max-width: 600px) {
   .batch-editor { padding: 16px; }

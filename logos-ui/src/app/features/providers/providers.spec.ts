@@ -83,7 +83,7 @@ describe('Providers', () => {
       getProviderModels,
       getNodeInsights: vi.fn().mockResolvedValue({
         provider_id: 4,
-        worker: { online: true, supports_actions: {}, config_revision: 1 },
+        worker: { online: true, calibrating: false, supports_actions: {}, config_revision: 1 },
         gpus: [],
         models: [],
       }),

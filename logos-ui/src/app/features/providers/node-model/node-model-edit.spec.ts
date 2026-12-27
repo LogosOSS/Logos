@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import { CalibrationPair, CalibrationResult } from '../../../shared/models/node-config.model';
-import { contextCapacity, kvWindowGb, saveFailure, withPlacement } from './node-model-edit';
+import {
+  contextCapacity,
+  kvWindowGb,
+  samePlacement,
+  saveFailure,
+  withoutPlacement,
+  withPlacement,
+} from './node-model-edit';
 
 const result = (min: number | null, max: number | null): CalibrationResult => ({
   tp: 2,
@@ -91,6 +98,12 @@ describe('writing a placement', () => {
 });
 
 describe('what a failed save means', () => {
+  it('reads the message of an error object, as the orchestrator answers for an unknown route', () => {
+    const failure = saveFailure({ status: 404, error: { error: { message: 'Not Found', type: 'invalid_request_error' } } });
+    expect(failure).toEqual({ kind: 'other', message: 'Not Found', items: [] });
+    expect(typeof saveFailure({ status: 500, error: { error: { code: 1 } }, message: 'Http failure' }).message).toBe('string');
+  });
+
   it('tells a conflict, a rejection, an unreachable worker and anything else apart', () => {
     expect(saveFailure({ status: 409, error: { error: 'revision 5' } })).toEqual({
       kind: 'conflict',
@@ -147,5 +160,35 @@ describe('the context a measured curve allows', () => {
     expect(contextCapacity([{ kv_mb: 1024, max_model_len: 512, measured: true }], 1, null)).toBe(1024);
     expect(contextCapacity([{ kv_mb: 1024, max_model_len: 8192, measured: true }], 1, 300)).toBe(300);
     expect(contextCapacity([{ kv_mb: 1024, max_model_len: 8192, measured: true }], 1, null)).toBe(8192);
+  });
+});
+
+describe('taking the placement out of the list', () => {
+  const entries = [
+    {
+      model_name: 'org/a',
+      capability: { tensor_parallel_size: 2, kv_cache_memory_bytes: '4G', min_context_fraction: 1 },
+      overrides: { max_model_len: 8192, quantization: 'awq' },
+    },
+    { model_name: 'org/b', capability: { tensor_parallel_size: 1 }, overrides: { max_model_len: 4096 } },
+  ];
+
+  it('drops TP, KV cache and context of one model and keeps its other settings', () => {
+    expect(withoutPlacement(entries, 'org/a')).toEqual([
+      { model_name: 'org/a', capability: { min_context_fraction: 1 }, overrides: { quantization: 'awq' } },
+      entries[1],
+    ]);
+  });
+
+  it('leaves the list alone when the model is not in it', () => {
+    expect(withoutPlacement(entries, 'org/none')).toEqual(entries);
+  });
+
+  it('compares placements by TP, KV cache and context', () => {
+    const p = { tp: 2, kvGb: 4, ctx: 8192 };
+    expect(samePlacement(p, { ...p })).toBe(true);
+    expect(samePlacement(p, { ...p, kvGb: 3 })).toBe(false);
+    expect(samePlacement(p, null)).toBe(false);
+    expect(samePlacement(null, null)).toBe(false);
   });
 });

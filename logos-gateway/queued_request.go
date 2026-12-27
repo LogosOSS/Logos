@@ -3,28 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 )
 
 type batchPriorityKey struct{}
-
-const batchPriorityHeader = "X-Logos-Internal-Batch-Priority"
-
-func batchPrioritySignature(secret string, keyID int) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte("batch-low:" + strconv.Itoa(keyID)))
-	return hex.EncodeToString(mac.Sum(nil))
-}
 
 type queuedResponse struct {
 	header   http.Header
@@ -49,7 +37,28 @@ func (w *queuedResponse) Write(b []byte) (int, error) {
 }
 func (w *queuedResponse) Flush() {}
 
-func (g *Gateway) executeQueued(ctx context.Context, keyID int, path string, headers http.Header, body []byte) (status int, out []byte, h http.Header) {
+// A queued call can be waiting for its own submission to release the only
+// gateway slot. Batch workers need to recheck ownership after this wait.
+func (g *Gateway) acquireQueued(ctx context.Context) bool {
+	for !g.tryAcquire() {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	return true
+}
+
+func (g *Gateway) executeQueued(ctx context.Context, keyID int, path string, headers http.Header, body []byte) (int, []byte, http.Header) {
+	if !g.acquireQueued(ctx) {
+		return 503, []byte(`{"detail":"Gateway unavailable"}`), nil
+	}
+	defer g.release()
+	return g.executeQueuedInSlot(ctx, keyID, path, headers, body)
+}
+
+func (g *Gateway) executeQueuedInSlot(ctx context.Context, keyID int, path string, headers http.Header, body []byte) (status int, out []byte, h http.Header) {
 	// The HTTP handler normally contains an interrupted relay; asynchronous workers
 	// have no net/http recovery boundary of their own.
 	defer func() {
@@ -58,16 +67,6 @@ func (g *Gateway) executeQueued(ctx context.Context, keyID int, path string, hea
 			status, out, h = 502, []byte(`{"detail":"Upstream response interrupted"}`), nil
 		}
 	}()
-	// Keep waiting for the asynchronous submission's own HTTP slot to be released,
-	// including when the process is configured for a single concurrent request.
-	for !g.tryAcquire() {
-		select {
-		case <-ctx.Done():
-			return 503, []byte(`{"detail":"Gateway unavailable"}`), nil
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
-	defer g.release()
 	var credential string
 	err := g.db.QueryRowContext(ctx, `SELECT key_value FROM api_keys WHERE id=$1 AND is_active AND internal_service IS NULL`, keyID).Scan(&credential)
 	if errors.Is(err, sql.ErrNoRows) {

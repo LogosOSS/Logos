@@ -1,0 +1,249 @@
+{
+  "baseline": "logos-relay-python:cfd5f149e",
+  "candidate": "logos-agent-api:comparison",
+  "rounds": [
+    {
+      "round": 1,
+      "arm": "baseline",
+      "scenario": "grant",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 812.73,
+      "p50_ms": 9.277,
+      "p95_ms": 14.184,
+      "p99_ms": 15.888
+    },
+    {
+      "round": 1,
+      "arm": "baseline",
+      "scenario": "local",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 186.28,
+      "p50_ms": 38.979,
+      "p95_ms": 63.63,
+      "p99_ms": 88.145
+    },
+    {
+      "round": 1,
+      "arm": "baseline",
+      "scenario": "cloud",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 197.37,
+      "p50_ms": 37.742,
+      "p95_ms": 52.387,
+      "p99_ms": 75.925
+    },
+    {
+      "round": 1,
+      "arm": "candidate",
+      "scenario": "grant",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 6360.79,
+      "p50_ms": 0.881,
+      "p95_ms": 3.003,
+      "p99_ms": 4.699
+    },
+    {
+      "round": 1,
+      "arm": "candidate",
+      "scenario": "local",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 7345.03,
+      "p50_ms": 0.904,
+      "p95_ms": 2.031,
+      "p99_ms": 3.917
+    },
+    {
+      "round": 1,
+      "arm": "candidate",
+      "scenario": "cloud",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 6049.76,
+      "p50_ms": 0.929,
+      "p95_ms": 2.164,
+      "p99_ms": 18.206
+    },
+    {
+      "round": 2,
+      "arm": "candidate",
+      "scenario": "grant",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 5579.01,
+      "p50_ms": 0.937,
+      "p95_ms": 4.615,
+      "p99_ms": 7.132
+    },
+    {
+      "round": 2,
+      "arm": "candidate",
+      "scenario": "local",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 7759.73,
+      "p50_ms": 0.891,
+      "p95_ms": 1.953,
+      "p99_ms": 2.48
+    },
+    {
+      "round": 2,
+      "arm": "candidate",
+      "scenario": "cloud",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 6133.04,
+      "p50_ms": 1.025,
+      "p95_ms": 2.135,
+      "p99_ms": 9.772
+    },
+    {
+      "round": 2,
+      "arm": "baseline",
+      "scenario": "grant",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 797.72,
+      "p50_ms": 9.523,
+      "p95_ms": 13.621,
+      "p99_ms": 15.446
+    },
+    {
+      "round": 2,
+      "arm": "baseline",
+      "scenario": "local",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 194.07,
+      "p50_ms": 38.468,
+      "p95_ms": 56.045,
+      "p99_ms": 106.524
+    },
+    {
+      "round": 2,
+      "arm": "baseline",
+      "scenario": "cloud",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 205.63,
+      "p50_ms": 36.647,
+      "p95_ms": 50.823,
+      "p99_ms": 67.212
+    },
+    {
+      "round": 3,
+      "arm": "baseline",
+      "scenario": "grant",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 777.16,
+      "p50_ms": 9.78,
+      "p95_ms": 14.551,
+      "p99_ms": 16.488
+    },
+    {
+      "round": 3,
+      "arm": "baseline",
+      "scenario": "local",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 197.32,
+      "p50_ms": 37.486,
+      "p95_ms": 56.222,
+      "p99_ms": 88.211
+    },
+    {
+      "round": 3,
+      "arm": "baseline",
+      "scenario": "cloud",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 177.22,
+      "p50_ms": 41.835,
+      "p95_ms": 62.228,
+      "p99_ms": 95.583
+    },
+    {
+      "round": 3,
+      "arm": "candidate",
+      "scenario": "grant",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 6512.49,
+      "p50_ms": 0.946,
+      "p95_ms": 2.727,
+      "p99_ms": 4.451
+    },
+    {
+      "round": 3,
+      "arm": "candidate",
+      "scenario": "local",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 5819.37,
+      "p50_ms": 1.009,
+      "p95_ms": 2.156,
+      "p99_ms": 15.463
+    },
+    {
+      "round": 3,
+      "arm": "candidate",
+      "scenario": "cloud",
+      "requests": 512,
+      "concurrency": 8,
+      "rps": 4930.82,
+      "p50_ms": 1.093,
+      "p95_ms": 2.36,
+      "p99_ms": 25.544
+    }
+  ],
+  "medians": {
+    "grant": {
+      "baseline": {
+        "p50_ms": 9.523,
+        "p95_ms": 14.184,
+        "p99_ms": 15.888,
+        "rps": 797.72
+      },
+      "candidate": {
+        "p50_ms": 0.937,
+        "p95_ms": 3.003,
+        "p99_ms": 4.699,
+        "rps": 6360.79
+      }
+    },
+    "local": {
+      "baseline": {
+        "p50_ms": 38.468,
+        "p95_ms": 56.222,
+        "p99_ms": 88.211,
+        "rps": 194.07
+      },
+      "candidate": {
+        "p50_ms": 0.904,
+        "p95_ms": 2.031,
+        "p99_ms": 3.917,
+        "rps": 7345.03
+      }
+    },
+    "cloud": {
+      "baseline": {
+        "p50_ms": 37.742,
+        "p95_ms": 52.387,
+        "p99_ms": 75.925,
+        "rps": 197.37
+      },
+      "candidate": {
+        "p50_ms": 1.025,
+        "p95_ms": 2.164,
+        "p99_ms": 18.206,
+        "rps": 6049.76
+      }
+    }
+  },
+  "regressions": []
+}

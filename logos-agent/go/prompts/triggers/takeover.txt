@@ -1,0 +1,7 @@
+Pull request #{{.Number}} ('{{.Title}}') has been assigned to you: somebody wants you to carry it the rest of the way. You are working in a checkout of its own branch `{{.Branch}}`, and your commit updates that pull request — do not open a new one, and do not rename or move the branch.
+
+What the pull request says about itself:
+
+{{.Body}}
+
+{{.Conversation}}That conversation is all of it — you cannot fetch more, so work from it and from the branch. Check each point against the current code before you change anything: some of it has usually been addressed already. Bring the change to a state its author would recognise: tests and linters of the part you touched pass, the description still matches what the branch does. Say in your final message what you did and what you deliberately left alone. Do not merge the pull request and do not force-push over anybody else's commits.

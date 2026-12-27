@@ -81,23 +81,15 @@ ARG BASE_IMAGE=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d
 # release implements the qwen4_moe architecture: a build of the upstream
 # change that adds it, published as a release asset of this repository.
 # requirements.lock carries its SHA-256, and the update workflow replaces it
-# with the first PyPI release that is at least as new.
+# only with a PyPI release whose tag contains the wheel's build commit and
+# every pull request it carries (the +g<commit> and .pr<number> parts of its
+# version). A release with a higher version number can still lack them.
 #
-# The wheel also carries vllm-project/vllm#72026, which runs Qwen4's NVFP4 KV
-# cache on SM 12.0 GPUs through FlashInfer's `cake` backend and so requires
-# flashinfer-python 0.7.6.post1 (see the release notes of the wheel). Before
-# replacing it with a PyPI release, check that the release contains that
-# change, or an NVFP4 KV cache on SM 12.0 fails at startup again.
-ARG VLLM_PIP_SPEC="vllm[audio] @ https://github.com/LogosOSS/Logos/releases/download/vllm-wheel-0.35.0rc1.dev243-gc427d05c3.pr72026/vllm-0.35.0rc1.dev243%2Bgc427d05c3.pr72026-cp38-abi3-manylinux_2_28_x86_64.whl"
-# FlashInfer's PyPI wheel leaves out most generated kernel sources of its
-# experimental backends to stay under PyPI's size limit (see
-# flashinfer/experimental/KERNEL_SOURCES_EXCLUDED.txt in the wheel), and its
-# `cake` backend compiles the Qwen4 NVFP4 attention from them at first use.
-# The build copies the sources of that one backend from the source
-# distribution of the same release, verified by SHA-256. Both values must
-# change together with the flashinfer-python pin in requirements.lock.
-ARG FLASHINFER_SDIST_URL="https://files.pythonhosted.org/packages/source/f/flashinfer-python/flashinfer_python-0.7.6.post1.tar.gz"
-ARG FLASHINFER_SDIST_SHA256=17ba456befb092d4a20a23c2ac52a9b11335ab5c024b15476d69c06c20541f79
+# The wheel also carries vllm-project/vllm#72087, which runs Qwen4's NVFP4 KV
+# cache on SM 11.x and 12.x GPUs through a Triton kernel, and requires
+# flashinfer-python 0.7.6.post1 like vLLM main (see the release notes of the
+# wheel). Without that change an NVFP4 KV cache on SM 12.0 fails at startup.
+ARG VLLM_PIP_SPEC="vllm[audio] @ https://github.com/LogosOSS/Logos/releases/download/vllm-wheel-0.35.0rc1.dev243-gc427d05c3.pr72087/vllm-0.35.0rc1.dev243%2Bgc427d05c3.pr72087-cp38-abi3-manylinux_2_28_x86_64.whl"
 # TORCH_INDEX_URL — leave empty (default) to use the PyPI torch that vLLM
 # installs, which already includes CUDA support matching its nvidia-* deps.
 # Only set this to override with a specific CUDA wheel index (e.g.
@@ -110,7 +102,15 @@ ARG NCCL_PIP_SPEC=
 # uv — pinned to a specific version to mitigate supply-chain risk (update
 # explicitly). Used via RUN --mount so the binary is never stored in a layer.
 # ---------------------------------------------------------------------------
-FROM ghcr.io/astral-sh/uv:0.13.12 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
+
+FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS control-build
+ARG TARGETOS TARGETARCH
+WORKDIR /src
+COPY control/go.mod control/go.sum ./
+RUN go mod download
+COPY control/ ./
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath -ldflags="-s -w" -o /worker .
 
 # ---------------------------------------------------------------------------
 # Final image
@@ -121,7 +121,7 @@ FROM ghcr.io/astral-sh/uv:0.13.12 AS uv
 #   Python and fully supported by vLLM). All CUDA libraries, compilers and
 #   headers come from vLLM's pip dependency tree (see design notes above).
 # ---------------------------------------------------------------------------
-FROM ${BASE_IMAGE} AS worker
+FROM ${BASE_IMAGE} AS vllm-runtime
 
 # The apt packages come from the current Ubuntu archive without version pins:
 # the archive drops a superseded version from its indexes and its pool, and the
@@ -166,8 +166,6 @@ WORKDIR /app
 ARG VLLM_PIP_SPEC
 ARG TORCH_INDEX_URL
 ARG NCCL_PIP_SPEC
-ARG FLASHINFER_SDIST_URL
-ARG FLASHINFER_SDIST_SHA256
 
 # Every Python package comes from requirements.lock: exact versions with
 # hashes, resolved from VLLM_PIP_SPEC, requirements.txt and the CUDA compiler
@@ -212,25 +210,6 @@ RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
          fi; \
          uv pip install --no-cache --reinstall --no-deps "$NCCL_PIP_SPEC"; \
        fi \
-    # 5. Kernel sources of FlashInfer's `cake` Qwen4 NVFP4 attention, which
-    #    the PyPI wheel leaves out. The source distribution must be the
-    #    installed release; only that backend's csrc/ is taken from it.
-    && fi_version=$(python3 -c "import importlib.metadata as m; print(m.version('flashinfer-python'))") \
-    && case "$FLASHINFER_SDIST_URL" in \
-         */flashinfer_python-"$fi_version".tar.gz) ;; \
-         *) echo "FLASHINFER_SDIST_URL does not match flashinfer-python $fi_version" >&2; exit 1 ;; \
-       esac \
-    && fi_dir=$(python3 -c "import flashinfer, os; print(os.path.dirname(flashinfer.__file__))") \
-    && curl --proto =https -fsSL -o /tmp/flashinfer-sdist.tar.gz "$FLASHINFER_SDIST_URL" \
-    && echo "$FLASHINFER_SDIST_SHA256  /tmp/flashinfer-sdist.tar.gz" | sha256sum -c - \
-    && mkdir /tmp/flashinfer-sdist \
-    && tar -xzf /tmp/flashinfer-sdist.tar.gz -C /tmp/flashinfer-sdist --strip-components=1 \
-         "flashinfer_python-$fi_version/flashinfer/experimental/cake_qsa_nvfp4/csrc" \
-    && test ! -e "$fi_dir/experimental/cake_qsa_nvfp4/csrc" \
-    && cp -r /tmp/flashinfer-sdist/flashinfer/experimental/cake_qsa_nvfp4/csrc \
-         "$fi_dir/experimental/cake_qsa_nvfp4/csrc" \
-    && ls "$fi_dir"/experimental/cake_qsa_nvfp4/csrc/*kernel.cu >/dev/null \
-    && rm -rf /tmp/flashinfer-sdist /tmp/flashinfer-sdist.tar.gz \
     # Strip test/benchmark payloads
     && { find /opt/venv -type d \( -name 'tests' -o -name 'test' -o -name 'benchmarks' \) \
          -path '*/torch/*' -exec rm -rf {} + || true; }
@@ -308,7 +287,20 @@ RUN set -e; \
 RUN /opt/venv/bin/python -c "from vllm.model_executor.layers.quantization import QUANTIZATION_METHODS; import json; json.dump(QUANTIZATION_METHODS, open('/opt/venv/bin/vllm_quantization_methods.json', 'w'))" \
     || echo "WARNING: could not bake vLLM quantization methods — the check will have nothing to compare against" >&2
 
-COPY logos_worker_node/ /app/logos_worker_node/
+# Only the short-lived vLLM helpers and their imports belong in the Linux runtime.
+COPY logos_worker_node/__init__.py \
+     logos_worker_node/_sharded_convert.py \
+     logos_worker_node/calibration.py \
+     logos_worker_node/flashinfer_warmup.py \
+     logos_worker_node/gpu_slice.py \
+     logos_worker_node/host_ram.py \
+     logos_worker_node/node_health.py \
+     logos_worker_node/sharded_checkpoint.py \
+     logos_worker_node/vllm_compat.py \
+     logos_worker_node/vllm_launch.py \
+     logos_worker_node/vllm_probe.py /app/logos_worker_node/
+COPY logos_worker_node/fixtures/ /app/logos_worker_node/fixtures/
+RUN --network=none /opt/venv/bin/python -c "from logos_worker_node import vllm_probe, vllm_launch, flashinfer_warmup"
 COPY tools/ /app/tools/
 RUN mkdir -p /app/certs /app/data
 
@@ -341,15 +333,29 @@ ENV NCCL_DEBUG=WARN
 
 EXPOSE ${WORKER_PORT:-80}
 
+# Snapshot calibration and the sidecar use the same compatible vLLM build.
+# Supply the digest-pinned Logos runtime as a named build context (see deploy/snapshot).
+FROM vllm-runtime AS worker-snapshot
+WORKDIR /app
+COPY logos_worker_node/ /app/logos_worker_node/
+ARG GIT_SHA=unknown
+RUN --network=none python3 -c "from importlib.metadata import version; from logos_worker_node import main, attached_engine; assert version('vllm') == attached_engine.ATTACHED_VLLM_VERSION" \
+    && printf '%s' "$GIT_SHA" > /app/BUILD_COMMIT
 CMD ["python3", "-m", "logos_worker_node.main"]
 
 # Opt-in Linux/NVIDIA image for compatible peer-loading lanes. This overlay
 # was resolved against the complete worker lock, including the serving engine.
-FROM worker AS worker-modelexpress
+FROM vllm-runtime AS worker-modelexpress
+COPY logos_worker_node/ /app/logos_worker_node/
 RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
     --mount=type=bind,source=requirements-modelexpress.lock,target=/tmp/requirements-modelexpress.lock \
     uv pip install --no-cache --no-deps --require-hashes -r /tmp/requirements-modelexpress.lock \
     && uv pip check
+RUN --network=none python3 -c "from logos_worker_node import main, attached_engine, model_express"
+CMD ["python3", "-m", "logos_worker_node.main"]
 
-# Builds without --target use the ordinary worker, without optional packages.
-FROM worker AS default
+FROM vllm-runtime AS go-worker
+COPY --from=control-build /worker /usr/local/bin/logos-worker
+CMD ["/usr/local/bin/logos-worker"]
+
+FROM go-worker AS production

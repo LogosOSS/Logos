@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -42,6 +41,9 @@ func (g *Gateway) handleCloudQueue(w http.ResponseWriter, r *http.Request, k gat
 		return g.createQueueObjects(w, r, k, policy, upload, owner, body, op.resource == "batches")
 	}
 	if op.sub == "content" {
+		if batchText(owner.data["status"]) == "batch_output" && batchText(owner.data["endpoint"]) == "/v1/images/generations" {
+			return g.streamImageResults(ctx, w, *owner)
+		}
 		var content []byte
 		err := g.db.QueryRowContext(ctx, "SELECT content FROM batch_file_contents WHERE batch_object_id=$1", owner.id).Scan(&content)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -70,6 +72,32 @@ func (g *Gateway) handleCloudQueue(w http.ResponseWriter, r *http.Request, k gat
 		owner = &fresh
 	}
 	return queueJSON(w, batchSummary(*owner))
+}
+
+func (g *Gateway) streamImageResults(ctx context.Context, w http.ResponseWriter, file batchOwner) error {
+	// Older image outputs have no order index. They retain their stable ID order.
+	rows, err := g.db.QueryContext(ctx, `SELECT r.row::text || chr(10)
+		FROM batch_line_results r
+		LEFT JOIN jsonb_array_elements_text(
+			(SELECT convert_from(content,'UTF8')::jsonb FROM batch_file_contents WHERE batch_object_id=$1)
+		) WITH ORDINALITY AS input(custom_id,position) ON input.custom_id=r.custom_id
+		WHERE r.batch_object_id=$1 ORDER BY input.position, r.custom_id`, file.id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	w.Header().Set("Content-Type", "application/jsonl")
+	w.Header().Set("Content-Length", string(file.data["size_bytes"]))
+	for rows.Next() {
+		var line sql.RawBytes
+		if err := rows.Scan(&line); err != nil {
+			return err
+		}
+		if _, err := w.Write(line); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 func queueJSON(w http.ResponseWriter, value any) error {
@@ -112,6 +140,31 @@ func (g *Gateway) deleteQueueFile(w http.ResponseWriter, ctx context.Context, fi
 
 func (g *Gateway) rerunCloudQueue(w http.ResponseWriter, r *http.Request, k gatewayKey, policy admissionPolicy, arrived time.Time, upload *batchUpload, creationBody []byte) error {
 	return g.createQueueObjects(w, r, k, policy, upload, nil, creationBody, true)
+}
+
+func validateQueueInput(content []byte, fields object, catalog map[string]batchModel) (string, int, error) {
+	endpoint := batchPath(batchText(fields["endpoint"]))
+	if endpoint == "" {
+		return "", 0, batchFail(400, "invalid_request_error", "A batch needs an endpoint")
+	}
+	if !supportedBatchEndpoint(endpoint) {
+		return "", 0, batchFail(400, "unsupported_batch_endpoint", "Unsupported batch endpoint")
+	}
+	if batchText(fields["completion_window"]) != "24h" {
+		return "", 0, batchFail(400, "invalid_request_error", "completion_window must be 24h")
+	}
+	count := 0
+	models, err := inspectBatchLines(content, func(line, fields object, model, path string) error {
+		count++
+		return validateBatchLine(line, path, endpoint)
+	})
+	if err != nil {
+		return "", 0, err
+	}
+	if err = permitBatch(models, catalog); err != nil {
+		return "", 0, err
+	}
+	return endpoint, count, nil
 }
 
 func (g *Gateway) createQueueObjects(w http.ResponseWriter, r *http.Request, k gatewayKey, policy admissionPolicy, upload *batchUpload, owner *batchOwner, body []byte, createBatch bool) error {
@@ -160,25 +213,8 @@ func (g *Gateway) createQueueObjects(w http.ResponseWriter, r *http.Request, k g
 	}
 	if createBatch {
 		fields := parseObject(body)
-		endpoint := batchPath(batchText(fields["endpoint"]))
-		if endpoint != "chat/completions" && endpoint != "responses" && endpoint != "embeddings" {
-			return batchFail(400, "unsupported_batch_endpoint", "Unsupported batch endpoint")
-		}
-		if batchText(fields["completion_window"]) != "24h" {
-			return batchFail(400, "invalid_request_error", "completion_window must be 24h")
-		}
-		count := 0
-		models, err := inspectBatchLines(content, func(line, fields object, model, path string) error {
-			if !strings.EqualFold(batchText(line["method"]), "POST") || path != endpoint {
-				return batchFail(400, "invalid_batch_line", "Every batch line must POST to the batch endpoint")
-			}
-			count++
-			return nil
-		})
+		endpoint, count, err := validateQueueInput(content, fields, catalog)
 		if err != nil {
-			return err
-		}
-		if err = permitBatch(models, catalog); err != nil {
 			return err
 		}
 		input := publicID

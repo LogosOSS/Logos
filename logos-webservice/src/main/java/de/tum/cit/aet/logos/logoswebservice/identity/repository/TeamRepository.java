@@ -21,6 +21,18 @@ public interface TeamRepository extends JpaRepository<Team, Integer> {
         """)
     List<Team> findTeamsForUser(@Param("userId") Integer userId);
 
+    @Query("""
+        SELECT DISTINCT t FROM Team t
+        JOIN TeamMember member ON member.id.teamId = t.id
+        JOIN TeamMember owner ON owner.id.teamId = t.id
+        WHERE member.id.userId = :userId
+          AND owner.id.userId = :ownerId
+          AND owner.isOwner = true
+        """)
+    List<Team> findTeamsForUserOwnedBy(
+        @Param("userId") Integer userId,
+        @Param("ownerId") Integer ownerId);
+
     Optional<Team> findByName(String name);
 
     Optional<Team> findFirstByName(String name);

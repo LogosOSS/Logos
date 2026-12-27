@@ -20,6 +20,7 @@ import { MyKey, ModelAccess, RateLimitUsage } from '../../shared/models/my-key.m
 import { MyTeam } from '../../shared/models/team.model';
 import { formatLastUsed as formatLastUsedLabel } from '../../shared/utils/date';
 import { isInteractiveClick } from '../../shared/utils/interactive-click';
+import { CopyButton } from '../../shared/components/copy-button/copy-button';
 
 interface TeamWorkspace {
   team: MyTeam;
@@ -37,6 +38,7 @@ interface ModelGroup {
   selector: 'app-my-workspace',
   standalone: true,
   imports: [
+    CopyButton,
     CommonModule,
     ModalFormComponent,
     ModalConfirmComponent,
@@ -81,7 +83,6 @@ export class MyWorkspace implements OnInit {
   rotateLoading = signal(false);
   rotateError = signal(false);
 
-  copiedKeyId = signal<number | null>(null);
 
   ngOnInit(): Promise<void> {
     return this.refreshWorkspace();
@@ -143,17 +144,6 @@ export class MyWorkspace implements OnInit {
     return `${prefix} · · · · · · · · ·`;
   }
 
-  copyKey(key: MyKey): void {
-    // A refused clipboard write (no permission, insecure context) leaves the button unchanged.
-    navigator.clipboard.writeText(key.key_value).then(() => {
-      this.copiedKeyId.set(key.id);
-      setTimeout(() => this.copiedKeyId.set(null), 2000);
-    }, () => undefined);
-  }
-
-  isCopied(keyId: number): boolean {
-    return this.copiedKeyId() === keyId;
-  }
 
   // ── Models expansion ───────────────────────────────────────────────────────
   onCardClick(event: Event, key: MyKey): void {
@@ -310,7 +300,6 @@ export class MyWorkspace implements OnInit {
           keys: ws.keys.map((k) => (k.id === key.id ? { ...k, key_value: res.api_key } : k)),
         })),
       );
-      this.copiedKeyId.set(null);
       this.rotateTarget.set(null);
     } catch {
       this.rotateError.set(true);

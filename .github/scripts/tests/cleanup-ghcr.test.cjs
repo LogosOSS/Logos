@@ -37,8 +37,8 @@ function fixture({ versions = [], current, state = 'closed', status, stage } = {
       return params.package_name === packages[0] ? versions : [];
     },
   };
-  const context = { repo: { owner: 'LogosOSS', repo: 'Logos' }, payload: { pull_request: { number: 42 } } };
-  return { removed, listed, reads, run: () => cleanup({ github, context, core: { info() {} } }) };
+  const context = { repo: { owner: 'LogosOSS', repo: 'Logos' } };
+  return { removed, listed, reads, run: () => cleanup({ github, context, pull_number: 42, core: { info() {} } }) };
 }
 
 test('deletes only exclusive PR versions, retaining shared tags and untagged manifests', async () => {

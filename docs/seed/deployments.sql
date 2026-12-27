@@ -5,7 +5,7 @@
 -- "Docs Local Worker" of that seed:
 --   docker exec -i doks-db psql -U postgres -d logosdb < docs/seed/deployments.sql
 --
--- The seed makes two deployers (a core host and the documentation worker) and four finished deployments:
+-- The seed makes a core host, a GPU worker, a native MLX worker and four finished deployments.
 --   #139 1.0.0   succeeded
 --   #140 1.0.1   rolled back (the new worker container did not connect)
 --   #141 1.0.12  failed (the image of the tag does not exist)
@@ -24,7 +24,7 @@ END $$;
 -- Wipe the previous run. The steps go with their plans, and the worker deployer goes with its provider.
 DELETE FROM deployment_plans WHERE number BETWEEN 139 AND 143;
 DELETE FROM deployers
-WHERE name IN ('Docs core host', 'Docs standby host')
+WHERE name IN ('Docs core host', 'Docs standby host', 'Docs Mac')
    OR provider_id = (SELECT id FROM providers WHERE name = 'Docs Local Worker');
 
 -- A core deployer has a key of its own, and Logos stores only its hash. The key of this one is made up.
@@ -38,6 +38,16 @@ INSERT INTO deployers (id, name, kind, provider_id, created_at, last_seen_at, ve
 SELECT gen_random_uuid(), p.name, 'worker', p.id, now() - interval '30 days', now(), '0.1.0'
 FROM providers p
 WHERE p.name = 'Docs Local Worker';
+
+-- A native updater registers through the worker connection and reports its build.
+INSERT INTO providers (name, base_url, provider_type, privacy_level, auth_name, auth_format)
+SELECT 'Docs Mac', 'https://mac.example.invalid', 'logosnode', 'LOCAL', 'Authorization', 'Bearer {}'
+WHERE NOT EXISTS (SELECT 1 FROM providers WHERE name = 'Docs Mac');
+
+INSERT INTO deployers (id, name, kind, provider_id, created_at, last_seen_at, version, native_mlx)
+SELECT gen_random_uuid(), p.name, 'worker', p.id, now() - interval '20 days', now(),
+       '4b7e9d2c1f0a8b6c5d3e2f1a0b9c8d7e6f5a4b3c', true
+FROM providers p WHERE p.name = 'Docs Mac';
 
 -- One event of a node: the time is `seconds` after the start of the deployment.
 CREATE FUNCTION pg_temp.ev(base timestamptz, seconds integer, phase text, note text) RETURNS jsonb
@@ -118,7 +128,7 @@ BEGIN
     VALUES (plan, 140, '1.0.1', 'rolled_back', 'Tobias Wasner',
             'Docs Local Worker: the new container did not connect to the orchestrator within 600 s. '
             || 'The previous version runs again.',
-            base, base + interval '790 seconds', base + interval '790 seconds');
+            base, base + interval '880 seconds', base + interval '880 seconds');
     INSERT INTO deployment_steps (id, plan_id, position, kind, deployer_id, deployer_name, status, phase, failure,
                                   message, started_at, finished_at, last_activity_at, events, failure_logs, details)
     VALUES
@@ -182,7 +192,7 @@ BEGIN
     base := now() - interval '5 hours';
     INSERT INTO deployment_plans (id, number, tag, status, initiator, created_at, finished_at, last_activity_at)
     VALUES (plan, 142, '4b7e9d2c1f0a8b6c5d3e2f1a0b9c8d7e6f5a4b3c', 'succeeded', 'Tobias Wasner', base,
-            base + interval '221 seconds', base + interval '221 seconds');
+            base + interval '311 seconds', base + interval '311 seconds');
     INSERT INTO deployment_steps (id, plan_id, position, kind, deployer_id, deployer_name, status, phase,
                                   started_at, finished_at, last_activity_at, events, details)
     VALUES
@@ -206,6 +216,28 @@ BEGIN
              pg_temp.ev(base, 115, 'verifying', 'waiting for the selected images and service health: agent-worker'),
              pg_temp.ev(base, 130, 'done', 'succeeded: now running the selected build')), '{}'::jsonb);
 END $$;
+
+-- The Mac verifies the worker after a successful install or a local restore.
+INSERT INTO deployment_steps (id, plan_id, position, kind, deployer_id, deployer_name, native_mlx, status, phase,
+                              failure, message, started_at, finished_at, last_activity_at, events, details)
+SELECT gen_random_uuid(), p.id, 3, 'worker', d.id, d.name, true,
+       CASE WHEN p.number = 142 THEN 'succeeded' ELSE 'rolled_back' END, 'done',
+       CASE WHEN p.number = 140 THEN 'verify_failed' END,
+       CASE WHEN p.number = 140 THEN 'MLX update failed. The previous build is running again.'
+            ELSE 'The new MLX worker connected and reported its build.' END,
+       p.created_at + interval '101 seconds', p.finished_at, p.finished_at,
+       jsonb_build_array(
+           pg_temp.ev(p.created_at, 101, 'pulling', 'Downloading and checking the MLX image.'),
+           pg_temp.ev(p.created_at, 130, 'draining', 'Waiting for a maintenance lease and for in-flight requests to finish.'),
+           pg_temp.ev(p.finished_at, -71, 'swapping', 'Installing the MLX worker.'),
+           pg_temp.ev(p.finished_at, -55, 'verifying', 'Waiting for the new session and its first runtime status.'))
+       || CASE WHEN p.number = 140 THEN jsonb_build_array(
+           pg_temp.ev(p.finished_at, -25, 'rolling_back', 'Restoring the previous installation from the Mac.'),
+           pg_temp.ev(p.finished_at, 0, 'done', 'MLX update failed. The previous build is running again.'))
+           ELSE jsonb_build_array(pg_temp.ev(p.finished_at, 0, 'done', 'The new MLX worker connected and reported its build.')) END,
+       '{}'::jsonb
+FROM deployment_plans p CROSS JOIN deployers d
+WHERE p.number IN (140, 142) AND d.name = 'Docs Mac';
 
 -- The next deployment gets the number after the last one.
 SELECT setval('deployment_plan_number_seq', 142);

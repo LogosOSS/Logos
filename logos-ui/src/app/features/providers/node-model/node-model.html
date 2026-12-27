@@ -1,5 +1,12 @@
 <div class="node-model">
-  <a class="breadcrumb" routerLink="/providers"><i class="pi pi-chevron-left" aria-hidden="true"></i> Provider Management</a>
+  <nav class="model-links" aria-label="Related pages">
+    <a class="breadcrumb" routerLink="/providers"><i class="pi pi-chevron-left" aria-hidden="true"></i> Provider Management</a>
+    @if (!loading() && !error() && insight()?.model_id; as modelId) {
+      <a class="breadcrumb" [routerLink]="['/models', modelId, 'details']" [queryParams]="{ tab: 'performance', worker: providerId() }">
+        View performance <i class="pi pi-arrow-up-right" aria-hidden="true"></i>
+      </a>
+    }
+  </nav>
 
   <div class="head">
     <h1 class="page-title">{{ modelName() || 'Model' }}</h1>
@@ -17,7 +24,7 @@
             (click)="startEdit()"
           >
             <i class="pi pi-pencil" aria-hidden="true"></i>
-            {{ !measured() ? 'Edit settings' : insight()?.configured ? 'Edit configuration' : 'Set placement' }}
+            Edit model settings
           </button>
         }
         @if (canCalibrate()) {
@@ -180,7 +187,95 @@
       </div>
     }
 
-    @if (unsupported() && !editing()) {
+    @if (remoteCodeRequired()) {
+      <div class="banner banner--approval" role="status">
+        <div>
+          <b>Custom model code needs your approval</b>
+          <p class="approval-text">
+            This model requires <code>--trust-remote-code</code>. Allowing it pins the model to the commit you reviewed,
+            so later changes of the repository need a new approval.
+          </p>
+          <p class="approval-text">
+            Commit:
+            @if (reviewedCommit(); as commit) {
+              <a class="commit-link" [href]="reviewedCommitUrl()" target="_blank" rel="noopener noreferrer">
+                <code>{{ commit }}</code>
+              </a>
+            } @else if (commitLookupFailed()) {
+              The Hub did not answer for this repository. Open its
+              <a class="commit-link" [href]="commitsUrl()" target="_blank" rel="noopener noreferrer">commits</a>, review the code and paste the
+              full 40-character commit hash.
+            } @else {
+              Looking up the newest commit …
+            }
+          </p>
+          @if (!remoteCodeAllowed() && commitLookupFailed()) {
+            <input
+              class="approval-commit"
+              type="text"
+              aria-label="Commit hash to approve"
+              placeholder="Full commit hash"
+              autocomplete="off"
+              spellcheck="false"
+              [value]="commitInput()"
+              [disabled]="!canEditSettings() || saving()"
+              (input)="commitInput.set($any($event.target).value)"
+            />
+          }
+          <div class="approval-row">
+            <label class="approval">
+              <input
+                type="checkbox"
+                role="switch"
+                [checked]="remoteCodeAllowed()"
+                [disabled]="!canEditSettings() || saving() || !canAllowRemoteCode()"
+                (change)="setRemoteCode($any($event.target).checked)"
+              />
+              <span class="approval-label">Allow custom code for this model</span>
+            </label>
+          </div>
+        </div>
+      </div>
+    }
+
+    @if (newerCommit(); as newer) {
+      <div class="banner banner--approval" role="status">
+        <div>
+          <b>A newer commit of this model is available</b>
+          <p class="approval-text">
+            This model runs custom code pinned to commit
+            <a class="commit-link" [href]="'https://huggingface.co/' + modelName() + '/commit/' + approvedCommit()" target="_blank" rel="noopener noreferrer"><code>{{ approvedCommit() }}</code></a>.
+            The repository has moved on to
+            <a class="commit-link" [href]="'https://huggingface.co/' + modelName() + '/commit/' + newer" target="_blank" rel="noopener noreferrer"><code>{{ newer }}</code></a>
+            (<a class="commit-link" [href]="newerCommitUrl()" target="_blank" rel="noopener noreferrer">changes</a>).
+            It is not loaded unless you review its code and approve it; until then the pinned commit stays in use.
+          </p>
+          <div class="approval-row">
+            <button
+              type="button"
+              class="btn-primary"
+              [disabled]="!canEditSettings() || saving() || rejecting() || newerCommitPinned()"
+              (click)="approveNewerCommit()"
+            >
+              {{ newerCommitPinned() ? 'Save the settings to apply it' : 'Approve new commit' }}
+            </button>
+            <button
+              type="button"
+              class="btn-secondary"
+              [disabled]="saving() || rejecting() || newerCommitPinned()"
+              (click)="rejectNewerCommit()"
+            >
+              Reject new commit
+            </button>
+          </div>
+          @if (rejectError(); as problem) {
+            <p class="approval-text" role="alert">{{ problem }}</p>
+          }
+        </div>
+      </div>
+    }
+
+    @if (unsupported() && !editing() && !remoteCodeRequired()) {
       <div class="banner banner--err" role="status">
         <i class="pi pi-times-circle" aria-hidden="true"></i>
         <div>
@@ -277,6 +372,79 @@
 
     <div class="grid" [class.grid--single]="!hasSideColumn()" [attr.inert]="saving() ? '' : null" [attr.aria-busy]="saving()">
       <div class="stack">
+        <section class="card" aria-labelledby="lanes-title">
+          <div class="card-head">
+            <h2 id="lanes-title">Running lanes</h2>
+            @if (laneReports().length) {
+              <span class="count">{{ laneReports().length }} {{ laneReports().length === 1 ? 'active lane' : 'active lanes' }} · {{ differingLanes() ? differingLanes() + ' differ from config' : 'no differences reported' }}</span>
+            }
+          </div>
+          @if (laneReports().length) {
+            <p class="sub">What each lane uses right now, compared with the configuration. Open a lane for details.</p>
+            @for (lane of laneReports(); track lane.name) {
+              <details class="lane lane-report" [attr.aria-label]="lane.name">
+                <summary>
+                  <span class="lane-title">
+                    <b>{{ lane.view.title }}</b>
+                    @if (lane.view.id; as id) { <span class="lane-id" [attr.title]="'Lane ID: ' + id">{{ id }}</span> }
+                  </span>
+                  <span class="lane-state" [class.lane-state--diff]="lane.view.differs">{{ lane.view.differs ? 'Differs from config' : 'No differences reported' }}</span>
+                  <span class="lane-summary">
+                    @for (value of lane.view.summary; track value.key; let i = $index) {
+                      <span class="lane-value" [class.lane-value--diff]="value.differs" [attr.data-position]="i">{{ value.text }}</span>
+                    }
+                    @for (visible of [3, 2, 1]; track visible) {
+                      @if (lane.view.summary.length > visible) {
+                        @let hidden = lane.view.summary.length - visible;
+                        <span class="lane-more" [class.lane-more--diff]="hiddenDiffers(lane.view.summary, hidden)" [attr.data-visible]="visible" [attr.title]="hidden + ' more in the details'">+{{ hidden }}</span>
+                      }
+                    }
+                  </span>
+                  <i class="lane-chevron pi pi-chevron-right" aria-hidden="true"></i>
+                </summary>
+                <dl class="lane-details">
+                  @for (row of lane.view.values; track row.key) {
+                    <div>
+                      <dt>{{ row.label }}</dt>
+                      <dd [class.lane-diff]="row.differs">
+                        <strong>{{ row.reported }}</strong>
+                        @if (row.differs || (row.key === 'kv_cache_dtype' && row.configured === 'Automatic')) {
+                          <small>Config: {{ row.configured }}</small>
+                        }
+                      </dd>
+                    </div>
+                  }
+                </dl>
+                @if (lane.view.missing.length) {
+                  <ul class="missing-values">
+                    <li class="missing-label">Not reported:</li>
+                    @for (row of lane.view.missing; track row.key) {
+                      <li>{{ row.label }}@if (row.configured !== 'Automatic') { <small> (configured: {{ row.configured }})</small> }</li>
+                    }
+                  </ul>
+                }
+                @if (lane.view.differs) {
+                  <p class="lane-note"><b>Saving a config does not change a running lane.</b> It uses the values it started with until it restarts.</p>
+                  @if (lane.view.id; as laneId) {
+                    <button
+                      type="button"
+                      class="btn-secondary lane-action"
+                      [disabled]="!workerOnline() || reloadingLane() !== null || editing()"
+                      [attr.aria-busy]="reloadingLane() === laneId"
+                      (click)="reloadAsk.set(laneId)"
+                    >
+                      <i class="pi" [class.pi-refresh]="reloadingLane() !== laneId" [class.pi-spinner]="reloadingLane() === laneId" [class.pi-spin]="reloadingLane() === laneId" aria-hidden="true"></i>
+                      {{ reloadingLane() === laneId ? 'Restarting…' : 'Restart with config' }}
+                    </button>
+                  }
+                }
+              </details>
+            }
+          } @else {
+            <p class="sub">{{ reportMessage() || 'Live values appear when a serving lane reports them.' }}</p>
+          }
+        </section>
+
         @if (measured()) {
           <section class="card" aria-labelledby="cfg-title">
             <h2 id="cfg-title">Configuration</h2>
@@ -525,6 +693,11 @@
               />
             </label>
 
+            <p class="hint hint--note">
+              <i class="pi pi-info-circle" aria-hidden="true"></i>
+              Changing a setting can mark the calibration of this model as outdated.
+            </p>
+
             @for (g of groups; track g.id) {
               @if (g.top && groupVisible(g)) {
                 <h3 class="group">{{ g.title }}</h3>
@@ -534,32 +707,8 @@
               }
             }
 
-            <button
-              class="all-toggle"
-              type="button"
-              [attr.aria-expanded]="showAll()"
-              (click)="allOpen.set(!allOpen())"
-            >
-              <span>All engine settings</span>
-              <i class="pi" [class.pi-chevron-down]="showAll()" [class.pi-chevron-right]="!showAll()" aria-hidden="true"></i>
-            </button>
-            @if (showAll()) {
-              <p class="hint hint--note">
-                <i class="pi pi-info-circle" aria-hidden="true"></i>
-                Changing a setting can mark the calibration of this model as outdated.
-              </p>
-              @for (g of groups; track g.id) {
-                @if (!g.top && groupVisible(g)) {
-                  <h3 class="group">{{ g.title }}</h3>
-                  @for (f of fieldsOf(g); track f.key) {
-                    <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ $implicit: f }" />
-                  }
-                }
-              }
-            }
-
             <h3 class="subhead">Custom settings</h3>
-            <p class="hint">Any other vLLM setting. The worker rejects names it does not know.</p>
+            <p class="hint">Additional vLLM settings by name and value. For flags starting with <code>--</code>, use <strong>Extra arguments</strong>.</p>
             @for (row of a.custom; track $index; let i = $index) {
               <div class="crow">
                 <input
@@ -601,6 +750,26 @@
               <i class="pi pi-plus" aria-hidden="true"></i>
               Add setting
             </button>
+
+            <button
+              class="all-toggle"
+              type="button"
+              [attr.aria-expanded]="showAll()"
+              (click)="allOpen.set(!allOpen())"
+            >
+              <span>All engine settings</span>
+              <i class="pi" [class.pi-chevron-down]="showAll()" [class.pi-chevron-right]="!showAll()" aria-hidden="true"></i>
+            </button>
+            @if (showAll()) {
+              @for (g of groups; track g.id) {
+                @if (!g.top && groupVisible(g)) {
+                  <h3 class="group">{{ g.title }}</h3>
+                  @for (f of fieldsOf(g); track f.key) {
+                    <ng-container [ngTemplateOutlet]="row" [ngTemplateOutletContext]="{ $implicit: f }" />
+                  }
+                }
+              }
+            }
           </section>
         } @else if (advanced().length > 0 || !measured()) {
           <section class="card" aria-labelledby="adv-title">
@@ -637,11 +806,16 @@
                       <span class="best-tag">Best</span>
                     }
                   </div>
-                  <span>{{ describeRecommendation(best.settings) }} · #{{ best.benchmark_id }}</span>
+                  <span>
+                    {{ describeRecommendation(best.settings) }}
+                    @if (insight()?.model_id; as modelId) {
+                      · <a class="bm-link" [routerLink]="['/models', modelId, 'details']" [queryParams]="{ tab: 'performance', worker: providerId(), benchmark: best.benchmark_id }">benchmark #{{ best.benchmark_id }}</a>
+                    }
+                  </span>
                 </div>
               }
               @if (insight()?.model_id; as modelId) {
-                <a class="bm-link" [routerLink]="['/models', modelId, 'details']" [queryParams]="{ tab: 'performance' }">
+                <a class="bm-link" [routerLink]="['/models', modelId, 'details']" [queryParams]="{ tab: 'performance', worker: providerId() }">
                   Open all benchmarks <i class="pi pi-arrow-up-right" aria-hidden="true"></i>
                 </a>
               }
@@ -808,6 +982,16 @@
   confirmLabel="Retry calibration"
   [danger]="false"
   (confirmed)="retryCalibration()"
+/>
+
+<app-modal-confirm
+  [visible]="reloadAsk() !== null"
+  (visibleChange)="$event || reloadAsk.set(null)"
+  title="Restart this lane with the configuration?"
+  message="The lane restarts with the saved configuration and keeps its GPUs and lock. It takes no new requests meanwhile, waits up to 30 seconds for running requests to finish, and is not restarted if they do not. The model is unavailable on it until the start has finished."
+  icon="pi-refresh"
+  confirmLabel="Restart lane"
+  (confirmed)="reloadLane()"
 />
 
 <app-modal-confirm

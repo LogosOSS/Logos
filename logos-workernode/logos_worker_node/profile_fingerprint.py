@@ -14,24 +14,20 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import re
 from typing import Any, Iterable
 
 from logos_worker_node.gpu_slice import parse_gpu_indices
 from logos_worker_node.metal import is_metal_backend
 from logos_worker_node.models import AppConfig, DeviceInfo, MetalConfig, model_can_sleep
 from logos_worker_node.vllm_compat import DEFAULT_VLLM
+from logos_worker_node.vllm_launch import SELECTION_KEYS
 
 logger = logging.getLogger(__name__)
 
-_KEY_SCHEMA = 1
-# The operator's pick inside what the calibration measured; calibration ignores all of them and measures every
-# tensor-parallel size that works, the full KV cache range and the contexts it reaches.
-SELECTION_KEYS = frozenset({"kv_cache_memory_bytes", "max_model_len", "tensor_parallel_size"})
-# A KV size a calibration is pinned to; unlike the pick above, it shapes the
-# measurement and therefore belongs to the key.
-CALIBRATION_KV_KEY = "calibration_kv_cache_memory_bytes"
-CALIBRATION_CONTEXT_KEY = "calibration_fixed_max_model_len"
+# CUDA probes also measure the awake process tree. Refresh older snapshots once,
+# even on hosts where the process counters turn out to be unreadable.
+_CUDA_KEY_SCHEMA = 2
+_METAL_KEY_SCHEMA = 1
 # Launch-contract revision for CUDA probes with prefix caching disabled.
 # These profiles are valid only when the negative CLI flag is explicit;
 # unaffected default/true and Metal plans retain their existing keys.
@@ -74,28 +70,6 @@ def config_fingerprint(plan: dict[str, Any]) -> str:
     return hashlib.sha256(_canonical(_configured(plan)).encode("utf-8")).hexdigest()
 
 
-def calibration_plan(plan: dict[str, Any], *, keep_tensor_parallel: bool = False) -> dict[str, Any]:
-    """The plan a calibration measures: the full range, whatever the lane is set to.
-
-    Separate measurement pins select one KV size and, optionally, its exact context.
-    The tensor-parallel search drops the chosen size once, before it starts; each
-    attempt of that search then keeps the size it was given (``keep_tensor_parallel``).
-    """
-    left_out = SELECTION_KEYS - {"tensor_parallel_size"} if keep_tensor_parallel else SELECTION_KEYS
-    measured = {k: v for k, v in plan.items() if k not in left_out and k != CALIBRATION_KV_KEY}
-    pinned = plan.get(CALIBRATION_KV_KEY)
-    if pinned:
-        measured["kv_cache_memory_bytes"] = pinned
-    if CALIBRATION_CONTEXT_KEY in plan:
-        context = plan[CALIBRATION_CONTEXT_KEY]
-        if not isinstance(pinned, str) or not re.fullmatch(r"[1-9][0-9]*[MG]", pinned):
-            raise ValueError(f"{CALIBRATION_CONTEXT_KEY} requires {CALIBRATION_KV_KEY} in whole MiB (M) or GiB (G)")
-        if type(context) is not int or context < 0:
-            raise ValueError(f"{CALIBRATION_CONTEXT_KEY} must be a nonnegative integer (0 for auto)")
-        measured["max_model_len"] = context
-    return measured
-
-
 def gpu_classes(devices: Iterable[DeviceInfo]) -> list[dict[str, Any]]:
     """Distinct GPU classes; the count is left out so TP can be compared."""
     classes = {
@@ -134,7 +108,7 @@ def compute_calibration_key(
     model_name = str(plan.get("model") or "")
     metal = is_metal_backend()
     key = {
-        "schema": _KEY_SCHEMA,
+        "schema": _METAL_KEY_SCHEMA if metal else _CUDA_KEY_SCHEMA,
         "backend": "metal" if metal else "cuda",
         "gpus": gpu_classes(calibration_devices(plan, devices)),
         "vllm_version": vllm_version,

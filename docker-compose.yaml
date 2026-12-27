@@ -2,19 +2,40 @@
 # For local development, use: docker compose -f docker-compose.dev.yaml up --build
 #
 # REGISTRY defaults to ghcr.io/logososs, where all Logos images are public.
-# The deploy workflows use the same registry; no registry login is required.
+# Deployments use the same registry; no registry login is required.
 # Self-built installations can override REGISTRY with their own image source.
 services:
+  traefik-discovery:
+    image: ghcr.io/codeswhat/sockguard:3.5.12@sha256:1cd224bf25ca47a9ea633161312f32e78cd2bbc4c7bbd22f54350bfb7576ef89
+    command: ["serve", "--config", "/etc/sockguard/traefik.yaml"]
+    # The daemon socket belongs to root on the deployment hosts. The consumer
+    # socket also belongs to root, so Traefik needs no extra capabilities.
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: none
+    restart: unless-stopped
+    environment:
+      SOCKGUARD_LISTEN_SOCKET: /run/logos-discovery/docker.sock
+      SOCKGUARD_RESPONSE_VISIBLE_RESOURCE_LABELS: "com.docker.compose.project=${COMPOSE_PROJECT_NAME},traefik.enable=true"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik-discovery:/run/logos-discovery
+
   traefik:
-    image: traefik:v3.8.0
+    image: traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
     container_name: traefik
     restart: unless-stopped
+    depends_on:
+      - traefik-discovery
     command:
       - "--providers.docker=true"
+      - "--providers.docker.endpoint=unix:///run/logos-discovery/docker.sock"
       - "--providers.docker.exposedbydefault=false"
       # Plain HTTP (default port 80) permanently redirects to HTTPS, so the
       # stack is reachable on both default ports without serving cleartext.
@@ -82,7 +103,7 @@ services:
       - "${LOGOS_TRAEFIK_HTTPS_PORT:-443}:443"
       - "${LOGOS_TRAEFIK_SECURE8080_PORT:-8080}:8080"
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik-discovery:/run/logos-discovery:ro
       - ./letsencrypt:/letsencrypt
     labels:
       # strip-api is referenced by routers on multiple app containers (the
@@ -202,7 +223,7 @@ services:
       - ALL
     container_name: logos-orchestrator
     restart: unless-stopped
-    # The single uvicorn worker holds one open fd per in-flight client stream
+    # The orchestrator holds one open fd per in-flight client stream
     # plus DB/worker-websocket fds. The default soft nofile limit (1024) means
     # that under load (~1000 concurrent streams) accept() hits EMFILE, the
     # orchestrator stops accepting connections, and Traefik returns 502 for
@@ -212,18 +233,26 @@ services:
       nofile:
         soft: 262144
         hard: 262144
+    # Liveness is independent of model and worker availability.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/logos-orchestrator", "--healthcheck"]
+      interval: 10s
+      timeout: 6s
+      retries: 3
+      start_period: 600s
     depends_on:
       logos-db:
         condition: service_healthy
-    volumes:
-      - data_volume:/src/logos
     environment:
+      LOGOS_GATEWAY_PUBLIC_ORIGIN: "${LOGOS_GATEWAY_PUBLIC_ORIGIN:-https://${LOGOS_DOMAIN:-localhost}}"
       DB_PASSWORD: "${LOGOS_DB_PASSWORD:?LOGOS_DB_PASSWORD must be set}"
+      LOGOS_REF_CACHE_TTL_S: "${LOGOS_REF_CACHE_TTL_S:-1}"
       LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS: "${LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}"
       LOGOS_DOMAIN: "${LOGOS_DOMAIN:-localhost}"
       LOGOS_CAPACITY_PLANNER_ENABLED: "${LOGOS_CAPACITY_PLANNER_ENABLED:-true}"
       # Read at startup; recreate the orchestrator after changing this value.
       LOGOS_RESIDENCY_POLICY: "${LOGOS_RESIDENCY_POLICY:-simple}"
+      LOGOS_REPLICATE_ON_FREE_VRAM: "${LOGOS_REPLICATE_ON_FREE_VRAM:-true}"
       # Seconds a vLLM lane may stay idle before the capacity planner puts it to
       # sleep (level 1). Waking a sleeping lane costs seconds on the next
       # request, so the default keeps lanes warm through ordinary pauses.
@@ -242,8 +271,8 @@ services:
       LOGOS_MAINTENANCE_WINDOW_START: "${LOGOS_MAINTENANCE_WINDOW_START:-05:00}"
       LOGOS_MAINTENANCE_WINDOW_END: "${LOGOS_MAINTENANCE_WINDOW_END:-08:00}"
       LOGOS_MAINTENANCE_TIMEZONE: "${LOGOS_MAINTENANCE_TIMEZONE:-Europe/Berlin}"
-      # Leave empty on Dev to keep its fixed pilot workload. Opt in on Prod only.
-      LOGOS_NIGHTLY_REQUEST_USERNAME: "${LOGOS_NIGHTLY_REQUEST_USERNAME:-}"
+      # Leave empty to use a manually selected workload.
+      LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME: "${LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME-${LOGOS_NIGHTLY_REQUEST_USERNAME:-}}"
       LOGOS_NIGHTLY_MAX_PAIRS: "${LOGOS_NIGHTLY_MAX_PAIRS:-2}"
       LOGOS_CALIB_SLEEP_LEVEL: "${LOGOS_CALIB_SLEEP_LEVEL:-1}"
       # Nightly benchmarks are opt-in per model/worker in the administration UI.
@@ -276,6 +305,7 @@ services:
       # host-mapped port — container-to-container DNS bypasses Traefik.
       LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
       LOGOS_WEBSERVICE_URL: "http://logos-webservice:8081"
+      LOGOS_AZURE_BATCH_PROBE_ENABLED: "${LOGOS_AZURE_BATCH_PROBE_ENABLED-true}"
       TZ: "${TZ:-Europe/Berlin}"
     expose:
       - "8080"
@@ -369,7 +399,7 @@ services:
     depends_on:
       logos-db:
         condition: service_healthy
-      logos-redis:
+      logos-valkey:
         condition: service_healthy
     environment:
       LOGOS_GATEWAY_PUBLIC_ORIGIN: "${LOGOS_GATEWAY_PUBLIC_ORIGIN:-https://${LOGOS_DOMAIN:-localhost}}"
@@ -378,7 +408,7 @@ services:
       DB_NAME: logosdb
       DB_USER: postgres
       DB_PASSWORD: "${LOGOS_DB_PASSWORD:?LOGOS_DB_PASSWORD must be set}"
-      REDIS_HOST: logos-redis
+      REDIS_HOST: logos-valkey
       REDIS_PASSWORD: "${LOGOS_REDIS_PASSWORD:?LOGOS_REDIS_PASSWORD must be set}"
       REDIS_PORT: 6379
       LOGOS_ORCHESTRATOR_URL: "http://logos-orchestrator:8080"
@@ -390,6 +420,7 @@ services:
       LOGOS_GATEWAY_BUDGET_RESERVATION_STALE_MINUTES: "${LOGOS_GATEWAY_BUDGET_RESERVATION_STALE_MINUTES:-30}"
       LOGOS_GATEWAY_BUDGET_RESERVATION_RECONCILE_SECONDS: "${LOGOS_GATEWAY_BUDGET_RESERVATION_RECONCILE_SECONDS:-60}"
       LOGOS_CORS_ALLOWED_ORIGINS: "${LOGOS_CORS_ALLOWED_ORIGINS:-https://${LOGOS_DOMAIN:-localhost}}"
+      LOGOS_REF_CACHE_TTL_S: "${LOGOS_REF_CACHE_TTL_S:-1}"
       GO_GATEWAY_DB_POOL_SIZE: "${LOGOS_GATEWAY_DB_POOL_SIZE:-10}"
       LOGOS_STREAM_DRAIN_TIMEOUT_SECONDS:
       LOGOS_ANTHROPIC_VERSION:
@@ -444,7 +475,7 @@ services:
     depends_on:
       logos-db:
         condition: service_healthy
-      logos-redis:
+      logos-valkey:
         condition: service_healthy
     environment:
       LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
@@ -453,7 +484,7 @@ services:
       DB_NAME: logosdb
       DB_USER: postgres
       DB_PASSWORD: "${LOGOS_DB_PASSWORD:?LOGOS_DB_PASSWORD must be set}"
-      REDIS_HOST: logos-redis
+      REDIS_HOST: logos-valkey
       REDIS_PASSWORD: "${LOGOS_REDIS_PASSWORD:?LOGOS_REDIS_PASSWORD must be set}"
       REDIS_PORT: 6379
       # Hikari pool per replica. Auth, admission and settlement each need a
@@ -487,6 +518,8 @@ services:
       # rather than the full UI host (else the browser finds no matching passkey).
       KEYCLOAK_PASSKEY_RP_ID: "${KEYCLOAK_PASSKEY_RP_ID:-aet.cit.tum.de}"
       KEYCLOAK_PASSKEY_RP_NAME: "${KEYCLOAK_PASSKEY_RP_NAME:-Logos}"
+      # Seasonal decorations in the web application, served to the UI via /info.
+      LOGOS_SEASONAL_FEATURES_ENABLED: "${LOGOS_SEASONAL_FEATURES_ENABLED:-false}"
       # Empty default: KeycloakProperties auto-derives audience from client id.
       KEYCLOAK_AUDIENCE: "${KEYCLOAK_AUDIENCE:-}"
       KEYCLOAK_SYNC_ENABLED: "${KEYCLOAK_SYNC_ENABLED:-false}"
@@ -549,7 +582,7 @@ services:
       # and to both services but not to this line is still routed straight to the
       # orchestrator — which does not serve Spring's paths and answers 404. That
       # is what happened to lanes/add: present end to end, unreachable in prod.
-      - "traefik.http.routers.webservice-logosnode-admin.rule=Path(`/api/logosdb/providers/logosnode/calibrate_uncalibrated`) || Path(`/api/logosdb/providers/logosnode/stop_calibration`) || Path(`/api/logosdb/providers/logosnode/lanes/delete`) || Path(`/api/logosdb/providers/logosnode/lanes/add`) || Path(`/api/logosdb/providers/logosnode/lanes/load_status`) || Path(`/api/logosdb/providers/logosnode/lanes/sleep`) || Path(`/api/logosdb/providers/logosnode/lanes/drain`) || Path(`/api/logosdb/providers/logosnode/lanes/wake`) || Path(`/api/logosdb/providers/logosnode/lanes/locks`) || Path(`/api/logosdb/providers/logosnode/lanes/lock`) || Path(`/api/logosdb/providers/logosnode/lanes/unlock`)"
+      - "traefik.http.routers.webservice-logosnode-admin.rule=Path(`/api/logosdb/providers/logosnode/calibrate_uncalibrated`) || Path(`/api/logosdb/providers/logosnode/stop_calibration`) || Path(`/api/logosdb/providers/logosnode/lanes/delete`) || Path(`/api/logosdb/providers/logosnode/lanes/add`) || Path(`/api/logosdb/providers/logosnode/lanes/load_status`) || Path(`/api/logosdb/providers/logosnode/lanes/sleep`) || Path(`/api/logosdb/providers/logosnode/lanes/drain`) || Path(`/api/logosdb/providers/logosnode/lanes/wake`) || Path(`/api/logosdb/providers/logosnode/lanes/locks`) || Path(`/api/logosdb/providers/logosnode/lanes/lock`) || Path(`/api/logosdb/providers/logosnode/lanes/unlock`) || Path(`/api/logosdb/providers/logosnode/lanes/restart`)"
       - "traefik.http.routers.webservice-logosnode-admin.entrypoints=internal8090"
       - "traefik.http.routers.webservice-logosnode-admin.service=logos-webservice-svc"
       - "traefik.http.routers.webservice-logosnode-admin.middlewares=strip-api,rl-admin"
@@ -618,14 +651,14 @@ services:
     networks:
       - internal
 
-  # Shared cloud RPM/TPM window for logos-webservice replicas. Ephemeral:
-  # a restart clears the sliding window (limits reset for up to 60 s).
-  # Keep the Compose service name and credential keys for in-place upgrades and rollback.
-  logos-redis:
-    image: valkey/valkey:9.2.1-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742
+  # Valkey shares rate limits across gateway replicas and notifications across webservice replicas.
+  # A restart clears up to 60 seconds of rate-limit history.
+  # Keep the existing credential keys for upgrades and rollback.
+  logos-valkey:
+    image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
     tmpfs:
       - /data
-    container_name: logos-redis
+    container_name: logos-valkey
     restart: unless-stopped
     environment:
       VALKEYCLI_AUTH: "${LOGOS_REDIS_PASSWORD:?LOGOS_REDIS_PASSWORD must be set}"
@@ -646,12 +679,14 @@ services:
       - internal
 
   logos-agent:
-    image: ${REGISTRY:-ghcr.io/logososs}/logos-agent:${IMAGE_TAG:-latest}
+    image: ${REGISTRY:-ghcr.io/logososs}/logos-agent-core:${IMAGE_TAG:-latest}
     security_opt:
       - no-new-privileges:true
+    user: "0:0"
+    read_only: true
     cap_drop:
       - ALL
-    # Historical artifacts may belong to a workspace UID.
+    # Historical artifacts and enrolled worker keys keep their original owners.
     cap_add: [DAC_OVERRIDE]
     container_name: logos-agent
     restart: unless-stopped
@@ -734,7 +769,6 @@ services:
       # inventory and scans. Empty keeps key intake off.
       LOGOS_AGENT_SECURITY_INGEST_TEAM_ID: "${LOGOS_AGENT_SECURITY_INGEST_TEAM_ID:-}"
       LOGOS_AGENT_FLEET_ASSESS_SEVERITIES: "${LOGOS_AGENT_FLEET_ASSESS_SEVERITIES:-CRITICAL,HIGH}"
-      LOGOS_AGENT_FLEET_MAX_ACTIVE: "${LOGOS_AGENT_FLEET_MAX_ACTIVE:-2}"
       LOGOS_AGENT_TRIGGERS_ENABLED: "${LOGOS_AGENT_TRIGGERS_ENABLED:-true}"
       LOGOS_AGENT_ANALYSIS_REFRESH_DAYS: "${LOGOS_AGENT_ANALYSIS_REFRESH_DAYS:-30}"
       LOGOS_AGENT_DEV_BASE_URL: "${LOGOS_AGENT_DEV_BASE_URL:-https://logos-dev.aet.cit.tum.de}"
@@ -849,9 +883,9 @@ services:
       - internal
 
 volumes:
+  traefik-discovery:
   agent_model_local:
   agent_model_cloud:
-  data_volume:
   postgres_data:
   agent_artifacts:
   agent_state:

@@ -117,8 +117,9 @@ class GatewayServletLifecycleTest {
                 int upstream = jdbc.queryForObject("INSERT INTO providers (name, base_url, provider_type, cloud_provider_type, auth_name, auth_format) "
                     + "VALUES (?, ?, 'cloud', 'openai', 'Authorization', 'Bearer %s') RETURNING id", Integer.class,
                     "shutdown-provider-" + bodyStarted, baseUrl);
-                int team = jdbc.queryForObject("INSERT INTO teams (name, default_cloud_rpm_limit, default_cloud_tpm_limit) "
-                    + "VALUES (?, NULL, NULL) RETURNING id", Integer.class, "shutdown-team-" + bodyStarted);
+                int team = jdbc.queryForObject("INSERT INTO teams (name, default_cloud_rpm_limit, default_cloud_tpm_limit, "
+                    + "default_monthly_budget_micro_cents) "
+                    + "VALUES (?, NULL, NULL, 100000000) RETURNING id", Integer.class, "shutdown-team-" + bodyStarted);
                 int keyId = jdbc.queryForObject("INSERT INTO api_keys (key_value, name, team_id, log) "
                     + "VALUES (?, 'shutdown-key', ?, 'BILLING') RETURNING id", Integer.class, "lg-shutdown-" + bodyStarted, team);
                 GatewayKey key = new GatewayKey(keyId, "lg-shutdown", "shutdown-key", ApiKeyType.developer,

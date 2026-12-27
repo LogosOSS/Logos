@@ -19,7 +19,8 @@ import { combineLatest } from 'rxjs';
 
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
 import { ErrorMessageComponent } from '../../../shared/components/error-message/error-message';
-import { CalibrationResult, NodeConfig, NodeGpuInsight, NodeInsights, selectionMetric } from '../../../shared/models/node-config.model';
+import { CalibrationResult, NodeConfig, NodeConfigEntry, NodeGpuInsight, NodeInsights, selectionMetric } from '../../../shared/models/node-config.model';
+import { laneView, liveLaneMessage, servingComparison } from './node-model-serving';
 import { CalibrationLabel, calibrationLabel, hasTuning } from '../node-models/node-model-status';
 import {
   ADVANCED_FIELDS,
@@ -35,10 +36,13 @@ import {
   contextCapacity,
   ErrorItem,
   kvWindowGb,
+  hasStoredPlacement,
   loadFailure,
   Placement,
+  samePlacement,
   saveFailure,
   SaveFailure,
+  withoutPlacement,
   withPlacement,
   withSettings,
 } from './node-model-edit';
@@ -47,6 +51,9 @@ import {
   BATCHING_FLAGS,
   BATCHING_KEYS,
   flagValueOf,
+  COMMIT_HASH,
+  hasBareFlag,
+  pinnedCommit,
   describePlacement,
   describeRecommendation,
   entrySettings,
@@ -57,11 +64,18 @@ import {
   mbToGb,
   placementFigures,
   storedSettings,
+  TRUST_REMOTE_CODE_FLAG,
+  withRemoteCodeApproval,
   withFlag,
 } from './node-model-format';
 
 /** How often the page reads the state again while a calibration runs. It ends without an event for this page. */
 export const CALIBRATION_POLL_MS = 10000;
+/** How often the page looks whether a restarted lane has loaded, and how long it waits for that. */
+export const LANE_RELOAD_POLL_MS = 3000;
+export const LANE_RELOAD_TIMEOUT_MS = 5 * 60 * 1000;
+/** The page reads again at these delays after a save (ms). */
+export const SETTLE_REREAD_MS = [3000, 8000];
 const CONTEXT_MIN = 1024;
 
 /** One model on one logosnode: its configuration and what Logos measured. */
@@ -248,6 +262,27 @@ export class NodeModel implements OnInit {
   readonly selectionMetric = selectionMetric;
 
   /** What a lane runs with now, as figures; for a model without a placement of its own. */
+  readonly deployment = computed(() => this.insight()?.deployment);
+  readonly reportedLanes = computed(() => {
+    const deployment = this.deployment();
+    if (deployment) return deployment.replicas;
+    const insight = this.insight();
+    if (!this.workerOnline() || !(insight?.running || insight?.running_settings)) return [];
+    return [{ lane_id: null, configuration: { ...insight.running_settings, ...insight.running } }];
+  });
+  readonly reportMessage = computed(() => liveLaneMessage(this.deployment()?.status ?? (this.workerOnline() ? 'waiting' : 'offline')));
+  readonly comparison = computed(() => servingComparison(this.entry(), this.reportedLanes()));
+  readonly laneReports = computed(() => this.reportedLanes().map((lane, index) => ({
+    name: lane.lane_id ?? `Replica ${index + 1}`,
+    view: laneView(this.comparison(), index, lane),
+  })));
+  readonly differingLanes = computed(() => this.laneReports().filter(lane => lane.view.differs).length);
+
+  /** True when one of the last `count` values of a lane row, the ones that drop out first, differs from the configuration. */
+  hiddenDiffers(summary: { differs: boolean }[], count: number): boolean {
+    return summary.slice(-count).some(value => value.differs);
+  }
+
   readonly runningFigures = computed(() => placementFigures(this.insight()?.running));
 
   /** What the worker will choose when the model is loaded, as figures; from the calibration. */
@@ -288,6 +323,8 @@ export class NodeModel implements OnInit {
   /** The revision of the configuration the open editor started from; the save is checked against it. */
   private editRevision: number | null = null;
   readonly draft = signal<Placement | null>(null);
+  /** The admin moved TP, KV cache or context; start values do not count. */
+  private readonly placementTouched = signal(false);
   readonly adv = signal<AdvancedDraft | null>(null);
   private readonly advStart = signal<AdvancedDraft | null>(null);
   readonly fields = ADVANCED_FIELDS;
@@ -309,6 +346,10 @@ export class NodeModel implements OnInit {
   readonly calibrateAsk = signal(false);
   /** The question "Stop the calibration?" is open. */
   readonly stopAsk = signal(false);
+  /** The lane the question "Restart this lane with the configuration?" is about. */
+  readonly reloadAsk = signal<string | null>(null);
+  /** The lane that is being stopped and started again. */
+  readonly reloadingLane = signal<string | null>(null);
   /** The question "Retry the calibration?" is open. */
   readonly retryAsk = signal(false);
   readonly calibrationStopping = signal(false);
@@ -323,6 +364,72 @@ export class NodeModel implements OnInit {
   readonly calibrating = computed(() => this.insight()?.calibrating ?? false);
   readonly outdated = computed(() => this.insight()?.calibration.status === 'outdated');
   readonly unsupported = computed(() => this.insight()?.calibration.status === 'unsupported');
+  /** The worker stopped the calibration because vLLM needs the custom code of this model, which only an admin allows. */
+  readonly remoteCodeRequired = computed(
+    () => this.unsupported() && this.insight()?.calibration.reason === 'requires-trust-remote-code',
+  );
+  /** Whether the model's own arguments allow custom code: the draft while editing, the stored ones otherwise. */
+  readonly remoteCodeAllowed = computed(() => {
+    const draft = this.adv();
+    if (draft) {
+      return hasBareFlag(draft.values['extra_args'] ?? '', TRUST_REMOTE_CODE_FLAG);
+    }
+    const stored = storedSettings(this.entry())['extra_args'];
+    return Array.isArray(stored) && stored.map(String).includes(TRUST_REMOTE_CODE_FLAG);
+  });
+  /** The commit the model's arguments pin: the draft while editing, the stored ones otherwise; '' for none. */
+  private readonly pinnedRemoteCommit = computed(() => {
+    const draft = this.adv();
+    if (draft) {
+      return pinnedCommit(draft.values['extra_args'] ?? '');
+    }
+    const stored = storedSettings(this.entry())['extra_args'];
+    return Array.isArray(stored) ? pinnedCommit(stored.map(String).join('\n')) : '';
+  });
+  /** The commit an approval is stored for, or '' when the stored arguments do not allow custom code. */
+  readonly approvedCommit = computed(() => {
+    const stored = storedSettings(this.entry())['extra_args'];
+    if (!Array.isArray(stored) || !stored.map(String).includes(TRUST_REMOTE_CODE_FLAG)) {
+      return '';
+    }
+    return pinnedCommit(stored.map(String).join('\n'));
+  });
+  /** The newest commit of the repository on the Hub, or what the admin typed when the Hub cannot say. */
+  readonly latestCommit = signal('');
+  readonly commitLookupFailed = signal(false);
+  readonly commitInput = signal('');
+  /** The commit the approval is about: the one pinned once allowed, else the one the admin reviews. */
+  readonly reviewedCommit = computed(() => {
+    const pinned = this.pinnedRemoteCommit();
+    if (this.remoteCodeAllowed() && pinned) {
+      return pinned;
+    }
+    const typed = this.commitInput().trim().toLowerCase();
+    return COMMIT_HASH.test(typed) ? typed : this.latestCommit();
+  });
+  readonly reviewedCommitUrl = computed(() => {
+    const commit = this.reviewedCommit();
+    return commit ? `https://huggingface.co/${this.modelName()}/commit/${commit}` : '';
+  });
+  /** The commit an admin declined for this model; it is not offered again, a later one is. */
+  readonly rejectedCommit = signal('');
+  readonly rejecting = signal(false);
+  readonly rejectError = signal<string | null>(null);
+  /** The newest commit when the approved model is pinned to an older one and nobody declined it, else ''. */
+  readonly newerCommit = computed(() => {
+    const approved = this.approvedCommit();
+    const latest = this.latestCommit();
+    return approved && latest && latest !== approved && latest !== this.rejectedCommit() ? latest : '';
+  });
+  readonly newerCommitUrl = computed(() => {
+    const newer = this.newerCommit();
+    return newer ? `https://huggingface.co/${this.modelName()}/compare/${this.approvedCommit()}...${newer}` : '';
+  });
+  /** Whether the draft already pins the newer commit, so the admin only has to save. */
+  readonly newerCommitPinned = computed(() => !!this.newerCommit() && this.pinnedRemoteCommit() === this.newerCommit());
+  readonly commitsUrl = computed(() => `https://huggingface.co/${this.modelName()}/commits/main`);
+  /** The switch can be turned on only for a full commit hash; turning it off is always possible. */
+  readonly canAllowRemoteCode = computed(() => this.remoteCodeAllowed() || COMMIT_HASH.test(this.reviewedCommit()));
   private readonly failureBanner = viewChild<ElementRef<HTMLElement>>('failureBanner');
 
   /** A calibrated model can be placed while its worker can check the list. */
@@ -357,18 +464,35 @@ export class NodeModel implements OnInit {
     return now ? advancedErrors(now) : {};
   });
   readonly hasAdvErrors = computed(() => Object.keys(this.advErrors()).length > 0);
-  readonly dirty = computed(() => {
+  /** What the worker chooses itself: the measured top. */
+  readonly defaultPlacement = computed<Placement | null>(() => {
+    const active = (this.insight()?.calibration.results ?? []).find((r) => r.active);
+    const window = active ? kvWindowGb(active) : null;
+    if (!active || !window) return null;
+    const ctx = contextCapacity(active.pairs, window.max, this.insight()?.calibration.context_limit);
+    return ctx ? { tp: active.tp, kvGb: window.max, ctx } : null;
+  });
+  /**
+   * What a save does with TP, KV cache and context: store them only when
+   * moved off the default, clear them when a stored one returns to it.
+   */
+  readonly placementPlan = computed<'none' | 'write' | 'clear'>(() => {
     const d = this.draft();
     const s = this.saved();
-    const placed = d !== null && (s === null || s.tp !== d.tp || s.kvGb !== d.kvGb || s.ctx !== d.ctx);
-    return placed || this.advChanges().length > 0;
+    if (!d || !this.placementTouched()) return 'none';
+    if (samePlacement(d, this.defaultPlacement())) return s || hasStoredPlacement(this.entry()) ? 'clear' : 'none';
+    return samePlacement(d, s) ? 'none' : 'write';
   });
+  readonly dirty = computed(() => this.placementPlan() !== 'none' || this.advChanges().length > 0);
   readonly changes = computed(() => {
     const d = this.draft();
     const s = this.saved();
-    if (!d) return this.advChanges();
+    const plan = this.placementPlan();
+    if (!d || plan === 'none') return this.advChanges();
     const out: string[] = [];
-    if (!s) {
+    if (plan === 'clear') {
+      out.push('Placement: automatic');
+    } else if (!s) {
       out.push(`TP ${d.tp}`, `KV cache ${d.kvGb} GB per GPU`, `context ${d.ctx}`);
     } else {
       if (s.tp !== d.tp) out.push(`TP ${s.tp} → ${d.tp}`);
@@ -387,6 +511,8 @@ export class NodeModel implements OnInit {
 
   /** The model page that last saw a calibration running; another model's page never sees its end. */
   private calibratingKey: string | null = null;
+  /** The page of the last save and the number of saves so far. */
+  private readonly savedPage = signal<{ page: string; count: number } | null>(null);
 
   constructor() {
     // The page says how a calibration ended, instead of leaving the notice of its start on the page.
@@ -405,6 +531,15 @@ export class NodeModel implements OnInit {
       });
     });
     effect((onCleanup) => {
+      const model = this.modelName();
+      if (!model || !(this.remoteCodeRequired() || this.approvedCommit())) {
+        return;
+      }
+      const request = new AbortController();
+      onCleanup(() => request.abort());
+      untracked(() => void this.lookUpCommit(model, request.signal));
+    });
+    effect((onCleanup) => {
       if (!this.calibrating()) {
         return;
       }
@@ -415,6 +550,21 @@ export class NodeModel implements OnInit {
         }
       }, CALIBRATION_POLL_MS);
       onCleanup(() => clearInterval(timer));
+    });
+    effect((onCleanup) => {
+      const saved = this.savedPage();
+      if (!saved) {
+        return;
+      }
+      // Logos learns the new calibration keys a moment after a save.
+      const timers = SETTLE_REREAD_MS.map((ms) =>
+        setTimeout(() => {
+          if (saved.page === this.pageKey() && !this.editing() && !this.saving()) {
+            void this.tryRefresh();
+          }
+        }, ms),
+      );
+      onCleanup(() => timers.forEach(clearTimeout));
     });
   }
 
@@ -437,15 +587,27 @@ export class NodeModel implements OnInit {
           this.calibrateAsk.set(false);
           this.stopAsk.set(false);
           this.retryAsk.set(false);
+          // What was typed or looked up about the commit of the model left must not be approved for this one.
+          this.commitInput.set('');
+          this.latestCommit.set('');
+          this.commitLookupFailed.set(false);
+          this.rejectedCommit.set('');
+          this.rejecting.set(false);
+          this.rejectError.set(null);
+          // A restart of the model left finishes without touching this page, so its flags are cleared here.
+          this.reloadAsk.set(null);
+          this.reloadingLane.set(null);
         }
         this.providerId.set(id);
         this.modelName.set(model);
+        this.editRequested = query.get('edit') === 'true';
         void this.load();
       });
   }
 
   /** The latest request for the page data; an answer to an older one is dropped. */
   private loadToken = 0;
+  private editRequested = false;
 
   /** The model this page shows; an action that finishes for another one leaves the page alone. */
   private pageKey(): string {
@@ -456,6 +618,7 @@ export class NodeModel implements OnInit {
     this.editing.set(false);
     this.editRevision = null;
     this.draft.set(null);
+    this.placementTouched.set(false);
     this.adv.set(null);
     this.advStart.set(null);
     this.filter.set('');
@@ -488,10 +651,15 @@ export class NodeModel implements OnInit {
       if (token === this.loadToken) {
         this.error.set(loadFailure(e, 'This model could not be loaded.'));
       }
+      return;
     } finally {
       if (token === this.loadToken) {
         this.loading.set(false);
       }
+    }
+    if (this.editRequested) {
+      this.editRequested = false;
+      this.startEdit();
     }
   }
 
@@ -526,6 +694,7 @@ export class NodeModel implements OnInit {
     }
     // A model without a calibration has no placement: only its settings are edited.
     this.draft.set(this.initialPlacement());
+    this.placementTouched.set(false);
     const settings = initialAdvanced(this.entry());
     this.adv.set(settings);
     this.advStart.set(structuredClone(settings));
@@ -544,6 +713,7 @@ export class NodeModel implements OnInit {
     this.editing.set(false);
     this.editRevision = null;
     this.draft.set(null);
+    this.placementTouched.set(false);
     this.adv.set(null);
     this.failure.set(null);
   }
@@ -559,6 +729,7 @@ export class NodeModel implements OnInit {
     const kvGb = window ? Math.min(window.max, Math.max(window.min, d.kvGb)) : d.kvGb;
     const cap = contextCapacity(target.pairs, kvGb, this.insight()?.calibration.context_limit);
     this.draft.set({ tp, kvGb, ctx: cap ? Math.min(d.ctx, cap) : d.ctx });
+    this.placementTouched.set(true);
   }
 
   setKv(value: unknown): void {
@@ -571,6 +742,7 @@ export class NodeModel implements OnInit {
     const kvGb = Math.min(window.max, Math.max(window.min, n));
     const cap = contextCapacity(this.result()!.pairs, kvGb, this.insight()?.calibration.context_limit);
     this.draft.set({ ...d, kvGb, ctx: cap ? Math.min(d.ctx, cap) : d.ctx });
+    this.placementTouched.set(true);
   }
 
   setCtx(value: unknown): void {
@@ -581,6 +753,7 @@ export class NodeModel implements OnInit {
     }
     const cap = this.capacity();
     this.draft.set({ ...d, ctx: Math.max(CONTEXT_MIN, cap ? Math.min(n, cap) : n) });
+    this.placementTouched.set(true);
   }
 
   /** Whether the placement being edited is the one the benchmark recommends, in every value the run recorded. */
@@ -611,12 +784,10 @@ export class NodeModel implements OnInit {
       // The flag decides in the launch command; the dedicated field must not say anything else.
       return flagValueOf(args, BATCHING_FLAGS[key]) === value && (key !== 'max_num_seqs' || (values[key] ?? '').trim() === value);
     });
-    return (
-      (tp === null || tp === d.tp) &&
+    return (tp === null || tp === d.tp) &&
       (kv === null || Math.abs(kv - d.kvGb) < 0.05) &&
       (ctx === null || ctx === d.ctx) &&
-      batchApplied
-    );
+      batchApplied;
   });
 
   applyRecommendation(): void {
@@ -655,8 +826,7 @@ export class NodeModel implements OnInit {
   fieldsOf(group: FieldGroup): AdvancedField[] {
     const q = this.filter().trim().toLowerCase();
     return this.fields.filter(
-      (f) => f.group === group.id && (q === '' || f.label.toLowerCase().includes(q) || f.key.includes(q)),
-    );
+      (f) => f.group === group.id && (q === '' || f.label.toLowerCase().includes(q) || f.key.includes(q)));
   }
 
   /** Whether a group of the lower part has a field left after filtering. */
@@ -690,11 +860,104 @@ export class NodeModel implements OnInit {
   }
 
   gpuFreeGb(gpu: NodeGpuInsight): string {
-    return gpu.total_mb ? `${(((gpu.total_mb - (gpu.used_mb ?? 0)) / 1024)).toFixed(1)} GB free` : '';
+    return gpu.total_mb ? `${((gpu.total_mb - (gpu.used_mb ?? 0)) / 1024).toFixed(1)} GB free` : '';
   }
 
   gpuUsedPct(gpu: NodeGpuInsight): number {
     return gpu.total_mb ? Math.min(100, ((gpu.used_mb ?? 0) / gpu.total_mb) * 100) : 0;
+  }
+
+  /** The switch of the approval: it edits the arguments of this model only; saving the settings applies it. */
+  setRemoteCode(allowed: boolean): void {
+    const commit = this.reviewedCommit();
+    if (allowed && !COMMIT_HASH.test(commit)) {
+      return;
+    }
+    if (!this.editing()) {
+      this.startEdit();
+    }
+    this.setAdv('extra_args', withRemoteCodeApproval(this.adv()?.values['extra_args'] ?? '', allowed, commit));
+  }
+
+  private async loadRejection(model: string): Promise<void> {
+    let commit = '';
+    try {
+      commit = (await this.service.getRemoteCodeRejection(model)).commit ?? '';
+    } catch {
+      // Without the answer the admin is offered the commit again: asking twice does no harm.
+    }
+    // An answer for the model left is not about the one shown now.
+    if (model === this.modelName()) {
+      this.rejectedCommit.set(commit);
+    }
+  }
+
+  /** Decline the newer commit for every admin: no more offers for it, a later commit asks again. */
+  async rejectNewerCommit(): Promise<void> {
+    const newer = this.newerCommit();
+    if (!newer || this.rejecting()) {
+      return;
+    }
+    const model = this.modelName();
+    this.rejecting.set(true);
+    this.rejectError.set(null);
+    try {
+      await this.service.rejectRemoteCodeCommit(model, newer);
+      if (model === this.modelName()) {
+        this.rejectedCommit.set(newer);
+      }
+    } catch {
+      if (model === this.modelName()) {
+        this.rejectError.set('The decision could not be saved. Try again.');
+      }
+    } finally {
+      if (model === this.modelName()) {
+        this.rejecting.set(false);
+      }
+    }
+  }
+
+  /** Pin the newer commit in the draft: the admin reviewed the changes, and saving applies the approval. */
+  approveNewerCommit(): void {
+    const newer = this.newerCommit();
+    if (!newer) {
+      return;
+    }
+    if (!this.editing()) {
+      this.startEdit();
+    }
+    this.setAdv('extra_args', withRemoteCodeApproval(this.adv()?.values['extra_args'] ?? '', true, newer));
+  }
+
+  /** Ask the Hub for the newest commit of the repository, so the admin reviews a concrete state of the code. */
+  private async lookUpCommit(model: string, signal: AbortSignal): Promise<void> {
+    this.latestCommit.set('');
+    this.commitLookupFailed.set(false);
+    try {
+      // A plain request: the Logos session must not reach another site.
+      const response = await fetch(`https://huggingface.co/api/models/${model}`, { signal });
+      const sha = response.ok ? ((await response.json()) as { sha?: string }).sha : undefined;
+      if (signal.aborted) {
+        // The page moved on to another model while the Hub answered.
+        return;
+      }
+      if (typeof sha === 'string' && COMMIT_HASH.test(sha)) {
+        if (this.approvedCommit()) {
+          // The decision first: the newer commit is offered only once it is known not to be declined.
+          await this.loadRejection(model);
+          if (signal.aborted) {
+            return;
+          }
+        }
+        this.latestCommit.set(sha);
+      } else {
+        this.commitLookupFailed.set(true);
+      }
+    } catch {
+      if (!signal.aborted) {
+        this.commitLookupFailed.set(true);
+      }
+    }
   }
 
   setAdv(key: string, value: string): void {
@@ -726,7 +989,7 @@ export class NodeModel implements OnInit {
 
   customError(index: number): string | null {
     const row = this.adv()?.custom[index];
-    return this.advErrors()[`custom:${index}`] ?? (row ? this.fieldError(row.key.trim())?.message ?? null : null);
+    return this.advErrors()[`custom:${index}`] ?? (row ? (this.fieldError(row.key.trim())?.message ?? null) : null);
   }
 
   /** The key the worker suggests for a custom setting it did not know. */
@@ -738,6 +1001,21 @@ export class NodeModel implements OnInit {
   /** The message of the worker about one field, if it refused it. */
   fieldError(key: string): ErrorItem | null {
     return this.failure()?.items.find((i) => i.key === key) ?? null;
+  }
+
+  /** The list a save stores: the placement only as `placementPlan` says. */
+  private entriesToSave(entries: NodeConfigEntry[]): NodeConfigEntry[] {
+    const model = this.modelName();
+    const d = this.draft();
+    const adv = this.adv();
+    switch (this.placementPlan()) {
+      case 'write':
+        return withPlacement(entries, model, d!, adv ?? undefined);
+      case 'clear':
+        return adv ? withSettings(withoutPlacement(entries, model), model, adv) : withoutPlacement(entries, model);
+      default:
+        return adv ? withSettings(entries, model, adv) : entries;
+    }
   }
 
   async save(): Promise<void> {
@@ -754,9 +1032,7 @@ export class NodeModel implements OnInit {
     try {
       await this.service.replaceNodeConfig(
         id,
-        this.editRevision ?? cfg.revision,
-        d ? withPlacement(cfg.entries, this.modelName(), d, adv ?? undefined) : withSettings(cfg.entries, this.modelName(), adv!),
-      );
+        this.editRevision ?? cfg.revision, this.entriesToSave(cfg.entries));
     } catch (e) {
       if (page !== this.pageKey()) {
         return;
@@ -785,6 +1061,7 @@ export class NodeModel implements OnInit {
         : 'The settings are saved, but this page could not load them again. Reload the page to see them.',
     });
     this.saving.set(false);
+    this.savedPage.update((last) => ({ page, count: (last?.count ?? 0) + 1 }));
   }
 
   /** Loads the page data again; false when that failed, which never undoes what was stored before. */
@@ -808,7 +1085,7 @@ export class NodeModel implements OnInit {
     if (calibration?.status === 'calibrated') {
       this.notice.set({
         title: 'Calibration finished',
-        text: `${name} is calibrated. Choose TP, KV cache and context under Edit configuration.`,
+        text: `${name} is calibrated. Choose TP, KV cache and context under Edit model settings.`,
       });
     } else if (calibration?.status === 'unsupported') {
       this.notice.set({
@@ -821,6 +1098,81 @@ export class NodeModel implements OnInit {
         text: `${name} has no new measurement. The calibration was stopped or failed; the log of the worker has the reason.`,
       });
     }
+  }
+
+  /** Restarts a running lane in place from the stored configuration. The admin confirmed first. */
+  async reloadLane(): Promise<void> {
+    const laneId = this.reloadAsk();
+    this.reloadAsk.set(null);
+    const id = this.providerId();
+    if (laneId === null || id === null || this.reloadingLane() !== null) {
+      return;
+    }
+    const page = this.pageKey();
+    this.reloadingLane.set(laneId);
+    this.notice.set(null);
+    let loaded = false;
+    try {
+      await this.service.restartLane(id, laneId);
+      if (page === this.pageKey()) {
+        // The button stays disabled with its loading state until the lane reports the saved values.
+        this.notice.set({
+          title: 'Lane restarting',
+          text: 'The lane starts again with the saved configuration. The page reloads once the lane has loaded.',
+        });
+        loaded = await this.waitForLane(laneId, page);
+        if (page === this.pageKey()) {
+          this.notice.set(
+            loaded
+              ? { title: 'Lane restarted', text: 'The lane runs with the saved configuration now.' }
+              : {
+                  title: 'Lane still starting',
+                  text: 'The lane has not reported the saved configuration yet. Reload the page once it has started.',
+                },
+          );
+        }
+      }
+    } catch (e) {
+      if (page === this.pageKey()) {
+        const reason = saveFailure(e).message.replace('The configuration could not be saved.', 'The request failed.');
+        this.notice.set({ title: 'Lane not restarted', text: reason });
+      }
+    } finally {
+      if (page === this.pageKey()) {
+        this.reloadingLane.set(null);
+        if (loaded) {
+          await this.load();
+        } else {
+          await this.tryRefresh();
+        }
+      }
+    }
+  }
+
+  /** Waits until the lane serves again with the saved values; false when the page moved on or it took too long. */
+  private async waitForLane(laneId: string, page: string): Promise<boolean> {
+    const deadline = Date.now() + LANE_RELOAD_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      await this.pause(LANE_RELOAD_POLL_MS);
+      if (page !== this.pageKey()) {
+        return false;
+      }
+      // What the admin types or saves must not meet a configuration that moved under it.
+      if (this.editing() || this.saving() || !(await this.tryRefresh())) {
+        continue;
+      }
+      if (page !== this.pageKey()) {
+        return false;
+      }
+      if (this.laneReports().some((lane) => lane.view.id === laneId && !lane.view.differs)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  protected pause(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   /** Stops the calibration of the node. The admin confirmed first. */
@@ -848,7 +1200,8 @@ export class NodeModel implements OnInit {
     } catch (e) {
       if (page === this.pageKey()) {
         this.calibrationErrorOf.set('stop');
-        this.calibrationError.set(saveFailure(e).message.replace('The configuration could not be saved.', 'The calibration could not be stopped.'));
+        this.calibrationError.set(saveFailure(e).message.replace('The configuration could not be saved.', 'The calibration could not be stopped.'),
+        );
       }
     } finally {
       if (page === this.pageKey()) {
@@ -939,6 +1292,7 @@ export class NodeModel implements OnInit {
       this.editing.set(false);
       this.editRevision = null;
       this.draft.set(null);
+      this.placementTouched.set(false);
       this.adv.set(null);
       this.failure.set(null);
     } catch (e) {

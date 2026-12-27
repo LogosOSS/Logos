@@ -1,12 +1,16 @@
 package de.tum.cit.aet.logos.logoswebservice.identity;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
+
+import com.jayway.jsonpath.JsonPath;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import static org.mockito.Mockito.when;
 import org.springframework.test.context.TestPropertySource;
@@ -18,6 +22,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -41,6 +46,7 @@ import org.junit.jupiter.api.BeforeEach;
 class TeamControllerTest {
 
     @Autowired MockMvc mvc;
+    @Autowired JdbcTemplate jdbc;
     @MockitoBean JwtDecoder jwtDecoder;
 
     @BeforeEach
@@ -99,6 +105,26 @@ class TeamControllerTest {
            .andExpect(jsonPath("$.name").value("new-team"));
     }
 
+    // A team created through the API defaults to 60 rpm / 100000 tpm for both
+    // cloud and local, and a zero default key budget.
+    @Test
+    void createTeam_applies_default_limits_and_zero_budget() throws Exception {
+        String response = mvc.perform(post("/teams")
+                .with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"name\":\"default-limits-team\",\"privacy_scope\":\"LOCAL\"}"))
+           .andExpect(status().isOk())
+           .andReturn().getResponse().getContentAsString();
+        int teamId = JsonPath.read(response, "$.id");
+        mvc.perform(get("/teams/" + teamId + "/members").with(TestJwt.adminUser()))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.team.default_cloud_rpm_limit").value(60))
+           .andExpect(jsonPath("$.team.default_cloud_tpm_limit").value(100000))
+           .andExpect(jsonPath("$.team.default_local_rpm_limit").value(60))
+           .andExpect(jsonPath("$.team.default_local_tpm_limit").value(100000))
+           .andExpect(jsonPath("$.team.default_monthly_budget_micro_cents").value(0));
+    }
+
     @Test
     void getTeamMembers_returns_team_detail() throws Exception {
         mvc.perform(get("/teams/2001/members").with(TestJwt.adminUser()))
@@ -145,6 +171,58 @@ class TeamControllerTest {
     }
 
     @Test
+    void budgetPatchDistinguishesZeroUnlimitedAndOmittedFields() throws Exception {
+        patchLimits("""
+            {"team_monthly_budget_micro_cents":0,"default_monthly_budget_micro_cents":0}
+            """);
+        patchLimits("""
+            {"show_on_public_stats":true}
+            """);
+        assertBudgets(0, 0);
+
+        patchLimits("""
+            {"team_monthly_budget_micro_cents":null}
+            """);
+        assertBudgets(null, 0);
+        patchLimits("""
+            {"team_monthly_budget_micro_cents":500,"default_monthly_budget_micro_cents":null}
+            """);
+        assertBudgets(500, null);
+        patchLimits("""
+            {"default_monthly_budget_micro_cents":125}
+            """);
+        assertBudgets(500, 125);
+    }
+
+    @Test
+    void invalidBudgetsCannotClearLimits() throws Exception {
+        patchLimits("""
+            {"team_monthly_budget_micro_cents":500,"default_monthly_budget_micro_cents":125}
+            """);
+        for (String invalid : new String[]{"-1", "0.5", "\"\"", "\"null\"", "9223372036854775808"}) {
+            mvc.perform(patch("/teams/2001").with(TestJwt.adminUser()).contentType("application/json")
+                    .content("{\"default_monthly_budget_micro_cents\":null,\"team_monthly_budget_micro_cents\":" + invalid + "}"))
+                .andExpect(status().isBadRequest());
+        }
+        mvc.perform(patch("/teams/2001").with(TestJwt.adminUser()).contentType("application/json")
+                .content("{\"default_monthly_budget_micro_cents\":-1}"))
+            .andExpect(status().isBadRequest());
+        assertBudgets(500, 125);
+    }
+
+    private void patchLimits(String body) throws Exception {
+        mvc.perform(patch("/teams/2001").with(TestJwt.adminUser()).contentType("application/json").content(body))
+            .andExpect(status().isOk());
+    }
+
+    private void assertBudgets(Integer teamBudget, Integer defaultBudget) throws Exception {
+        mvc.perform(get("/teams/2001/members").with(TestJwt.adminUser()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.team.team_monthly_budget_micro_cents").value(teamBudget))
+            .andExpect(jsonPath("$.team.default_monthly_budget_micro_cents").value(defaultBudget));
+    }
+
+    @Test
     void updateTeamName_succeeds_for_owner() throws Exception {
         mvc.perform(patch("/teams/2001/name")
                 .with(TestJwt.adminUser())
@@ -161,6 +239,70 @@ class TeamControllerTest {
                 .contentType("application/json")
                 .content("{\"user_id\":1003,\"is_owner\":false}"))
            .andExpect(status().isOk());
+    }
+
+    @Test
+    void ownerCanAddAnUnlistedMemberByExactEmailWithoutSeeingOtherTeams() throws Exception {
+        mvc.perform(get("/users").with(TestJwt.adminUser()))
+            .andExpect(jsonPath("$[?(@.username == 'kcmember')]").isEmpty());
+
+        mvc.perform(post("/teams/2001/members").with(TestJwt.adminUser()).contentType("application/json")
+                .content("{\"email\":\"  KcMember@Test.com  \"}"))
+            .andExpect(status().isOk())
+            .andExpect(content().string("{\"message\":\"Member added\"}"));
+
+        mvc.perform(get("/users").with(TestJwt.adminUser()))
+            .andExpect(jsonPath("$[?(@.username == 'kcmember')].teams[?(@.name == 'test-team')]").isNotEmpty())
+            .andExpect(jsonPath("$[?(@.username == 'kcmember')].teams[?(@.name == 'kc-team')]").isEmpty());
+        assertThat(jdbc.queryForObject("SELECT is_owner FROM team_members WHERE user_id = 1006 AND team_id = 2001",
+                Boolean.class)).isFalse();
+        assertThat(jdbc.queryForObject("""
+            SELECT count(*) FROM api_keys
+            WHERE user_id = 1006 AND team_id = 2001 AND key_type = 'developer' AND is_active
+            """, Integer.class)).isOne();
+    }
+
+    @Test
+    void ownerCanAddAnotherAdminAsAnOwnerByEmail() throws Exception {
+        jdbc.update("UPDATE users SET role = 'app_admin' WHERE id = 1006");
+        mvc.perform(post("/teams/2001/members").with(TestJwt.adminUser()).contentType("application/json")
+                .content("{\"email\":\"kcmember@test.com\",\"is_owner\":true}"))
+            .andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT is_owner FROM team_members WHERE user_id = 1006 AND team_id = 2001",
+                Boolean.class)).isTrue();
+    }
+
+    @Test
+    void addingByEmailRequiresTeamManagementAccessBeforeLookup() throws Exception {
+        for (String email : new String[]{"manual@test.com", "unknown@test.com"}) {
+            mvc.perform(post("/teams/2002/members").with(TestJwt.adminUser()).contentType("application/json")
+                    .content("{\"email\":\"" + email + "\"}"))
+                .andExpect(status().isForbidden());
+        }
+        mvc.perform(post("/teams/2001/members").with(TestJwt.testUser()).contentType("application/json")
+                .content("{\"email\":\"manual@test.com\"}"))
+            .andExpect(status().isForbidden());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM team_members WHERE user_id = 1005", Integer.class)).isZero();
+    }
+
+    @Test
+    void invalidMembershipRequestsDoNotDiscloseAccountDetailsOrPromoteMembers() throws Exception {
+        jdbc.update("UPDATE users SET is_active = false WHERE id = 1006");
+        jdbc.update("UPDATE users SET email = 'admin-member@test.com' WHERE id = 1003");
+        for (String body : new String[]{
+                "{}", "{\"email\":\"  \"}", "{\"email\":\"unknown@test.com\"}", "{\"email\":\"%@test.com\"}",
+                "{\"user_id\":1005,\"email\":\"manual@test.com\"}", "{\"email\":\"kcmember@test.com\"}",
+                "{\"email\":\"manual@test.com\",\"is_owner\":true}",
+                "{\"email\":\"admin-member@test.com\",\"is_owner\":true}"}) {
+            mvc.perform(post("/teams/2001/members").with(TestJwt.adminUser()).contentType("application/json")
+                    .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().string("{\"detail\":\"Could not add member\"}"));
+        }
+        assertThat(jdbc.queryForObject("SELECT is_owner FROM team_members WHERE user_id = 1003 AND team_id = 2001",
+                Boolean.class)).isFalse();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM team_members WHERE team_id = 2001 AND user_id IN (1005, 1006)",
+                Integer.class)).isZero();
     }
 
     @Test

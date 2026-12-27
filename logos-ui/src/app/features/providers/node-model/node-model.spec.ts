@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
 import { NodeConfig, NodeInsights, NodeModelInsight } from '../../../shared/models/node-config.model';
-import { CALIBRATION_POLL_MS, NodeModel } from './node-model';
+import { CALIBRATION_POLL_MS, NodeModel, SETTLE_REREAD_MS } from './node-model';
 
 const insight = (overrides: Partial<NodeModelInsight> = {}): NodeModelInsight => ({
   model_name: 'org/a',
@@ -43,7 +43,7 @@ const insight = (overrides: Partial<NodeModelInsight> = {}): NodeModelInsight =>
 
 const insights = (models: NodeModelInsight[], online = true): NodeInsights => ({
   provider_id: 4,
-  worker: { online, supports_actions: {}, config_revision: 3 },
+  worker: { online, calibrating: false, supports_actions: {}, config_revision: 3 },
   gpus: [],
   models,
 });
@@ -101,7 +101,249 @@ describe('NodeModel', () => {
       replaceNodeConfig: vi.fn().mockResolvedValue({ provider_id: 4, config_revision: 4 }),
       calibrateModel: vi.fn().mockResolvedValue({ count: 1, message: 'started' }),
       stopCalibration: vi.fn().mockResolvedValue({ was_active: true, current_model: 'org/a' }),
+      restartLane: vi.fn().mockResolvedValue({ restarted: true }),
     };
+  });
+
+  /** The value a lane reports for a label, or 'Not reported', one entry per lane. */
+  function reports(root: HTMLElement, label: string): string[] {
+    return Array.from(root.querySelectorAll('.lane-report'), lane => {
+      const row = [...lane.querySelectorAll('dt')].find(term => term.textContent === label);
+      if (row) return row.nextElementSibling!.querySelector('strong')!.textContent!.trim();
+      expect([...lane.querySelectorAll('.missing-values li')].some(item => item.textContent?.startsWith(label))).toBe(true);
+      return 'Not reported';
+    });
+  }
+
+  it('links to the performance of the model on the same worker', async () => {
+    service['getNodeInsights'].mockResolvedValue(insights([insight({ model_id: 9 })]));
+    const root = await create();
+    expect(root.querySelector('.model-links a:last-child')?.getAttribute('href')).toBe('/models/9/details?tab=performance&worker=4');
+    expect(root.textContent).toContain('View performance');
+  });
+
+  it('shows no performance link for a model outside the catalog', async () => {
+    const root = await create();
+    expect(root.querySelectorAll('.model-links a')).toHaveLength(1);
+  });
+
+  it('restarts a differing lane in place after the admin confirms', async () => {
+    service['getNodeInsights'].mockResolvedValue(insights([insight({
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2, max_num_seqs: 4, gpu_devices: [0] } },
+      ] },
+    })]));
+    const root = await create();
+    const button = root.querySelector('.lane-report button') as HTMLButtonElement;
+    expect(button.textContent).toContain('Restart with config');
+    button.click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.reloadAsk()).toBe('a');
+    expect(service['restartLane']).not.toHaveBeenCalled();
+
+    // The lane reports its old values until the third look, then the saved ones.
+    const differing = insights([insight({
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2, max_num_seqs: 4, gpu_devices: [0] } },
+      ] },
+    })]);
+    let looks = 0;
+    const matching = insights([insight({
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 4, max_model_len: 32768, quantization: 'awq', gpu_devices: [0, 1, 2, 3] } },
+      ] },
+    })]);
+    service['getNodeInsights'].mockImplementation(async () => (++looks < 3 ? differing : matching));
+    let release!: () => void;
+    let waits = 0;
+    const page = fixture.componentInstance;
+    page['pause'] = () => {
+      waits++;
+      return waits === 1 ? new Promise<void>((resolve) => (release = resolve)) : Promise.resolve();
+    };
+
+    const pending = page.reloadLane();
+    await settle();
+    expect(service['restartLane']).toHaveBeenCalledWith(4, 'a');
+    // The restart was accepted, the lane has not loaded: the button is disabled and shows the loading state.
+    expect(page.reloadingLane()).toBe('a');
+    expect(page.notice()?.title).toBe('Lane restarting');
+    const busy = root.querySelector('.lane-report button') as HTMLButtonElement;
+    expect(busy.disabled).toBe(true);
+    expect(busy.textContent).toContain('Restarting…');
+    expect(busy.querySelector('.pi-spin')).not.toBeNull();
+
+    release();
+    await pending;
+    // Once the lane reports the saved values the page loads again and the button is gone.
+    expect(page.notice()?.title).toBe('Lane restarted');
+    expect(page.reloadingLane()).toBeNull();
+    expect(service['getNodeConfig'].mock.calls.length).toBeGreaterThanOrEqual(2);
+    await settle();
+    expect(root.querySelector('.lane-report button')).toBeNull();
+    // Two looks with the old values, one with the saved ones, and the reload of the page.
+    expect(looks).toBe(4);
+  });
+
+  it('stops waiting for a restarted lane that does not report the saved values and says so', async () => {
+    service['getNodeInsights'].mockResolvedValue(insights([insight({
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2, max_num_seqs: 4, gpu_devices: [0] } },
+      ] },
+    })]));
+    await create();
+    const page = fixture.componentInstance;
+    let now = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => (now += 120_000));
+    page['pause'] = () => Promise.resolve();
+    page.reloadAsk.set('a');
+
+    await page.reloadLane();
+
+    expect(page.notice()?.title).toBe('Lane still starting');
+    expect(page.reloadingLane()).toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  it('says why a lane was not restarted and keeps the page usable', async () => {
+    service['restartLane'].mockRejectedValue({ status: 409, error: { error: 'Worker is calibrating. The lane was not restarted.' } });
+    service['getNodeInsights'].mockResolvedValue(insights([insight({
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2, max_num_seqs: 4, gpu_devices: [0] } },
+      ] },
+    })]));
+    await create();
+    fixture.componentInstance.reloadAsk.set('a');
+
+    await fixture.componentInstance.reloadLane();
+
+    expect(fixture.componentInstance.notice()).toEqual({ title: 'Lane not restarted', text: 'Worker is calibrating. The lane was not restarted.' });
+    expect(fixture.componentInstance.reloadingLane()).toBeNull();
+  });
+
+  it('frees the restart buttons of the next model when the page moves on during a restart', async () => {
+    let finish!: () => void;
+    service['restartLane'].mockReturnValue(new Promise<{ restarted: boolean }>((resolve) => (finish = () => resolve({ restarted: true }))));
+    service['getNodeConfig'].mockResolvedValue({ ...config, entries: [config.entries[0], { ...config.entries[0], model_name: 'org/b' }] });
+    service['getNodeInsights'].mockImplementation(async () => insights(['org/a', 'org/b'].map((name) => insight({
+      model_name: name,
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2, max_num_seqs: 4, gpu_devices: [0] } },
+      ] },
+    }))));
+    const root = await create();
+    const page = fixture.componentInstance;
+    page.reloadAsk.set('a');
+    const pending = page.reloadLane();
+    expect(page.reloadingLane()).toBe('a');
+
+    query.next(convertToParamMap({ model: 'org/b' }));
+    await settle();
+    await settle();
+    // The restart of the model left goes on; it must not keep this page busy or leave a question open.
+    expect(page.reloadingLane()).toBeNull();
+    expect(page.reloadAsk()).toBeNull();
+    expect((root.querySelector('.lane-report button') as HTMLButtonElement).disabled).toBe(false);
+
+    finish();
+    await pending;
+    expect(page.reloadingLane()).toBeNull();
+    expect(page.notice()).toBeNull();
+  });
+
+  it('shows no restart button for a lane that matches the configuration', async () => {
+    const root = await create();
+    expect(root.querySelector('.lane-report button')).toBeNull();
+  });
+
+  it('shows each running lane in one row and compares it with the saved settings', async () => {
+    service['getNodeConfig'].mockResolvedValue({ ...config, entries: [{
+      model_name: 'org/a', capability: { gpu_devices: '0,1' },
+      overrides: { max_model_len: 4096, kv_cache_dtype: 'fp8', extra_args: ['--max-num-seqs=8', '--kv-cache-dtype', 'auto', '-pp=2', '--no-enable-prefix-caching'] },
+    }] });
+    service['getNodeInsights'].mockResolvedValue(insights([insight({
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2, kv_cache_memory: '2G', max_num_seqs: 4, kv_cache_dtype: 'auto', gpu_devices: [0] }, resolved_kv_cache_dtype: 'fp8' },
+        { lane_id: 'b', configuration: { tensor_parallel_size: 1, kv_cache_memory_bytes: 1073741824, max_model_len: 2048, max_num_seqs: 8, gpu_devices: [1] } },
+      ] },
+    })]));
+    const root = await create();
+    const lanes = root.querySelectorAll('.lane-report');
+    expect(Array.from(lanes, lane => lane.querySelector('.lane-title b')!.textContent)).toEqual(['GPU 0', 'GPU 1']);
+    expect(Array.from(lanes, lane => lane.querySelector('.lane-id')!.textContent)).toEqual(['a', 'b']);
+    expect(Array.from(lanes, lane => lane.querySelector('.lane-state')!.textContent)).toEqual(['Differs from config', 'Differs from config']);
+    expect(Array.from(lanes[0].querySelectorAll('.lane-value'), value => value.textContent)).toEqual(['TP 2', '2 GB', '4 req']);
+    expect(lanes[0].querySelector('.lane-value--diff')?.textContent).toBe('4 req');
+    expect(lanes[0].querySelector('.lane-more[data-visible="3"]')).toBeNull();
+    expect(lanes[0].querySelector('.lane-more--diff[data-visible="2"]')?.textContent).toBe('+1');
+    expect(Array.from(lanes[0].querySelectorAll('.lane-diff small'), note => note.textContent)).toEqual(['Config: 8']);
+    expect(Array.from(lanes[1].querySelectorAll('.lane-diff small'), note => note.textContent)).toEqual(['Config: 4,096 tokens']);
+    expect(root.querySelector('#lanes-title + .count')?.textContent).toContain('2 active lanes · 2 differ from config');
+    expect(reports(root, 'Tensor parallel size')).toEqual(['2', '1']);
+    expect(reports(root, 'KV cache per GPU')).toEqual(['2 GB', '1 GB']);
+    expect(reports(root, 'Max. context length')).toEqual(['Not reported', '2,048 tokens']);
+    expect(reports(root, 'Max sequences')).toEqual(['4', '8']);
+    expect(reports(root, 'KV cache dtype')).toEqual(['fp8', 'Not reported']);
+    expect(reports(root, 'Prefix caching')).toEqual(['Not reported', 'Not reported']);
+  });
+
+  it('titles a lane with the GPUs it occupies and falls back to the lane name', async () => {
+    service['getNodeInsights'].mockResolvedValue(insights([insight({
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2 }, occupied_gpu_devices: '1,2' },
+        { lane_id: 'b', configuration: { tensor_parallel_size: 1 }, occupied_gpu_devices: '3' },
+        { lane_id: 'c', configuration: { tensor_parallel_size: 1 } },
+      ] },
+    })]));
+    const root = await create();
+    const titles = Array.from(root.querySelectorAll('.lane-report'), lane => [
+      lane.querySelector('.lane-title b')!.textContent, lane.querySelector('.lane-id')?.textContent ?? null,
+    ]);
+    expect(titles).toEqual([['GPUs 1, 2', 'a'], ['GPU 3', 'b'], ['c', null]]);
+  });
+
+  it('compares equivalent engine spellings and device allowlists without reporting drift', async () => {
+    service['getNodeConfig'].mockResolvedValue({ ...config, entries: [{
+      model_name: 'org/a', capability: { gpu_devices: '0,1' },
+      overrides: { kv_cache_dtype: 'fp8_e4m3', dtype: 'half', gpu_memory_utilization: '0.8', hf_overrides: { b: 2, a: 1 } },
+    }] });
+    service['getNodeInsights'].mockResolvedValue(insights([insight({
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { kv_cache_dtype: 'fp8', dtype: 'float16', gpu_devices: [1], gpu_memory_utilization: 0.8, hf_overrides: { a: 1, b: 2 } } },
+        { lane_id: 'b', configuration: { kv_cache_dtype: 'auto', dtype: 'bfloat16', gpu_devices: [2] } },
+      ] },
+    })]));
+    const root = await create();
+    const states = Array.from(root.querySelectorAll('.lane-state'), state => state.textContent);
+    expect(states).toEqual(['No differences reported', 'Differs from config']);
+  });
+
+  it('treats a redacted speculative configuration as unknown', async () => {
+    service['getNodeConfig'].mockResolvedValue({
+      ...config, entries: [{ model_name: 'org/a', capability: {}, overrides: {
+        speculative_config: '{"method":"mtp","num_speculative_tokens":2}',
+      } }],
+    });
+    service['getNodeInsights'].mockResolvedValue(insights([insight({
+      deployment: { status: 'active', replicas: [{ lane_id: 'a', configuration: { speculative_config: 'custom' } }] },
+    })]));
+    const root = await create();
+    expect(reports(root, 'Speculative decoding')).toEqual(['Not reported']);
+    expect(root.querySelector('.lane-diff')).toBeNull();
+  });
+
+  it('says why no lane is shown', async () => {
+    service['getNodeInsights'].mockResolvedValue(insights([insight({ deployment: { status: 'configured', replicas: [] } })]));
+    const root = await create();
+    expect(root.querySelector('[aria-labelledby="lanes-title"]')!.textContent).toContain('No active lane');
+    expect(root.querySelector('.lane-report')).toBeNull();
   });
 
   it('shows the placement and the measured values of the model', async () => {
@@ -168,8 +410,7 @@ describe('NodeModel', () => {
     expect(tiles).toEqual([
       expect.stringContaining('TP 1'),
       expect.stringContaining('3 GB'),
-      expect.stringContaining('16,368 tokens'),
-    ]);
+      expect.stringContaining('16,368 tokens')]);
 
     service['getNodeInsights'].mockResolvedValue(insights([insight({ configured: false, running: null })]));
     TestBed.resetTestingModule();
@@ -193,7 +434,8 @@ describe('NodeModel', () => {
     const card = root.querySelector('[aria-labelledby="run-title"]')!;
     expect(card.querySelector('h2')!.textContent).toContain('Running settings');
     expect(card.textContent).toContain('2 in use');
-    const rows = Array.from(card.querySelectorAll('.facts > div')).map((r) => [r.querySelector('dt')?.textContent, r.querySelector('dd')?.textContent]);
+    const rows = Array.from(card.querySelectorAll('.facts > div')).map((r) => [r.querySelector('dt')?.textContent, r.querySelector('dd')?.textContent,
+    ]);
     expect(rows).toEqual([
       ['max_num_seqs', '20'],
       ['quantization', 'awq'],
@@ -211,8 +453,7 @@ describe('NodeModel', () => {
     expect(tiles).toEqual([
       expect.stringContaining('TP 1'),
       expect.stringContaining('3 GB'),
-      expect.stringContaining('16,368 tokens'),
-    ]);
+      expect.stringContaining('16,368 tokens')]);
 
     // A lane that holds the model wins: its values are what the model runs with.
     TestBed.resetTestingModule();
@@ -480,7 +721,7 @@ describe('NodeModel', () => {
       const root = await create();
       const labels = Array.from(root.querySelectorAll('.head button')).map((b) => b.textContent!.trim());
 
-      expect(labels).toEqual(['Edit settings', 'Calibrate model']);
+      expect(labels).toEqual(['Edit model settings', 'Calibrate model']);
       expect(root.textContent).not.toContain('Set placement');
     });
 
@@ -497,13 +738,18 @@ describe('NodeModel', () => {
         ]),
       );
       const root = await create();
-      expect(root.querySelector('.head button')!.textContent).toContain('Set placement');
+      expect(root.querySelector('.head button')!.textContent).toContain('Edit model settings');
 
       click(root, '.head button.btn-primary');
       fixture.detectChanges();
 
       expect(page().draft()).toEqual({ tp: 4, kvGb: 2, ctx: 5120 });
       expect(root.textContent).toContain('TP 4');
+      // The values the editor starts with are not a choice of the admin.
+      expect(page().dirty()).toBe(false);
+
+      page().applyRecommendation();
+      expect(page().placementPlan()).toBe('write');
       expect(page().dirty()).toBe(true);
     });
 
@@ -512,7 +758,8 @@ describe('NodeModel', () => {
       service['getNodeInsights'].mockResolvedValue(
         insights([
           insight({
-            benchmark: { best_eligible: best, best_observed: best, current: { kv_cache_memory_bytes: '4G' }, eligible_for_comparison: true },
+            benchmark: { best_eligible: best, best_observed: best, current: { kv_cache_memory_bytes: '4G' }, eligible_for_comparison: true,
+            },
           }),
         ]),
       );
@@ -540,7 +787,8 @@ describe('NodeModel', () => {
         insights([
           insight({
             model_id: 9,
-            benchmark: { best_eligible: best, best_observed: best, current: { kv_cache_memory_bytes: '4G' }, eligible_for_comparison: true },
+            benchmark: { best_eligible: best, best_observed: best, current: { kv_cache_memory_bytes: '4G' }, eligible_for_comparison: true,
+            },
           }),
         ]),
       );
@@ -548,17 +796,24 @@ describe('NodeModel', () => {
 
       expect(root.querySelector('.banner--rec-view')!.textContent).toContain('Recommendation not in use');
       expect(root.querySelector('.banner--rec-view')!.textContent).toContain('48.4 → 52.3 tok/s, benchmark #7.');
-      expect(root.querySelector('.bm-link')!.getAttribute('href')).toBe('/models/9/details?tab=performance');
+      expect(Array.from(root.querySelectorAll('.bm-link'), link => link.getAttribute('href'))).toEqual([
+        '/models/9/details?tab=performance&worker=4&benchmark=7',
+        '/models/9/details?tab=performance&worker=4',
+      ]);
     });
 
     it('shows response-time recommendations when throughput is unavailable', async () => {
       const best = { benchmark_id: 8, throughput: null, baseline_median_latency_ms: 900, median_latency_ms: 800,
-        selection_policy: 'end_to_end_latency_v1', settings: { kv_cache_memory_bytes: '2G' }, recorded_at: null };
+        selection_policy: 'end_to_end_latency_v1', settings: { kv_cache_memory_bytes: '2G' }, recorded_at: null,
+      };
       service['getNodeInsights'].mockResolvedValue(insights([insight({
-        benchmark: { best_eligible: best, best_observed: best, current: { kv_cache_memory_bytes: '4G' }, eligible_for_comparison: true },
-      })]));
+        benchmark: { best_eligible: best, best_observed: best, current: { kv_cache_memory_bytes: '4G' }, eligible_for_comparison: true,
+            },
+      }),
+        ]),
+      );
       const root = await create();
-      expect(root.querySelector('.banner--rec-view')!.textContent).toContain('0.9 → 0.8 s median, benchmark #8');
+      expect(root.querySelector('.banner--rec-view')!.textContent).toContain('900 ms → 800 ms median, benchmark #8');
     });
 
     it('names the throughput when no run was compared, and leaves out the link for a model outside the catalog', async () => {
@@ -566,7 +821,8 @@ describe('NodeModel', () => {
       service['getNodeInsights'].mockResolvedValue(
         insights([
           insight({
-            benchmark: { best_eligible: best, best_observed: best, current: { kv_cache_memory_bytes: '4G' }, eligible_for_comparison: true },
+            benchmark: { best_eligible: best, best_observed: best, current: { kv_cache_memory_bytes: '4G' }, eligible_for_comparison: true,
+            },
           }),
         ]),
       );
@@ -574,6 +830,74 @@ describe('NodeModel', () => {
 
       expect(root.querySelector('.banner--rec-view')!.textContent).toContain('52.3 tok/s, benchmark #7.');
       expect(root.querySelector('.bm-link')).toBeNull();
+    });
+  });
+
+  describe('after a save', () => {
+    const page = (): NodeModel => fixture.componentInstance;
+    const reads = (): number => service['getNodeInsights'].mock.calls.length;
+    /** Fake timers come after the page is built, which waits for a real one. */
+    const fake = (): void => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    };
+    const advance = async (ms: number): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(ms);
+      fixture.detectChanges();
+    };
+    const saved = async (): Promise<void> => {
+      await create();
+      fake();
+      page().startEdit();
+      page().setAdv('max_num_seqs', '8');
+      await page().save();
+      await advance(0);
+    };
+
+    afterEach(() => vi.useRealTimers());
+
+    it('reads the status again while the worker reports its new calibration keys', async () => {
+      await saved();
+      const before = reads();
+
+      await advance(SETTLE_REREAD_MS[0]);
+      expect(reads()).toBe(before + 1);
+
+      await advance(SETTLE_REREAD_MS[1] - SETTLE_REREAD_MS[0]);
+      expect(reads()).toBe(before + 2);
+
+      await advance(60000);
+      expect(reads()).toBe(before + 2);
+    });
+
+    it('leaves the page alone while the admin edits again', async () => {
+      await saved();
+      const before = reads();
+      page().startEdit();
+
+      await advance(SETTLE_REREAD_MS[1]);
+
+      expect(reads()).toBe(before);
+    });
+
+    it('does not read for another model once the page changed', async () => {
+      await saved();
+      query.next(convertToParamMap({ model: 'org/other' }));
+      await advance(0);
+      const afterChange = reads();
+
+      await advance(SETTLE_REREAD_MS[1]);
+
+      expect(reads()).toBe(afterChange);
+    });
+
+    it('does not read again without a save', async () => {
+      await create();
+      fake();
+      const before = reads();
+
+      await advance(SETTLE_REREAD_MS[1] * 2);
+
+      expect(reads()).toBe(before);
     });
   });
 
@@ -731,6 +1055,167 @@ describe('NodeModel', () => {
     });
   });
 
+  describe('placement that stays automatic', () => {
+    const page = (): NodeModel => fixture.componentInstance;
+    const unplaced = (): void => {
+      service['getNodeConfig'].mockResolvedValue({
+        ...config,
+        entries: [
+          {
+            model_name: 'org/a',
+            capability: {},
+            overrides: { quantization: 'awq' },
+          },
+        ],
+      });
+      service['getNodeInsights'].mockResolvedValue(insights([insight({ configured: false })]));
+    };
+    const startEditing = async (): Promise<void> => {
+      const root = await create();
+      root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
+      fixture.detectChanges();
+    };
+
+    it('stores another setting without turning TP, KV cache and context into a choice', async () => {
+      unplaced();
+      await startEditing();
+
+      page().setAdv('max_num_seqs', '8');
+      await page().save();
+
+      expect(service['replaceNodeConfig']).toHaveBeenCalledWith(4, 3, [
+        {
+          model_name: 'org/a',
+          capability: {},
+          overrides: { quantization: 'awq', max_num_seqs: 8 },
+        },
+      ]);
+    });
+
+    it('does not count the default placement as a change, however it is reached', async () => {
+      unplaced();
+      await startEditing();
+
+      page().setKv(2);
+      expect(page().placementPlan()).toBe('write');
+      page().setKv(4);
+      page().setCtx(32768);
+
+      expect(page().draft()).toEqual(page().defaultPlacement());
+      expect(page().placementPlan()).toBe('none');
+      expect(page().dirty()).toBe(false);
+    });
+
+    it('stores a placement the admin moved away from the default', async () => {
+      unplaced();
+      await startEditing();
+
+      page().setKv(2);
+      await page().save();
+
+      expect(service['replaceNodeConfig']).toHaveBeenCalledWith(4, 3, [
+        {
+          model_name: 'org/a',
+          capability: { tensor_parallel_size: 4, kv_cache_memory_bytes: '2G' },
+          overrides: { quantization: 'awq', max_model_len: 5120 },
+        },
+      ]);
+    });
+
+    it('turns a stored placement back to automatic when it returns to the default', async () => {
+      service['getNodeConfig'].mockResolvedValue({
+        ...config,
+        entries: [
+          {
+            model_name: 'org/a',
+            capability: {
+              tensor_parallel_size: 4,
+              kv_cache_memory_bytes: '2G',
+              min_context_fraction: 1,
+            },
+            overrides: { max_model_len: 5120, quantization: 'awq' },
+          },
+        ],
+      });
+      await startEditing();
+      expect(page().draft()).toEqual({ tp: 4, kvGb: 2, ctx: 5120 });
+
+      page().setKv(4);
+      page().setCtx(32768);
+      expect(page().placementPlan()).toBe('clear');
+      expect(page().changes()).toContain('Placement: automatic');
+      await page().save();
+
+      expect(service['replaceNodeConfig']).toHaveBeenCalledWith(4, 3, [
+        {
+          model_name: 'org/a',
+          capability: { min_context_fraction: 1 },
+          overrides: { quantization: 'awq' },
+        },
+      ]);
+    });
+
+    it('turns a partly stored placement back to automatic at the default', async () => {
+      service['getNodeConfig'].mockResolvedValue({
+        ...config,
+        entries: [
+          {
+            model_name: 'org/a',
+            capability: {},
+            overrides: { max_model_len: 4096, quantization: 'awq' },
+          },
+        ],
+      });
+      service['getNodeInsights'].mockResolvedValue(insights([insight({ configured: false })]));
+      await startEditing();
+
+      page().setCtx(32768);
+      expect(page().draft()).toEqual(page().defaultPlacement());
+      expect(page().placementPlan()).toBe('clear');
+      await page().save();
+
+      expect(service['replaceNodeConfig']).toHaveBeenCalledWith(4, 3, [
+        {
+          model_name: 'org/a',
+          capability: {},
+          overrides: { quantization: 'awq' },
+        },
+      ]);
+    });
+
+    it('keeps a stored placement while only another setting changes', async () => {
+      await startEditing();
+
+      page().setAdv('quantization', 'gptq');
+      expect(page().placementPlan()).toBe('none');
+      await page().save();
+
+      expect(service['replaceNodeConfig']).toHaveBeenCalledWith(4, 3, [
+        {
+          model_name: 'org/a',
+          capability: {
+            tensor_parallel_size: 4,
+            kv_cache_memory_bytes: '4G',
+            min_context_fraction: 1,
+          },
+          overrides: { max_model_len: 32768, quantization: 'gptq' },
+        },
+      ]);
+    });
+
+    it('forgets what was moved when the editor is closed and opened again', async () => {
+      unplaced();
+      await startEditing();
+      page().setKv(2);
+      page().cancelEdit();
+
+      page().startEdit();
+
+      expect(page().placementPlan()).toBe('none');
+      expect(page().dirty()).toBe(false);
+    });
+  });
+
   describe('editing the advanced settings', () => {
     const page = (): NodeModel => fixture.componentInstance;
     const start = async (): Promise<HTMLElement> => {
@@ -844,8 +1329,7 @@ describe('NodeModel', () => {
         }),
       ]);
     const button = (root: HTMLElement): HTMLButtonElement | undefined =>
-      Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.includes('Calibrat')) as
-        | HTMLButtonElement
+      Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.includes('Calibrat')) as HTMLButtonElement
         | undefined;
 
     it('offers the calibration for a model that has none and starts it', async () => {
@@ -873,7 +1357,7 @@ describe('NodeModel', () => {
       const root = await create();
       const stop = (): HTMLButtonElement | undefined =>
         Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.includes('Stop calibration')) as
-          | HTMLButtonElement
+          HTMLButtonElement
           | undefined;
 
       expect(stop()).toBeDefined();
@@ -1019,7 +1503,8 @@ describe('NodeModel', () => {
       });
 
       it('is switched off while the worker is offline', async () => {
-        service['getNodeInsights'].mockResolvedValue({ ...unsupported(), worker: { online: false, supports_actions: {}, config_revision: 3 } });
+        service['getNodeInsights'].mockResolvedValue({ ...unsupported(), worker: { online: false, calibrating: false, supports_actions: {}, config_revision: 3 },
+        });
         const root = await create();
 
         expect(retry(root)!.disabled).toBe(true);
@@ -1114,8 +1599,7 @@ describe('NodeModel', () => {
 
     it('offers it again for an outdated calibration and says why', async () => {
       service['getNodeInsights'].mockResolvedValue(
-        insights([insight({ calibration: { status: 'outdated', reason: null, results: [] } })]),
-      );
+        insights([insight({ calibration: { status: 'outdated', reason: null, results: [] } })]));
       const root = await create();
 
       expect(root.textContent).toContain('no longer matches');
@@ -1129,7 +1613,8 @@ describe('NodeModel', () => {
     });
 
     it('is switched off while the worker is offline or already measuring the model', async () => {
-      service['getNodeInsights'].mockResolvedValue({ ...uncalibrated(), worker: { online: false, supports_actions: {}, config_revision: 3 } });
+      service['getNodeInsights'].mockResolvedValue({ ...uncalibrated(), worker: { online: false, calibrating: false, supports_actions: {}, config_revision: 3 },
+      });
       let root = await create();
       expect(button(root)!.disabled).toBe(true);
       expect(button(root)!.getAttribute('title')).toContain('must be online');
@@ -1169,6 +1654,249 @@ describe('NodeModel', () => {
       expect(service['calibrateModel']).toHaveBeenCalledTimes(1);
       finish({ count: 1 });
       await settle();
+    });
+  });
+
+  describe('approving custom model code', () => {
+    const COMMIT = 'a'.repeat(40);
+    const hub = (answer: unknown) =>
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: answer !== null, json: async () => answer }));
+    beforeEach(() => hub({ sha: COMMIT }));
+    afterEach(() => vi.unstubAllGlobals());
+
+    const waiting = () =>
+      insights([
+        insight({
+          row: false,
+          configured: false,
+          model_id: 9,
+          calibration: { status: 'unsupported', reason: 'requires-trust-remote-code', results: [] },
+        }),
+      ]);
+    const approval = (root: HTMLElement) => root.querySelector<HTMLInputElement>('.approval input[role="switch"]');
+
+    it('asks for the approval instead of offering a retry', async () => {
+      service['getNodeInsights'].mockResolvedValue(waiting());
+      const root = await create();
+
+      expect(root.textContent).toContain('Custom model code needs your approval');
+      expect(approval(root)!.checked).toBe(false);
+      expect(root.textContent).not.toContain('Retry calibration');
+    });
+
+    it('does not show the approval for another reason', async () => {
+      service['getNodeInsights'].mockResolvedValue(
+        insights([
+          insight({
+            row: false,
+            configured: false,
+            calibration: { status: 'unsupported', reason: 'unsupported-architecture', results: [] },
+          }),
+        ]),
+      );
+
+      expect(approval(await create())).toBeNull();
+    });
+
+    it('shows the commit it found on the Hub and links to the page of that commit', async () => {
+      service['getNodeInsights'].mockResolvedValue(waiting());
+      const root = await create();
+      await settle();
+
+      expect(globalThis.fetch).toHaveBeenCalledWith('https://huggingface.co/api/models/org/a', expect.anything());
+      const link = root.querySelector<HTMLAnchorElement>('.banner--approval a');
+      expect(link!.href).toBe(`https://huggingface.co/org/a/commit/${COMMIT}`);
+      expect(root.textContent).toContain(COMMIT);
+    });
+
+    it('pins the reviewed commit next to the flag in the arguments of this model only, and takes the flag out again', async () => {
+      service['getNodeInsights'].mockResolvedValue(waiting());
+      const root = await create();
+      await settle();
+      const page = fixture.componentInstance;
+
+      approval(root)!.click();
+      fixture.detectChanges();
+
+      expect(page.editing()).toBe(true);
+      const lines = page.adv()!.values['extra_args'].split('\n');
+      expect(lines).toEqual(expect.arrayContaining(['--trust-remote-code', `--revision=${COMMIT}`, `--code-revision=${COMMIT}`]));
+      expect(page.remoteCodeAllowed()).toBe(true);
+
+      page.setRemoteCode(false);
+      expect(page.adv()!.values['extra_args'].split('\n')).not.toContain('--trust-remote-code');
+      expect(page.remoteCodeAllowed()).toBe(false);
+    });
+
+    it('cannot be switched on before there is a full commit hash', async () => {
+      hub(null);
+      service['getNodeInsights'].mockResolvedValue(waiting());
+      const root = await create();
+      await settle();
+      const page = fixture.componentInstance;
+
+      expect(approval(root)!.disabled).toBe(true);
+      page.setRemoteCode(true);
+      expect(page.remoteCodeAllowed()).toBe(false);
+
+      page.commitInput.set('abc123');
+      expect(page.canAllowRemoteCode()).toBe(false);
+      page.commitInput.set(COMMIT.toUpperCase());
+      expect(page.canAllowRemoteCode()).toBe(true);
+    });
+
+    it('does not carry a typed commit over to another model', async () => {
+      const OTHER = 'b'.repeat(40);
+      service['getNodeInsights'].mockImplementation(async () =>
+        insights(
+          ['org/a', 'org/b'].map((name) =>
+            insight({
+              model_name: name,
+              row: false,
+              configured: false,
+              model_id: 9,
+              calibration: { status: 'unsupported', reason: 'requires-trust-remote-code', results: [] },
+            }),
+          ),
+        ),
+      );
+      hub(null);
+      await create();
+      await settle();
+      const page = fixture.componentInstance;
+      page.commitInput.set(COMMIT);
+      expect(page.reviewedCommit()).toBe(COMMIT);
+
+      hub({ sha: OTHER });
+      query.next(convertToParamMap({ model: 'org/b' }));
+      await settle();
+      await settle();
+
+      expect(page.commitInput()).toBe('');
+      expect(page.reviewedCommit()).toBe(OTHER);
+    });
+
+    it('is switched off while the worker is offline', async () => {
+      service['getNodeInsights'].mockResolvedValue({ ...waiting(), worker: { online: false, supports_actions: {}, config_revision: 3 } });
+
+      expect(approval(await create())!.disabled).toBe(true);
+    });
+  });
+
+  describe('a newer commit of an approved model', () => {
+    const PINNED = 'a'.repeat(40);
+    const NEWER = 'b'.repeat(40);
+    const approvedConfig = (): NodeConfig => ({
+      ...config,
+      entries: [
+        {
+          ...config.entries[0],
+          overrides: {
+            ...config.entries[0].overrides,
+            extra_args: ['--trust-remote-code', `--revision=${PINNED}`, `--code-revision=${PINNED}`],
+          },
+        },
+      ],
+    });
+    const hub = (sha: string) =>
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ sha }) }));
+    afterEach(() => vi.unstubAllGlobals());
+    beforeEach(() => {
+      service['getRemoteCodeRejection'] = vi.fn().mockResolvedValue({ commit: null });
+      service['rejectRemoteCodeCommit'] = vi.fn().mockResolvedValue({ commit: NEWER });
+    });
+
+    it('offers the newer commit with a link to the changes, and keeps the pinned one until it is approved', async () => {
+      hub(NEWER);
+      service['getNodeConfig'].mockResolvedValue(approvedConfig());
+      const root = await create();
+      await settle();
+
+      expect(root.textContent).toContain('A newer commit of this model is available');
+      const links = Array.from(root.querySelectorAll<HTMLAnchorElement>('.banner--approval a')).map((a) => a.href);
+      expect(links).toContain(`https://huggingface.co/org/a/compare/${PINNED}...${NEWER}`);
+      expect(fixture.componentInstance.editing()).toBe(false);
+    });
+
+    it('pins the newer commit in the draft only when the admin approves it', async () => {
+      hub(NEWER);
+      service['getNodeConfig'].mockResolvedValue(approvedConfig());
+      await create();
+      await settle();
+      const page = fixture.componentInstance;
+
+      page.approveNewerCommit();
+
+      const lines = page.adv()!.values['extra_args'].split('\n');
+      expect(lines).toEqual(expect.arrayContaining(['--trust-remote-code', `--revision=${NEWER}`, `--code-revision=${NEWER}`]));
+      expect(lines).not.toContain(`--revision=${PINNED}`);
+      expect(page.newerCommitPinned()).toBe(true);
+    });
+
+    it('offers to approve or reject the new commit', async () => {
+      hub(NEWER);
+      service['getNodeConfig'].mockResolvedValue(approvedConfig());
+      const root = await create();
+      await settle();
+
+      const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('.banner--approval .approval-row button'));
+      expect(buttons.map((b) => b.textContent!.trim())).toEqual(['Approve new commit', 'Reject new commit']);
+    });
+
+    it('stops offering the commit for good once it is rejected, for every admin', async () => {
+      hub(NEWER);
+      service['getNodeConfig'].mockResolvedValue(approvedConfig());
+      const root = await create();
+      await settle();
+
+      await fixture.componentInstance.rejectNewerCommit();
+      fixture.detectChanges();
+
+      expect(service['rejectRemoteCodeCommit']).toHaveBeenCalledWith('org/a', NEWER);
+      expect(root.textContent).not.toContain('A newer commit of this model is available');
+    });
+
+    it('does not offer a commit that was rejected before', async () => {
+      hub(NEWER);
+      service['getNodeConfig'].mockResolvedValue(approvedConfig());
+      service['getRemoteCodeRejection'].mockResolvedValue({ commit: NEWER });
+      const root = await create();
+      await settle();
+
+      expect(root.textContent).not.toContain('A newer commit of this model is available');
+    });
+
+    it('offers a commit that is newer than the one that was rejected', async () => {
+      hub(NEWER);
+      service['getNodeConfig'].mockResolvedValue(approvedConfig());
+      service['getRemoteCodeRejection'].mockResolvedValue({ commit: 'c'.repeat(40) });
+      const root = await create();
+      await settle();
+
+      expect(root.textContent).toContain('A newer commit of this model is available');
+    });
+
+    it('keeps the banner and says so when the decision cannot be saved', async () => {
+      hub(NEWER);
+      service['getNodeConfig'].mockResolvedValue(approvedConfig());
+      service['rejectRemoteCodeCommit'].mockRejectedValue(new Error('down'));
+      const root = await create();
+      await settle();
+
+      await fixture.componentInstance.rejectNewerCommit();
+      fixture.detectChanges();
+
+      expect(root.textContent).toContain('A newer commit of this model is available');
+      expect(root.textContent).toContain('The decision could not be saved');
+    });
+
+    it('says nothing while the pinned commit is the newest', async () => {
+      hub(PINNED);
+      service['getNodeConfig'].mockResolvedValue(approvedConfig());
+      const root = await create();
+      await settle();
+
+      expect(root.textContent).not.toContain('A newer commit of this model is available');
     });
   });
 
@@ -1408,10 +2136,15 @@ describe('NodeModel', () => {
     };
     const page = (): NodeModel => fixture.componentInstance;
 
-    it('shows placement and engine at once and keeps the rest under All engine settings', async () => {
+    it('shows Extra arguments before Custom settings while All engine settings is closed', async () => {
       const root = await open();
 
-      expect(Array.from(root.querySelectorAll('h3.group')).map((h) => h.textContent!.trim())).toEqual(['Placement', 'Engine']);
+      expect(Array.from(root.querySelectorAll('h3.group')).map((h) => h.textContent!.trim())).toEqual(['Placement', 'Engine', 'Arguments']);
+      const extraArguments = root.querySelector<HTMLTextAreaElement>('#adv-extra_args')!;
+      const customSettings = root.querySelector('h3.subhead')!;
+      expect(extraArguments.compareDocumentPosition(customSettings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(root.querySelector('.all-toggle')?.getAttribute('aria-expanded')).toBe('false');
+      expect(root.textContent).toContain('can mark the calibration of this model as outdated');
       expect(root.querySelector('#adv-dtype')).toBeNull();
 
       Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.includes('All engine settings'))!.click();
@@ -1419,7 +2152,7 @@ describe('NodeModel', () => {
 
       expect(root.querySelector('#adv-dtype')).not.toBeNull();
       expect(Array.from(root.querySelectorAll('h3.group')).map((h) => h.textContent!.trim())).toContain('Memory and precision');
-      expect(root.textContent).toContain('can mark the calibration of this model as outdated');
+      expect(root.querySelectorAll('#adv-extra_args')).toHaveLength(1);
     });
 
     it('points the toggle of All engine settings to the right when closed and down when open', async () => {
@@ -1464,7 +2197,8 @@ describe('NodeModel', () => {
       fixture.detectChanges();
 
       expect(page().isSet('min_context_fraction')).toBe(false);
-      expect(page().advChanges().some((c) => c.includes('Minimum context share'))).toBe(true);
+      expect(page().advChanges().some((c) => c.includes('Minimum context share')),
+      ).toBe(true);
       expect(page().setCount()).toBe(before - 1);
     });
 
@@ -1500,10 +2234,13 @@ describe('NodeModel', () => {
     });
 
     it('shows the recommendation as a banner of the editor and applies it', async () => {
-      const best = { benchmark_id: 7, throughput: 52.3, settings: { tensor_parallel_size: 4, kv_cache_memory_bytes: '2G', max_model_len: 5120 }, recorded_at: null };
+      const best = { benchmark_id: 7, throughput: 52.3, settings: { tensor_parallel_size: 4, kv_cache_memory_bytes: '2G', max_model_len: 5120 }, recorded_at: null,
+      };
       service['getNodeInsights'].mockResolvedValue({
         ...insights([
-          insight({ benchmark: { best_eligible: best, best_observed: best, current: { tensor_parallel_size: 4, max_model_len: 32768 }, eligible_for_comparison: true } }),
+          insight({ benchmark: { best_eligible: best, best_observed: best, current: { tensor_parallel_size: 4, max_model_len: 32768 }, eligible_for_comparison: true,
+            },
+          }),
         ]),
         gpus,
       });
@@ -1537,7 +2274,9 @@ describe('NodeModel', () => {
       const best = { benchmark_id: 7, throughput: 52.3, settings, recorded_at: null };
       service['getNodeInsights'].mockResolvedValue({
         ...insights([
-          insight({ benchmark: { best_eligible: best, best_observed: best, current: { tensor_parallel_size: 4, max_model_len: 32768 }, eligible_for_comparison: true } }),
+          insight({ benchmark: { best_eligible: best, best_observed: best, current: { tensor_parallel_size: 4, max_model_len: 32768 }, eligible_for_comparison: true,
+            },
+          }),
         ]),
         gpus,
       });
@@ -1556,7 +2295,9 @@ describe('NodeModel', () => {
       const best = { benchmark_id: 7, throughput: 52.3, settings: { max_num_seqs: 64, max_num_batched_tokens: 4096 }, recorded_at: null };
       service['getNodeInsights'].mockResolvedValue({
         ...insights([
-          insight({ benchmark: { best_eligible: best, best_observed: best, current: { max_num_seqs: 64, max_num_batched_tokens: 4096 }, eligible_for_comparison: true } }),
+          insight({ benchmark: { best_eligible: best, best_observed: best, current: { max_num_seqs: 64, max_num_batched_tokens: 4096 }, eligible_for_comparison: true,
+            },
+          }),
         ]),
         gpus,
       });
@@ -1582,7 +2323,8 @@ describe('NodeModel', () => {
       expect(button().disabled).toBe(true);
 
       // The dedicated field alone is not enough while another value is in force.
-      page().adv.set({ ...page().adv()!, values: { ...page().adv()!.values, extra_args: '--max-num-seqs=8\n--max-num-batched-tokens=4096' } });
+      page().adv.set({ ...page().adv()!, values: { ...page().adv()!.values, extra_args: '--max-num-seqs=8\n--max-num-batched-tokens=4096' },
+      });
       fixture.detectChanges();
       expect(button().disabled).toBe(false);
     });
@@ -1592,7 +2334,8 @@ describe('NodeModel', () => {
     const side = (root: HTMLElement): string => root.querySelector('[aria-labelledby="cur-title"]')!.textContent!;
 
     it('keeps showing what is stored while values change and shows the new values after a save', async () => {
-      service['getNodeInsights'].mockResolvedValue({ ...insights([insight()]), gpus: [{ index: 0, name: 'A', total_mb: 40960, used_mb: 0 }] });
+      service['getNodeInsights'].mockResolvedValue({ ...insights([insight()]), gpus: [{ index: 0, name: 'A', total_mb: 40960, used_mb: 0 }],
+      });
       const root = await create();
       root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
       fixture.detectChanges();

@@ -1,0 +1,193 @@
+{
+  "routes": {
+    "/capacity": [
+      "GET"
+    ],
+    "/controls": [
+      "GET",
+      "POST"
+    ],
+    "/health": [
+      "GET"
+    ],
+    "/inference-settings": [
+      "GET",
+      "PUT"
+    ],
+    "/instructions": [
+      "GET",
+      "PUT"
+    ],
+    "/models": [
+      "GET"
+    ],
+    "/repositories": [
+      "GET"
+    ],
+    "/security": [
+      "GET"
+    ],
+    "/security/assessments/{assessment_id}/actions": [
+      "POST"
+    ],
+    "/security/assessments/{assessment_id}/events": [
+      "GET"
+    ],
+    "/security/fleet": [
+      "GET"
+    ],
+    "/security/fleet/assessments/{assessment_id}/answers": [
+      "POST"
+    ],
+    "/security/fleet/assessments/{assessment_id}/events": [
+      "GET"
+    ],
+    "/security/fleet/assessments/{assessment_id}/override": [
+      "POST",
+      "DELETE"
+    ],
+    "/security/fleet/hosts/{key}": [
+      "GET"
+    ],
+    "/security/fleet/notes": [
+      "GET",
+      "POST"
+    ],
+    "/security/fleet/notes/{note_id}": [
+      "PUT",
+      "DELETE"
+    ],
+    "/security/fleet/summary": [
+      "GET"
+    ],
+    "/security/incidents": [
+      "POST"
+    ],
+    "/security/inventory": [
+      "POST"
+    ],
+    "/security/repositories": [
+      "POST"
+    ],
+    "/security/scans/trivy": [
+      "POST"
+    ],
+    "/sessions": [
+      "GET",
+      "POST"
+    ],
+    "/sessions/{session_id}": [
+      "GET"
+    ],
+    "/sessions/{session_id}/cancel": [
+      "POST"
+    ],
+    "/sessions/{session_id}/events": [
+      "GET"
+    ],
+    "/sessions/{session_id}/messages": [
+      "GET"
+    ],
+    "/sessions/{session_id}/pull-request": [
+      "GET"
+    ],
+    "/sessions/{session_id}/queue": [
+      "POST"
+    ],
+    "/sessions/{session_id}/retry": [
+      "POST"
+    ],
+    "/sessions/{session_id}/screenshots/{name}": [
+      "GET"
+    ],
+    "/sessions/{session_id}/stream": [
+      "GET"
+    ],
+    "/triggers": [
+      "GET"
+    ],
+    "/worker/v1/capacity/snapshot": [
+      "POST"
+    ],
+    "/worker/v1/heartbeat": [
+      "POST"
+    ],
+    "/worker/v1/model/cancel": [
+      "POST"
+    ],
+    "/worker/v1/model/{mode}/v1/{path}": [
+      "GET",
+      "HEAD",
+      "POST",
+      "PUT",
+      "PATCH",
+      "DELETE",
+      "OPTIONS"
+    ],
+    "/worker/v1/replies/{key}": [
+      "POST"
+    ],
+    "/worker/v1/store/{operation}": [
+      "POST"
+    ],
+    "/worker/v1/volumes/pending": [
+      "POST"
+    ],
+    "/worker/v1/volumes/{key}/removed": [
+      "POST"
+    ],
+    "/workspace-storage": [
+      "GET"
+    ],
+    "/workspaces": [
+      "GET",
+      "POST"
+    ],
+    "/workspaces/{workspace_id}": [
+      "DELETE"
+    ]
+  },
+  "rpc": [
+    "abandon_reply",
+    "add_event",
+    "agent_key_id",
+    "analysis_checkout_key",
+    "archive_workspace",
+    "assigned_pin_permitted",
+    "attempts_for_trigger",
+    "claim_session",
+    "clear_agent_inference_client_tag",
+    "disposable_workspaces",
+    "egress_grant",
+    "fleet_configuration_key",
+    "get_controls",
+    "get_instructions",
+    "get_session",
+    "get_workspace",
+    "has_waiting_remote_sessions",
+    "last_session_branch",
+    "mark_analysis_failed",
+    "next_queued_session",
+    "published_checkout_fork",
+    "reachable_deployments",
+    "record_memory_peaks",
+    "record_reply_attempt",
+    "record_session_activity",
+    "rename_workspace",
+    "reserved_memory_mb",
+    "retry_session",
+    "sandbox_permissions",
+    "session_is_starting",
+    "session_memory_mb",
+    "sessions_awaiting_checks",
+    "sessions_in_status",
+    "sessions_owing_a_replacement",
+    "sessions_owing_a_reply",
+    "set_agent_inference_grant",
+    "set_workspace_base_branch",
+    "submit_analysis",
+    "transition_session",
+    "update_session",
+    "update_session_usage"
+  ]
+}

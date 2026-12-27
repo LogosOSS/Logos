@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"logos.local/gateway/billingcounts"
 	"net/http"
 	"strings"
 	"sync"
@@ -260,7 +261,17 @@ var drainElapsed = errors.New("stream usage drain time elapsed")
 var usageDrained = errors.New("provider usage drain complete")
 var clientGone = errors.New("client disconnected")
 
+// relayLogged marks a cloud relay failure that cloud() has already logged
+// with its own diagnosis, so the shared failure log does not repeat it. Its
+// Error string never surfaces the wrapped transport error, which can name
+// the provider endpoint.
+type relayLogged struct{ error }
+
+func (e relayLogged) Error() string { return "relay failure logged" }
+func (e relayLogged) Unwrap() error { return e.error }
+
 func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d deployment, body []byte, start time.Time, requestedStream bool) error {
+	selected, body := g.prepareSelectedEffort(r, &k, d, body)
 	id, err := g.reserve(r.Context(), k, d, start)
 	if err != nil {
 		f := &admissionFailure{status: 500, message: "Gateway error: reservation failed", cause: err}
@@ -351,15 +362,31 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 		}
 	}
 	t.call = time.Now()
-	res, err := g.client.Do(req)
+	res, denied, err := g.sendSelected(client, req, selected, &c)
+	if denied != nil {
+		t.end = time.Now()
+		failure = denied.message
+		reject(w, failure, denied.status)
+		return nil
+	}
 	if err != nil {
 		if outcome, ok := transportOutcome(ctx, err); ok {
 			g.cloudHealth.record(d.provider, d.providerName, outcome, true, time.Now())
 		}
 		t.end = time.Now()
 		failure = "upstream unavailable"
+		if cause := context.Cause(ctx); cause != nil && (errors.Is(cause, clientGone) || errors.Is(cause, drainElapsed)) {
+			// The downstream client ended the request first, so the provider
+			// call was cancelled rather than failed. The drain cause also
+			// follows a disconnect: it waits out a silent provider stream
+			// before giving up.
+			failure = "client disconnected before provider response"
+			log.Printf("cloud forward failed (provider %d, %s): %v after %s", d.provider, operation, cause, t.end.Sub(t.call).Round(time.Millisecond))
+		} else {
+			log.Printf("cloud forward failed (provider %d, %s): %s (%T)", d.provider, operation, transportErrorClass(err), err)
+		}
 		reject(w, failure, http.StatusInternalServerError)
-		return err
+		return relayLogged{err}
 	}
 	defer res.Body.Close()
 	t.end = time.Now()
@@ -394,7 +421,7 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 			reject(w, failure, http.StatusBadGateway)
 			return errors.New(failure)
 		}
-		rendered, media, renderErr := renderTranscript(raw, d.transcriptFormat)
+		rendered, media, renderErr := billingcounts.RenderTranscript(raw, d.transcriptFormat)
 		if renderErr != nil {
 			failure = "Invalid verbose transcription response"
 			reject(w, failure, http.StatusBadGateway)
@@ -499,8 +526,16 @@ func (g *Gateway) relayJSON(ctx context.Context, w http.ResponseWriter, d deploy
 		return readErr
 	}
 	if !withinLimit && !translated(d.dialect) {
-		_, err := io.Copy(w, rd)
-		return err
+		projection := new(billingJSONProjection)
+		_, _ = projection.Write(body)
+		if _, err := io.Copy(io.MultiWriter(w, projection), rd); err != nil {
+			return err
+		}
+		if projected := projection.projected(); len(projected) > 0 {
+			// The response is already on the wire. Skip price enrichment and
+			// let settlement price the reported usage or apply its usual fallback.
+			new(Gateway).observe(ctx, d, c, projected, t, rd.first)
+		}
 	}
 	return nil
 }

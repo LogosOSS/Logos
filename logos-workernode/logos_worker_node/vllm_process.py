@@ -26,7 +26,6 @@ import re
 import shutil
 import signal
 import stat
-import subprocess
 import sys
 import time
 import urllib.parse
@@ -38,11 +37,11 @@ from typing import Any, AsyncIterator, Callable, ClassVar
 
 import httpx
 
+from logos_worker_node import vllm_launch
 from logos_worker_node.model_express_evidence import PeerLoadEvidence
 from logos_worker_node.model_profiles import ModelProfileRegistry, reconfigured_vram_mb
 from logos_worker_node.models import (
     _DEFAULT_LANE_CONTEXT_LENGTH,
-    HF_REDUNDANT_WEIGHT_PATTERNS,
     LaneConfig,
     ProcessState,
     ProcessStatus,
@@ -67,8 +66,10 @@ from logos_worker_node.vllm_compat import (
     _VLLM_METRIC_PROMPT_TOKENS_TOTAL,
     _VLLM_METRIC_QUEUE_WAITING,
     _VLLM_METRIC_REQUESTS_RUNNING,
+    _VLLM_METRIC_SPEC_ACCEPTED_PER_POS,
     _VLLM_METRIC_SPEC_ACCEPTED_TOKENS,
     _VLLM_METRIC_SPEC_DRAFT_TOKENS,
+    _VLLM_METRIC_SPEC_DRAFTS,
     _VLLM_METRIC_TPOT_BUCKET,
     _VLLM_METRIC_TPOT_COUNT,
     _VLLM_METRIC_TPOT_SUM,
@@ -185,226 +186,6 @@ def effective_gmu(
         profile=profile,
         kv_cache_per_gpu_mb=kv_cache_per_gpu_mb,
     ).value_for_admission
-
-
-MODEL_PATH_PLACEHOLDER = "{model_path}"
-
-
-_ADAPTER_CONFIG_NAME = "adapter_config.json"
-_ADAPTER_WEIGHT_NAMES = ("adapter_model.safetensors", "adapter_model.bin")
-
-
-def resolve_model_snapshot(
-    model: str,
-    hf_home: str | None,
-    *,
-    token: str | None = None,
-    revision: str | None = None,
-    local_files_only: bool | None = None,
-    allow_patterns: list[str] | None = None,
-) -> str:
-    """Local snapshot directory of a Hugging Face model, downloading it when missing.
-
-    A local directory is returned unchanged. ``token`` is the effective lane
-    ``HF_TOKEN`` (worker env plus ``vllm_config.env_overrides``); when omitted,
-    the worker process environment is used. ``revision`` is the pin vLLM loads
-    via ``--revision``, when present.
-
-    ``local_files_only`` defaults to try the cache first, then download. Pass
-    ``False`` to force a network fetch (e.g. when a cached snapshot is only a
-    partial tree and referenced adapter files are still missing).
-    ``allow_patterns`` narrows a forced download to specific files under the
-    snapshot (for example a LoRA adapter directory).
-    """
-    if Path(model).is_dir():
-        return str(Path(model).resolve())
-    from huggingface_hub import snapshot_download
-
-    cache_dir = os.path.join(hf_home, "hub") if hf_home else None
-    effective_token = token if token is not None else (os.environ.get("HF_TOKEN") or None)
-    kwargs: dict[str, Any] = {
-        "repo_id": model,
-        "cache_dir": cache_dir,
-        "token": effective_token,
-        "ignore_patterns": HF_REDUNDANT_WEIGHT_PATTERNS,
-    }
-    if revision:
-        kwargs["revision"] = revision
-    if allow_patterns:
-        kwargs["allow_patterns"] = allow_patterns
-    if local_files_only is False:
-        return snapshot_download(**kwargs)
-    try:
-        return snapshot_download(**kwargs, local_files_only=True)
-    except Exception:
-        return snapshot_download(**kwargs)
-
-
-def _placeholder_rel_suffix(arg: str, start: int) -> tuple[str, int]:
-    """Return the path suffix after ``{model_path}`` at ``start``, and the next search index."""
-    pos = arg.find(MODEL_PATH_PLACEHOLDER, start)
-    if pos < 0:
-        return "", -1
-    after = arg[pos + len(MODEL_PATH_PLACEHOLDER) :]
-    rel = ""
-    for ch in after:
-        if ch in " \t,;=":
-            break
-        rel += ch
-    return rel, pos + len(MODEL_PATH_PLACEHOLDER)
-
-
-def _placeholder_targets(cmd: list[str], snapshot: str) -> list[Path]:
-    """Paths under the snapshot that ``{model_path}`` expansions must resolve to.
-
-    For ``jev-decision={model_path}/adapter_vllm`` the target is
-    ``<snapshot>/adapter_vllm``. A bare ``{model_path}`` is the snapshot root
-    that ``snapshot_download`` already returned, so it is not listed. Trailing
-    path characters stop at whitespace or ``,;=``.
-    """
-    targets: list[Path] = []
-    for arg in cmd:
-        start = 0
-        while True:
-            rel, start = _placeholder_rel_suffix(arg, start)
-            if start < 0:
-                break
-            if rel:
-                targets.append(Path(f"{snapshot}{rel}") if rel.startswith("/") else Path(snapshot) / rel)
-    return targets
-
-
-def _lora_module_targets(cmd: list[str], snapshot: str) -> set[Path]:
-    """``{model_path}`` expansions that are values of ``--lora-modules``."""
-    targets: set[Path] = set()
-    pending_value = False
-    for arg in cmd:
-        scan = arg
-        if pending_value:
-            pending_value = False
-        elif arg == "--lora-modules":
-            pending_value = True
-            continue
-        elif arg.startswith("--lora-modules="):
-            scan = arg.split("=", 1)[1]
-        else:
-            continue
-        start = 0
-        while True:
-            rel, start = _placeholder_rel_suffix(scan, start)
-            if start < 0:
-                break
-            if rel:
-                targets.add(Path(f"{snapshot}{rel}") if rel.startswith("/") else Path(snapshot) / rel)
-    return targets
-
-
-def _is_lora_adapter_target(path: Path, *, used_as_lora_module: bool) -> bool:
-    """True when ``path`` is (or should be) a LoRA adapter directory."""
-    if used_as_lora_module:
-        return True
-    return (path / _ADAPTER_CONFIG_NAME).is_file()
-
-
-def _adapter_is_complete(path: Path) -> bool:
-    """True when ``path`` has ``adapter_config.json`` and supported adapter weights."""
-    if not path.is_dir():
-        return False
-    if not (path / _ADAPTER_CONFIG_NAME).is_file():
-        return False
-    return any((path / name).is_file() for name in _ADAPTER_WEIGHT_NAMES)
-
-
-def _placeholder_target_ready(path: Path, *, used_as_lora_module: bool) -> bool:
-    """Existence check; LoRA adapter dirs also need config + weights."""
-    if _is_lora_adapter_target(path, used_as_lora_module=used_as_lora_module):
-        return _adapter_is_complete(path)
-    return path.exists()
-
-
-def _adapter_allow_patterns(cmd: list[str], snapshot: str, incomplete: list[Path]) -> list[str] | None:
-    """Narrow a forced download to incomplete LoRA adapter dirs when that is sufficient."""
-    if not incomplete:
-        return None
-    snapshot_path = Path(snapshot)
-    lora_targets = _lora_module_targets(cmd, snapshot)
-    patterns: list[str] = []
-    for path in incomplete:
-        if not _is_lora_adapter_target(path, used_as_lora_module=path in lora_targets):
-            return None
-        try:
-            rel = path.relative_to(snapshot_path).as_posix()
-        except ValueError:
-            return None
-        patterns.append(f"{rel}/**")
-        patterns.append(rel)
-    return patterns or None
-
-
-def _incomplete_placeholder_targets(cmd: list[str], snapshot: str) -> list[Path]:
-    lora_targets = _lora_module_targets(cmd, snapshot)
-    return [
-        path
-        for path in _placeholder_targets(cmd, snapshot)
-        if not _placeholder_target_ready(path, used_as_lora_module=path in lora_targets)
-    ]
-
-
-def _adapter_missing_detail(path: Path) -> str:
-    missing: list[str] = []
-    if not (path / _ADAPTER_CONFIG_NAME).is_file():
-        missing.append(_ADAPTER_CONFIG_NAME)
-    if not any((path / name).is_file() for name in _ADAPTER_WEIGHT_NAMES):
-        missing.append(" or ".join(_ADAPTER_WEIGHT_NAMES))
-    return ", ".join(missing) if missing else "required adapter files"
-
-
-def expand_model_path(
-    cmd: list[str],
-    model: str,
-    hf_home: str | None,
-    token: str | None = None,
-) -> list[str]:
-    """Replace ``{model_path}`` in vLLM arguments with the model's local snapshot directory.
-
-    Lets per-model ``extra_args`` reference files shipped inside the checkpoint,
-    e.g. ``--lora-modules jev-decision={model_path}/adapter_vllm``.
-    ``token`` is the effective lane ``HF_TOKEN`` after ``_build_env``.
-
-    A cached HF snapshot can be only a partial tree (for example a metadata
-    lookup that wrote ``config.json`` alone, or an adapter directory without
-    weights). Before the expanded command is accepted, every path that
-    ``{model_path}`` points at must exist; LoRA adapter targets must also
-    include ``adapter_config.json`` and ``adapter_model.safetensors`` or
-    ``adapter_model.bin``. Missing files are downloaded at the requested
-    revision.
-    """
-    if not any(MODEL_PATH_PLACEHOLDER in arg for arg in cmd):
-        return cmd
-    from logos_worker_node.calibration import extract_revision_arg
-
-    revision = extract_revision_arg(cmd)
-    snapshot = resolve_model_snapshot(model, hf_home, token=token, revision=revision)
-    if not Path(model).is_dir():
-        incomplete = _incomplete_placeholder_targets(cmd, snapshot)
-        if incomplete:
-            allow_patterns = _adapter_allow_patterns(cmd, snapshot, incomplete)
-            snapshot = resolve_model_snapshot(
-                model,
-                hf_home,
-                token=token,
-                revision=revision,
-                local_files_only=False,
-                allow_patterns=allow_patterns,
-            )
-            still_missing = _incomplete_placeholder_targets(cmd, snapshot)
-            if still_missing:
-                details = "; ".join(f"{path}: missing {_adapter_missing_detail(path)}" for path in still_missing)
-                raise FileNotFoundError(
-                    f"Hugging Face snapshot for {model!r} is still missing files required by "
-                    f"{{model_path}} expansions after download ({details})"
-                )
-    return [arg.replace(MODEL_PATH_PLACEHOLDER, snapshot) for arg in cmd]
 
 
 def _env_ready_timeout() -> int:
@@ -565,117 +346,6 @@ def _speculative_decoding_requested(vc: Any) -> bool:
     return any(str(a).startswith("--speculative-config") for a in (getattr(vc, "extra_args", None) or []))
 
 
-ATTENTION_BACKEND_FLAG = "--attention-config.backend"
-
-# nvidia-smi compute capabilities of this node, e.g. "7.5" or "7.5;8.6".
-# None = not probed yet, "" = probed and no GPU found.
-_cached_cuda_arch: str | None = None
-
-
-def detect_cuda_arch() -> str | None:
-    """Return the node's GPU compute capabilities via nvidia-smi, cached per process."""
-    global _cached_cuda_arch
-    if _cached_cuda_arch is not None:
-        return _cached_cuda_arch or None
-    try:
-        result = subprocess.run(
-            ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        if result.returncode == 0:
-            caps = {line.strip() for line in result.stdout.strip().splitlines() if line.strip()}
-            if caps:
-                _cached_cuda_arch = ";".join(sorted(caps))
-                return _cached_cuda_arch
-    except Exception:
-        pass
-    _cached_cuda_arch = ""
-    return None
-
-
-def auto_attention_backend(cuda_arch: str | None) -> str:
-    """Attention backend for a node without an explicit override.
-
-    Returns TRITON_ATTN when every GPU is pre-Ampere (compute < 8.0), where
-    FlashInfer JIT crashes the driver. Returns "" otherwise (mixed nodes, Ampere+
-    or unknown) so vLLM picks its own default.
-    """
-    if not cuda_arch:
-        return ""
-    try:
-        caps = [float(c) for c in cuda_arch.split(";") if c.strip()]
-    except ValueError:
-        return ""
-    if caps and max(caps) < 8.0:
-        return "TRITON_ATTN"
-    return ""
-
-
-def reset_cuda_arch_cache() -> None:
-    """Forget the detected compute capabilities, so the next call probes again."""
-    global _cached_cuda_arch
-    _cached_cuda_arch = None
-
-
-_BACKEND_FLAGS = ("--attention-backend", f"{ATTENTION_BACKEND_FLAG}", "-ac.backend")
-_ATTENTION_CONFIG_FLAGS = ("--attention-config", "-ac")
-
-
-def _config_value_sets_backend(value: str) -> bool:
-    """True when an ``--attention-config`` value (JSON or ``key=value``) names a backend."""
-    try:
-        parsed = json.loads(value)
-    except ValueError:
-        return re.search(r"(^|[,\s])backend\s*=", value) is not None
-    return isinstance(parsed, dict) and "backend" in parsed
-
-
-def extra_args_set_attention_backend(extra_args: list[str] | None) -> bool:
-    """True when raw vLLM args already choose the attention backend.
-
-    Other attention settings, such as ``--attention-config.flash_attn_version``,
-    leave the backend choice open.
-    """
-    args = [str(arg) for arg in (extra_args or [])]
-    for index, arg in enumerate(args):
-        name, has_value, inline = arg.partition("=")
-        if name in _BACKEND_FLAGS:
-            return True
-        if name in _ATTENTION_CONFIG_FLAGS:
-            value = inline if has_value else (args[index + 1] if index + 1 < len(args) else "")
-            if _config_value_sets_backend(value):
-                return True
-    return False
-
-
-def resolve_attention_backend(
-    explicit_backend: str,
-    extra_args: list[str] | None,
-    auto_backend: Callable[[], str],
-) -> str:
-    """The backend Logos passes as ``--attention-config.backend``, or "" for none.
-
-    An explicit ``attention_backend`` wins, otherwise ``auto_backend`` decides.
-    Nothing is passed when ``extra_args`` already set the backend, so the
-    command carries a single choice and the operator's raw flag is the one used.
-    """
-    if extra_args_set_attention_backend(extra_args):
-        return ""
-    return str(explicit_backend or "").strip() or auto_backend()
-
-
-def attention_backend_args(
-    explicit_backend: str,
-    extra_args: list[str] | None,
-    auto_backend: Callable[[], str],
-) -> list[str]:
-    """The ``--attention-config.backend`` arguments a lane (or its probe) runs with."""
-    backend = resolve_attention_backend(explicit_backend, extra_args, auto_backend)
-    return [ATTENTION_BACKEND_FLAG, backend] if backend else []
-
-
 def _process_group_has_live_member(pgid: int, proc: Path = Path("/proc")) -> bool:
     """Whether a process group still has a member that is not a zombie.
 
@@ -792,7 +462,7 @@ class VllmProcessHandle:
         from logos_worker_node.metal import is_metal_backend
         from logos_worker_node.model_express import eligible_environment, matches_pinned_revision
 
-        flags = [*vc.extra_args, *engine.global_extra_args]
+        flags = [*engine.global_extra_args, *vc.extra_args]
         devices = lane.gpu_devices or self._global_config.gpu_devices
         if (
             is_metal_backend()
@@ -987,14 +657,14 @@ class VllmProcessHandle:
         self._require_c_compiler()
         self._require_nvcc(lane_config)
         env = self._build_env(lane_config)
-        if any(MODEL_PATH_PLACEHOLDER in arg for arg in cmd):
+        if any(vllm_launch.MODEL_PATH_PLACEHOLDER in arg for arg in cmd):
             hf_home = env.get("HF_HOME") or os.environ.get("HF_HOME")
             # Pass the lane's effective HF_TOKEN (incl. vc.env_overrides), not
             # only the worker process env — gated snapshots otherwise fail
             # here while the vLLM child would have received the token.
             hf_token = env.get("HF_TOKEN")
             cmd = await asyncio.get_running_loop().run_in_executor(
-                None, expand_model_path, cmd, lane_config.model, hf_home, hf_token
+                None, vllm_launch.expand_model_path, cmd, lane_config.model, hf_home, hf_token
             )
 
         logger.info(
@@ -1828,6 +1498,7 @@ class VllmProcessHandle:
             "mtp_acceptance_rate": None,
             "mtp_draft_tokens_total": None,
             "mtp_accepted_tokens_total": None,
+            "mtp_acceptance_rate_per_position": None,
             "prompt_tokens_total": None,
             "generation_tokens_total": None,
             "ttft_histogram": {},
@@ -1846,6 +1517,8 @@ class VllmProcessHandle:
             _prefix_hits: float = 0.0
             _spec_draft_tokens_total: float = 0.0
             _spec_accepted_tokens_total: float = 0.0
+            _spec_drafts_total: float = 0.0
+            _spec_accepted_per_pos: dict[int, float] = {}
             _ttft_sum: float = self._prev_ttft_sum
             _ttft_count: float = self._prev_ttft_count
             _tpot_sum: float = self._prev_tpot_sum
@@ -1882,6 +1555,13 @@ class VllmProcessHandle:
                     # vLLM speculative decoding (e.g. MTP draft heads):
                     # cumulative tokens proposed by the draft model.
                     _spec_draft_tokens_total += value
+                elif metric_name.endswith(_VLLM_METRIC_SPEC_DRAFTS):
+                    _spec_drafts_total += value
+                elif metric_name.endswith(_VLLM_METRIC_SPEC_ACCEPTED_PER_POS):
+                    position = name.split('position="', 1)[1].split('"', 1)[0] if 'position="' in name else ""
+                    if position.isdigit():
+                        pos = int(position)
+                        _spec_accepted_per_pos[pos] = _spec_accepted_per_pos.get(pos, 0.0) + value
                 elif metric_name.endswith(_VLLM_METRIC_SPEC_ACCEPTED_TOKENS):
                     # Cumulative draft tokens accepted by the target model.
                     # Only present when --speculative-config is active.
@@ -1929,6 +1609,14 @@ class VllmProcessHandle:
                 # token-weighted aggregation in the orchestrator).
                 metrics["mtp_draft_tokens_total"] = _spec_draft_tokens_total
                 metrics["mtp_accepted_tokens_total"] = _spec_accepted_tokens_total
+            # Acceptance per draft position: how often the 1st, 2nd, ... draft
+            # token is accepted. A low last position means a shorter draft
+            # would waste less work.
+            if _spec_drafts_total > 0 and _spec_accepted_per_pos:
+                metrics["mtp_acceptance_rate_per_position"] = [
+                    _spec_accepted_per_pos.get(i, 0.0) / _spec_drafts_total
+                    for i in range(max(_spec_accepted_per_pos) + 1)
+                ]
             # Compute genuine prefill duration as TTFT − TPOT.
             # Both require positive deltas; a negative delta means the vLLM process
             # restarted and counters reset — skip that poll to avoid wrong estimates.
@@ -2214,7 +1902,8 @@ class VllmProcessHandle:
         cache_root = self._resolve_persistent_cache_root(self._global_config)
         if not cache_root:
             return
-        target = sc.sharded_checkpoint_dir(cache_root, lane_config.model, tp)
+        revision, code_revision = sc.revisions_from_args(vc.extra_args)
+        target = sc.sharded_checkpoint_dir(cache_root, lane_config.model, tp, revision, code_revision)
         if sc.is_sharded_checkpoint_ready(target):
             self._sharded_model_dir = str(target)
             logger.info(
@@ -2271,7 +1960,9 @@ class VllmProcessHandle:
                 gpu_devices=gpu_devices,
                 dtype=vc.dtype,
                 quantization=vc.quantization,
-                trust_remote_code=("--trust-remote-code" in (vc.extra_args or [])),
+                trust_remote_code=sc.allows_remote_code(vc.extra_args),
+                revision=revision,
+                code_revision=code_revision,
                 nccl_p2p_available=ec.nccl_p2p_available,
                 max_file_size_bytes=int(
                     getattr(ec, "sharded_checkpoint_max_file_size_bytes", sc.DEFAULT_MAX_FILE_SIZE_BYTES)
@@ -2381,7 +2072,7 @@ class VllmProcessHandle:
         # Attention backend: explicit config wins, otherwise auto-detect.
         # FlashInfer JIT crashes drivers on pre-Ampere (compute < 8.0).
         cmd.extend(
-            attention_backend_args(
+            vllm_launch.attention_backend_args(
                 vc.attention_backend,
                 [*self._vllm_engine_config.global_extra_args, *vc.extra_args],
                 self._auto_attention_backend,
@@ -2486,11 +2177,11 @@ class VllmProcessHandle:
 
     def _auto_attention_backend(self) -> str:
         """Auto-select the attention backend from this node's GPU compute capability."""
-        return auto_attention_backend(self._detect_cuda_arch())
+        return vllm_launch.auto_attention_backend(self._detect_cuda_arch())
 
     def _detect_cuda_arch(self) -> str | None:
-        """GPU compute capabilities of this node (see ``detect_cuda_arch``)."""
-        return detect_cuda_arch()
+        """GPU compute capabilities of this node (see ``vllm_launch.detect_cuda_arch``)."""
+        return vllm_launch.detect_cuda_arch()
 
     def _resolve_vllm_binary(self, configured_binary: str) -> list[str]:
         """Resolve the vLLM CLI executable with actionable fallback order.
@@ -3123,7 +2814,7 @@ class VllmProcessHandle:
         """Keep the useful exception before generic engine shutdown messages bury it."""
         causes = []
         for line in self._recent_logs:
-            match = re.search(r"(?:[\w.]*Error|[\w.]*Exception):\s*.+|Reason:\s*.+", line)
+            match = re.search(r"(?<![\w.])[\w.]*(?:Error|Exception):.+|Reason:.+", line)
             if match and not any(
                 text in match.group(0).lower()
                 for text in (

@@ -65,7 +65,7 @@ func cloudOperation(path, method string) string {
 func listingOrWarmup(path, method string) bool {
 	n := normalizedPath(path)
 	if method == http.MethodGet {
-		return n == "/v1/models" || strings.HasPrefix(n, "/v1/models/")
+		return n == "/v1/models" || n == "/v1/model/info" || strings.HasPrefix(n, "/v1/models/")
 	}
 	return method == http.MethodPost && strings.HasPrefix(n, "/v1/models/") && strings.HasSuffix(n, "/warmup") && len(n) > len("/v1/models//warmup")
 }

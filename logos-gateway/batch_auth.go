@@ -3,11 +3,7 @@ package main
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,13 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-)
 
-type batchToken struct {
-	Key     int    `json:"kid"`
-	Expires int64  `json:"exp"`
-	Nonce   string `json:"nonce"`
-}
+	"logos.local/gateway/credentials"
+)
 
 func batchSetting(name string, fallback int) int {
 	n, err := strconv.Atoi(os.Getenv(name))
@@ -32,26 +24,17 @@ func batchSetting(name string, fallback int) int {
 	return n
 }
 
-func signBatchToken(payload, secret string) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(payload))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-}
-
-func verifyBatchToken(token, secret string, now time.Time) (int, bool) {
-	if !strings.HasPrefix(token, "bc1.") || len(token) > 2048 || secret == "" {
-		return 0, false
+func (g *Gateway) checkBatchSubmission(ctx context.Context, key int) error {
+	var can bool
+	err := g.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM api_keys ak JOIN users u ON u.id=ak.user_id WHERE ak.id=$1 AND ak.is_active
+ AND ak.internal_service IS NULL AND ak.key_type='developer' AND u.is_active AND u.role IN ('app_admin','logos_admin'))`, key).Scan(&can)
+	if err != nil {
+		return err
 	}
-	payload, sig, ok := strings.Cut(token[4:], ".")
-	if !ok || !hmac.Equal([]byte(sig), []byte(signBatchToken(payload, secret))) {
-		return 0, false
+	if !can {
+		return batchFail(403, "batch_admin_required", "App Admin access required to create a batch")
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(payload)
-	var c batchToken
-	if err != nil || json.Unmarshal(raw, &c) != nil || c.Key <= 0 || !now.Before(time.Unix(c.Expires, 0)) {
-		return 0, false
-	}
-	return c.Key, true
+	return nil
 }
 
 func (g *Gateway) issueBatchCredential(w http.ResponseWriter, r *http.Request) {
@@ -87,27 +70,21 @@ func (g *Gateway) issueBatchCredential(w http.ResponseWriter, r *http.Request) {
 		reject(w, "No such active API key", 404)
 		return
 	}
-	var nonce [8]byte
-	if _, err = rand.Read(nonce[:]); err != nil {
-		reject(w, "Cannot issue credential", 500)
-		return
-	}
 	ttl := batchSetting("LOGOS_BATCH_CREDENTIAL_TTL_S", 300)
-	bytes, err := json.Marshal(batchToken{rec.ID, time.Now().Unix() + int64(ttl), hex.EncodeToString(nonce[:])})
+	credential, err := credentials.IssueBatch(rec.ID, secret, time.Now(), time.Duration(ttl)*time.Second)
 	if err != nil {
 		reject(w, "Cannot issue credential", 500)
 		return
 	}
-	payload := base64.RawURLEncoding.EncodeToString(bytes)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"credential": "bc1." + payload + "." + signBatchToken(payload, secret), "expires_in": ttl})
+	_ = json.NewEncoder(w).Encode(map[string]any{"credential": credential, "expires_in": ttl})
 }
 
 func (g *Gateway) batchCredentialAuth(ctx context.Context, credential string) (gatewayKey, admissionPolicy, error) {
 	var k gatewayKey
 	var p admissionPolicy
-	id, ok := verifyBatchToken(credential, os.Getenv("LOGOS_INTERNAL_SECRET"), time.Now())
+	id, ok := credentials.VerifyBatch(credential, os.Getenv("LOGOS_INTERNAL_SECRET"), time.Now())
 	if !ok {
 		return k, p, sql.ErrNoRows
 	}

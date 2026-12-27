@@ -26,6 +26,7 @@ from harness.benchmark_topology import (
     BENCHMARK_TRAFFIC_PATTERNS,
 )
 from harness.clients.admin import AdminClient
+from harness.gpusim.aisim import AISIM_VERSION
 from harness.gpusim.performance import DEFAULT_PROFILE, load_timing_profile
 from harness.sim_report import git_head_sha
 from harness.stack import compose
@@ -181,7 +182,7 @@ def summarize(results: list[dict], events: list[dict]) -> dict[str, Any]:
     live_models = {
         e["model"]
         for e in events
-        if e["event"] == "aisim_ready" and e.get("engine") == "aisim-core" and e.get("version") == "0.14.0"
+        if e["event"] == "aisim_ready" and e.get("engine") == "aisim-core" and e.get("version") == AISIM_VERSION
     }
     summary["models_without_aisim"] = sorted(scheduled_models - live_models)
     memory = [d for event in events for d in event.get("memory", [])]
@@ -230,7 +231,7 @@ def write_outputs(path: Path, payload: dict) -> None:
     lines = [
         "# Synthetic residency performance",
         "",
-        "The Logos orchestrator and workers drive AISim's vLLM scheduler (aisim-core 0.14.0).",
+        f"The Logos orchestrator and workers drive AISim's vLLM scheduler (aisim-core {AISIM_VERSION}).",
         "No GPU performance or energy claim. Latencies below are wall seconds multiplied by the time factor.",
         f"The `{payload['timing_profile']}` calibration profile runs at a {payload['time_factor']}x time factor.",
         "",
@@ -335,7 +336,7 @@ def _run(args: argparse.Namespace, binary: Path) -> int:
         "source_sha": git_head_sha(),
         "engine": {
             "name": "aisim-core",
-            "version": "0.14.0",
+            "version": AISIM_VERSION,
             "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         },
         "time_factor": args.time_factor,

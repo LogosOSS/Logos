@@ -43,6 +43,9 @@ async def test_only_matching_pinned_operator_model_can_probe_runtime(monkeypatch
     overridden.vllm_config.env_overrides = {"CUDA_VISIBLE_DEVICES": "1"}
     assert await handle._resolve_peer_loader(overridden) is None
     assert await handle._resolve_peer_loader(lane("--revision", REVISION, "--hf-overrides", "{}")) is None
+    handle._vllm_engine_config.global_extra_args = [REVISION]
+    assert await handle._resolve_peer_loader(lane("--revision")) is None
+    handle._vllm_engine_config.global_extra_args = []
     assert await handle._resolve_peer_loader(lane("--revision", REVISION)) == {"MX_MODEL_REVISION": REVISION}
     check.assert_called_once()
     assert check.call_args.kwargs["lane_port"] == 11436
@@ -82,6 +85,36 @@ async def test_failed_peer_attempt_is_quiesced_before_regular_lane_start(monkeyp
         assert handle.startup_loader is None
     quiesce.assert_awaited_once_with(4321)
     assert handle.model_express_peer_verified is None
+
+
+@pytest.mark.asyncio
+async def test_native_retry_retains_the_pinned_command_and_media_policy(monkeypatch, tmp_path):
+    handle = serving_handle(tmp_path)
+    handle._vllm_engine_config.allowed_media_domains = ["media.example"]
+    monkeypatch.setattr("logos_worker_node.metal.is_metal_backend", lambda: False)
+    monkeypatch.setattr("logos_worker_node.model_express.eligible_environment", lambda *a, **kw: {"UCX_TLS": "rc"})
+    monkeypatch.setenv("UCX_TLS", "tcp")
+    monkeypatch.setattr(handle, "_resolve_vllm_binary", lambda binary: ["vllm"])
+    monkeypatch.setattr(handle, "_require_c_compiler", lambda: None)
+    monkeypatch.setattr(handle, "_require_nvcc", lambda config: None)
+    monkeypatch.setattr(handle, "_detect_cuda_arch", lambda: "9.0")
+    monkeypatch.setattr(handle, "_discover_child_pids", AsyncMock(return_value=set()))
+    monkeypatch.setattr(handle, "_release_failed_peer_engine", AsyncMock())
+    monkeypatch.setattr(handle, "_wait_for_ready", AsyncMock(side_effect=[False, True]))
+    monkeypatch.setattr(handle, "_stream_logs", AsyncMock())
+    processes = [SimpleNamespace(pid=1111, returncode=1), SimpleNamespace(pid=2222, returncode=None)]
+    create = AsyncMock(side_effect=processes)
+    monkeypatch.setattr("asyncio.create_subprocess_exec", create)
+
+    assert (await handle.spawn(lane("--revision", REVISION))).pid == 2222
+    handle._release_failed_peer_engine.assert_awaited_once_with(1111)
+    peer, native = create.await_args_list
+    assert peer.args == (*native.args, "--load-format", "modelexpress")
+    assert native.args[-4:] == ("--revision", REVISION, "--allowed-media-domains", "media.example")
+    assert peer.kwargs["env"]["UCX_TLS"] == "rc"
+    assert native.kwargs["env"]["UCX_TLS"] == "tcp"
+    assert native.kwargs["env"]["VLLM_MEDIA_URL_ALLOW_REDIRECTS"] == "0"
+    assert handle.startup_loader == "vllm"
 
 
 @pytest.mark.asyncio

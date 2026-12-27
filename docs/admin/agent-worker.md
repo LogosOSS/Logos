@@ -61,7 +61,6 @@ Core stores the assignment before the worker starts the session container. The w
    LOGOS_AGENT_CORE_URL=https://logos-dev.example.org/api/agent
    LOGOS_AGENT_ENVIRONMENT=dev
    LOGOS_AGENT_WORKER_ID=dev-agent
-   LOGOS_AGENT_MAX_PARALLEL_SESSIONS=2
    LOGOS_AGENT_SESSION_CPUS=2
    LOGOS_AGENT_SESSION_MEMORY_MB=4096
    LOGOS_AGENT_MEMORY_BUDGET_MB=8192
@@ -80,7 +79,7 @@ Core stores the assignment before the worker starts the session container. The w
 | Workspace | Internal model relay on TCP 80. The egress proxy on TCP 3128 permits authenticated `CONNECT` to approved public destinations on TCP 443. |
 | Verifier | Network mode `none` |
 
-The model relays listen on the internal sandbox bridges. On Core, the agent API contacts the local and cloud gateways through separate Unix sockets mounted at `/run/logos-agent-local/gateway.sock` and `/run/logos-agent-cloud/gateway.sock`. The worker publishes zero host ports. Only the runner mounts its host's `/var/run/docker.sock`. It uses local named volumes `logos_agent_worker_identity`, `logos_agent_state`, `logos_agent_artifacts`, `logos_agent_verifier_scratch`, and per-workspace checkout and cache volumes. Only trusted relay services also read the identity and key. Each workspace receives its own directories. Set `LOGOS_AGENT_VERIFICATION_SCRATCH_MAX_GIB` and `LOGOS_AGENT_VERIFICATION_SCRATCH_MIN_FREE_GIB` to control scratch usage. The worker needs enough RAM for the configured limits and disk space for releases, workspaces, caches and verification.
+The model relays listen on the internal sandbox bridges. On Core, the agent API contacts the local and cloud gateways through separate Unix sockets mounted at `/run/logos-agent-local/gateway.sock` and `/run/logos-agent-cloud/gateway.sock`. The worker publishes zero host ports. Only the runner mounts its host's `/var/run/docker.sock`. It uses local named volumes `logos_agent_worker_identity`, `logos_agent_state`, `logos_agent_artifacts`, `logos_agent_verifier_scratch`, and per-workspace checkout and cache volumes. Only the model relays also read the identity and key. The egress proxy has no database credentials. It asks the runner for the authenticated session’s policy over a private Unix socket, so it needs no worker key or access to the control network. Deploy the worker Compose file and its pinned runner image together. Each workspace receives its own directories. Set `LOGOS_AGENT_VERIFICATION_SCRATCH_MAX_GIB` and `LOGOS_AGENT_VERIFICATION_SCRATCH_MIN_FREE_GIB` to control scratch usage. The worker needs enough RAM for the configured limits and disk space for releases, workspaces, caches and verification.
 
 ## Deploy a build from Logos
 
@@ -90,7 +89,9 @@ On an older installation, upgrade Core to a build that supports the **Agent work
 sudo logos-node-manager/install-agent-worker-deployer.sh <build-tag> /opt/logos-agent-worker
 ```
 
-Wait until **Deployments → Deployers** shows the agent worker online. Choose a build and click **Deploy**. Core updates first. The agent deployer then resolves the runner and workspace images for that build, pins their digests, and updates the existing Compose project. The step succeeds when the workspace image has been installed and the runner and its relays are healthy. Open **View details** for the step outcome. If it fails, correct the reported cause and deploy again. Keep the same project directory, worker identity and volumes across updates.
+Wait until **Deployments → Deployers** shows the agent worker online. Choose a build and click **Deploy**. Core updates first. The agent deployer pins the runner, workspace and model relay images for that build. It updates the existing Compose project. The step succeeds when the workspace image has been installed and the runner and its relays are healthy. Open **View details** for the step outcome. If it fails, correct the reported cause and deploy again. Keep the same project directory, worker identity and volumes across updates.
+
+During the first update, an older deployer starts the Go relays from the pinned runner image. After its automatic update, the deployer selects the dedicated relay image for subsequent deployments.
 
 The runtime connects to the dedicated HTTPS path `/api/agent/worker/v1/`. The node manager polls the deployment API with its own credential. Neither service needs an inbound listener on the worker.
 

@@ -191,6 +191,15 @@ export class Models implements OnInit, OnDestroy {
   editDesc = signal('');
   editTags = signal('');
   editAliases = signal('');
+  editRecommendedDefault = signal(false);
+  /** The model that carries the recommended default now, if any. */
+  currentDefault = computed(() => this.models().find((m) => m.recommended_default) ?? null);
+  /** The model the default moves away from on save, if the edit takes it over. */
+  editDefaultMovesFrom = computed(() => {
+    const target = this.editTarget();
+    const current = this.currentDefault();
+    return this.editRecommendedDefault() && target && current && current.id !== target.id ? current : null;
+  });
   editWtLatency = signal('');
   editWtAccuracy = signal('');
   editWtCost = signal('');
@@ -607,6 +616,7 @@ export class Models implements OnInit, OnDestroy {
     this.editDesc.set(model.description ?? '');
     this.editTags.set(model.tags ?? '');
     this.editAliases.set(model.aliases ?? '');
+    this.editRecommendedDefault.set(model.recommended_default === true);
     this.editWtLatency.set(model.weight_latency != null ? String(model.weight_latency) : '');
     this.editWtAccuracy.set(model.weight_accuracy != null ? String(model.weight_accuracy) : '');
     this.editWtCost.set(model.weight_cost != null ? String(model.weight_cost) : '');
@@ -651,6 +661,8 @@ export class Models implements OnInit, OnDestroy {
     // The server moves the staged aliases in the same transaction as the edit.
     const moveAliases = this.stagedMoves(this.editForeignAliases(), this.editAliasMoves());
     if (moveAliases.length > 0) payload.move_aliases = moveAliases;
+    const recommended = this.editRecommendedDefault();
+    if (recommended !== (target.recommended_default === true)) payload.recommended_default = recommended;
     try {
       await this.modelService.updateModel(payload);
       if (moveAliases.length > 0) {
@@ -664,6 +676,7 @@ export class Models implements OnInit, OnDestroy {
           m.id === target.id
             ? {
                 ...m,
+                recommended_default: recommended,
                 name: payload.name ?? m.name,
                 description: payload.description ?? m.description,
                 tags: payload.tags ?? m.tags,
@@ -674,7 +687,9 @@ export class Models implements OnInit, OnDestroy {
                 weight_quality: payload.weight_quality ?? m.weight_quality,
                 profile_ratings: profile,
               }
-            : m,
+            : recommended && m.recommended_default
+              ? { ...m, recommended_default: false }
+              : m,
         ),
       );
       this.editTarget.set(null);

@@ -140,4 +140,59 @@ class InternalNotificationControllerTest {
                 .content("{\"type\":\"budget_hit\",\"title\":\"x\",\"targets\":[]}"))
            .andExpect(status().isBadRequest());
     }
+
+    @Test
+    void resolveClosesTheRemoteCodeApprovalOfOneModelOnOneWorker() throws Exception {
+        mvc.perform(post("/internal/notifications")
+                .header("Authorization", "Bearer test-internal-secret")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"type\":\"trust_remote_code_required\",\"title\":\"Approval needed\","
+                    + "\"payload\":{\"model\":\"acme/custom\",\"provider_id\":7},"
+                    + "\"targets\":[{\"kind\":\"role\",\"role\":\"logos_admin\"}]}"))
+           .andExpect(status().isOk());
+
+        mvc.perform(post("/internal/notifications/resolve")
+                .header("Authorization", "Bearer test-internal-secret")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"type\":\"trust_remote_code_required\",\"model\":\"acme/custom\",\"provider_id\":7}"))
+           .andExpect(status().isOk());
+
+        assertThat(notifications.findAll().stream()
+            .filter(n -> n.getType() == NotificationType.trust_remote_code_required)
+            .allMatch(n -> n.isResolved())).isTrue();
+    }
+
+    @Test
+    void resolveClosesTheNewerCommitNoticeOfOneModel() throws Exception {
+        mvc.perform(post("/internal/notifications")
+                .header("Authorization", "Bearer test-internal-secret")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"type\":\"trust_remote_code_update\",\"title\":\"Newer commit\","
+                    + "\"payload\":{\"model\":\"acme/custom\",\"provider_id\":7},"
+                    + "\"targets\":[{\"kind\":\"role\",\"role\":\"logos_admin\"}]}"))
+           .andExpect(status().isOk());
+
+        mvc.perform(post("/internal/notifications/resolve")
+                .header("Authorization", "Bearer test-internal-secret")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"type\":\"trust_remote_code_update\",\"model\":\"acme/custom\"}"))
+           .andExpect(status().isOk());
+
+        assertThat(notifications.findAll().stream()
+            .filter(n -> n.getType() == NotificationType.trust_remote_code_update)
+            .allMatch(n -> n.isResolved())).isTrue();
+    }
+
+    @Test
+    void resolveRequiresTheInternalSecretAndAKnownType() throws Exception {
+        mvc.perform(post("/internal/notifications/resolve")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"type\":\"trust_remote_code_required\",\"model\":\"m\",\"provider_id\":1}"))
+           .andExpect(status().isUnauthorized());
+        mvc.perform(post("/internal/notifications/resolve")
+                .header("Authorization", "Bearer test-internal-secret")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"type\":\"budget_hit\",\"model\":\"m\",\"provider_id\":1}"))
+           .andExpect(status().isBadRequest());
+    }
 }

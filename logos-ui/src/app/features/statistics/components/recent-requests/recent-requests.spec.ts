@@ -463,9 +463,8 @@ describe('model selection across request pages', () => {
     fixture.detectChanges();
     const next = fixture.componentInstance.nextPage();
     expect(calls[0][3]).toMatchObject({ modelIds: [1, 2] });
-    // The page's single provider filter narrows the feed instead of a second,
-    // feed-local provider multi-select.
-    expect(calls[0][3]).not.toHaveProperty('providerIds');
+    // The page's provider selection arrives as ids and narrows the feed pages.
+    expect(calls[0][3]).toHaveProperty('providerIds', []);
     fixture.componentRef.setInput('filterModelIds', ['2']);
     fixture.detectChanges();
     resolvePage({ requests: [rows[0]], total: 11, limit: 10, has_more: false, next_cursor: null });

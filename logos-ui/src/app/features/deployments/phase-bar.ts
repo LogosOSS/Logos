@@ -14,7 +14,7 @@ import { PHASE_NAMES, PhaseState } from '../../shared/models/deployment.model';
         }
       </div>
       <div class="segments">
-        @for (name of names; track name; let i = $index) {
+        @for (name of names(); track name; let i = $index) {
           <span class="label" [class]="'label label--' + states()[i]">{{ name }}</span>
         }
       </div>
@@ -101,8 +101,9 @@ import { PHASE_NAMES, PhaseState } from '../../shared/models/deployment.model';
 })
 export class PhaseBar {
   readonly states = input.required<PhaseState[]>();
-  readonly names = PHASE_NAMES;
+  readonly nativeMlx = input(false);
+  readonly names = computed(() => this.nativeMlx() ? ['Pull', 'Drain', 'Install', 'Verify'] : PHASE_NAMES);
   readonly summary = computed(() =>
-    PHASE_NAMES.map((name, i) => `${name} ${(this.states()[i] ?? 'pending').replace('_', ' ')}`).join(', '),
+    this.names().map((name, i) => `${name} ${(this.states()[i] ?? 'pending').replace('_', ' ')}`).join(', '),
   );
 }

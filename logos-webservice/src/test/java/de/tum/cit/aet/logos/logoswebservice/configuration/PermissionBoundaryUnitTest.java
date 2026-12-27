@@ -174,10 +174,10 @@ class PermissionBoundaryUnitTest {
         List<Map<String, Object>> catalog = permissionService.getPermissionCatalog(TEAM_ID, false);
 
         assertEquals(List.of(
-            Map.of("id", 6001, "name", "cloud", "reserved", false, "models", List.of(
+            Map.of("id", 6001, "name", "cloud", "reserved", false, "cloud", true, "shared_local", false, "models", List.of(
                 Map.of("model_id", 5001, "model_name", "gpt-4"),
                 Map.of("model_id", 5002, "model_name", "gpt-3.5"))),
-            Map.of("id", 6002, "name", "empty", "reserved", false, "models", List.of())), catalog);
+            Map.of("id", 6002, "name", "empty", "reserved", false, "cloud", true, "shared_local", false, "models", List.of())), catalog);
     }
 
     private static AliasPermissionRepository.AliasTargetProjection alias(
@@ -196,6 +196,8 @@ class PermissionBoundaryUnitTest {
             @Override public Integer getProviderId() { return providerId; }
             @Override public String getProviderName() { return providerName; }
             @Override public boolean getReserved() { return false; }
+            @Override public boolean getCloud() { return true; }
+            @Override public boolean getSharedLocal() { return false; }
             @Override public Integer getModelId() { return modelId; }
             @Override public String getModelName() { return modelName; }
         };

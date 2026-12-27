@@ -7,7 +7,13 @@
 # Resolve the same Maven toolchain and project dependencies as the application
 # image while build-time network access is available. Running test-compile
 # warms compiler/plugin dependencies that dependency:go-offline can miss.
-FROM maven:3-eclipse-temurin-26@sha256:69a6c37f0a91fca2c9d0cdd684c9c0ea7b1bc00d4196749c24440b2e02ad163d AS java-verification
+FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS workspace-control
+WORKDIR /src
+COPY logos-agent/worker/go.mod logos-agent/worker/go.sum ./
+COPY logos-agent/worker/cmd/workspace ./cmd/workspace
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /workspace-control ./cmd/workspace
+
+FROM maven:3-eclipse-temurin-27@sha256:d83a21e811015316979636601b39ad091a98b3dd544268e4ebb3521401daa6b4 AS java-verification
 COPY logos-webservice/install-temurin.sh /tmp/install-temurin.sh
 RUN sh /tmp/install-temurin.sh jdk && rm /tmp/install-temurin.sh
 ENV JAVA_VERSION=jdk-25.0.5.1+2
@@ -26,20 +32,20 @@ RUN --network=none rm -rf target \
 # Keep the content-addressed npm cache so npm ci can validate each session's
 # actual lockfile offline; changed dependency versions fail instead of using
 # node_modules from a different revision.
-FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS ui-verification
+FROM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS ui-verification
 WORKDIR /build/logos-ui
 COPY logos-ui/package.json logos-ui/package-lock.json ./
 RUN npm ci --cache /opt/logos-verification/npm-cache --no-audit --no-fund
 COPY logos-ui/src ./src
 COPY logos-ui/public ./public
 COPY logos-ui/angular.json logos-ui/tsconfig.json logos-ui/tsconfig.app.json logos-ui/tsconfig.spec.json ./
-COPY logos-ui/postcss.config.mjs logos-ui/vitest-base.config.mts ./
+COPY logos-ui/vitest-base.config.mts ./
 ENV CI=true NG_CLI_ANALYTICS=false LANG=C.UTF-8
 RUN --network=none npm ci --offline --cache /opt/logos-verification/npm-cache --no-audit --no-fund \
   && node node_modules/@angular/cli/bin/ng.js build --configuration production \
   && node node_modules/@angular/cli/bin/ng.js test --watch=false
 
-FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370
+FROM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
@@ -189,15 +195,12 @@ RUN useradd --create-home --shell /bin/bash --uid 10001 agent \
   && mkdir -p /workspace /artifacts /cache /logos-verifier-scratch \
   && chown -R agent:agent /workspace /artifacts /cache /home/agent
 
-COPY logos-agent/workspace/session_activity.py /usr/local/lib/session_activity.py
-COPY --chown=agent:agent logos-agent/workspace/run_session.py /usr/local/lib/run_session.py
+COPY --from=workspace-control /workspace-control /usr/local/bin/logos-agent-workspace
 COPY --chown=agent:agent logos-agent/workspace/verify_checkout.py /usr/local/lib/verify_checkout.py
 COPY --chown=agent:agent logos-agent/workspace/screenshot.js /usr/local/lib/screenshot.js
 # `logos-github`: how a session of a linked repository asks the runner to
 # read or comment on GitHub, since the session holds no credential.
-COPY logos-agent/workspace/logos_github.py /usr/local/lib/logos_github.py
-RUN printf '#!/bin/sh\nexec python3 /usr/local/lib/logos_github.py "$@"\n' > /usr/local/bin/logos-github \
-  && chmod 0755 /usr/local/bin/logos-github && chmod 0644 /usr/local/lib/logos_github.py
+RUN ln -s /usr/local/bin/logos-agent-workspace /usr/local/bin/logos-github
 
 USER agent
 WORKDIR /workspace
@@ -217,4 +220,4 @@ WORKDIR /workspace
 ENV HOME=/workspace/.home \
     PRE_COMMIT_HOME=/workspace/.home/pre-commit
 
-ENTRYPOINT ["python3", "/usr/local/lib/run_session.py"]
+ENTRYPOINT ["/usr/local/bin/logos-agent-workspace"]

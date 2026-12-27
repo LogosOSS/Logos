@@ -30,10 +30,36 @@ public enum NotificationType {
     model_access_requested,
     /** A gated model was requested (audience: Logos admin). */
     gated_model_requested,
+    /**
+     * A non-gated model was requested and its license awaits the Logos
+     * admin's acceptance (audience: Logos admin) — only while the deployment
+     * requires that acceptance.
+     */
+    model_license_review,
+    /**
+     * A model's license awaits the requesting team's app-admin acceptance
+     * (audience: the team's app admins). Published when the deployment does
+     * not require the Logos admin first, and after the Logos admin's
+     * acceptance when it does.
+     */
+    team_model_license_review,
     /** Benchmark results are ready for review (audience: Logos admin). */
     benchmark_result_ready,
     /** A calibration run failed (audience: Logos admin). */
     calibration_failed,
+    /**
+     * A model's calibration stopped because vLLM needs {@code --trust-remote-code}
+     * and only an admin may allow it, per model (audience: Logos admin). The
+     * payload carries {@code model} and {@code provider_id}; it is resolved
+     * once the model allows the flag.
+     */
+    trust_remote_code_required,
+    /**
+     * The repository of a model approved to run custom code has a commit newer than the pinned one (audience:
+     * Logos admin). The payload carries {@code model}, {@code provider_id}, {@code pinned} and {@code latest}; it is
+     * resolved once an admin decides about the commit by approving a commit or withdrawing the approval.
+     */
+    trust_remote_code_update,
     /** Successful cloud requests settled with an estimated charge. */
     cloud_billing_fallback,
     /** Successful cloud requests for which a complete charge is unknown. */

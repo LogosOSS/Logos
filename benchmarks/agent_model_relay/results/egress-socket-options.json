@@ -1,0 +1,1145 @@
+{
+  "go-sockets": {
+    "image_id": "sha256:2b1ac308ee926219bf2fd14ede687adb456d9e9efd5f66224cbcbd6b50a07c49",
+    "transfers": [
+      {
+        "scenario": "transfer",
+        "requests": 2048,
+        "concurrency": 4,
+        "elapsed_us": 937016,
+        "requests_per_second": 2185.66,
+        "cpu_s_per_1000": 0.308,
+        "rss_mib": 11.57,
+        "elapsed_ms": {
+          "p50": 1.485,
+          "p95": 2.989,
+          "p99": 6.719
+        },
+        "mib_per_second": 1092.83,
+        "objects_per_tunnel": [
+          2048
+        ]
+      },
+      {
+        "scenario": "transfer-independent",
+        "requests": 2048,
+        "concurrency": 4,
+        "elapsed_us": 713318,
+        "requests_per_second": 2871.09,
+        "cpu_s_per_1000": 0.273,
+        "rss_mib": 11.58,
+        "elapsed_ms": {
+          "p50": 0.961,
+          "p95": 3.889,
+          "p99": 5.591
+        },
+        "mib_per_second": 1435.54,
+        "objects_per_tunnel": [
+          512,
+          512,
+          512,
+          512
+        ]
+      }
+    ],
+    "socket_snapshots": [
+      {
+        "cwnd": 33,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:56292",
+        "rbuf": 239283,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 68668,
+        "rtt": 31,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 15,
+        "local": "93.184.216.34:59634",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 2336151,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 901884,
+        "rtt": 54,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 15,
+        "local": "93.184.216.34:59634",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 2336151,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 901884,
+        "rtt": 54,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 33,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:56292",
+        "rbuf": 239283,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 68668,
+        "rtt": 31,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 26,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:56340",
+        "rbuf": 131072,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 65483,
+        "rtt": 55,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 10,
+        "local": "93.184.216.34:59642",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 1064777,
+        "rcv_mss": 49342,
+        "retrans": 0,
+        "rspace": 476704,
+        "rtt": 71,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 40448
+      },
+      {
+        "cwnd": 10,
+        "local": "93.184.216.34:59640",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 776509,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 361645,
+        "rtt": 77,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 40960
+      },
+      {
+        "cwnd": 24,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:56324",
+        "rbuf": 131072,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 65483,
+        "rtt": 26,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 30,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:56300",
+        "rbuf": 131072,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 65483,
+        "rtt": 15,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 33,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:56302",
+        "rbuf": 131072,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 65483,
+        "rtt": 36,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 10,
+        "local": "93.184.216.34:59664",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 785668,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 361645,
+        "rtt": 131,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 40960
+      },
+      {
+        "cwnd": 10,
+        "local": "93.184.216.34:59660",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 1129166,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 493110,
+        "rtt": 172,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 40960
+      },
+      {
+        "cwnd": 10,
+        "local": "93.184.216.34:59664",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 785668,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 361645,
+        "rtt": 131,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 40960
+      },
+      {
+        "cwnd": 26,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:56340",
+        "rbuf": 131072,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 65483,
+        "rtt": 55,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 30,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:56300",
+        "rbuf": 131072,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 65483,
+        "rtt": 15,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 10,
+        "local": "93.184.216.34:59642",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 1064777,
+        "rcv_mss": 49342,
+        "retrans": 0,
+        "rspace": 476704,
+        "rtt": 71,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 40448
+      },
+      {
+        "cwnd": 24,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:56324",
+        "rbuf": 131072,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 65483,
+        "rtt": 26,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 10,
+        "local": "93.184.216.34:59640",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 776509,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 361645,
+        "rtt": 77,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 40960
+      },
+      {
+        "cwnd": 10,
+        "local": "93.184.216.34:59660",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 1129166,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 493110,
+        "rtt": 172,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 40960
+      },
+      {
+        "cwnd": 33,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:56302",
+        "rbuf": 131072,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 65483,
+        "rtt": 36,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 65483
+      }
+    ]
+  },
+  "go-sockets-dual": {
+    "image_id": "sha256:2638b372355e0401e332588c88c04a723d325bf04c958376b8adeb4b1d0b5d69",
+    "transfers": [
+      {
+        "scenario": "transfer",
+        "requests": 2048,
+        "concurrency": 4,
+        "elapsed_us": 897231,
+        "requests_per_second": 2282.58,
+        "cpu_s_per_1000": 0.298,
+        "rss_mib": 13.29,
+        "elapsed_ms": {
+          "p50": 1.474,
+          "p95": 2.903,
+          "p99": 5.093
+        },
+        "mib_per_second": 1141.29,
+        "objects_per_tunnel": [
+          2048
+        ]
+      },
+      {
+        "scenario": "transfer-independent",
+        "requests": 2048,
+        "concurrency": 4,
+        "elapsed_us": 685800,
+        "requests_per_second": 2986.29,
+        "cpu_s_per_1000": 0.273,
+        "rss_mib": 13.3,
+        "elapsed_ms": {
+          "p50": 0.892,
+          "p95": 3.901,
+          "p99": 4.916
+        },
+        "mib_per_second": 1493.15,
+        "objects_per_tunnel": [
+          512,
+          512,
+          512,
+          512
+        ]
+      }
+    ],
+    "socket_snapshots": [
+      {
+        "cwnd": 30,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:59218",
+        "rbuf": 377683,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 80919,
+        "rtt": 15,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 20,
+        "local": "93.184.216.34:32882",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 1734522,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 821859,
+        "rtt": 26,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 40960
+      },
+      {
+        "cwnd": 30,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:59218",
+        "rbuf": 377683,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 80919,
+        "rtt": 15,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 20,
+        "local": "93.184.216.34:32882",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 1734522,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 821859,
+        "rtt": 26,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 40960
+      },
+      {
+        "cwnd": 52,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:59244",
+        "rbuf": 131072,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 65483,
+        "rtt": 20,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 10,
+        "local": "93.184.216.34:32890",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 1156604,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 509578,
+        "rtt": 647,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 40960
+      },
+      {
+        "cwnd": 10,
+        "local": "93.184.216.34:32906",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 645601,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 295835,
+        "rtt": 46,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 40960
+      },
+      {
+        "cwnd": 61,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:59242",
+        "rbuf": 131072,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 65483,
+        "rtt": 16,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 10,
+        "local": "93.184.216.34:32890",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 1156604,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 509578,
+        "rtt": 567,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 40960
+      },
+      {
+        "cwnd": 52,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:59244",
+        "rbuf": 131072,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 65483,
+        "rtt": 22,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 10,
+        "local": "93.184.216.34:32918",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 639595,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 295866,
+        "rtt": 235,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 40960
+      },
+      {
+        "cwnd": 10,
+        "local": "93.184.216.34:32902",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 985137,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 460267,
+        "rtt": 79,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 40960
+      },
+      {
+        "cwnd": 26,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:59234",
+        "rbuf": 131072,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 65483,
+        "rtt": 33,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 55,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:59236",
+        "rbuf": 131072,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 65483,
+        "rtt": 14,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 26,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:59234",
+        "rbuf": 131072,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 65483,
+        "rtt": 33,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 10,
+        "local": "93.184.216.34:32902",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 985137,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 460267,
+        "rtt": 79,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 40960
+      },
+      {
+        "cwnd": 55,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:59236",
+        "rbuf": 131072,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 65483,
+        "rtt": 14,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 65483
+      },
+      {
+        "cwnd": 10,
+        "local": "93.184.216.34:32918",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 639595,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 295866,
+        "rtt": 235,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 40960
+      },
+      {
+        "cwnd": 10,
+        "local": "93.184.216.34:32906",
+        "nodelay": 1,
+        "peer": "93.184.216.34:443",
+        "rbuf": 645601,
+        "rcv_mss": 65483,
+        "retrans": 0,
+        "rspace": 295835,
+        "rtt": 46,
+        "sbuf": 2626560,
+        "side": "write",
+        "snd_mss": 40960
+      },
+      {
+        "cwnd": 61,
+        "local": "127.0.0.1:3128",
+        "nodelay": 1,
+        "peer": "127.0.0.1:59242",
+        "rbuf": 131072,
+        "rcv_mss": 1501,
+        "retrans": 0,
+        "rspace": 65483,
+        "rtt": 16,
+        "sbuf": 2626560,
+        "side": "read",
+        "snd_mss": 65483
+      }
+    ]
+  },
+  "go-standard": {
+    "image_id": "sha256:9bab01a73d8452dc9cbe698b871f0825c5f32d03f81145bd4463b6777e8c82fc",
+    "transfers": [
+      {
+        "scenario": "transfer",
+        "requests": 2048,
+        "concurrency": 4,
+        "elapsed_us": 921796,
+        "requests_per_second": 2221.75,
+        "cpu_s_per_1000": 0.347,
+        "rss_mib": 12.91,
+        "elapsed_ms": {
+          "p50": 1.526,
+          "p95": 3.317,
+          "p99": 5.057
+        },
+        "mib_per_second": 1110.87,
+        "objects_per_tunnel": [
+          2048
+        ]
+      },
+      {
+        "scenario": "transfer-independent",
+        "requests": 2048,
+        "concurrency": 4,
+        "elapsed_us": 655277,
+        "requests_per_second": 3125.4,
+        "cpu_s_per_1000": 0.308,
+        "rss_mib": 12.91,
+        "elapsed_ms": {
+          "p50": 0.861,
+          "p95": 3.846,
+          "p99": 4.856
+        },
+        "mib_per_second": 1562.7,
+        "objects_per_tunnel": [
+          512,
+          512,
+          512,
+          512
+        ]
+      }
+    ],
+    "socket_snapshots": []
+  },
+  "python-sockets": {
+    "image_id": "sha256:d1110980b44d4464d3201f6318c53b05d296756151aa14479cf6e0055a4c39cb",
+    "transfers": [
+      {
+        "scenario": "transfer",
+        "requests": 2048,
+        "concurrency": 4,
+        "elapsed_us": 689767,
+        "requests_per_second": 2969.12,
+        "cpu_s_per_1000": 0.293,
+        "rss_mib": 81.7,
+        "elapsed_ms": {
+          "p50": 1.177,
+          "p95": 2.147,
+          "p99": 2.837
+        },
+        "mib_per_second": 1484.56,
+        "objects_per_tunnel": [
+          2048
+        ]
+      },
+      {
+        "scenario": "transfer-independent",
+        "requests": 2048,
+        "concurrency": 4,
+        "elapsed_us": 556466,
+        "requests_per_second": 3680.37,
+        "cpu_s_per_1000": 0.269,
+        "rss_mib": 81.72,
+        "elapsed_ms": {
+          "p50": 0.735,
+          "p95": 3.693,
+          "p99": 4.435
+        },
+        "mib_per_second": 1840.18,
+        "objects_per_tunnel": [
+          512,
+          512,
+          512,
+          512
+        ]
+      }
+    ],
+    "socket_snapshots": [
+      {
+        "side": "read",
+        "local": [
+          "127.0.0.1",
+          3128
+        ],
+        "peer": [
+          "127.0.0.1",
+          49408
+        ],
+        "rbuf": 252705,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 65483,
+        "rcv_mss": 1501,
+        "rtt": 19,
+        "rspace": 72023,
+        "cwnd": 33,
+        "retrans": 0
+      },
+      {
+        "side": "write",
+        "local": [
+          "93.184.216.34",
+          46292
+        ],
+        "peer": [
+          "93.184.216.34",
+          443
+        ],
+        "rbuf": 811921,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 40960,
+        "rcv_mss": 65483,
+        "rtt": 5,
+        "rspace": 378206,
+        "cwnd": 18,
+        "retrans": 0
+      },
+      {
+        "side": "read",
+        "local": [
+          "93.184.216.34",
+          46292
+        ],
+        "peer": [
+          "93.184.216.34",
+          443
+        ],
+        "rbuf": 811921,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 40960,
+        "rcv_mss": 65483,
+        "rtt": 5,
+        "rspace": 378206,
+        "cwnd": 18,
+        "retrans": 0
+      },
+      {
+        "side": "write",
+        "local": [
+          "127.0.0.1",
+          3128
+        ],
+        "peer": [
+          "127.0.0.1",
+          49408
+        ],
+        "rbuf": 252705,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 65483,
+        "rcv_mss": 1501,
+        "rtt": 19,
+        "rspace": 72023,
+        "cwnd": 33,
+        "retrans": 0
+      },
+      {
+        "side": "read",
+        "local": [
+          "127.0.0.1",
+          3128
+        ],
+        "peer": [
+          "127.0.0.1",
+          53322
+        ],
+        "rbuf": 131072,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 65483,
+        "rcv_mss": 1501,
+        "rtt": 23,
+        "rspace": 65483,
+        "cwnd": 25,
+        "retrans": 0
+      },
+      {
+        "side": "write",
+        "local": [
+          "93.184.216.34",
+          58134
+        ],
+        "peer": [
+          "93.184.216.34",
+          443
+        ],
+        "rbuf": 769765,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 40960,
+        "rcv_mss": 65483,
+        "rtt": 160,
+        "rspace": 378113,
+        "cwnd": 10,
+        "retrans": 0
+      },
+      {
+        "side": "read",
+        "local": [
+          "93.184.216.34",
+          58134
+        ],
+        "peer": [
+          "93.184.216.34",
+          443
+        ],
+        "rbuf": 769765,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 40960,
+        "rcv_mss": 65483,
+        "rtt": 160,
+        "rspace": 378113,
+        "cwnd": 10,
+        "retrans": 0
+      },
+      {
+        "side": "write",
+        "local": [
+          "127.0.0.1",
+          3128
+        ],
+        "peer": [
+          "127.0.0.1",
+          53322
+        ],
+        "rbuf": 131072,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 65483,
+        "rcv_mss": 1501,
+        "rtt": 25,
+        "rspace": 65483,
+        "cwnd": 25,
+        "retrans": 0
+      },
+      {
+        "side": "read",
+        "local": [
+          "127.0.0.1",
+          3128
+        ],
+        "peer": [
+          "127.0.0.1",
+          53304
+        ],
+        "rbuf": 131072,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 65483,
+        "rcv_mss": 1501,
+        "rtt": 21,
+        "rspace": 65483,
+        "cwnd": 26,
+        "retrans": 0
+      },
+      {
+        "side": "write",
+        "local": [
+          "93.184.216.34",
+          58148
+        ],
+        "peer": [
+          "93.184.216.34",
+          443
+        ],
+        "rbuf": 629591,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 40960,
+        "rcv_mss": 65483,
+        "rtt": 158,
+        "rspace": 295967,
+        "cwnd": 10,
+        "retrans": 0
+      },
+      {
+        "side": "read",
+        "local": [
+          "93.184.216.34",
+          58148
+        ],
+        "peer": [
+          "93.184.216.34",
+          443
+        ],
+        "rbuf": 629591,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 40960,
+        "rcv_mss": 65483,
+        "rtt": 158,
+        "rspace": 295967,
+        "cwnd": 10,
+        "retrans": 0
+      },
+      {
+        "side": "write",
+        "local": [
+          "127.0.0.1",
+          3128
+        ],
+        "peer": [
+          "127.0.0.1",
+          53304
+        ],
+        "rbuf": 131072,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 65483,
+        "rcv_mss": 1501,
+        "rtt": 21,
+        "rspace": 65483,
+        "cwnd": 26,
+        "retrans": 0
+      },
+      {
+        "side": "read",
+        "local": [
+          "127.0.0.1",
+          3128
+        ],
+        "peer": [
+          "127.0.0.1",
+          53306
+        ],
+        "rbuf": 131072,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 65483,
+        "rcv_mss": 1501,
+        "rtt": 19,
+        "rspace": 65483,
+        "cwnd": 28,
+        "retrans": 0
+      },
+      {
+        "side": "write",
+        "local": [
+          "93.184.216.34",
+          58152
+        ],
+        "peer": [
+          "93.184.216.34",
+          443
+        ],
+        "rbuf": 837273,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 40960,
+        "rcv_mss": 65483,
+        "rtt": 287,
+        "rspace": 410863,
+        "cwnd": 10,
+        "retrans": 0
+      },
+      {
+        "side": "read",
+        "local": [
+          "93.184.216.34",
+          58152
+        ],
+        "peer": [
+          "93.184.216.34",
+          443
+        ],
+        "rbuf": 837273,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 40960,
+        "rcv_mss": 65483,
+        "rtt": 287,
+        "rspace": 410863,
+        "cwnd": 10,
+        "retrans": 0
+      },
+      {
+        "side": "write",
+        "local": [
+          "127.0.0.1",
+          3128
+        ],
+        "peer": [
+          "127.0.0.1",
+          53306
+        ],
+        "rbuf": 131072,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 65483,
+        "rcv_mss": 1501,
+        "rtt": 19,
+        "rspace": 65483,
+        "cwnd": 28,
+        "retrans": 0
+      },
+      {
+        "side": "read",
+        "local": [
+          "127.0.0.1",
+          3128
+        ],
+        "peer": [
+          "127.0.0.1",
+          53336
+        ],
+        "rbuf": 131072,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 65483,
+        "rcv_mss": 1501,
+        "rtt": 33,
+        "rspace": 65483,
+        "cwnd": 31,
+        "retrans": 0
+      },
+      {
+        "side": "write",
+        "local": [
+          "93.184.216.34",
+          58160
+        ],
+        "peer": [
+          "93.184.216.34",
+          443
+        ],
+        "rbuf": 670045,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 40960,
+        "rcv_mss": 65483,
+        "rtt": 138,
+        "rspace": 328802,
+        "cwnd": 10,
+        "retrans": 1
+      },
+      {
+        "side": "read",
+        "local": [
+          "93.184.216.34",
+          58160
+        ],
+        "peer": [
+          "93.184.216.34",
+          443
+        ],
+        "rbuf": 670045,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 40960,
+        "rcv_mss": 65483,
+        "rtt": 138,
+        "rspace": 328802,
+        "cwnd": 10,
+        "retrans": 1
+      },
+      {
+        "side": "write",
+        "local": [
+          "127.0.0.1",
+          3128
+        ],
+        "peer": [
+          "127.0.0.1",
+          53336
+        ],
+        "rbuf": 131072,
+        "sbuf": 2626560,
+        "nodelay": 1,
+        "snd_mss": 65483,
+        "rcv_mss": 1501,
+        "rtt": 33,
+        "rspace": 65483,
+        "cwnd": 31,
+        "retrans": 0
+      }
+    ]
+  }
+}

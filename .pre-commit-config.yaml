@@ -15,8 +15,7 @@ repos:
         entry: check-added-large-files
         language: system
         stages: [pre-commit, pre-push, manual]
-        # The homepage trailer video and its 2x source screenshots are binary assets.
-        exclude: '^docs/(static/video|trailer/shots)/'
+        # Files tracked by Git LFS (see .gitattributes) are skipped automatically.
       - id: check-ast
         name: check python ast
         entry: check-ast
@@ -104,13 +103,10 @@ repos:
         # auto-discovery cannot find .flake8 — point at it.
         args: [ "--config=logos-orchestrator/.flake8" ]
         # Worker-node tools use script-style imports
-        # (sys.path mutation, deliberate long literal lines), and the
-        # grpc/protobuf files are generated. flake8 ignores `exclude`
+        # (sys.path mutation, deliberate long literal lines). flake8 ignores `exclude`
         # for explicitly-passed paths, so filter via pre-commit instead.
         exclude: |
           (?x)^(
-            logos-orchestrator/tests/performance/ |
-            logos-orchestrator/src/grpclocal/model_pb2(_grpc)?\.py$ |
             logos-workernode/tools/
           )
 

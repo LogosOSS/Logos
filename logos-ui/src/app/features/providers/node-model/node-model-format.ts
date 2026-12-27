@@ -87,6 +87,54 @@ export function flagValueOf(args: readonly unknown[] | null | undefined, flag: s
   return value;
 }
 
+/** The flag that lets vLLM run the custom modeling code of a repository. */
+export const TRUST_REMOTE_CODE_FLAG = '--trust-remote-code';
+
+/** A full Git commit hash, the only revision an approval of custom code can pin. */
+export const COMMIT_HASH = /^[0-9a-f]{40}$/;
+
+/** The flags that pin the repository, and the code in it, to the commit that was reviewed. */
+export const REVISION_FLAG = '--revision';
+export const CODE_REVISION_FLAG = '--code-revision';
+
+/** The commit that the lines of extra arguments pin as revision, or '' for none or no full hash. */
+export function pinnedCommit(lines: string): string {
+  const value = flagValueOf(
+    lines
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line !== ''),
+    REVISION_FLAG,
+  );
+  return value !== null && COMMIT_HASH.test(value) ? value : '';
+}
+
+/**
+ * The extra arguments with the approval of custom code set or removed. Allowing pins the reviewed commit as revision
+ * and code revision, so changed code of the repository does not run under the approval; removing it keeps the pin.
+ */
+export function withRemoteCodeApproval(lines: string, allowed: boolean, commit: string): string {
+  if (!allowed) {
+    return withBareFlag(lines, TRUST_REMOTE_CODE_FLAG, false);
+  }
+  const pinned = withFlag(withFlag(lines, REVISION_FLAG, commit), CODE_REVISION_FLAG, commit);
+  return withBareFlag(pinned, TRUST_REMOTE_CODE_FLAG, true);
+}
+
+/** Whether the lines of extra arguments carry the flag on a line of its own, the spelling the worker reads. */
+export function hasBareFlag(lines: string, flag: string): boolean {
+  return lines.split('\n').some((line) => line.trim() === flag);
+}
+
+/** The extra arguments as lines of text with the flag on a line of its own, or without any spelling of it. */
+export function withBareFlag(lines: string, flag: string, on: boolean): string {
+  const kept = lines
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && line !== flag && !line.startsWith(flag + '='));
+  return (on ? [...kept, flag] : kept).join('\n');
+}
+
 /** The extra arguments as lines of text, with the flag set to the value last and no other copy of it. */
 export function withFlag(lines: string, flag: string, value: number | string): string {
   const kept: string[] = [];

@@ -131,7 +131,7 @@ export class ModelAccess implements OnInit {
 
   toggleKeyProvider(key: KeyAccess, grant: ProviderGrant, event: Event): void {
     this.resetCheckbox(event, grant.granted);
-    if (!grant.eligible || grant.reserved_blocked || !key.is_active) return;
+    if (!grant.eligible || grant.reserved_blocked || grant.inherited_local || !key.is_active) return;
     void this.save(`key-${key.key_id}`,
       () => this.teamService.setSingleKeyGrant(key.key_id, 'provider', grant.provider_id, !grant.granted));
   }

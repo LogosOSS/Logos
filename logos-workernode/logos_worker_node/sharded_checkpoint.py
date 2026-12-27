@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -79,9 +80,57 @@ def resolve_cache_root(models_path: str) -> str:
     return models_path or ""
 
 
-def sharded_checkpoint_dir(cache_root: str, model: str, tp: int) -> Path:
-    """Directory holding the sharded checkpoint for ``(model, tp)``."""
-    return Path(cache_root) / _SHARDED_CACHE_SUBDIR / _sanitize_model(model) / f"tp{int(tp)}"
+def _path_part(value: str) -> str:
+    """A revision as one safe directory-name part."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", value)
+
+
+def _option(arg: str) -> str:
+    """An option as vLLM's parser reads it: ``--trust_remote_code`` and ``--trust-remote-code`` are the same."""
+    if not arg.startswith("--"):
+        return arg
+    name, equals, value = arg.partition("=")
+    return name.replace("_", "-") + equals + value
+
+
+def allows_remote_code(extra_args: list[str] | None) -> bool:
+    """True when the extra arguments carry ``--trust-remote-code``, in either spelling."""
+    return any(_option(str(arg)) == "--trust-remote-code" for arg in extra_args or [])
+
+
+def revisions_from_args(extra_args: list[str] | None) -> tuple[str | None, str | None]:
+    """The ``--revision`` and ``--code-revision`` a lane is pinned to, from its extra arguments.
+
+    Both spellings, ``--flag value`` and ``--flag=value``, are read, with dashes or underscores in the name; the
+    last one wins, as in argparse.
+    """
+    found: dict[str, str | None] = {"--revision": None, "--code-revision": None}
+    args = [str(a) for a in extra_args or []]
+    for index, arg in enumerate(args):
+        name = _option(arg)
+        for flag in found:
+            if name == flag and index + 1 < len(args):
+                found[flag] = args[index + 1] or None
+            elif name.startswith(flag + "="):
+                found[flag] = arg.split("=", 1)[1] or None
+    return found["--revision"], found["--code-revision"]
+
+
+def sharded_checkpoint_dir(
+    cache_root: str, model: str, tp: int, revision: str | None = None, code_revision: str | None = None
+) -> Path:
+    """Directory holding the sharded checkpoint for ``(model, revision, code revision, tp)``.
+
+    The shards are weights and the converted directory carries the repository's code, so a checkpoint built from one
+    commit must never be served for another. A model without a pin keeps the directory it always had.
+    """
+    base = Path(cache_root) / _SHARDED_CACHE_SUBDIR / _sanitize_model(model)
+    if revision or code_revision:
+        part = f"rev-{_path_part(revision or 'default')}"
+        if code_revision and code_revision != revision:
+            part += f"-code-{_path_part(code_revision)}"
+        base = base / part
+    return base / f"tp{int(tp)}"
 
 
 def is_sharded_checkpoint_ready(directory: Path) -> bool:
@@ -565,6 +614,8 @@ def ensure_sharded_checkpoint(
     dtype: str = "auto",
     quantization: str = "",
     trust_remote_code: bool = False,
+    revision: str | None = None,
+    code_revision: str | None = None,
     nccl_p2p_available: bool = False,
     max_file_size_bytes: int = DEFAULT_MAX_FILE_SIZE_BYTES,
     env_overrides: dict[str, str] | None = None,
@@ -572,7 +623,10 @@ def ensure_sharded_checkpoint(
     timeout_s: float = 3600.0,
     cancel_event: threading.Event | None = None,
 ) -> Path | None:
-    """Return a ready sharded checkpoint for ``(model, tp)``, building if needed.
+    """Return a ready sharded checkpoint for ``(model, revisions, tp)``, building if needed.
+
+    ``revision`` and ``code_revision`` are the commits the lane is pinned to. The conversion downloads and loads
+    exactly those, and they are part of where the checkpoint is kept.
 
     Idempotent and blocking. Loads the full checkpoint on GPU once to dump
     per-rank shards, so the caller must run it with the relevant GPUs free
@@ -587,7 +641,7 @@ def ensure_sharded_checkpoint(
         logger.warning("[sharded] no cache_root resolved; skipping conversion for %s", model)
         return None
 
-    target = sharded_checkpoint_dir(cache_root, model, tp)
+    target = sharded_checkpoint_dir(cache_root, model, tp, revision, code_revision)
     if is_sharded_checkpoint_ready(target):
         return target
     if rejection_state(target, vllm_binary=vllm_binary) == "skip":
@@ -641,6 +695,10 @@ def ensure_sharded_checkpoint(
             cmd.extend(["--quantization", quantization])
         if trust_remote_code:
             cmd.append("--trust-remote-code")
+        if revision:
+            cmd.extend(["--revision", revision])
+        if code_revision:
+            cmd.extend(["--code-revision", code_revision])
 
         env = _build_convert_env(
             hf_home=hf_home,
@@ -663,7 +721,8 @@ def ensure_sharded_checkpoint(
             return None
 
         # Marker is written last — its presence is the readiness contract.
-        (target / _COMPLETION_MARKER).write_text(f"model={model}\ntp={tp}\n", encoding="utf-8")
+        marker = f"model={model}\ntp={tp}\nrevision={revision or ''}\ncode_revision={code_revision or ''}\n"
+        (target / _COMPLETION_MARKER).write_text(marker, encoding="utf-8")
         logger.info("[sharded] conversion complete: %s (%d shard files)", target, len(shards))
         return target
     finally:

@@ -1,0 +1,139 @@
+{
+  "request": {
+    "model": "autotrust/JEV-27B-VL",
+    "state": {
+      "ticket": [
+        "überprüfen",
+        {
+          "priority": 2,
+          "tag": "<billing>"
+        }
+      ],
+      "new": true
+    },
+    "questions": {
+      "team": {
+        "type": "choice",
+        "instructions": "Who?",
+        "criteria": {
+          "technical": null,
+          "billing": "Refund"
+        }
+      },
+      "urgent": {
+        "type": "noul",
+        "instructions": "Urgent?",
+        "criteria": {
+          "true": "Broken",
+          "false": "Later"
+        }
+      },
+      "amount": {
+        "type": "score",
+        "criteria": [
+          "low",
+          {
+            "weight": 1
+          },
+          "high"
+        ]
+      }
+    }
+  },
+  "turns": {
+    "32": {
+      "model": "autotrust/JEV-27B-VL",
+      "prompt": "[kind] choice\n[state] {\"ticket\": [\"überprüfen\", {\"priority\": 2, \"tag\": \"<billing>\"}], \"new\": true}\n[question] Who?\n[options]\nA) technical\nB) billing: Refund\n[decision]:",
+      "logprobs": 2,
+      "allowed_token_ids": [
+        32,
+        33
+      ],
+      "max_tokens": 1,
+      "temperature": 1.0,
+      "top_p": 1.0,
+      "top_k": 0,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0,
+      "add_special_tokens": false,
+      "return_tokens_as_token_ids": true,
+      "stream": false
+    },
+    "3721": {
+      "model": "autotrust/JEV-27B-VL",
+      "prompt": "[kind] noul\n[state] {\"ticket\": [\"überprüfen\", {\"priority\": 2, \"tag\": \"<billing>\"}], \"new\": true}\n[question] Urgent?\ntrue: Broken\nfalse: Later\n[options]\nfalse\ntrue\n[decision]:",
+      "logprobs": 2,
+      "allowed_token_ids": [
+        3721,
+        1802
+      ],
+      "max_tokens": 1,
+      "temperature": 1.0,
+      "top_p": 1.0,
+      "top_k": 0,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0,
+      "add_special_tokens": false,
+      "return_tokens_as_token_ids": true,
+      "stream": false
+    },
+    "15": {
+      "model": "autotrust/JEV-27B-VL",
+      "prompt": "[kind] score\n[state] {\"ticket\": [\"überprüfen\", {\"priority\": 2, \"tag\": \"<billing>\"}], \"new\": true}\n[question] 0: low\n1: {\"weight\": 1}\n2: high\n[options]\n0\n1\n2\n[decision]:",
+      "logprobs": 3,
+      "allowed_token_ids": [
+        15,
+        16,
+        17
+      ],
+      "max_tokens": 1,
+      "temperature": 1.0,
+      "top_p": 1.0,
+      "top_k": 0,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0,
+      "add_special_tokens": false,
+      "return_tokens_as_token_ids": true,
+      "stream": false
+    }
+  },
+  "response": {
+    "model": "autotrust/JEV-27B-VL",
+    "answers": {
+      "team": {
+        "type": "choice",
+        "choice": "technical",
+        "probabilities": {
+          "technical": 0.7279131567163881,
+          "billing": 0.27208684328361177
+        },
+        "confidence": 0.15555678741725942
+      },
+      "urgent": {
+        "type": "noul",
+        "noul": 0.27167823087113385
+      },
+      "amount": {
+        "type": "score",
+        "score": 0.4267145143165921,
+        "legend": {
+          "0": "low",
+          "1": {
+            "weight": 1
+          },
+          "2": "high"
+        },
+        "probabilities": {
+          "0": 0.6639594689326639,
+          "1": 0.2453665478180802,
+          "2": 0.09067398324925594
+        },
+        "confidence": 0.2405727411350682
+      }
+    },
+    "usage": {
+      "input_tokens": 39,
+      "output_tokens": 3
+    }
+  }
+}

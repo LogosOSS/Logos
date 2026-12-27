@@ -25,10 +25,14 @@ import org.springframework.web.client.RestClient;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import de.tum.cit.aet.logos.logoswebservice.deployments.DeploymentProperties;
+
 class GitHubBuildSourceTest {
 
     private static final String MAIN_RUNS = "https://api.github.com/repos/LogosOSS/Logos/actions/workflows/"
         + "logos_build-and-push-docker.yml/runs?status=success&event=push&branch=main&per_page=40";
+    private static final String RECENT_RUNS = "https://api.github.com/repos/LogosOSS/Logos/actions/workflows/"
+        + "logos_build-and-push-docker.yml/runs?status=success&per_page=100";
     private static final String TOKEN = "https://ghcr.io/token?service=ghcr.io"
         + "&scope=repository:logososs/logos-webservice:pull";
     private static final String MANIFEST = "https://ghcr.io/v2/logososs/logos-webservice/manifests/";
@@ -42,10 +46,60 @@ class GitHubBuildSourceTest {
 
     private static String run(String sha, String message, String repository, String actor) {
         return """
-            {"head_sha": "%s", "display_title": "shown title", "created_at": "2026-11-28T08:00:05Z",
+            {"event": "push", "head_sha": "%s", "display_title": "shown title", "created_at": "2026-11-28T08:00:05Z",
              "head_commit": {"message": "%s", "timestamp": "2026-11-28T09:00:00+01:00"},
              "head_repository": {"full_name": "%s"}, "actor": {"login": "%s"}, "pull_requests": [{"number": 7}]}
             """.formatted(sha, message, repository, actor);
+    }
+
+    @Test
+    void aTargetBuildResolvesToThePublishedTagEvenAfterThePullRequestAdvances() {
+        String built = "b".repeat(40);
+        String tag = "pr-7-" + built;
+        String body = """
+            {"workflow_runs": [
+              {"event": "pull_request_target", "display_title": "%s", "head_sha": "%s",
+               "head_commit": {"message": "Base commit"}, "created_at": "2026-11-28T08:00:05Z",
+               "head_repository": {"full_name": "LogosOSS/Logos"},
+               "pull_requests": [{"number": 7, "head": {"sha": "%s"}}]}]}
+            """.formatted(tag, "a".repeat(40), "c".repeat(40));
+        server.expect(requestTo(MAIN_RUNS)).andRespond(withSuccess("{\"workflow_runs\":[]}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(RECENT_RUNS)).andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+        server.expect(requestTo(TOKEN)).andRespond(withSuccess("{\"token\":\"anonymous\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(MANIFEST + tag)).andExpect(method(HttpMethod.HEAD)).andRespond(withSuccess());
+
+        BuildCatalog catalog = new BuildCatalog(source(""),
+            new DeploymentProperties(false, null, null, null, null, null, false));
+        BuildCatalog.Build build = catalog.newest(7).orElseThrow();
+
+        assertThat(build.tag()).isEqualTo(tag);
+        assertThat(build.sha()).isEqualTo(built);
+        assertThat(build.title()).isEqualTo("Pull request #7");
+        server.verify();
+    }
+
+    @Test
+    void pullRequestBuildsKeepExistingTagsAndExcludeOtherEventsAndUnrelatedPullRequests() {
+        String sha = "a".repeat(40);
+        String body = """
+            {"workflow_runs": [
+              {"event": "pull_request", "head_sha": "%1$s", "created_at": "2026-11-28T08:00:05Z",
+               "head_repository": {"full_name": "LogosOSS/Logos"}, "pull_requests": [{"number": 7}]},
+              {"event": "pull_request_target", "head_sha": "%1$s", "display_title": "pr-8-%1$s",
+               "created_at": "2026-11-28T08:00:05Z", "head_repository": {"full_name": "LogosOSS/Logos"},
+               "pull_requests": [{"number": 7}]},
+              {"event": "pull_request_target", "head_sha": "%1$s", "display_title": "pr-7-%1$s",
+               "created_at": "2026-11-28T08:00:05Z", "head_repository": {"full_name": "LogosOSS/Logos"},
+               "pull_requests": []},
+              %2$s]}
+            """.formatted(sha, run(sha, "Main commit", "LogosOSS/Logos", "developer"));
+        server.expect(requestTo(RECENT_RUNS)).andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+
+        assertThat(source("").pullRequestRuns()).singleElement().satisfies(run -> {
+            assertThat(run.sha()).isEqualTo(sha);
+            assertThat(run.pullRequests()).containsExactly(7);
+        });
+        server.verify();
     }
 
     @Test

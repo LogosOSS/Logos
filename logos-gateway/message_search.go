@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -361,8 +362,30 @@ func (w *searchTurnResponse) Write(p []byte) (int, error) {
 	return w.body.Write(p)
 }
 func (w *searchTurnResponse) Flush() {}
+
+const searchToolName = "logos-search"
+
 func (g *Gateway) serveWebSearch(w http.ResponseWriter, r *http.Request, body []byte) bool {
-	if normalizedPath(r.URL.Path) != "/v1/web-search" {
+	path := normalizedPath(r.URL.Path)
+	// OpenClient appends v1/search/... even when its configured base ends in /v1.
+	if strings.HasPrefix(path, "/v1/v1/search/") {
+		path = strings.TrimPrefix(path, "/v1")
+	}
+	switch path {
+	case "/v1/search/tools":
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			reject(w, "Method not allowed", 405)
+			return true
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(document{"object": "list", "data": []document{
+			{"search_tool_name": searchToolName, "search_provider": "duckduckgo"},
+		}})
+		return true
+	case "/v1/web-search", "/v1/search/" + searchToolName:
+		// Both routes use the same bounded search client.
+	default:
 		return false
 	}
 	if r.Method != http.MethodPost {
@@ -370,14 +393,10 @@ func (g *Gateway) serveWebSearch(w http.ResponseWriter, r *http.Request, body []
 		reject(w, "Method not allowed", 405)
 		return true
 	}
-	m := decodeDoc(body)
-	q := strings.TrimSpace(str(m["query"]))
-	n := int64(5)
-	if v, ok := m["max_results"]; ok {
-		n = number(v)
-	}
-	if q == "" || len([]rune(q)) > 500 || n < 1 || n > 10 {
-		reject(w, "query must contain 1 to 500 characters and max_results must be 1 to 10", 422)
+	liteLLM := path != "/v1/web-search"
+	q, n, err := searchParameters(body, liteLLM)
+	if err != nil {
+		reject(w, err.Error(), 422)
 		return true
 	}
 	hits, err := fetchSearch(r.Context(), q)
@@ -392,11 +411,51 @@ func (g *Gateway) serveWebSearch(w http.ResponseWriter, r *http.Request, body []
 		hits = []searchHit{}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(document{"query": q, "source": "DuckDuckGo", "results": hits})
+	if liteLLM {
+		_ = json.NewEncoder(w).Encode(document{"object": "search", "results": hits})
+	} else {
+		_ = json.NewEncoder(w).Encode(document{"query": q, "source": "DuckDuckGo", "results": hits})
+	}
 	return true
 }
-func (g *Gateway) serveMessageSearch(w http.ResponseWriter, r *http.Request, k gatewayKey, policy admissionPolicy, d deployment, fields object, body []byte, arrived time.Time) bool {
-	if !bytes.Contains(fields["tools"], []byte("web_search_")) {
+
+func searchParameters(body []byte, liteLLM bool) (string, int64, error) {
+	if !json.Valid(body) {
+		return "", 0, errors.New("invalid search request")
+	}
+	params := decodeDoc(body)
+	query := strings.TrimSpace(str(params["query"]))
+	if query == "" || len([]rune(query)) > 500 {
+		return "", 0, errors.New("query must contain 1 to 500 characters")
+	}
+	n, limit := int64(5), int64(10)
+	maxResults, supplied := params["max_results"]
+	if liteLLM {
+		// The client can request up to 20 results. The source can return fewer.
+		n, limit = 10, 20
+		if clientMax, ok := params["maxResults"]; ok {
+			if supplied {
+				return "", 0, errors.New("specify only one result limit")
+			}
+			maxResults, supplied = clientMax, true
+		}
+	}
+	if supplied {
+		n = number(maxResults)
+	}
+	if n < 1 || n > limit {
+		return "", 0, fmt.Errorf("max_results must be 1 to %d", limit)
+	}
+	return query, n, nil
+}
+
+func mayHaveSearchTool(raw []byte) bool {
+	// JSON allows any character in a tool type to be escaped.
+	return bytes.Contains(raw, []byte("web_search_")) || bytes.Contains(raw, []byte(`\u`))
+}
+
+func (g *Gateway) serveMessageSearch(w http.ResponseWriter, r *http.Request, k gatewayKey, policy admissionPolicy, d deployment, fields object, body []byte, renew func(*http.Request) *admissionFailure) bool {
+	if !mayHaveSearchTool(fields["tools"]) {
 		return false
 	}
 	m := decodeDoc(body)
@@ -413,6 +472,7 @@ func (g *Gateway) serveMessageSearch(w http.ResponseWriter, r *http.Request, k g
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	turnRequest := r.Clone(ctx)
+	continuation := false
 	call := func(request document) (status int, answer document) {
 		// A relay aborts an already-committed client stream on a transport error.
 		// Here that "client" is an in-process subrequest, not the outer connection.
@@ -430,7 +490,26 @@ func (g *Gateway) serveMessageSearch(w http.ResponseWriter, r *http.Request, k g
 			return 400, nil
 		}
 		capture := &searchTurnResponse{headers: http.Header{}}
-		g.forwardNamed(capture, turnRequest, k, policy, d, parseObject(raw), raw, time.Now(), "messages")
+		if d.direct() {
+			g.forwardNamed(capture, turnRequest, k, policy, d, parseObject(raw), raw, time.Now(), "messages")
+		} else {
+			local := turnRequest.Clone(ctx)
+			if continuation && renew != nil {
+				if denied := renew(local); denied != nil {
+					return denied.status, document{"type": "error", "error": document{"type": "api_error", "message": denied.message}}
+				}
+			}
+			continuation = true
+			local.Body = io.NopCloser(bytes.NewReader(raw))
+			local.ContentLength = int64(len(raw))
+			local.Header.Del("Content-Length")
+			local.Header.Set("Content-Type", "application/json")
+			if d.model != 0 {
+				g.proxySelectedLocal(capture, local, d)
+			} else {
+				g.proxyLocal(capture, local)
+			}
+		}
 		return capture.status, decodeDoc(capture.body.Bytes())
 	}
 	if !bodyStream(fields) {

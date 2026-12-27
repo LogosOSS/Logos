@@ -65,10 +65,10 @@ describe('Benchmark runner', () => {
     const distribution = { successful: { max: 3000, percentiles: { p50: 1200, p95: 2500, p99: 2900 } } };
     const row = { dataset: 'requests/hash', configuration: { workload: { name: 'Coding requests' } },
       metrics: { request_latency_ms: distribution } } as unknown as ModelProviderBenchmark;
-    expect(component.benchmarkLatency(row, 'p50')).toBe('1.20 s');
+    expect(component.benchmarkLatency(row, 'p50')).toBe('1.2 s');
     expect(component.benchmarkDatasetLabel(row)).toBe('Coding requests');
     row.metrics = { request_totals: {} as any, request_latency: { successful: { percentiles: { p50: 1.2, p95: 2.5, p99: 2.9 } } } };
-    expect(component.benchmarkLatency(row, 'p95')).toBe('2.50 s');
+    expect(component.benchmarkLatency(row, 'p95')).toBe('2.5 s');
   });
 
   it('defaults to an online worker instead of the first offline provider', async () => {

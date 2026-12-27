@@ -39,7 +39,7 @@ export class ProvidersTabComponent implements OnInit {
 
   allProviders = signal<ProviderItem[]>([]);
   assignedIds = signal<Set<number>>(new Set());
-  azureAutoAccessIds = signal<Set<number>>(new Set());
+  cloudAutoAccessIds = signal<Set<number>>(new Set());
   updatingAutoAccess = signal<Set<number>>(new Set());
   autoAccessError = signal('');
   allLocal = signal(false);
@@ -79,22 +79,22 @@ export class ProvidersTabComponent implements OnInit {
     return this.allProviders().filter((p) => !ids.has(p.id) && !this.inheritsLocal(p));
   }
 
-  isAzure(provider: ProviderItem): boolean {
-    return provider.provider_type === 'cloud' && provider.cloud_provider_type === 'azure';
+  isCloud(provider: ProviderItem): boolean {
+    return provider.provider_type === 'cloud';
   }
 
-  async toggleAzureAutoAccess(provider: ProviderItem, event: Event): Promise<void> {
+  async toggleCloudAutoAccess(provider: ProviderItem, event: Event): Promise<void> {
     const input = event.target as HTMLInputElement;
     const id = provider.id;
     const enabled = input.checked;
     // Keep the control aligned with confirmed data, also when a save fails.
-    input.checked = this.azureAutoAccessIds().has(id);
-    if (!this.canEdit || !this.isAzure(provider) || this.updatingAutoAccess().has(id)) return;
+    input.checked = this.cloudAutoAccessIds().has(id);
+    if (!this.canEdit || !this.isCloud(provider) || !this.assignedIds().has(id) || this.updatingAutoAccess().has(id)) return;
     this.updatingAutoAccess.update((ids) => new Set([...ids, id]));
     this.autoAccessError.set('');
     try {
-      await this.teamService.setTeamAzureAutoAccess(this.teamId, id, enabled);
-      this.azureAutoAccessIds.update((ids) => {
+      await this.teamService.setTeamCloudAutoAccess(this.teamId, id, enabled);
+      this.cloudAutoAccessIds.update((ids) => {
         const next = new Set(ids);
         if (enabled) next.add(id);
         else next.delete(id);
@@ -180,7 +180,7 @@ export class ProvidersTabComponent implements OnInit {
     try {
       await this.teamService.setTeamProviderPermissions(this.teamId, newIds);
       this.assignedIds.set(new Set(newIds));
-      this.azureAutoAccessIds.update((ids) => new Set([...ids].filter((id) => id !== target.id)));
+      this.cloudAutoAccessIds.update((ids) => new Set([...ids].filter((id) => id !== target.id)));
       this.confirmOpen.set(false);
       this.pendingRemove.set(null);
     } catch {
@@ -192,18 +192,18 @@ export class ProvidersTabComponent implements OnInit {
 
   async ngOnInit(): Promise<void> {
     try {
-      const [catalog, all, enabled, azureAutoAccess, allLocal] = await Promise.all([
+      const [catalog, all, enabled, cloudAutoAccess, allLocal] = await Promise.all([
         this.teamService.getTeamPermissionCatalog(this.teamId),
         this.teamService.getAllProviders(),
         this.teamService.getTeamProviderPermissions(this.teamId),
-        this.teamService.getTeamAzureAutoAccess(this.teamId),
+        this.teamService.getTeamCloudAutoAccess(this.teamId),
         this.teamService.getTeamAllLocalProviders(this.teamId),
       ]);
       const eligible = new Set(catalog.map((p) => p.id));
       this.allProviders.set(all.filter((p) => eligible.has(p.id)));
       this.assignedIds.set(new Set(enabled));
       this.allLocal.set(allLocal.enabled);
-      this.azureAutoAccessIds.set(new Set(azureAutoAccess));
+      this.cloudAutoAccessIds.set(new Set(cloudAutoAccess));
     } catch {
       this.error.set(true);
     } finally {

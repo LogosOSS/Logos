@@ -107,6 +107,7 @@ describe('Shell', () => {
   });
 
   it("probes the runner's public health endpoint when the shell opens", () => {
+    fixture?.detectChanges();
     expect(fetchSpy).toHaveBeenCalledWith('/api/agent/health', { cache: 'no-store' });
   });
 

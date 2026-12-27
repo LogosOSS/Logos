@@ -4,7 +4,9 @@ import json
 import socket
 import sys
 import threading
+import tomllib
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 
 import httpx
 import pytest
@@ -16,9 +18,13 @@ from harness.gpusim.server import Handler, Lane
 
 @pytest.fixture
 def engine_command(tmp_path, monkeypatch):
+    manifest = Path(__file__).resolve().parents[3] / "benchmarks" / "aisim" / "Cargo.toml"
+    version = tomllib.loads(manifest.read_text())["dependencies"]["aisim-core"].removeprefix("=")
+    ready = json.dumps({"ready": True, "engine": "aisim-core", "version": version})
+
     def install(body):
         path = tmp_path / "engine"
-        path.write_text(f"#!{sys.executable}\nimport json, sys\n" + body)
+        path.write_text(f"#!{sys.executable}\nimport json, sys\nready = {ready!r}\n" + body)
         path.chmod(0o700)
         monkeypatch.setenv("LOGOS_SIM_AISIM_BIN", str(path))
 
@@ -28,7 +34,7 @@ def engine_command(tmp_path, monkeypatch):
 def test_http_token_groups_usage_scheduler_metrics_and_eof(engine_command, monkeypatch, tmp_path):
     captured = tmp_path / "config.json"
     engine_command(f"open({str(captured)!r}, 'w').write(input())\n" """
-print('{"ready":true,"engine":"aisim-core","version":"0.14.0"}', flush=True)
+print(ready, flush=True)
 for line in sys.stdin:
     command = json.loads(line)
     count = command['output_tokens']
@@ -103,7 +109,7 @@ for line in sys.stdin:
 def test_shutdown_and_cancellation_reach_the_worker(engine_command):
     engine_command("""
 input()
-print('{"ready":true,"engine":"aisim-core","version":"0.14.0"}', flush=True)
+print(ready, flush=True)
 active, abandoned, cancel = (json.loads(input()) for _ in range(3))
 assert cancel == {'cancel': abandoned['id']}
 print(json.dumps({'running': 1, 'waiting': 0, 'gpu_cache_usage_perc': 0.5,

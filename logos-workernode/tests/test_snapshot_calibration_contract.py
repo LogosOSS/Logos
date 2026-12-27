@@ -1,8 +1,7 @@
 import importlib.util
 import json
-import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlsplit
 
@@ -20,7 +19,7 @@ from logos_worker_node.config import _parse_kv_to_mb
 from logos_worker_node.logos_bridge import LogosBridgeClient
 from logos_worker_node.model_profiles import ModelProfileRegistry
 from logos_worker_node.models import AppConfig
-from logos_worker_node.node_config import apply_node_config, entries_from_yaml, plans_from_app_config
+from logos_worker_node.node_config import apply_node_config, entries_from_yaml, plans_from_app_config, validation_errors
 from logos_worker_node.node_settings import settings_from_yaml
 from logos_worker_node.profile_fingerprint import compute_calibration_key, config_fingerprint
 
@@ -88,7 +87,7 @@ def calibration_engine(monkeypatch, tmp_path):
     monkeypatch.setattr(calibration, "_get", get)
     monkeypatch.setattr(calibration, "_post", post)
     monkeypatch.setattr(calibration.time, "sleep", lambda seconds: None)
-    monkeypatch.setattr("logos_worker_node.profile_fingerprint.cached_vllm_version", lambda binary: "0.34.0")
+    monkeypatch.setattr("logos_worker_node.sharded_checkpoint.resolve_vllm_version", lambda binary: "0.34.0")
 
     def measure(plan, *, available_gpus=None, error="", reported_model=None):
         nonlocal startup_error, model_card
@@ -108,44 +107,22 @@ def _central_profile(worker, plan, result, entry):
     model = plan["model"]
     local = ModelProfileRegistry()
     key = compute_calibration_key(worker, plan, [], "0.34.0")
+    local.seed_capabilities([model], engine="vllm")
     local.set_calibration_keys({model: key}, {model: config_fingerprint(plan)})
     local.apply_calibration_result(model, result_to_profile_dict(result))
     reported = local.get_all_profiles()[model]
 
-    # Import the actual store and its node configuration code without starting
-    # the orchestrator application through logos/__init__.py in the worker suite.
-    package = ModuleType("logos")
-    package.__path__ = [str(Path(__file__).resolve().parents[2] / "logos-orchestrator" / "src" / "logos")]
-    with patch.dict(sys.modules, logos=package):
-        from logos.model_profile_store import (
-            calibration_snapshot,
-            effective_profile,
-            persistable_profile,
-            profile_needs_calibration,
-        )
-        from logos.node_config import entry_errors
-
-        assert entry_errors([SimpleNamespace(**entry)]) == []
-        stored = persistable_profile(reported)
-        snapshot = calibration_snapshot(stored)
-        assert snapshot["fixed_calibration_context"] == result.max_model_len
-        effective = effective_profile(
-            1,
-            {
-                "profile": stored,
-                "cfg_capability": entry["capability"],
-                "cfg_overrides": entry["overrides"],
-                "config_fingerprint": reported["config_fingerprint"],
-                "calibration_key_hash": reported["calibration_key_hash"],
-                "cal_id": 17,
-                "cal_source_provider_id": 1,
-                "cal_key_hash": reported["calibration_key_hash"],
-                "cal_config_fingerprint": snapshot["config_fingerprint"],
-                "cal_vllm_version": reported["calibration_key"]["vllm_version"],
-            },
-        )
-        assert not profile_needs_calibration(effective)
-        return effective
+    # Exercise the worker wire contract. The Go profiles package tests the
+    # linked calibration lookup, including missing and invalidated evidence.
+    assert validation_errors([entry]) == []
+    assert reported["fixed_calibration_context"] == result.max_model_len
+    assert reported["calibration_origin"] == "local"
+    assert reported["calibration_key_hash"]
+    runtime = {
+        "config_fingerprint": reported["config_fingerprint"],
+        "vllm_version": reported.pop("calibration_key")["vllm_version"],
+    }
+    return {**reported, "calibration_id": 17, "calibration_runtime": runtime}
 
 
 def test_ordinary_lane_context_and_kv_selection_still_allow_range_calibration(calibration_engine):
@@ -181,7 +158,7 @@ def test_scheduled_fixed_calibration_rejects_alternative_engine_launches(calibra
     if available_gpus == tp == 1:
         (cmd,) = commands
         assert "--trust-remote-code" not in cmd
-        assert result.retryable_fatal_reason == "requires-trust-remote-code"
+        assert result.unsupported_reason == "requires-trust-remote-code"
     else:
         assert commands == []
 
@@ -374,7 +351,7 @@ def test_sleep_poll_waits_for_an_explicit_engine_state(target, malformed):
 )
 def test_rust_calibration_checks_live_builds_against_serving_interpreter(metadata, matches):
     with (
-        patch("logos_worker_node.profile_fingerprint.cached_vllm_version", return_value="0.34.0"),
+        patch("logos_worker_node.sharded_checkpoint.resolve_vllm_version", return_value="0.34.0"),
         patch("logos_worker_node.calibration._get", return_value=(200, metadata)) as request,
     ):
         base_url = "http://127.0.0.1:8000"

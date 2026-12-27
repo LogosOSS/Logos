@@ -78,6 +78,18 @@ export interface AgentSession {
   /** Which event it reacted to, e.g. 'issue'.*/
   trigger_ref: string | null;
   /**
+   * The title of the issue, pull request or conversation this answers, as
+   * it was written — what the page shows next to the trigger, since the
+   * reference is an id and a pooled workspace may be named after earlier work.
+   */
+  trigger_title?: string | null;
+  /**
+   * The conversation the trigger points at, resolved by the runner against
+   * the session's repository. Null when the reference names no issue or pull
+   * request.
+   */
+  trigger_url?: string | null;
+  /**
    * The linked team repository (owner/name) the session works on or
    * analyses; null for a session on the platform repository.
    */
@@ -148,7 +160,6 @@ export interface AgentControls {
   max_parallel: number;
   /** Null when the ceiling is the maximum the memory budget allows. */
   max_parallel_override: number | null;
-  max_parallel_configured: number;
   /** The most sessions at once with the current memory per session. */
   max_parallel_available: number;
   /** The memory limit of a session started now, in MiB. */

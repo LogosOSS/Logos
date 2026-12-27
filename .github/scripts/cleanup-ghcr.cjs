@@ -9,7 +9,9 @@ const packages = Object.freeze([
   'logos-workernode-mlx',
   'logos-node-manager',
   'logos-agent',
+  'logos-agent-core',
   'logos-agent-gateway',
+  'logos-agent-model-relay',
   'logos-rate-gateway',
   'logos-agent-workspace',
 ]);
@@ -31,8 +33,7 @@ async function missingIsEmpty(operation) {
   }
 }
 
-async function cleanup({ github, context, core }) {
-  const pull_number = context.payload.pull_request.number;
+async function cleanup({ github, context, core, pull_number }) {
   const pull = await github.rest.pulls.get({ ...context.repo, pull_number });
   if (pull.data.state !== 'closed') {
     core.info(`PR ${pull_number} is open; keeping its images.`);

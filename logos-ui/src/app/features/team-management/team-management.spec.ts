@@ -89,6 +89,13 @@ describe('TeamManagement', () => {
     });
   }
 
+  it('accepts an empty scoped owner list without repeatedly fetching it', async () => {
+    await createFor('app_admin');
+    await fixture.whenStable();
+    expect(teamService.getAdminUsers).toHaveBeenCalledTimes(1);
+    expect(component.adminUsers()).toEqual([]);
+  });
+
   it('labels the priority values, with Default for unset teams', async () => {
     await createFor('logos_admin');
     expect(component.priorityLabel(team({ priority: null }))).toBe('Default');
@@ -296,6 +303,6 @@ describe('Team permission history navigation', () => {
     ] });
     const component = TestBed.runInInjectionContext(() => new TeamManagement());
     component.viewPermissionHistory(42);
-    expect(navigate).toHaveBeenCalledWith(['/permission-audit-log'], { queryParams: { team_id: 42 } });
+    expect(navigate).toHaveBeenCalledWith(['/audit-log'], { queryParams: { team_id: 42 } });
   });
 });

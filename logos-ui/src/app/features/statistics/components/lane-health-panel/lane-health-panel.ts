@@ -71,6 +71,26 @@ function runningLabel(
   return b > c ? `${a} / ${b} (min. ${c})` : `${a} / ${b}`;
 }
 
+/**
+ * The per-position MTP acceptance as a lane row shows it: "80 · 64", one
+ * whole percentage per draft position, and a tooltip with the exact values.
+ * Null when the lane reports no positions; a single position adds nothing to
+ * the overall rate, so it stays hidden too.
+ */
+export function mtpPositions(
+  rates: readonly number[] | null | undefined,
+): { label: string; tooltip: string } | null {
+  if (!rates || rates.length < 2) return null;
+  const label = rates.map((rate) => Math.round(rate * 100)).join(' · ');
+  const detail = rates.map((rate, i) => `token ${i + 1}: ${(rate * 100).toFixed(1)}%`).join(', ');
+  return {
+    label,
+    tooltip:
+      `Share of draft tokens the model accepts. In parentheses, by draft position (${detail}). ` +
+      'A low last position means fewer draft tokens could be faster.',
+  };
+}
+
 /** Lane states that do not count towards a model's live replica count. */
 const NOT_LIVE_STATES = new Set(['stopped', 'error']);
 
@@ -166,6 +186,10 @@ export interface LaneRow {
   runningLabel: string | null;
   /** Tooltip explaining the running/capacity numbers; null when none apply. */
   runningTooltip: string | null;
+  /** MTP acceptance by draft position, "80 · 64" — see mtpPositions(). */
+  mtpPositionsLabel: string | null;
+  /** Tooltip of the MTP acceptance. */
+  mtpTooltip: string;
 }
 
 /**
@@ -404,6 +428,7 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
         const ttft = lane.ttft_p95_seconds;
         const running = runningLabel(lane, kvPct);
         const state = laneDisplayState(lane);
+        const positions = mtpPositions(lane.mtp_acceptance_rate_per_position);
         return {
           laneId,
           lane,
@@ -423,6 +448,8 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
             running != null && lane.num_parallel != null && lane.num_parallel > 0
               ? 'Currently running / current capacity (live KV headroom). (min. N): guaranteed at full context — the worker-reported KV budget.'
               : null,
+          mtpPositionsLabel: positions?.label ?? null,
+          mtpTooltip: positions?.tooltip ?? 'Share of draft tokens the model accepts.',
         };
       });
   }

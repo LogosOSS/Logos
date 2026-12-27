@@ -6,6 +6,7 @@ import {
   clockTime,
   earlyDownloadProblem,
   eventTitle,
+  failureLabel,
   firstLine,
   fullDate,
   nodeKindLabel,
@@ -130,6 +131,31 @@ describe('texts', () => {
     expect(problem('cancelled', failed)).toBeNull();
     expect(problem('waiting', { state: 'downloaded' })).toBeNull();
     expect(earlyDownloadProblem(step({ status: 'waiting' }))).toBeNull();
+  });
+});
+
+describe('failureLabel', () => {
+  it('names each kind of failure that a deployer or Logos reports', () => {
+    expect(failureLabel('pull_failed')).toBe('Image pull failed');
+    expect(failureLabel('drain_timeout')).toBe('Drain timed out');
+    expect(failureLabel('drain_blocked')).toBe('Drain blocked');
+    expect(failureLabel('drain_unknown')).toBe('Drain state unknown');
+    expect(failureLabel('swap_failed')).toBe('Swap failed');
+    expect(failureLabel('verify_failed')).toBe('Verification failed');
+    expect(failureLabel('rollback_failed')).toBe('Rollback failed');
+    expect(failureLabel('internal_error')).toBe('Internal error');
+    expect(failureLabel('timed_out')).toBe('Timed out');
+  });
+
+  it('reads a kind that the page does not know as its code in words', () => {
+    expect(failureLabel('disk_full')).toBe('Disk full');
+  });
+
+  it('does not take the name of an object member for a label', () => {
+    // A deployer reports the kind as free text, and "constructor" is a word like any other.
+    expect(failureLabel('constructor')).toBe('Constructor');
+    expect(failureLabel('valueof')).toBe('Valueof');
+    expect(failureLabel('__proto__')).toBe('Proto');
   });
 });
 

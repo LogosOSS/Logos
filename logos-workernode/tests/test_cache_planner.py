@@ -135,6 +135,19 @@ def test_reserve_can_be_larger_than_available_no_sleepable_cached():
     assert plan.order == ["u"]
 
 
+def test_incoming_load_leaves_less_room_for_tmpfs_without_changing_the_sleep_reserve():
+    plan = plan_cache_order(
+        [_c("a", can_sleep=True, host_ram_mb=4_000.0, size_bytes=5_000 * _MB)],
+        available_host_ram_mb=16_000.0,
+        safety_margin_mb=4_000.0,
+        reserved_for_load_mb=4_500.0,
+    )
+    assert plan.reserved_for_sleep_mb == 4_000.0
+    assert plan.reserved_for_load_mb == 4_500.0
+    assert plan.sleepable_tmpfs_budget_mb == 3_500.0
+    assert plan.skipped_sleepable == ["a"]
+
+
 def test_safety_margin_is_subtracted_before_packing():
     """4 GB safety margin → a sleepable that would just fit without margin
     must be skipped."""

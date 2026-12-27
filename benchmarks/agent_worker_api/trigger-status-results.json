@@ -1,0 +1,92 @@
+{
+  "baseline": "logos-relay-python:cfd5f149e",
+  "pinned": true,
+  "fixture_tcp_nodelay": true,
+  "per_client": 512,
+  "candidate": "logos-agent-api:analysis-poller-8390a46f8",
+  "rounds": [
+    {
+      "round": 1,
+      "arm": "baseline",
+      "scenario": "triggers",
+      "requests": 4096,
+      "concurrency": 8,
+      "rps": 1546.97,
+      "p50_ms": 5.078,
+      "p95_ms": 5.808,
+      "p99_ms": 7.119
+    },
+    {
+      "round": 1,
+      "arm": "candidate",
+      "scenario": "triggers",
+      "requests": 4096,
+      "concurrency": 8,
+      "rps": 10354.06,
+      "p50_ms": 0.558,
+      "p95_ms": 1.709,
+      "p99_ms": 4.133
+    },
+    {
+      "round": 2,
+      "arm": "candidate",
+      "scenario": "triggers",
+      "requests": 4096,
+      "concurrency": 8,
+      "rps": 11968.69,
+      "p50_ms": 0.533,
+      "p95_ms": 1.421,
+      "p99_ms": 3.004
+    },
+    {
+      "round": 2,
+      "arm": "baseline",
+      "scenario": "triggers",
+      "requests": 4096,
+      "concurrency": 8,
+      "rps": 1543.59,
+      "p50_ms": 5.095,
+      "p95_ms": 5.857,
+      "p99_ms": 7.085
+    },
+    {
+      "round": 3,
+      "arm": "baseline",
+      "scenario": "triggers",
+      "requests": 4096,
+      "concurrency": 8,
+      "rps": 1525.98,
+      "p50_ms": 5.112,
+      "p95_ms": 5.928,
+      "p99_ms": 8.737
+    },
+    {
+      "round": 3,
+      "arm": "candidate",
+      "scenario": "triggers",
+      "requests": 4096,
+      "concurrency": 8,
+      "rps": 11570.75,
+      "p50_ms": 0.544,
+      "p95_ms": 1.332,
+      "p99_ms": 3.824
+    }
+  ],
+  "medians": {
+    "triggers": {
+      "baseline": {
+        "p50_ms": 5.095,
+        "p95_ms": 5.857,
+        "p99_ms": 7.119,
+        "rps": 1543.59
+      },
+      "candidate": {
+        "p50_ms": 0.544,
+        "p95_ms": 1.421,
+        "p99_ms": 3.824,
+        "rps": 11570.75
+      }
+    }
+  },
+  "regressions": []
+}

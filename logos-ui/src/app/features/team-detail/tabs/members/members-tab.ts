@@ -30,6 +30,7 @@ import { ErrorMessageComponent } from '../../../../shared/components/error-messa
 import { IconTileComponent } from '../../../../shared/components/icon-tile/icon-tile';
 import { KeyModelGroup } from '../key-model-groups';
 import { KeyPermissionExpansion } from '../key-permission-expansion';
+import { KeyBudgetCellComponent } from '../key-budget-cell';
 import { userDisplayName, userMatchesQuery } from '../../../../shared/utils/user-display';
 import { isInteractiveClick } from '../../../../shared/utils/interactive-click';
 
@@ -43,6 +44,7 @@ import { isInteractiveClick } from '../../../../shared/utils/interactive-click';
     ModalConfirmComponent,
     SearchInputComponent,
     DataTableComponent,
+    KeyBudgetCellComponent,
     ApiKeyModalComponent,
     LoggingOnboarding,
     ErrorMessageComponent,
@@ -83,14 +85,6 @@ export class MembersTabComponent {
     return userDisplayName(u);
   }
 
-  formatBudget(mc: number | null): string {
-    if (mc === null || mc === undefined) return '-';
-    if (mc < 0) return '∞';
-    return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(
-      mc / 100_000_000,
-    );
-  }
-
   formatLimit(v: number | null): string {
     if (v === null || v === undefined || v < 0) return '∞';
     if (v >= 1000) return `${(v / 1000).toFixed(0)}k`;
@@ -99,36 +93,6 @@ export class MembersTabComponent {
 
   devKeyForUser(userId: number): TeamApiKey | undefined {
     return this.apiKeys.find((k) => k.user_id === userId && k.key_type === 'developer');
-  }
-
-  effectiveBudget(key: TeamApiKey): number | null {
-    const sv = key.settings?.budget_limit_micro_cents;
-    if (sv != null && sv >= 0) return sv;
-    const kv = key.monthly_budget_micro_cents;
-    if (kv != null && kv >= 0) return kv;
-    return this.team?.default_monthly_budget_micro_cents ?? null;
-  }
-
-  // ── Budget usage (current month spend vs. effective limit) ─────────────────
-  budgetUsed(key: TeamApiKey): number {
-    return key.used_micro_cents ?? 0;
-  }
-
-  hasBudgetLimit(key: TeamApiKey): boolean {
-    const limit = this.effectiveBudget(key);
-    return limit != null && limit >= 0;
-  }
-
-  budgetPct(key: TeamApiKey): number {
-    const limit = this.effectiveBudget(key);
-    if (limit == null || limit <= 0) return 0;
-    return Math.min((this.budgetUsed(key) / limit) * 100, 100);
-  }
-
-  budgetBarColor(key: TeamApiKey): string {
-    return this.budgetPct(key) >= 90
-      ? 'rgb(var(--color-error))'
-      : 'rgb(var(--color-primary-500))';
   }
 
   effectiveCloudRpm(key: TeamApiKey): number | null {
@@ -359,19 +323,27 @@ export class MembersTabComponent {
     }
   }
 
-  async addMember(userId: number, role: 'owner' | 'member'): Promise<void> {
+  // Only submit a complete address on an explicit click. Typing never queries the global directory.
+  emailToAdd(value: string): string | null {
+    const email = value.trim();
+    return !this.isLogosAdminSignal() && /^[^\s@]+@[^\s@]+$/.test(email) ? email : null;
+  }
+
+  async addMember(user: number | string, role: 'owner' | 'member'): Promise<void> {
     const loading = role === 'owner' ? this.addOwnerLoading : this.addMemberLoading;
     const errSig = role === 'owner' ? this.addOwnerError : this.addMemberError;
     loading.set(true);
     errSig.set('');
     try {
-      await this.teamService.addTeamMember(this.teamId, userId, role);
-      this.refreshIfSelf(userId);
+      await this.teamService.addTeamMember(this.teamId, user, role);
+      if (typeof user === 'number') this.refreshIfSelf(user);
       if (role === 'owner') this.addOwnerOpen.set(false);
       else this.addMemberOpen.set(false);
       this.refresh.emit();
     } catch {
-      errSig.set('Failed to add, please try again.');
+      errSig.set(typeof user === 'string'
+        ? 'Could not add this account. Check the email, role and current membership.'
+        : 'Failed to add, please try again.');
     } finally {
       loading.set(false);
     }

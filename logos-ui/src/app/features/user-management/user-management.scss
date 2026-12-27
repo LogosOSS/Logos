@@ -1,5 +1,3 @@
-@use 'styles/glass' as *;
-
 // ── Page shell ────────────────────────────────────────────────────────
 .user-management {
   padding: 36px 32px 48px;
@@ -180,21 +178,6 @@
 .success-hint {
   font-size: var(--font-size-sm);
   color: rgb(var(--color-typography-300));
-  margin: 0;
-}
-
-.api-key-box {
-  @include glass-surface;
-  padding: 10px 12px;
-  font-family: monospace;
-  font-size: var(--font-size-sm);
-  color: rgb(var(--color-typography-0));
-  word-break: break-all;
-}
-
-.no-keys-note {
-  font-size: var(--font-size-sm);
-  color: rgb(var(--color-typography-500));
   margin: 0;
 }
 

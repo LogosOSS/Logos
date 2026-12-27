@@ -218,8 +218,8 @@ public class TeamService {
             if (body.default_cloud_tpm_limit() != null) team.setDefaultCloudTpmLimit(body.default_cloud_tpm_limit());
             if (body.default_local_rpm_limit() != null) team.setDefaultLocalRpmLimit(body.default_local_rpm_limit());
             if (body.default_local_tpm_limit() != null) team.setDefaultLocalTpmLimit(body.default_local_tpm_limit());
-            if (body.default_monthly_budget_micro_cents() != null) team.setDefaultMonthlyBudgetMicroCents(body.default_monthly_budget_micro_cents());
-            if (body.team_monthly_budget_micro_cents() != null) team.setTeamMonthlyBudgetMicroCents(body.team_monthly_budget_micro_cents());
+            team.setDefaultMonthlyBudgetMicroCents(body.updatedDefaultBudget(team.getDefaultMonthlyBudgetMicroCents()));
+            team.setTeamMonthlyBudgetMicroCents(body.updatedTeamBudget(team.getTeamMonthlyBudgetMicroCents()));
             if (body.show_on_public_stats() != null) team.setShowOnPublicStats(body.show_on_public_stats());
             if (body.public_category() != null) team.setPublicCategory(normalizePublicCategory(body.public_category()));
             teamRepository.save(team);
@@ -297,7 +297,7 @@ public class TeamService {
     }
 
     @Transactional
-    public Optional<String> addMember(Integer teamId, AddTeamMemberRequestDTO body) {
+    public boolean addMember(Integer teamId, AddTeamMemberRequestDTO body) {
         boolean isOwner = body.is_owner() != null && body.is_owner();
         if (isOwner) requireOwnerCapableRole(body.user_id());
         return membershipService.join(body.user_id(), teamId, isOwner);
@@ -305,6 +305,25 @@ public class TeamService {
 
     public boolean ownsAnyTeam(Integer userId) {
         return memberRepository.existsById_UserIdAndIsOwnerTrue(userId);
+    }
+
+    /**
+     * Resolve an exact email only as part of adding a new member. Lock identity
+     * before team, as in CSV imports, so role and membership checks stay valid.
+     */
+    @Transactional
+    public boolean addMemberByEmail(Integer teamId, String email, boolean owner) {
+        if (email == null || email.isBlank()) return false;
+        var user = userRepository.findByEmailForUpdate(email.strip()).orElse(null);
+        if (user == null || !user.isActive() || (owner && !canOwnTeam(user.getRole()))) return false;
+        if (teamRepository.findByIdForUpdate(teamId).isEmpty() || isMember(teamId, user.getId())) return false;
+
+        membershipService.join(user.getId(), teamId, owner);
+        return memberRepository.findById(new TeamMemberId(user.getId(), teamId)).isPresent();
+    }
+
+    private static boolean canOwnTeam(String role) {
+        return Role.APP_ADMIN.matches(role) || Role.LOGOS_ADMIN.matches(role);
     }
 
     /**
@@ -319,7 +338,7 @@ public class TeamService {
      */
     private void requireOwnerCapableRole(Integer userId) {
         userRepository.findByIdForUpdate(userId).ifPresent(user -> {
-            if (!Role.APP_ADMIN.matches(user.getRole()) && !Role.LOGOS_ADMIN.matches(user.getRole())) {
+            if (!canOwnTeam(user.getRole())) {
                 throw new ConflictException("User '" + user.getUsername()
                     + "' cannot own a team: owners need the app_admin or logos_admin role.");
             }

@@ -34,7 +34,7 @@ services:
       - doks-internal
 
   logos-doks-keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2-3@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+    image: quay.io/keycloak/keycloak:26.8.4-0@sha256:787cf57bff6f1b363a17e15bb87e08b9807159c67c22dc643cf794b740157504
     container_name: doks-keycloak
     restart: unless-stopped
     command: ["start-dev", "--import-realm", "--health-enabled=true"]
@@ -61,19 +61,6 @@ services:
       dockerfile: ./logos-orchestrator/Dockerfile
     container_name: doks-orchestrator
     restart: unless-stopped
-    command:
-      [
-        "uvicorn",
-        "logos.main:app",
-        "--host",
-        "0.0.0.0",
-        "--port",
-        "8080",
-        "--ws-ping-interval",
-        "60",
-        "--ws-ping-timeout",
-        "60",
-      ]
     depends_on:
       logos-doks-db:
         condition: service_healthy

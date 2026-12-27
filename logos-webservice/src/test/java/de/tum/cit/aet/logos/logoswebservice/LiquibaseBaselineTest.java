@@ -358,6 +358,58 @@ class LiquibaseBaselineTest {
     }
 
     @Test
+    void migration137_permissionAuditActorNameFillsExistingChangesAndRollsBack() throws Exception {
+        String database = "actor_name_" + UUID.randomUUID().toString().replace("-", "");
+        jdbc.execute("CREATE DATABASE " + database);
+        String url = postgres.getJdbcUrl().replace("/logosdb", "/" + database);
+        try (var releaseConnection = DriverManager.getConnection(url, postgres.getUsername(), postgres.getPassword());
+                var connection = DriverManager.getConnection(url, postgres.getUsername(), postgres.getPassword());
+                var resources = new ClassLoaderResourceAccessor();
+                var release = new Liquibase("liquibase/changelog/master.xml", resources,
+                    new JdbcConnection(releaseConnection));
+                var change = new Liquibase("liquibase/changelog/143_permission_audit_actor_name.xml",
+                    resources, new JdbcConnection(connection))) {
+            var isolated = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+            String hasColumn = """
+                SELECT count(*) FROM information_schema.columns
+                WHERE table_name = 'permission_audit_log' AND column_name = 'actor_name'""";
+            // Creating the second Liquibase object leaves a transaction with a snapshot open on this connection. The
+            // release migration would wait for it for ever in its first CREATE INDEX CONCURRENTLY.
+            connection.rollback();
+            release.update(new Contexts(), new LabelExpression());
+            change.rollback(1, new Contexts(), new LabelExpression());
+            assertThat(isolated.queryForObject(hasColumn, Integer.class)).isZero();
+            // Changes of a user with a name, of a user without one, of a user who is gone, and of the system.
+            isolated.execute("""
+                INSERT INTO users (id, username, prename, name, role) VALUES
+                    (7, 'alice', 'Alice', 'Example', 'app_admin'), (8, 'nameless', '', '', 'app_developer');
+                INSERT INTO permission_audit_log
+                    (actor_user_id, actor_role, scope_type, scope_id, target_type, target_id, action, cause) VALUES
+                    (7, 'app_admin', 'team', 1, 'model', 1, 'grant', 'direct'),
+                    (8, 'app_developer', 'team', 1, 'model', 2, 'grant', 'direct'),
+                    (99, 'app_admin', 'team', 1, 'model', 3, 'grant', 'direct'),
+                    (NULL, 'system', 'team', 1, 'model', 4, 'revoke', 'cascade')""");
+            connection.commit();
+
+            change.update(new Contexts(), new LabelExpression());
+            // A change has the name that its user has when the changelog runs; no user, no name.
+            assertThat(isolated.queryForList(
+                "SELECT actor_name FROM permission_audit_log ORDER BY target_id", String.class))
+                .containsExactly("Alice Example", "nameless", null, null);
+
+            change.rollback(1, new Contexts(), new LabelExpression());
+            assertThat(isolated.queryForObject(hasColumn, Integer.class)).isZero();
+            assertThat(isolated.queryForObject("SELECT count(*) FROM permission_audit_log", Integer.class))
+                .isEqualTo(4);
+            assertThat(isolated.queryForObject(
+                "SELECT pg_get_functiondef('logos_record_permission_change(text,text,jsonb,text)'::regprocedure)",
+                String.class)).doesNotContain("actor_name", "actor_label");
+        } finally {
+            jdbc.execute("DROP DATABASE " + database + " WITH (FORCE)");
+        }
+    }
+
+    @Test
     void migration052_recommendationTierColumnsRenamedToSlo() {
         // Postgres rejects combining RENAME COLUMN operations in one
         // ALTER TABLE, so 052 issues one rename per statement; on a fresh
@@ -560,6 +612,49 @@ class LiquibaseBaselineTest {
         jdbc.update("INSERT INTO api_keys (key_value, name, key_type, team_id, user_id, is_active) "
             + "VALUES ('lg-default-dev', 'default dev', 'developer', ?, ?, true)", teamId, userId);
         assertThat(keyPriority("lg-default-dev")).isEqualTo(0);
+    }
+
+    @Test
+    void migration147_teamDefaultLimitsAndBudget() {
+        // A team row that omits the limit/budget columns gets 60 rpm and
+        // 100000 tpm for both cloud and local, and a zero default key budget.
+        Integer teamId = jdbc.queryForObject(
+            "INSERT INTO teams (name) VALUES ('Default Limits') RETURNING id", Integer.class);
+        var row = jdbc.queryForMap(
+            "SELECT default_cloud_rpm_limit, default_cloud_tpm_limit, default_local_rpm_limit, "
+                + "default_local_tpm_limit, default_monthly_budget_micro_cents "
+                + "FROM teams WHERE id=?", teamId);
+        assertThat(((Number) row.get("default_cloud_rpm_limit")).intValue()).isEqualTo(60);
+        assertThat(((Number) row.get("default_cloud_tpm_limit")).intValue()).isEqualTo(100000);
+        assertThat(((Number) row.get("default_local_rpm_limit")).intValue()).isEqualTo(60);
+        assertThat(((Number) row.get("default_local_tpm_limit")).intValue()).isEqualTo(100000);
+        assertThat(((Number) row.get("default_monthly_budget_micro_cents")).longValue()).isEqualTo(0L);
+    }
+
+    @Test
+    void migration148_preservesExistingRemoteCodeRejections() throws Exception {
+        String schema = "remote_code_upgrade_" + UUID.randomUUID().toString().replace("-", "");
+        jdbc.execute("CREATE SCHEMA " + schema);
+        try (var connection = DriverManager.getConnection(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+                var resources = new ClassLoaderResourceAccessor();
+                var liquibase = new Liquibase("liquibase/changelog/148_remote_code_rejection.xml",
+                    resources, new JdbcConnection(connection))) {
+            connection.setSchema(schema);
+            liquibase.getDatabase().setDefaultSchemaName(schema);
+            liquibase.getDatabase().setLiquibaseSchemaName(schema);
+            var isolated = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+            isolated.execute("CREATE TABLE remote_code_rejection (model_name text PRIMARY KEY, commit_hash text NOT NULL)");
+            isolated.update("INSERT INTO remote_code_rejection VALUES (?, ?)", "example/model", "a".repeat(40));
+            connection.commit();
+            liquibase.update(new Contexts(), new LabelExpression());
+            assertThat(isolated.queryForObject("SELECT commit_hash FROM remote_code_rejection WHERE model_name = ?",
+                String.class, "example/model")).isEqualTo("a".repeat(40));
+            assertThat(isolated.queryForObject("SELECT exectype FROM databasechangelog WHERE id = ?",
+                String.class, "148-remote-code-rejection")).isEqualTo("MARK_RAN");
+        } finally {
+            jdbc.execute("DROP SCHEMA " + schema + " CASCADE");
+        }
     }
 
     private int keyPriority(String keyValue) {

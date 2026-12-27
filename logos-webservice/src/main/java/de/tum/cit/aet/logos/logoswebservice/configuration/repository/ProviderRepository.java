@@ -67,7 +67,9 @@ public interface ProviderRepository extends JpaRepository<Provider, Integer> {
      * permissions of an API key. Selects names and ids only.
      */
     @Query(value = """
-        SELECT p.id AS provider_id, p.name AS provider_name, p.reserved, m.id AS model_id, m.name AS model_name
+        SELECT p.id AS provider_id, p.name AS provider_name, p.reserved, m.id AS model_id, m.name AS model_name,
+               p.provider_type = 'cloud' AS cloud,
+               (p.provider_type = 'logosnode' AND p.privacy_level = 'LOCAL' AND NOT p.reserved) AS shared_local
         FROM providers p
         LEFT JOIN model_provider mp ON mp.provider_id = p.id
         LEFT JOIN models m ON m.id = mp.model_id

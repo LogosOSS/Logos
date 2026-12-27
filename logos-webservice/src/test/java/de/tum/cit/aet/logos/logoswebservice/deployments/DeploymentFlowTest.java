@@ -12,6 +12,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -124,6 +125,21 @@ class DeploymentFlowTest {
         item.put("finished_at", outcome == null ? null : "2026-11-07T10:03:00Z");
         item.put("events", List.of(Map.of("at", "2026-11-07T10:00:01Z", "phase", phase, "note", "a note")));
         return item;
+    }
+
+    /** The report of a step that failed after it went through the given phases, as a deployer lists them in its events. */
+    private Map<String, Object> failedAfter(String id, String failure, String... phases) {
+        Map<String, Object> item = snapshot(id, "done", "failed", "it failed: " + failure);
+        item.put("failure", failure);
+        item.put("events", Arrays.stream(phases)
+            .map(phase -> Map.of("at", "2026-11-07T10:00:01Z", "phase", phase, "note", "")).toList());
+        return item;
+    }
+
+    /** The deployments that the Audit Log lists. */
+    private JsonNode auditedDeployments() throws Exception {
+        return body(mvc.perform(get("/admin/audit-events").param("type", "deployment").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk())).get("events");
     }
 
     private JsonNode report(String key, Map<String, Object>... items) throws Exception {
@@ -337,6 +353,30 @@ class DeploymentFlowTest {
     // ------------------------------------------------------------------ workers
 
     @Test
+    void nativeMlxIsWorkerOnlyAndPlansKeepTheMethodAfterAChangeOfInstaller() throws Exception {
+        String[] keys = coreAndWorker();
+        for (String key : keys) {
+            mvc.perform(post("/deployments/deployer/poll").header("Authorization", "Bearer " + key)
+                    .contentType("application/json").content("""
+                        {"kind":"worker","native_mlx":true,"wait_s":0,"version":"test-build"}
+                        """)).andExpect(status().isOk());
+        }
+        mvc.perform(get("/deployments/deployers").with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$[0].native_mlx").value(false))
+            .andExpect(jsonPath("$[1].native_mlx").value(true))
+            .andExpect(jsonPath("$[1].version").value("test-build"));
+        JsonNode started = body(rawStart("1.0.2").andExpect(status().isCreated()));
+        JsonNode worker = step(started, "dev-worker");
+        assertThat(worker.get("kind").asText()).isEqualTo("worker");
+        assertThat(worker.get("native_mlx").asBoolean()).isTrue();
+        assertThat(worker.get("status").asText()).isEqualTo("waiting");
+        poll(WORKER_KEY);
+        mvc.perform(get("/deployments/deployers").with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$[1].native_mlx").value(false));
+        assertThat(step(plan(started.get("id").asText()), "dev-worker").get("native_mlx").asBoolean()).isTrue();
+    }
+
+    @Test
     void aWorkerNeedsNoKeyOfItsOwnAndItsRowIsMadeAtTheFirstContact() throws Exception {
         provider(WORKER_PROVIDER, "dev-worker", "logosnode", WORKER_KEY);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM deployers", Integer.class)).isZero();
@@ -477,6 +517,63 @@ class DeploymentFlowTest {
     }
 
     @Test
+    void aDeploymentIsInTheAuditLogWithItsAdminOnceItChangedSomething() throws Exception {
+        String[] keys = coreAndWorker();
+        JsonNode plan = body(rawStart("pr-93").andExpect(status().isCreated()));
+
+        // Started, but nothing has changed yet: the log lists only what changed.
+        assertThat(auditedDeployments()).isEmpty();
+
+        // The core got the new version. The workers are still to come, so the deployment has no outcome yet.
+        report(keys[0], snapshot(step(plan, "dev-core").get("id").asText(), "done", "succeeded", "now running tag pr-93"));
+
+        JsonNode events = auditedDeployments();
+        assertThat(events).hasSize(1);
+        assertThat(events.get(0).get("deployment").get("id").asText()).isEqualTo(plan.get("id").asText());
+        assertThat(events.get(0).get("deployment").get("tag").asText()).isEqualTo("pr-93");
+        assertThat(events.get(0).get("deployment").get("status").asText()).isEqualTo("running");
+        assertThat(events.get(0).get("deployment").get("build").get("kind").asText()).isEqualTo("moving");
+        assertThat(events.get(0).get("actor").get("user_id").asInt()).isEqualTo(1003);
+        assertThat(events.get(0).get("actor").get("name").asText()).isEqualTo(plan.get("initiator").asText());
+    }
+
+    @Test
+    void aDeploymentThatFoundNothingToReplaceIsNotInTheAuditLog() throws Exception {
+        String[] keys = coreAndWorker();
+        JsonNode plan = body(rawStart("pr-93").andExpect(status().isCreated()));
+
+        report(keys[0], snapshot(step(plan, "dev-core").get("id").asText(), "done", "unchanged",
+            "every service already runs this version"));
+        report(keys[1], snapshot(step(plan, "dev-worker").get("id").asText(), "done", "unchanged",
+            "the container already runs pr-93"));
+
+        // The deployment ended well and the page Deployments lists it, but nothing was replaced.
+        assertThat(plan(plan.get("id").asText()).get("status").asText()).isEqualTo("succeeded");
+        assertThat(auditedDeployments()).isEmpty();
+    }
+
+    @Test
+    void aFailedDeploymentIsInTheAuditLogOnlyIfItGotAsFarAsTheSwap() throws Exception {
+        String[] keys = coreAndWorker();
+
+        // The pull failed: the running containers were not touched.
+        JsonNode pull = body(rawStart("pr-93").andExpect(status().isCreated()));
+        report(keys[0], failedAfter(step(pull, "dev-core").get("id").asText(), "pull_failed", "pulling", "done"));
+
+        assertThat(plan(pull.get("id").asText()).get("status").asText()).isEqualTo("failed");
+        assertThat(auditedDeployments()).isEmpty();
+
+        // The swap failed: a container may have been replaced.
+        JsonNode swap = body(rawStart("pr-94").andExpect(status().isCreated()));
+        report(keys[0], failedAfter(step(swap, "dev-core").get("id").asText(), "swap_failed", "pulling", "swapping", "done"));
+
+        JsonNode events = auditedDeployments();
+        assertThat(events).hasSize(1);
+        assertThat(events.get(0).get("deployment").get("id").asText()).isEqualTo(swap.get("id").asText());
+        assertThat(events.get(0).get("deployment").get("failure").asText()).isEqualTo("swap_failed");
+    }
+
+    @Test
     void theWorkersStartWhenTheCoreSucceededAndThePlanEndsWithTheLastStep() throws Exception {
         String[] keys = coreAndWorker();
         JsonNode plan = body(rawStart("pr-93").andExpect(status().isCreated()));
@@ -504,8 +601,13 @@ class DeploymentFlowTest {
         assertThat(ended.get("status").asText()).isEqualTo("succeeded");
         assertThat(ended.get("finished_at").isNull()).isFalse();
         assertThat(step(ended, "dev-core").get("events")).hasSize(1);
+        // One notification for the whole deployment, not one for each deployer.
         assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications WHERE type = 'deployment'", Integer.class))
-            .isEqualTo(2);
+            .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT body FROM notifications WHERE type = 'deployment'", String.class))
+            .isEqualTo("Now runs pr-93 · 2/2 deployers updated");
+        assertThat(jdbc.queryForObject("SELECT payload->>'plan_id' FROM notifications WHERE type = 'deployment'", String.class))
+            .isEqualTo(planId);
     }
 
     @Test
@@ -523,6 +625,22 @@ class DeploymentFlowTest {
         assertThat(poll(keys[1]).get("orders")).isEmpty();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications WHERE type = 'deployment_failed'", Integer.class))
             .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT body FROM notifications WHERE type = 'deployment_failed'", String.class))
+            .isEqualTo("0/2 deployers updated · dev-core: docker compose up failed: port is already allocated");
+    }
+
+    @Test
+    void anAbandonedDeploymentSendsOneFailedNotification() throws Exception {
+        coreAndWorker();
+        JsonNode plan = body(rawStart("pr-93").andExpect(status().isCreated()));
+
+        mvc.perform(post("/deployments/plans/" + plan.get("id").asText() + "/abandon").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk());
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications WHERE type = 'deployment_failed'", Integer.class))
+            .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT title FROM notifications WHERE type = 'deployment_failed'", String.class))
+            .isEqualTo("Deployment #" + plan.get("number").asLong() + " abandoned");
     }
 
     @Test

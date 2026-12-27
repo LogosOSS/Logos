@@ -17,10 +17,38 @@ describe('TeamManagementService grant endpoints', () => {
 
   afterEach(() => http.verify());
 
+  it('submits the email only when adding the person and keeps the existing ID format', async () => {
+    const path = '/api/teams/3/members';
+    const owner = service.addTeamMember(3, ' owner@example.org ', 'owner');
+    const request = http.expectOne({ method: 'POST', url: path });
+    expect(request.request.body).toEqual({ email: 'owner@example.org', is_owner: true });
+    request.flush(null);
+    await owner;
+
+    const member = service.addTeamMember(3, 5, 'member');
+    const selected = http.expectOne({ method: 'POST', url: path });
+    expect(selected.request.body).toEqual({ user_id: 5 });
+    selected.flush(null);
+    await member;
+  });
+
   it('updates only the chosen team model', async () => {
     const pending = service.setTeamModelGrant(3, 12, false);
     const request = http.expectOne({ method: 'PUT', url: '/api/admin/teams/3/model-permissions/12' });
     expect(request.request.body).toEqual({ enabled: false });
+    request.flush(null);
+    await pending;
+  });
+
+  it('reads cloud opt-ins and saves one provider at a time', async () => {
+    const path = '/api/admin/teams/3/cloud-model-auto-access';
+    const current = service.getTeamCloudAutoAccess(3);
+    http.expectOne({ method: 'GET', url: path }).flush([7]);
+    expect(await current).toEqual([7]);
+
+    const pending = service.setTeamCloudAutoAccess(3, 8, true);
+    const request = http.expectOne({ method: 'PUT', url: path + '/8' });
+    expect(request.request.body).toEqual({ enabled: true });
     request.flush(null);
     await pending;
   });

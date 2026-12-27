@@ -30,11 +30,12 @@ from logos_worker_node.logos_bridge import LogosBridgeClient
 from logos_worker_node.metal import MetalMetricsCollector, is_metal_backend, supports_gpu_host_reboot
 from logos_worker_node.model_cache import ModelRamCache, _DisabledModelRamCache, create_model_cache
 from logos_worker_node.model_profiles import ModelProfileRegistry
-from logos_worker_node.models import HF_REDUNDANT_WEIGHT_PATTERNS, ProcessState, model_can_sleep
+from logos_worker_node.models import ProcessState, model_can_sleep
 from logos_worker_node.node_config import apply_node_config, entries_from_yaml_file, plans_from_app_config, yaml_drift
 from logos_worker_node.node_settings import apply_node_settings, settings_from_yaml_file
 from logos_worker_node.profile_fingerprint import node_calibration_keys, node_config_fingerprints, node_slice_gpu_counts
 from logos_worker_node.runtime import SERVICE_VERSION, _build_host_memory_summary, existing_volume_path
+from logos_worker_node.vllm_launch import HF_REDUNDANT_WEIGHT_PATTERNS
 
 logging.basicConfig(
     level=logging.INFO,
@@ -658,6 +659,45 @@ def _build_ram_cache_candidates(
     return candidates, uncalibrated
 
 
+def _pending_host_ram_mb(
+    cfg: AppConfig,
+    model_profiles: ModelProfileRegistry,
+    candidates: list[CacheCandidate],
+    reserve_replicas: dict[str, int],
+    pending_lanes: list[tuple[str, LaneConfig]],
+    probes: dict[str, float],
+) -> float:
+    """Extra RAM a tmpfs copy must leave free until the new processes start.
+
+    MemAvailable already excludes RAM held by live lanes. Each incoming process
+    needs its own measured footprint, even when replicas share a tmpfs copy.
+    A pending lane can reuse its own sleep reserve, as can the first load
+    of an idle capability. A live replica's reserve stays with that replica.
+    """
+    if not pending_lanes and not probes:
+        return 0.0
+    sleeping = {c.name: c.sleeping_host_ram_mb for c in candidates if c.can_sleep}
+    idle = sleeping.keys() - reserve_replicas.keys()
+
+    def extra_mb(name: str, awake: float, sleepable: bool) -> float:
+        covered = sleeping.get(name, 0.0) if sleepable or name in idle else 0.0
+        idle.discard(name)
+        return max(0.0, awake - covered)
+
+    pending_mb = sum(
+        extra_mb(
+            lane.model,
+            model_profiles.host_ram_for_load_mb(
+                lane.model, lane.vllm_config.tensor_parallel_size if lane.vllm_config else None
+            ),
+            _lane_can_sleep(cfg, lane),
+        )
+        for _, lane in pending_lanes
+        if lane.vllm
+    )
+    return pending_mb + sum(extra_mb(name, awake, False) for name, awake in probes.items())
+
+
 async def _apply_ram_cache_plan(
     model_cache: ModelRamCache | _DisabledModelRamCache,
     plan: CachePlan,
@@ -666,9 +706,8 @@ async def _apply_ram_cache_plan(
     """Re-bind the cache to a plan: refresh the growth bound, evict the rest.
 
     ``set_host_ram_floor_mb`` bounds every later copy against the plan's sleep
-    reserve (minus what is already asleep — that RAM is out of MemAvailable)
-    plus safety margin, checked live against MemAvailable — so a lane that
-    puts weights in host RAM shrinks the cache's room immediately, without
+    and load reserves plus safety margin, checked live against MemAvailable.
+    A lane that puts weights in host RAM shrinks the cache's room immediately, without
     anyone re-planning. ``reclaim`` drops what the plan no longer covers,
     returning that RAM to the pool. *protected* models are spared even when
     the plan skipped them: a lane that is live still reads its weights from
@@ -691,7 +730,7 @@ async def _apply_ram_cache_plan(
 
     Returns the names of the models that were evicted.
     """
-    model_cache.set_host_ram_floor_mb(plan.reserved_for_sleep_mb + plan.safety_margin_mb)
+    model_cache.set_host_ram_floor_mb(plan.reserved_for_sleep_mb + plan.reserved_for_load_mb + plan.safety_margin_mb)
     keep = set(plan.order) | protected
     reclaimed = await model_cache.reclaim(keep)
     if not reclaimed:
@@ -781,7 +820,9 @@ def _init_ram_cache_replan_state(
     app.state.ram_cache_in_plan_since: dict[str, float] = {}
 
 
-async def _replan_ram_cache_once(app: FastAPI) -> None:
+async def _replan_ram_cache_once(
+    app: FastAPI, *, calibration_model: str | None = None, calibration_ram_mb: float | None = None
+) -> None:
     """Re-derive and apply the host-RAM-aware cache plan from live data.
 
     This is the single entry point for every re-plan trigger:
@@ -802,10 +843,12 @@ async def _replan_ram_cache_once(app: FastAPI) -> None:
     first still keeps).
     """
     async with app.state.ram_cache_replan_lock:
-        await _run_ram_cache_replan(app)
+        await _run_ram_cache_replan(app, calibration_model=calibration_model, calibration_ram_mb=calibration_ram_mb)
 
 
-async def _run_ram_cache_replan(app: FastAPI) -> None:
+async def _run_ram_cache_replan(
+    app: FastAPI, *, calibration_model: str | None = None, calibration_ram_mb: float | None = None
+) -> None:
     """The re-plan arithmetic itself — see ``_replan_ram_cache_once``.
 
     The startup plan is a snapshot. In the hours since, lanes were put to
@@ -837,7 +880,8 @@ async def _run_ram_cache_replan(app: FastAPI) -> None:
     # (uncatalogued, sleep disabled): their copy is admitted while the lane
     # is still pending, so the floor must be live for it (see
     # _build_ram_cache_candidates).
-    pending_lane_models = {lane.model for _, lane in lane_manager.pending_lanes} if lane_manager is not None else set()
+    pending_lanes = lane_manager.pending_lanes if lane_manager is not None else []
+    pending_lane_models = {lane.model for _, lane in pending_lanes}
     candidates, _uncalibrated = _build_ram_cache_candidates(
         cfg, model_cache, model_profiles, caps, reserve_replicas, pending_lane_models
     )
@@ -885,6 +929,24 @@ async def _run_ram_cache_replan(app: FastAPI) -> None:
     # replicas only the awake replicas' footprints stay reserved.
     asleep = await lane_manager.sleeping_model_counts()
 
+    # A probe keeps its cache reservation until it exits. Reserve its awake
+    # RAM at admission (even for an existing copy) and during long copies,
+    # then let MemAvailable account for the running process on later ticks.
+    # Periodic replans during a long copy must preserve the actual probe's
+    # budget. Forget it once the copy lands or the reservation goes away.
+    previous = getattr(app.state, "calibration_probe_ram_mb", {})
+    probes = {
+        name: previous[name] if name in previous else model_profiles.host_ram_for_load_mb(name)
+        for name in model_cache.cache_use_reservations()
+        if not model_cache.is_cached(name)
+    }
+    if calibration_model:
+        probes[calibration_model] = (
+            calibration_ram_mb
+            if calibration_ram_mb is not None
+            else model_profiles.host_ram_for_load_mb(calibration_model)
+        )
+    app.state.calibration_probe_ram_mb = probes
     plan = plan_cache_order(
         candidates,
         # A zero here is a real maximum-pressure reading (the unavailable
@@ -895,6 +957,9 @@ async def _run_ram_cache_replan(app: FastAPI) -> None:
         # against — without it a full cache reports no room and stays full
         # no matter what (see cache_planner.plan_cache_order).
         cache_held_mb=model_cache.held_bytes() / (1024 * 1024),
+        reserved_for_load_mb=_pending_host_ram_mb(
+            cfg, model_profiles, candidates, reserve_replicas, pending_lanes, probes
+        ),
         asleep=asleep,
     )
 
@@ -911,7 +976,7 @@ async def _run_ram_cache_replan(app: FastAPI) -> None:
     # against the unadjusted budget, so the plan as a whole can exceed the
     # live headroom. This pass is the pressure corrector, not the
     # pre-populator: the unclamped sleepable_tmpfs_budget_mb (pool (available
-    # + held) minus the sleep reserve and the safety margin) is a CUMULATIVE
+    # + held) minus the reserves and the safety margin) is a CUMULATIVE
     # bound on what the cache keeps, enforced across the whole order, not
     # per entry — several individually fitting trees together can still push
     # the host below the margin. Every protected entry that will survive
@@ -959,10 +1024,11 @@ async def _run_ram_cache_replan(app: FastAPI) -> None:
         logger.info(
             "Re-planned RAM cache: host_ram_available=%.0fMB, reserved_for_sleep=%.0fMB "
             "(%d model(s) already asleep, not reserved again), "
-            "tmpfs_budget=%.0fMB — reclaimed %d model(s) for the host-RAM budget: %s",
+            "reserved_for_load=%.0fMB, tmpfs_budget=%.0fMB — reclaimed %d model(s) for the host-RAM budget: %s",
             plan.available_host_ram_mb,
             plan.reserved_for_sleep_mb,
             len(plan.asleep),
+            plan.reserved_for_load_mb,
             plan.sleepable_tmpfs_budget_mb,
             len(reclaimed),
             reclaimed,
@@ -1486,47 +1552,48 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         ram_cache_replan_task = asyncio.create_task(_ram_cache_replan_loop(app), name="ram-cache-replan")
 
     logger.info("LogosWorkerNode started on port %d", cfg.worker.port)
-    yield
-
-    logger.info("Shutting down LogosWorkerNode")
-    # First: stop the re-plan from touching the cache while lanes are being
-    # torn down. A tick mid-shutdown is harmless at worst, but there is no
-    # reason to take "worst" for free.
-    if ram_cache_replan_task is not None:
-        ram_cache_replan_task.cancel()
-        # We just cancelled it, so CancelledError is the expected outcome —
-        # suppress that explicitly (no try/except/pass). The re-plan loop
-        # catches its own errors, so any other exception here is unexpected;
-        # log it without letting it abort the rest of the shutdown.
-        with suppress(asyncio.CancelledError):
-            try:
-                await ram_cache_replan_task
-            except Exception:  # noqa: BLE001
-                logger.warning("RAM cache re-plan task raised during shutdown", exc_info=True)
     try:
-        await logos_bridge.stop()
-    except Exception:
-        logger.warning("Error stopping Logos bridge", exc_info=True)
-    try:
-        await asyncio.wait_for(lane_manager.destroy_all(), timeout=_LANE_MANAGER_SHUTDOWN_TIMEOUT)
-    except asyncio.TimeoutError:
-        logger.error(
-            "Timed out destroying lanes after %ss; continuing shutdown with best-effort cleanup",
-            _LANE_MANAGER_SHUTDOWN_TIMEOUT,
-        )
-    except Exception:
-        logger.warning("Error destroying lanes", exc_info=True)
-    await lane_manager.close()
-    if gpu_watchdog is not None:
-        await gpu_watchdog.stop()
-    await gpu_collector.stop()
-    # Cancel any pending background RAM cache copies. Won't roll back an
-    # rsync that's already in flight, but stops the worker from queueing
-    # more after shutdown was requested.
-    try:
-        await model_cache.stop_background_caching()
-    except Exception:  # noqa: BLE001
-        logger.debug("model_cache.stop_background_caching failed", exc_info=True)
+        yield
+    finally:
+        logger.info("Shutting down LogosWorkerNode")
+        # First: stop the re-plan from touching the cache while lanes are being
+        # torn down. A tick mid-shutdown is harmless at worst, but there is no
+        # reason to take "worst" for free.
+        if ram_cache_replan_task is not None:
+            ram_cache_replan_task.cancel()
+            # We just cancelled it, so CancelledError is the expected outcome —
+            # suppress that explicitly (no try/except/pass). The re-plan loop
+            # catches its own errors, so any other exception here is unexpected;
+            # log it without letting it abort the rest of the shutdown.
+            with suppress(asyncio.CancelledError):
+                try:
+                    await ram_cache_replan_task
+                except Exception:  # noqa: BLE001
+                    logger.warning("RAM cache re-plan task raised during shutdown", exc_info=True)
+        try:
+            await logos_bridge.stop()
+        except Exception:
+            logger.warning("Error stopping Logos bridge", exc_info=True)
+        try:
+            await asyncio.wait_for(lane_manager.destroy_all(), timeout=_LANE_MANAGER_SHUTDOWN_TIMEOUT)
+        except asyncio.TimeoutError:
+            logger.error(
+                "Timed out destroying lanes after %ss; continuing shutdown with best-effort cleanup",
+                _LANE_MANAGER_SHUTDOWN_TIMEOUT,
+            )
+        except Exception:
+            logger.warning("Error destroying lanes", exc_info=True)
+        await lane_manager.close()
+        if gpu_watchdog is not None:
+            await gpu_watchdog.stop()
+        await gpu_collector.stop()
+        # Cancel any pending background RAM cache copies. Won't roll back an
+        # rsync that's already in flight, but stops the worker from queueing
+        # more after shutdown was requested.
+        try:
+            await model_cache.stop_background_caching()
+        except Exception:  # noqa: BLE001
+            logger.debug("model_cache.stop_background_caching failed", exc_info=True)
 
 
 def create_app() -> FastAPI:

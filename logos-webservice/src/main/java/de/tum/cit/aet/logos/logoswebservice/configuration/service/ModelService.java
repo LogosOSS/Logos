@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import de.tum.cit.aet.logos.logoswebservice.audit.AuditLogService;
+import de.tum.cit.aet.logos.logoswebservice.audit.PermissionAuditContext;
 import de.tum.cit.aet.logos.logoswebservice.auth.AuthContext;
 import de.tum.cit.aet.logos.logoswebservice.common.ConflictException;
 import de.tum.cit.aet.logos.logoswebservice.common.NotFoundException;
@@ -53,6 +54,7 @@ public class ModelService {
     private final ApiKeyRepository apiKeyRepository;
     private final AliasPermissionRepository aliasPermissionRepository;
     private final AuditLogService auditLog;
+    private final PermissionAuditContext permissionAudit;
 
     public ModelService(ModelRepository modelRepository, ModelWeightService weightService,
                         OrchestratorNotificationService orchestratorNotificationService,
@@ -61,7 +63,8 @@ public class ModelService {
                         OrchestratorModelHealthClient orchestratorModelHealthClient,
                         ApiKeyRepository apiKeyRepository,
                         AliasPermissionRepository aliasPermissionRepository,
-                        AuditLogService auditLog) {
+                        AuditLogService auditLog, PermissionAuditContext permissionAudit) {
+        this.permissionAudit = permissionAudit;
         this.aliasPermissionRepository = aliasPermissionRepository;
         this.auditLog = auditLog;
         this.modelRepository = modelRepository;
@@ -167,6 +170,15 @@ public class ModelService {
         if (req.profileRatings() != null) {
             model.setProfileRatings(ModelProfileRatings.normalize(req.profileRatings()));
         }
+        if (Boolean.TRUE.equals(req.recommendedDefault())) {
+            // Clear the other model before this one is flushed: the partial
+            // unique index allows one flagged model at a time. The alias
+            // namespace lock above serializes concurrent model edits.
+            modelRepository.clearRecommendedDefaultExcept(model.getId());
+            model.setRecommendedDefault(true);
+        } else if (Boolean.FALSE.equals(req.recommendedDefault())) {
+            model.setRecommendedDefault(false);
+        }
         ensureNameDoesNotCollideWithAlias(req.name());
         ensureNameIsUniqueAcrossModels(req.name(), req.modelId());
         modelRepository.save(model);
@@ -249,7 +261,7 @@ public class ModelService {
         Map<String, Object> after = new LinkedHashMap<>(before);
         after.put("model_id", target.getId());
         after.put("model_name", target.getName());
-        auditLog.record("model.alias_moved", "model_alias", alias.getId(), null, before, after);
+        auditLog.recordAliasMove(alias.getId(), before, after);
         return new AliasMove(alias.getId(), fromModelId, true);
     }
 
@@ -269,11 +281,13 @@ public class ModelService {
 
     @Transactional
     public Map<String, Object> deleteModel(Integer id) {
-        if (!modelRepository.existsById(id)) {
-            throw new IllegalArgumentException("Model not found: " + id);
-        }
-        weightService.rebalanceAfterDelete(id);
+        Model model = modelRepository.findById(id)
+            .orElseThrow(() -> new IllegalArgumentException("Model not found: " + id));
+        String name = model.getName();
+        permissionAudit.withCause("direct", () -> weightService.rebalanceAfterDelete(id));
         orchestratorNotificationService.notifyRefresh(true);
+        // The nodes know the model by name, apart from the catalog: they drop it only when told.
+        orchestratorNotificationService.notifyModelDeleted(name);
         return Map.of("result", "Deleted Model");
     }
 
@@ -296,6 +310,7 @@ public class ModelService {
             map.put("profile_ratings", m.getProfileRatings() != null ? m.getProfileRatings() : Map.of());
             map.put("tags", m.getTags());
             map.put("aliases", listAliases(m.getId()));
+            map.put("recommended_default", m.isRecommendedDefault());
             map.put("description", m.getDescription());
             return map;
         });
@@ -398,6 +413,10 @@ public class ModelService {
         if (aliases == null) {
             return;
         }
+        permissionAudit.withCause("direct", () -> replaceAliases(modelId, aliases));
+    }
+
+    private void replaceAliases(Integer modelId, List<String> aliases) {
         List<String> normalized = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (String raw : aliases) {
@@ -469,6 +488,7 @@ public class ModelService {
         m.put("profile_ratings", parseProfileRatings(p.getProfileRatingsJson()));
         m.put("tags", p.getTags());
         m.put("aliases", p.getAliases());
+        m.put("recommended_default", Boolean.TRUE.equals(p.getRecommendedDefault()));
         m.put("description", p.getDescription());
         m.put("input_usd_per_million", p.getInputUsdPerMillion());
         m.put("output_usd_per_million", p.getOutputUsdPerMillion());

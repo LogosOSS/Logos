@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -28,6 +29,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import de.tum.cit.aet.logos.logoswebservice.TestContainersConfig;
 import de.tum.cit.aet.logos.logoswebservice.TestJwt;
+import de.tum.cit.aet.logos.logoswebservice.orchestrator.OrchestratorNotificationService;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -47,6 +49,7 @@ class ModelControllerTest {
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder jwtDecoder;
+    @MockitoBean OrchestratorNotificationService orchestrator;
 
     @Test
     void getModels_logosAdminReturnsAllModels() throws Exception {
@@ -254,6 +257,17 @@ class ModelControllerTest {
     }
 
     @Test
+    void deleteModel_tellsTheOrchestratorWhichModelLeftTheCatalog() throws Exception {
+        mvc.perform(post("/logosdb/delete_model")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"id\":5001}"))
+           .andExpect(status().isOk());
+
+        verify(orchestrator).notifyModelDeleted("gpt-4");
+    }
+
+    @Test
     void getModel_returnsCorrectFields() throws Exception {
         mvc.perform(post("/logosdb/get_model")
                 .with(TestJwt.logosAdmin())
@@ -333,6 +347,50 @@ class ModelControllerTest {
                 .value("local-fast, local-most-powerful"))
            // A model without aliases has no alias value (null or absent).
            .andExpect(jsonPath("$[?(@.id == 5001)].aliases[0]").doesNotExist());
+    }
+
+    @Test
+    void updateModelInfo_keepsOneRecommendedDefault() throws Exception {
+        for (int id : new int[] {5001, 5002}) {
+            mvc.perform(post("/logosdb/update_model_info")
+                    .with(TestJwt.logosAdmin())
+                    .contentType("application/json")
+                    .content("{\"model_id\":" + id + ",\"recommended_default\":true}"))
+               .andExpect(status().isOk());
+        }
+        // Flagging the second model moves the flag; it never sits on both.
+        mvc.perform(post("/logosdb/get_models")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$[?(@.id == 5001)].recommended_default").value(false))
+           .andExpect(jsonPath("$[?(@.id == 5002)].recommended_default").value(true));
+
+        // An edit without the field leaves the flag alone.
+        mvc.perform(post("/logosdb/update_model_info")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"model_id\":5002,\"description\":\"still the default\"}"))
+           .andExpect(status().isOk());
+        mvc.perform(post("/logosdb/get_model")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"id\":5002}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.recommended_default").value(true));
+
+        mvc.perform(post("/logosdb/update_model_info")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"model_id\":5002,\"recommended_default\":false}"))
+           .andExpect(status().isOk());
+        mvc.perform(post("/logosdb/get_model")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"id\":5002}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.recommended_default").value(false));
     }
 
     @Test

@@ -211,3 +211,89 @@ describe('AppKeysTabComponent reordering', () => {
     await first;
   });
 });
+
+describe('AppKeysTabComponent key creation', () => {
+  const createApiKey = vi.fn();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    createApiKey.mockResolvedValue({ id: 42, key_value: 'lg-test' });
+    TestBed.configureTestingModule({
+      providers: [{ provide: TeamManagementService, useValue: { createApiKey } }],
+    });
+  });
+
+  function component(): AppKeysTabComponent {
+    const tab = TestBed.runInInjectionContext(() => new AppKeysTabComponent());
+    tab.teamId = 7;
+    tab.team = { name: 'alpha' } as TeamDetail;
+    return tab;
+  }
+
+  it('sends typed budgets and limits, accepting a decimal comma', async () => {
+    const tab = component();
+    tab.cBudget.set(' 12,5 ');
+    tab.cCloudRpm.set('60');
+    tab.cCloudTpm.set('10000');
+    tab.cLocalRpm.set('5');
+    tab.cLocalTpm.set('2000');
+
+    await tab.submitCreate();
+
+    expect(createApiKey).toHaveBeenCalledWith(
+      7,
+      expect.objectContaining({
+        name: 'alpha-prod',
+        settings: {
+          budget_limit_micro_cents: 1_250_000_000,
+          cloud_rpm_limit: 60,
+          cloud_tpm_limit: 10000,
+          local_rpm_limit: 5,
+          local_tpm_limit: 2000,
+        },
+      }),
+    );
+  });
+
+  it('shows the inherited amount even when the team default changes to zero', () => {
+    const tab = component();
+    expect(tab.defaultBudgetPlaceholder()).toContain('Unlimited');
+    tab.team = { ...tab.team!, default_monthly_budget_micro_cents: 0 };
+    expect(tab.defaultBudgetPlaceholder()).toBe('Team default: $0.00');
+  });
+
+  it('keeps an explicit zero budget when opening the newly created key', async () => {
+    const tab = component();
+    tab.cBudget.set('0');
+    await tab.submitCreate();
+    expect(createApiKey.mock.calls[0][1].settings.budget_limit_micro_cents).toBe(0);
+    expect(tab.selectedKey()?.settings?.budget_limit_micro_cents).toBe(0);
+  });
+
+  it.each(['-1', '12ab', '0.000000001'])('rejects invalid budgets (%s) before creating the key', async (value) => {
+    const tab = component();
+    tab.cBudget.set(value);
+    await tab.submitCreate();
+    expect(createApiKey).not.toHaveBeenCalled();
+    expect(tab.createError()).toContain('monthly budget');
+  });
+
+  it('inherits the team defaults for a blank budget and unset or invalid rate limits', async () => {
+    const tab = component();
+    tab.cBudget.set(' ');
+    tab.cCloudRpm.set('');
+    tab.cCloudTpm.set('0');
+    tab.cLocalRpm.set('abc');
+    tab.cLocalTpm.set('-3');
+
+    await tab.submitCreate();
+
+    expect(createApiKey.mock.calls[0][1].settings).toEqual({
+      budget_limit_micro_cents: null,
+      cloud_rpm_limit: null,
+      cloud_tpm_limit: null,
+      local_rpm_limit: null,
+      local_tpm_limit: null,
+    });
+  });
+});

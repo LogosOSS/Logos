@@ -52,6 +52,7 @@ public class DeploymentService {
     private final DeployerService deployers;
     private final UserRepository users;
     private final DeploymentViews views;
+    private final DeploymentNotifier notifier;
     private final TransactionTemplate transactions;
     private Clock clock = Clock.systemUTC();
 
@@ -63,6 +64,7 @@ public class DeploymentService {
             DeployerService deployers,
             UserRepository users,
             DeploymentViews views,
+            DeploymentNotifier notifier,
             TransactionTemplate transactions) {
         this.properties = properties;
         this.checks = checks;
@@ -71,6 +73,7 @@ public class DeploymentService {
         this.deployers = deployers;
         this.users = users;
         this.views = views;
+        this.notifier = notifier;
         this.transactions = transactions;
     }
 
@@ -157,6 +160,7 @@ public class DeploymentService {
             step.setPlanId(plan.getId());
             step.setPosition(deployer.getKind() == DeployerKind.core ? 0 : ++position);
             step.setKind(deployer.getKind());
+            step.setNativeMlx(deployer.isNativeMlx());
             step.setDeployerId(deployer.getId());
             step.setDeployerName(deployer.getName());
             step.setStatus(deployer.getKind() == DeployerKind.core ? StepStatus.ordered : StepStatus.waiting);
@@ -187,6 +191,7 @@ public class DeploymentService {
         PlanSequencer.abandon(plan, planSteps, initiatorName(auth), clock.instant());
         steps.saveAll(planSteps);
         plans.save(plan);
+        notifier.planEnded(plan, planSteps);
         return views.detail(plan, planSteps);
     }
 

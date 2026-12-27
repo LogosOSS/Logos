@@ -27,6 +27,19 @@ This example selects vLLM's Rust API server for a dedicated text-generation lane
 
 `--api-server python` is the default and works with existing Python capture receipts. Changing API servers requires a fresh calibration, capture receipt and serving state file. Calibrate the Rust profile with vLLM **0.34.0** and its **0.34.0** Rust API server. The attached worker checks the central measurement's configuration fingerprint and vLLM version before it advertises capacity. Capture, restore, cold startup and worker attachment require the live engine's `/version` to report `0.34.0` for both components. A failed restore can fall back to a cold start using the same Rust build. [vLLM version response](https://github.com/vllm-project/vllm/blob/v0.34.0/rust/src/server/src/routes/version.rs#L11-L26)
 
+## Build the calibration and sidecar worker
+
+Use the `worker-snapshot` Docker target for both steps. It packages the Python worker that can attach to the pod engine. The default Linux image runs the Go control process and uses its own vLLM release. Set `SNAPSHOT_RUNTIME` to an approved Linux/AMD64 Logos NVIDIA worker image with vLLM 0.34.0, including its registry, repository and `@sha256:` digest. The build checks the installed version and imports the adapter without network access.
+
+```bash
+docker buildx build --platform linux/amd64 --load \
+  --build-context "vllm-runtime=docker-image://${SNAPSHOT_RUNTIME}" \
+  --build-arg "GIT_SHA=$(git rev-parse HEAD)" --target worker-snapshot \
+  -t logos-worker-snapshot:local logos-workernode
+```
+
+Publish this built worker in the deployment registry and use its digest for `WORKER_IMAGE_DIGEST`. Use the same vLLM build in the separate engine container. The optional ModelExpress image uses the standard Linux engine release and has no role in this deployment.
+
 ## Calibrate the exact engine configuration
 
 Set the resource budget for this model and GPU once. For example, a two-GiB KV cache with a 4096-token context can be requested as follows:

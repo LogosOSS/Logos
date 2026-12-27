@@ -53,18 +53,17 @@ Implementation entry points:
 
 | Responsibility | Source |
 | --- | --- |
-| Ownership and authenticated request IDs | [`BenchmarkReservations`](../src/logos/benchmarks/reservations.py) |
-| Acquire ownership and authenticate benchmark traffic | [`internal.py`](../src/logos/routers/internal.py) |
-| Capacity admission and request completion | [`logosnode_facade.py`](../src/logos/sdi/logosnode_facade.py) |
-| Keep production entries queued during reservation | [`base_scheduler.py`](../src/logos/pipeline/base_scheduler.py) |
-| Lane selection and final transport check | [`logosnode_registry.py`](../src/logos/logosnode_registry.py) |
-| Drain requests and prepare the model | [`capacity_planner.py`](../src/logos/capacity/capacity_planner.py) |
-| Release ownership when the job task finishes | [`main.py`](../src/logos/main.py) |
+| Reserve worker lanes for a benchmark | [Worker reservation](../go/worker/benchmark.go) |
+| Admit manual runs and check capacity | [Manual admission](../go/nightly/manual_admission.go) |
+| Keep production entries queued during reservation | [Warm queue](../go/worker/warm_queue.go) |
+| Select an available lane | [Warm dispatch](../go/worker/warm.go) |
+| Prepare a cold model | [Cold dispatch](../go/worker/cold.go) |
+| Execute the measurement and release ownership | [Manual runner](../go/nightly/manual_execute.go) |
 
 ## Manual runs and nightly runs
 
 This guide describes the manual runner and its batches. The
-[nightly rotation](../../docs/admin/nightly-benchmarks.md) is a separate opt-in schedule on the
+[automatic benchmark rotation](../../docs/admin/automatic-benchmarks.md) is a separate opt-in schedule on the
 same Performance tab.
 
 | Behavior | Manual runner | Nightly rotation |
@@ -232,4 +231,4 @@ after a normal stop on an administrator's request.
 a nightly recovery journal. Without `force` the worker must show the journal's
 lane with its original `vllm_config`; otherwise it returns 409. It returns 404
 when no recovery is pending and 409 while a recovery or one of its jobs runs.
-See the [operator guide](../../docs/admin/nightly-benchmarks.md#calibration-priority-and-shared-execution).
+See the [operator guide](../../docs/admin/automatic-benchmarks.md#calibration-priority-and-shared-execution).

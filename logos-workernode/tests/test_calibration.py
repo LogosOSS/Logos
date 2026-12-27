@@ -66,6 +66,13 @@ def _pin_backend_to_cuda(monkeypatch):
     monkeypatch.setenv("LOGOS_WORKER_BACKEND", "cuda")
 
 
+@pytest.fixture(autouse=True)
+def probe_host_ram():
+    """Keep simulated probe PIDs out of the host's real process tree."""
+    with patch("logos_worker_node.calibration.measure_process_tree_host_ram_mb", return_value=(0.0, "unknown")) as read:
+        yield read
+
+
 # ── helpers ────────────────────────────────────────────────────────────
 
 
@@ -636,16 +643,13 @@ def test_calibrate_with_tp_escalation_widens_to_hardware_max_on_ceiling_failure(
     assert result.tensor_parallel_size == 8
 
 
-def test_calibrate_with_tp_escalation_retries_remote_code_after_widening(tmp_path):
-    """The trust_remote_code requirement can be invisible at a low tp (OOM
-    hits before vLLM ever reaches the custom-code check) and only surface
-    once a wider tp gets far enough — must be re-checked after the
-    hardware-max widen attempt too, not just the very first probe."""
+def test_calibrate_with_tp_escalation_never_adds_remote_code_flag(tmp_path):
+    """The requirement can surface only once a wider tp gets past the OOM. It
+    ends the search as unsupported; the calibration never sets the flag itself."""
 
     def side_effect(plan, **kw):
         tp = plan.get("tensor_parallel_size", 1)
-        has_flag = "--trust-remote-code" in (plan.get("extra_args") or [])
-        seen.append((tp, has_flag))
+        seen.append((tp, "--trust-remote-code" in (plan.get("extra_args") or [])))
         if tp < 8:
             return CalibrationResult(
                 model="big-model",
@@ -655,16 +659,15 @@ def test_calibrate_with_tp_escalation_retries_remote_code_after_widening(tmp_pat
                 success=False,
                 error="CUDA out of memory",
             )
-        if not has_flag:
-            return CalibrationResult(
-                model="big-model",
-                tensor_parallel_size=tp,
-                gpu_devices="",
-                kv_cache_sent_mb=0.0,
-                success=False,
-                error="The repository for big-model contains custom code which must be executed.",
-            )
-        return _success_result("big-model", tensor_parallel_size=tp)
+        return CalibrationResult(
+            model="big-model",
+            tensor_parallel_size=tp,
+            gpu_devices="",
+            kv_cache_sent_mb=0.0,
+            success=False,
+            error="unsupported model (requires-trust-remote-code): custom code",
+            unsupported_reason="requires-trust-remote-code",
+        )
 
     seen: list[tuple[int, bool]] = []
     with patch("logos_worker_node.calibration.calibrate_model", side_effect=side_effect):
@@ -678,11 +681,9 @@ def test_calibrate_with_tp_escalation_retries_remote_code_after_widening(tmp_pat
             available_gpus=8,
         )
 
-    # 2 (ceiling, OOM) -> 8 (widened, needs remote-code) -> 8 (retried,
-    # succeeds) -> 4 (binary-search probe, still OOM below 8 either way).
-    assert seen == [(2, False), (8, False), (8, True), (4, True)]
-    assert result.success
-    assert result.tensor_parallel_size == 8
+    assert seen == [(2, False), (8, False)]
+    assert not result.success
+    assert result.unsupported_reason == "requires-trust-remote-code"
 
 
 def test_calibrate_with_tp_escalation_stops_on_fatal_error_surfaced_after_widening(tmp_path):
@@ -1668,6 +1669,19 @@ def _run_search_calibrate(patches, plan=None):
             p.__exit__(None, None, None)
 
     return result, managers
+
+
+def test_host_ram_pressure_after_the_kv_sweep_blocks_the_final_probe():
+    # The 1 GiB ceiling leaves one KV probe, then the measurement spawn.
+    patches = _patch_search_infra(wait_ready_side_effect=[None], gpu_vram_total_mb=1280.0)
+    patches["available"] = patch(
+        "logos_worker_node.calibration._sample_host_ram_available_mb", side_effect=[4096.0, 1024.0]
+    )
+    result, mocks = _run_search_calibrate(patches, plan=_make_search_plan(_host_ram_mb=2048.0))
+
+    assert not result.success and result.retryable_fatal_reason == "host-ram-pressure"
+    mocks["spawn"].assert_called_once()
+    mocks["post"].assert_not_called()
 
 
 def test_search_starts_from_floor_not_ceiling():
@@ -2912,6 +2926,46 @@ def _capturing_post(**routing):
     return post_side_effect, urls
 
 
+@pytest.mark.parametrize("sleep_level", [0, 1, 2])
+def test_calibrate_samples_awake_host_ram_after_warmup_before_sleep(probe_host_ram, sleep_level):
+    post, urls = _capturing_post()
+    patches = _patch_calibration_infra()
+    patches["post"] = patch("logos_worker_node.calibration._post", side_effect=post)
+
+    def sample(pid):
+        assert urls == [f"{_CALIB_BASE_URL}/v1/completions"]
+        return 3072.44, "pss"
+
+    probe_host_ram.side_effect = sample
+    result, mocks = _run_calibrate(patches, sleep_level=sleep_level)
+
+    assert result.success, result.error
+    probe_host_ram.assert_called_once_with(mocks["spawn"].return_value[0].pid)
+    assert result.host_ram_mb == 3072.44
+    assert result.base_residency_mb == 7000.0
+    assert result_to_profile_dict(result)["host_ram_mb"] == 3072.4
+
+
+def test_unavailable_host_ram_keeps_previous_measurement():
+    result, _ = _run_calibrate(_patch_calibration_infra(), sleep_level=0)
+
+    assert result.success, result.error
+    assert result.host_ram_mb is None
+    profile = result_to_profile_dict(result)
+    assert profile["host_ram_mb"] is None
+    assert merge_profile({"host_ram_mb": 8192.0}, profile)["host_ram_mb"] == 8192.0
+
+
+@pytest.mark.parametrize("required, available", [(None, 0.0), (0.0, 0.0), (2048.0, None), (2048.0, 2048.0)])
+def test_host_ram_guard_permits_first_calibration_missing_telemetry_and_exact_fit(required, available):
+    patches = _patch_calibration_infra()
+    patches["available"] = patch("logos_worker_node.calibration._sample_host_ram_available_mb", return_value=available)
+    result, mocks = _run_calibrate(patches, plan=_make_plan(_host_ram_mb=required), sleep_level=0)
+
+    assert result.success, result.error
+    mocks["spawn"].assert_called_once()
+
+
 def test_calibrate_wakes_model_and_serves_second_request():
     """Happy path: sleep, then wake, then a second test request — in that order."""
     post, urls = _capturing_post()
@@ -3704,7 +3758,7 @@ def test_spawn_vllm_expands_model_path_with_plan_cache_token_and_revision(monkey
             seen["popen_env"] = kwargs.get("env")
             self.pid = 4242
 
-    monkeypatch.setattr("logos_worker_node.vllm_process.expand_model_path", expand)
+    monkeypatch.setattr("logos_worker_node.vllm_launch.expand_model_path", expand)
     monkeypatch.setattr("subprocess.Popen", FakePopen)
     pin = "ba3f0d584994b37998f235c0a3f6f1beff32ba1e"
     plan = {
@@ -4349,7 +4403,9 @@ def _escalate_plan(tmp_path, gpus: int, side_effect, **plan):
 def test_every_tensor_parallel_size_that_worked_is_kept_and_the_smallest_is_used(tmp_path):
     def works_everywhere(plan, **kw):
         tp = plan.get("tensor_parallel_size", 1)
-        return _success_result("big-model", tensor_parallel_size=tp, base_residency_mb=1000.0 / tp)
+        return _success_result(
+            "big-model", tensor_parallel_size=tp, base_residency_mb=1000.0 / tp, host_ram_mb=512.0 * tp
+        )
 
     result = _escalate_plan(tmp_path, 4, works_everywhere)
 
@@ -4358,6 +4414,7 @@ def test_every_tensor_parallel_size_that_worked_is_kept_and_the_smallest_is_used
     sizes = calibrations_by_tp(result)
     assert [entry["tp"] for entry in sizes] == [1, 2, 4]
     assert [entry["base_residency_mb"] for entry in sizes] == [1000.0, 500.0, 250.0]
+    assert [entry["host_ram_mb"] for entry in sizes] == [512.0, 1024.0, 2048.0]
 
 
 def test_a_size_that_failed_is_not_listed(tmp_path):

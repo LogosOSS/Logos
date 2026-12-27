@@ -15,9 +15,8 @@ import pytest
 E2E_ROOT = Path(__file__).resolve().parent
 LOGOS_ROOT = E2E_ROOT.parent
 WORKERNODE_ROOT = LOGOS_ROOT / "logos-workernode"
-ORCHESTRATOR_SRC = LOGOS_ROOT / "logos-orchestrator" / "src"
 
-for candidate in (E2E_ROOT, WORKERNODE_ROOT, ORCHESTRATOR_SRC):
+for candidate in (E2E_ROOT, WORKERNODE_ROOT):
     if candidate.is_dir() and str(candidate) not in sys.path:
         sys.path.insert(0, str(candidate))
 

@@ -170,7 +170,12 @@ public class TeamController {
         if (Role.APP_ADMIN.matches(auth.role()) && !teamService.isOwner(teamId, auth.userId())) {
             return ResponseEntity.status(403).body(Map.of("detail", "You do not own this team"));
         }
-        teamService.addMember(teamId, body);
+        if (body.user_id() != null && body.email() == null) {
+            teamService.addMember(teamId, body);
+        } else if (body.user_id() != null
+                || !teamService.addMemberByEmail(teamId, body.email(), Boolean.TRUE.equals(body.is_owner()))) {
+            return ResponseEntity.badRequest().body(Map.of("detail", "Could not add member"));
+        }
         return ResponseEntity.ok(Map.of("message", "Member added"));
     }
 

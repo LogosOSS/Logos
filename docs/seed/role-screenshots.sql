@@ -319,6 +319,12 @@ FROM (VALUES
 WHERE models.name = v.name
   AND (models.profile_ratings IS NULL OR models.profile_ratings = '{}'::jsonb);
 
+-- The recommended default model that coding tools start on. Only set when no
+-- model carries the flag yet, so a shared database keeps its own default.
+UPDATE models SET recommended_default = true
+WHERE name = 'qwen-2.5-72b-instruct'
+  AND NOT EXISTS (SELECT 1 FROM models WHERE recommended_default);
+
 -- Retired demo model: created here, given usage below, then deleted at the
 -- end of the seed. The delete trigger stamps its name onto the usage rows,
 -- so the statistics page shows the usage as a trash-marked deleted-model
@@ -601,6 +607,19 @@ JOIN models m ON m.name = 'gpt-4o-mini'
              AND m.description LIKE '%[docs-role-screenshots]'
 JOIN providers p ON p.name = 'Docs Local Worker';
 
+-- An older failed request for the Error filter and the expanded error message.
+INSERT INTO log_entry (
+    request_id, model_id, provider_id, result_status, error_message,
+    timestamp_request, timestamp_forwarding, timestamp_response, environment
+)
+SELECT 'docs-role-request-error', m.id, p.id, 'error',
+       E'The worker closed the connection before returning a response.\nThe request was forwarded successfully, but the inference stream ended before the first token.',
+       now() - interval '1 hour', now() - interval '1 hour' + interval '200 milliseconds',
+       now() - interval '1 hour' + interval '2 seconds', 'docs-role-screenshots'
+FROM models m
+JOIN providers p ON p.name = 'Docs Local Worker'
+WHERE m.name = 'llama-3.1-8b-instruct';
+
 -- The newest queued sample shows the source badge next to its usual state.
 -- It has no user, team, or API key.
 INSERT INTO log_entry (
@@ -789,13 +808,16 @@ INSERT INTO agent_sessions (
     workspace_id, task, model, status,
     open_pull_request, created_by, created_at, started_at, finished_at,
     tokens_in, tokens_out, cost_usd, memory_mb, memory_peak_bytes,
-    repo_url, repo_slug, team_repository_id, verification_command, repo_base_branch
+    repo_url, repo_slug, team_repository_id, verification_command, repo_base_branch,
+    trigger_kind, trigger_ref, trigger_title
 )
 SELECT w.id, 'Add input validation to the signup form', 'qwen-2.5-72b-instruct', 'succeeded',
        true, 'docs-role-screenshots',
        now() - interval '5 hours', now() - interval '5 hours', now() - interval '4 hours',
        9000, 2500, 0.24, 2048, 1460::bigint * 1048576,
-       tr.repo_url, tr.repo_slug, tr.id, tr.verification_command, tr.branch
+       tr.repo_url, tr.repo_slug, tr.id, tr.verification_command, tr.branch,
+       -- An assigned issue of the fictional repository: the card leads with it.
+       'issue', 'issue-42', 'Signup form accepts an empty email address'
 FROM agent_workspaces w
 JOIN teams t ON t.name = 'Logos'
 JOIN team_repositories tr ON tr.team_id = t.id AND tr.repo_slug = 'docs-example/sample-app'
@@ -1057,6 +1079,62 @@ INSERT INTO requested_model_votes (requested_model_id, user_id)
 SELECT m.id, u.id FROM requested_models m CROSS JOIN users u
 WHERE m.name = 'logos-docs/example-chat' AND u.username = 'alexandra.szuminska'
 ON CONFLICT (requested_model_id, user_id) DO NOTHING;
+
+-- The models the "Logos" team asked for first, shown in the **Model requests**
+-- section of its Models tab. Under the default
+-- REQUIRE_LOGOS_ADMIN_LICENSE_APPROVAL the Logos admin's acceptance precedes
+-- the team's: one model is ready for the team to accept, the other is already
+-- accepted.
+INSERT INTO requested_models (name, is_gated, first_requesting_team,
+                              license_id, license_text, license_fetched_date,
+                              use_policy_file, use_policy_text, use_policy_fetched_date)
+SELECT 'logos-docs/example-vision', false, t.id,
+       'example-license', 'Example agreement for the vision model.', now(),
+       'USE_POLICY.md', 'Example use policy for the vision model.', now()
+FROM teams t WHERE t.name = 'Logos'
+ON CONFLICT (lower(name)) DO NOTHING;
+
+INSERT INTO requested_models (name, is_gated, first_requesting_team,
+                              license_id, license_text, license_fetched_date,
+                              use_policy_file, use_policy_text, use_policy_fetched_date)
+SELECT 'logos-docs/example-audio', false, t.id,
+       'example-license', 'Example agreement for the audio model.', now(),
+       'USE_POLICY.md', 'Example use policy for the audio model.', now()
+FROM teams t WHERE t.name = 'Logos'
+ON CONFLICT (lower(name)) DO NOTHING;
+
+-- The app admin's team requested both; the vote shows in the Votes column.
+INSERT INTO requested_model_votes (requested_model_id, user_id)
+SELECT m.id, u.id FROM requested_models m CROSS JOIN users u
+WHERE m.name IN ('logos-docs/example-vision', 'logos-docs/example-audio')
+  AND u.username = 'alexandra.szuminska'
+ON CONFLICT (requested_model_id, user_id) DO NOTHING;
+
+-- The Logos admin accepted both licenses (the global, team_id NULL rows) so the
+-- team's app admin can accept them.
+INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at)
+SELECT m.id, NULL, u.id, now()
+FROM requested_models m CROSS JOIN users u
+WHERE m.name IN ('logos-docs/example-vision', 'logos-docs/example-audio')
+  AND u.username = 'tobias.wasner'
+  AND NOT EXISTS (
+      SELECT 1 FROM model_license_approvals a
+      WHERE a.requested_model_id = m.id AND a.team_id IS NULL)
+;
+
+-- The team already accepted the audio model's license (the check in the table).
+INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at)
+SELECT m.id, t.id, u.id, now()
+FROM requested_models m
+CROSS JOIN teams t
+CROSS JOIN users u
+WHERE m.name = 'logos-docs/example-audio'
+  AND t.name = 'Logos'
+  AND u.username = 'alexandra.szuminska'
+  AND NOT EXISTS (
+      SELECT 1 FROM model_license_approvals a
+      WHERE a.requested_model_id = m.id AND a.team_id = t.id)
+;
 
 COMMIT;
 

@@ -1,10 +1,12 @@
 import { TestBed } from '@angular/core/testing';
 import { describe, expect, it, vi } from 'vitest';
 
-import { TeamManagementService } from '../../../../core/services/team-management.service';
+import { AutoAllowedModel, TeamManagementService } from '../../../../core/services/team-management.service';
 import { ModelsTabComponent } from './models-tab';
 
-async function createFixture(options: { granted?: number[]; canEdit?: boolean; failGrant?: boolean } = {}) {
+async function createFixture(
+  options: { granted?: number[]; canEdit?: boolean; failGrant?: boolean; autoAllowed?: AutoAllowedModel[] } = {},
+) {
   const service = {
     getTeamModelPermissions: vi.fn().mockResolvedValue([11]),
     getTeamProviderPermissions: vi.fn().mockResolvedValue([3]),
@@ -18,6 +20,7 @@ async function createFixture(options: { granted?: number[]; canEdit?: boolean; f
       { alias_id: 2, alias: 'cloud-best', model_id: 21, model_name: 'example-cloud', in_scope: false },
     ]),
     getTeamAliasPermissions: vi.fn().mockResolvedValue(options.granted ?? []),
+    getTeamAutoAllowedModels: vi.fn().mockResolvedValue(options.autoAllowed ?? []),
     setTeamAliasGrant: options.failGrant
       ? vi.fn().mockRejectedValue(new Error('denied'))
       : vi.fn().mockResolvedValue(undefined),
@@ -90,5 +93,38 @@ describe('Team models tab alias grants', () => {
     const { switches } = await createFixture({ canEdit: false, granted: [1] });
     expect(switches().every((s) => s.disabled)).toBe(true);
     expect(switches()[0].getAttribute('aria-checked')).toBe('true');
+  });
+});
+
+describe('Team models tab auto-allowed models', () => {
+  it('hides the section while no provider supplies automatic access', async () => {
+    const { root } = await createFixture();
+    expect(root.textContent).not.toContain('Auto-Allowed Models');
+    expect(root.querySelector('.auto-allowed-table')).toBeNull();
+  });
+
+  it('lists synced models apart from individual grants with the provider that supplies them', async () => {
+    const { root, service } = await createFixture({
+      autoAllowed: [
+        { model_id: 11, model_name: 'example-small', provider_id: 5, provider_name: 'Example cloud A' },
+        { model_id: 31, model_name: 'example-synced', provider_id: 5, provider_name: 'Example cloud A' },
+        { model_id: 31, model_name: 'example-synced', provider_id: 6, provider_name: 'Example cloud B' },
+      ],
+    });
+    expect(service.getTeamAutoAllowedModels).toHaveBeenCalledWith(7);
+    expect(root.textContent).toContain('These models have no individual grant.');
+    const rows = [...root.querySelectorAll('.auto-allowed-table .table-row')].map((row) => row.textContent ?? '');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain('example-small');
+    expect(rows[0]).toContain('Also granted individually');
+    expect(rows[1]).toContain('example-synced');
+    expect(rows[1]).toContain('Example cloud A');
+    expect(rows[1]).toContain('Example cloud B');
+    expect(rows[1]).not.toContain('Also granted individually');
+    // No remove action: the grant belongs to the provider option, not to the model.
+    expect(root.querySelector('.auto-allowed-table button')).toBeNull();
+    // The Team Models table keeps listing only the individual grant.
+    const tables = root.querySelectorAll('app-data-table');
+    expect(tables[0].textContent).not.toContain('example-synced');
   });
 });

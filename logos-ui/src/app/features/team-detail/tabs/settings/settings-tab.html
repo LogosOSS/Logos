@@ -63,7 +63,7 @@
           Create @if (newPublicCategory().trim()) { “{{ newPublicCategory().trim() }}” }
         </button>
       </div>
-      <div class="settings-actions public-stats-actions">
+      <div class="settings-actions">
         @if (publicStatsSuccess() && !publicStatsChanged()) {
           <span role="status" class="save-success">Public stats settings saved.</span>
         }
@@ -78,31 +78,81 @@
     }
   </div>
 
+  <ng-template #budgetField let-draft let-id="id" let-label="label" let-disabled="disabled">
+    <div class="settings-field">
+      <label class="field-label" [for]="id">{{ label }}</label>
+      <div class="budget-row">
+        <input
+          [id]="id"
+          class="field-input"
+          type="text"
+          inputmode="decimal"
+          [placeholder]="draft.unlimited() ? 'Unlimited' : 'Amount in USD'"
+          [value]="draft.unlimited() ? '' : draft.amount()"
+          (input)="draft.amount.set($any($event.target).value)"
+          [disabled]="disabled || draft.unlimited()"
+          [attr.aria-describedby]="id + '-hint'"
+          [attr.aria-invalid]="draft.value() === undefined && !!draft.amount()"
+        />
+        <label class="settings-checkbox">
+          <input
+            type="checkbox"
+            [id]="id + '-unlimited'"
+            [attr.aria-label]="'Unlimited ' + label"
+            [checked]="draft.unlimited()"
+            (change)="draft.unlimited.set($any($event.target).checked)"
+            [disabled]="disabled"
+          />
+          Unlimited
+        </label>
+      </div>
+      <p class="settings-hint settings-hint--field" [id]="id + '-hint'">
+        @if (draft.unlimited()) {
+          No cap on this budget. Other limits still apply.
+        } @else if (draft.value() === undefined && draft.amount()) {
+          <span class="save-error">Enter a non-negative amount with up to 8 decimal places.</span>
+        } @else if (draft.value() === undefined) {
+          Enter an amount or select Unlimited.
+        } @else {
+          A $0 limit blocks cloud requests covered by this budget.
+        }
+      </p>
+    </div>
+  </ng-template>
+
+  <ng-template #limitActions let-section let-label="label">
+    @if (canEdit) {
+      @let state = section === 'team' ? saveState.team() : saveState.defaults();
+      <div class="settings-actions">
+        @if (state === 'saved' && !canSaveLimits(section)) {
+          <span role="status" class="save-success"><i class="pi pi-check"></i> Saved</span>
+        } @else if (state === 'error') {
+          <span role="alert" class="save-error">Could not save. Please try again.</span>
+        }
+        <button class="btn-primary" type="button" [disabled]="!canSaveLimits(section)" (click)="saveLimits(section)">
+          {{ state === 'saving' ? 'Saving…' : label }}
+        </button>
+      </div>
+    }
+  </ng-template>
+
   <p class="section-label">OVERALL TEAM LIMITS</p>
   <p class="settings-hint">
-    Caps combined spend across members' personal keys. Application keys have their own budgets and
-    aren't counted here.
+    This budget covers cloud requests from members’ personal keys. Application keys and sponsored providers have separate budgets.
   </p>
 
-  <div class="settings-card">
-    <div class="settings-field">
-      <label class="field-label" for="s-team-budget">Monthly Member Budget (USD)</label>
-      <input
-        id="s-team-budget"
-        class="field-input"
-        type="text"
-        placeholder="e.g. 150.00, leave blank for unlimited"
-        [value]="teamBudget()"
-        (input)="teamBudget.set($any($event.target).value)"
-        [disabled]="!canEdit || saveLoading()"
-      />
-    </div>
+  <div class="settings-card" (input)="saveState.team.set('idle')">
+    <ng-container *ngTemplateOutlet="budgetField; context: {
+      $implicit: teamBudget, id: 's-team-budget', label: 'Monthly Member Budget (USD)',
+      disabled: !canEdit || saveState.team() === 'saving'
+    }" />
+    <ng-container *ngTemplateOutlet="limitActions; context: { $implicit: 'team', label: 'Save Team Limit' }" />
   </div>
 
   <p class="section-label">SPONSORED PROVIDERS</p>
   <p class="settings-hint">
     Dedicated monthly budgets for specific cloud providers. Spend on these providers does not
-    draw from the member budget above. Leave the amount blank for unlimited (sponsored) access.
+    draw from the member budget above. Key limits still apply.
   </p>
 
   <div class="settings-card">
@@ -133,7 +183,7 @@
 
     @if (canEdit && availableCloudProviders().length > 0) {
       <div class="settings-group-label">Add provider budget</div>
-      <div class="settings-row-2">
+      <div class="settings-row-2 provider-fields">
         <div class="settings-field">
           <label class="field-label" for="s-provider">Cloud provider</label>
           <select
@@ -149,24 +199,17 @@
             }
           </select>
         </div>
-        <div class="settings-field">
-          <label class="field-label" for="s-provider-budget">Monthly cap (USD)</label>
-          <input
-            id="s-provider-budget"
-            class="field-input"
-            type="text"
-            placeholder="blank = unlimited"
-            [value]="newProviderBudget()"
-            (input)="newProviderBudget.set($any($event.target).value)"
-            [disabled]="providerBudgetLoading()"
-          />
-        </div>
+        <ng-container *ngTemplateOutlet="budgetField; context: {
+          $implicit: newProviderBudget, id: 's-provider-budget', label: 'Monthly cap (USD)',
+          disabled: providerBudgetLoading()
+        }" />
       </div>
       <div class="settings-actions">
         @if (providerBudgetError()) {
           <span class="save-error"><i class="pi pi-exclamation-triangle"></i> {{ providerBudgetError() }}</span>
         }
-        <button class="btn-primary" type="button" [disabled]="providerBudgetLoading()" (click)="addProviderBudget()">
+        <button class="btn-primary" type="button" (click)="addProviderBudget()"
+          [disabled]="providerBudgetLoading() || !newProviderId() || newProviderBudget.value() === undefined">
           @if (providerBudgetLoading()) { <i class="pi pi-spin pi-spinner"></i> }
           Add Provider Budget
         </button>
@@ -179,19 +222,11 @@
   <p class="section-label">DEFAULT LIMITS</p>
   <p class="settings-hint">Fallback limits applied when no specific limits are set for a key or member.</p>
 
-  <div class="settings-card">
-    <div class="settings-field">
-      <label class="field-label" for="s-default-budget">Default Key Budget (USD)</label>
-      <input
-        id="s-default-budget"
-        class="field-input"
-        type="text"
-        placeholder="e.g. 50.00, leave blank for unlimited"
-        [value]="defaultBudget()"
-        (input)="defaultBudget.set($any($event.target).value)"
-        [disabled]="!canEdit || saveLoading()"
-      />
-    </div>
+  <div class="settings-card" (input)="saveState.defaults.set('idle')">
+    <ng-container *ngTemplateOutlet="budgetField; context: {
+      $implicit: defaultBudget, id: 's-default-budget', label: 'Default Key Budget (USD)',
+      disabled: !canEdit || saveState.defaults() === 'saving'
+    }" />
 
     <div class="settings-group-label">Cloud Rate Limits</div>
     <div class="settings-row-2">
@@ -201,7 +236,7 @@
           placeholder="Requests per minute"
           [value]="cloudRpm()"
           (input)="cloudRpm.set($any($event.target).value)"
-          [disabled]="!canEdit || saveLoading()" />
+          [disabled]="!canEdit || saveState.defaults() === 'saving'" />
       </div>
       <div class="settings-field">
         <label class="field-label" for="s-cloud-tpm">TPM (tokens per minute)</label>
@@ -209,7 +244,7 @@
           placeholder="Tokens per minute"
           [value]="cloudTpm()"
           (input)="cloudTpm.set($any($event.target).value)"
-          [disabled]="!canEdit || saveLoading()" />
+          [disabled]="!canEdit || saveState.defaults() === 'saving'" />
       </div>
     </div>
 
@@ -221,7 +256,7 @@
           placeholder="Requests per minute"
           [value]="localRpm()"
           (input)="localRpm.set($any($event.target).value)"
-          [disabled]="!canEdit || saveLoading()" />
+          [disabled]="!canEdit || saveState.defaults() === 'saving'" />
       </div>
       <div class="settings-field">
         <label class="field-label" for="s-local-tpm">TPM (tokens per minute)</label>
@@ -229,24 +264,11 @@
           placeholder="Tokens per minute"
           [value]="localTpm()"
           (input)="localTpm.set($any($event.target).value)"
-          [disabled]="!canEdit || saveLoading()" />
+          [disabled]="!canEdit || saveState.defaults() === 'saving'" />
       </div>
     </div>
 
-    @if (canEdit) {
-      <div class="settings-actions">
-        @if (saveSuccess()) {
-          <span class="save-success"><i class="pi pi-check"></i> Saved!</span>
-        }
-        @if (saveError()) {
-          <span class="save-error"><i class="pi pi-exclamation-triangle"></i> {{ saveError() }}</span>
-        }
-        <button class="btn-primary" type="button" [disabled]="saveLoading()" (click)="saveSettings()">
-          @if (saveLoading()) { <i class="pi pi-spin pi-spinner"></i> }
-          Save Settings
-        </button>
-      </div>
-    }
+    <ng-container *ngTemplateOutlet="limitActions; context: { $implicit: 'defaults', label: 'Save Default Limits' }" />
   </div>
 
   <p class="section-label">TEAM PRIVACY</p>
@@ -258,11 +280,13 @@
         <option [value]="option[0]" [selected]="option[0] === privacy()">{{ option[1] }}</option>
       }
     </select>
-    <p class="settings-hint">Applies to existing and new team keys, including keys with custom permissions.</p>
+    <p class="settings-hint settings-hint--field">Applies to existing and new team keys, including keys with custom permissions.</p>
     @if (canManagePrivacy) {
-      <button class="btn-primary" type="button" [disabled]="privacySaving() || privacy() === team.privacy_scope"
-        (click)="savePrivacy()">Save Privacy</button>
-      @if (privacyError()) { <app-error-message [message]="privacyError()" /> }
+      <div class="settings-actions">
+        @if (privacyError()) { <app-error-message [message]="privacyError()" /> }
+        <button class="btn-primary" type="button" [disabled]="privacySaving() || privacy() === team.privacy_scope"
+          (click)="savePrivacy()">Save Privacy</button>
+      </div>
     }
   </div>
 

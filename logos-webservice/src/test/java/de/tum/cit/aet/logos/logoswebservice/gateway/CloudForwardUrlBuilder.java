@@ -8,6 +8,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.springframework.util.StringUtils;
 
 /**
  * Builds the upstream URL for a cloud forward, porting the essential behaviour
@@ -59,7 +60,7 @@ public final class CloudForwardUrlBuilder {
             return mergeUrl(baseUrl, endpoint);
         }
         String path = requestPath.strip().replaceFirst("^/+", "");
-        String base = baseUrl == null ? "" : baseUrl.strip().replaceAll("/+$", "");
+        String base = baseUrl == null ? "" : StringUtils.trimTrailingCharacter(baseUrl.strip(), '/');
         for (String prefix : new String[] {"v1/", "v2/"}) {
             String versionSeg = "/" + prefix.substring(0, 2);
             if (base.endsWith(versionSeg) && path.startsWith(prefix)) {
@@ -136,7 +137,7 @@ public final class CloudForwardUrlBuilder {
         if (endpoint != null && endpoint.startsWith("http")) {
             return endpoint;
         }
-        String base = baseUrl == null ? "" : baseUrl.replaceAll("/+$", "");
+        String base = baseUrl == null ? "" : StringUtils.trimTrailingCharacter(baseUrl, '/');
         String path = endpoint == null ? "" : endpoint.replaceFirst("^/+", "");
         if (path.isEmpty()) {
             return base;

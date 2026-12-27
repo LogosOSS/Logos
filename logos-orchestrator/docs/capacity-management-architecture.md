@@ -684,6 +684,21 @@ The statistics UI's **Drain** button runs the same recipe as a one-shot, operato
 
 ## 12. VRAM Budget Validation
 
+### Host RAM for cold loads
+
+The planner checks host RAM before reclaiming GPU memory. The awake process tree's
+`host_ram_mb` covers all tensor-parallel ranks of a lane. The planner uses the highest
+measurement from the model profile, the selected tensor-parallel size and the largest
+awake copy on that worker. An operator override replaces the profile measurements.
+Without measurements, the planner can use the size of known host-resident checkpoint
+shards. Request-time loads and Simple replica checks fall back to the disk-size estimate.
+
+On Linux workers that report `MemAvailable`, the planner keeps 4 GiB free and accounts
+for concurrent loads and other loads in the same cycle. It rechecks at dispatch,
+including manual loads and restores, and reserves memory until confirmation.
+Waking a resident lane incurs no new cold-load charge. Workers without this telemetry
+keep their existing GPU placement checks.
+
 `_validate_vram_budget()` filters the background planner's action batch:
 
 ```

@@ -98,7 +98,7 @@ export class TeamManagement implements OnInit {
 
   constructor() {
     effect(() => {
-      if (this.canCreateTeam() && this.adminUsers().length === 0) {
+      if (this.canCreateTeam()) {
         void this.fetchAdminUsers();
       }
     });
@@ -158,7 +158,7 @@ export class TeamManagement implements OnInit {
   }
 
   viewPermissionHistory(id: number): void {
-    this.router.navigate(['/permission-audit-log'], { queryParams: { team_id: id } });
+    this.router.navigate(['/audit-log'], { queryParams: { team_id: id } });
   }
 
   navigateToTeam(id: number): void {

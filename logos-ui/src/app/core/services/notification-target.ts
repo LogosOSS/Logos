@@ -1,4 +1,5 @@
 import { AppNotification } from './notification.service';
+import { benchmarkReportBody, formatBenchmarkTimings, successfulMeasurements } from './benchmark-notification-report';
 
 function identifier(value: unknown): number | null {
   if (typeof value !== 'number') return null;
@@ -9,6 +10,13 @@ export function isCloudBillingNotice(type: AppNotification['type']): boolean {
   return type === 'cloud_billing_unknown' || type === 'cloud_billing_fallback';
 }
 
+/** A finished deployment. Its card is the whole message: no detail dialog, a link to the deployment page. */
+export function isDeploymentNotice(type: AppNotification['type']): boolean {
+  return type === 'deployment' || type === 'deployment_failed';
+}
+
+const PLAN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Resolve captured identifiers to an application route, never to a payload-supplied URL. */
 export function notificationTarget(item: AppNotification) {
   if (isCloudBillingNotice(item.type)) {
@@ -17,6 +25,37 @@ export function notificationTarget(item: AppNotification) {
     return model === null
       ? { commands: ['/billing'], queryParams: {}, label: 'View billing' }
       : { commands: ['/models', model, 'details'], queryParams: { tab: 'prices' }, label: 'View prices' };
+  }
+  if (item.type === 'model_license_review') {
+    return { commands: ['/models'], queryParams: { tab: 'requests' }, label: 'Review license' };
+  }
+  if (item.type === 'team_model_license_review') {
+    const payload = (item.payload ?? {}) as Record<string, unknown>;
+    const team = identifier(payload['team_id']);
+    return {
+      commands: team === null ? ['/teams'] : ['/teams', team],
+      // Land on the Models tab, where the team accepts the license.
+      queryParams: { tab: 'models' },
+      label: 'Review license',
+    };
+  }
+  if (item.type === 'trust_remote_code_required' || item.type === 'trust_remote_code_update') {
+    const payload = (item.payload ?? {}) as Record<string, unknown>;
+    const provider = identifier(payload['provider_id']);
+    const model = payload['model'];
+    if (provider === null || typeof model !== 'string' || model.trim() === '') return null;
+    // The model page of the worker, where the approval is a switch and a newer commit is offered.
+    return {
+      commands: ['/providers', provider, 'models'],
+      queryParams: { model },
+      label: item.type === 'trust_remote_code_update' ? 'Review newer commit' : 'Review model',
+    };
+  }
+  if (isDeploymentNotice(item.type)) {
+    const payload = (item.payload && typeof item.payload === 'object' ? item.payload : {}) as Record<string, unknown>;
+    const plan = payload['plan_id'];
+    if (typeof plan !== 'string' || !PLAN_ID.test(plan)) return null;
+    return { commands: ['/deployments', plan], queryParams: {}, label: 'View details' };
   }
   if (item.type !== 'benchmark_result_ready' || !item.payload || typeof item.payload !== 'object') return null;
   const payload = item.payload as Record<string, unknown>;
@@ -60,9 +99,8 @@ export function notificationBody(item: AppNotification): string | null {
       ? `${data['window_start']} – ${data['window_end']}` : null;
     return [item.body, names, reasons[String(data['reason'])], window].filter(Boolean).join('\n');
   }
-  if (item.type !== 'benchmark_result_ready') return item.body;
-  return item.body?.replace('Status: interrupted_recovered.', 'Benchmark interrupted; worker configuration recovered.')
-    .replace('Status: interrupted_recovery.', 'Benchmark interrupted; worker recovery in progress.') ?? null;
+  if (item.type !== 'benchmark_result_ready' || item.body == null) return item.body;
+  return benchmarkReportBody(item.body, (item.payload ?? {}) as Record<string, unknown>);
 }
 
 /** Short outcomes for final nightly states. Full worker reports stay attached to the record. */
@@ -80,19 +118,11 @@ const NIGHTLY_OUTCOMES: Record<string, readonly [string, string]> = {
   stalled: ['Nightly stopped', 'No progress for five minutes'],
 };
 
-/** Older nightly records put the configuration count in the first report line. */
-function successfulConfigurations(payload: Record<string, unknown>, body: string | null): string | null {
-  const saved = body?.split('\n', 1)[0].match(/(?:^| · |: )(\d+) successful configurations?\b/i);
-  const count = payload['successful_configurations'] ?? (saved ? Number(saved[1]) : null);
-  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return null;
-  return `${count} successful configuration${count === 1 ? '' : 's'}`;
-}
-
 /** A compact inbox preview. The full report remains available in the notification details. */
 export function notificationPreview(item: AppNotification) {
   if (item.type !== 'benchmark_result_ready') return { title: item.title, summary: item.body };
   const payload = (item.payload && typeof item.payload === 'object' ? item.payload : {}) as Record<string, unknown>;
-  const count = successfulConfigurations(payload, item.body);
+  const count = successfulMeasurements(payload, item.body);
   const reportLine = notificationBody(item)?.split('\n').map(line => line.trim())
     .find(line => line && line !== item.title && line !== 'Production settings restored.');
   const fallback = { title: item.title, summary: count ?? reportLine ?? null };
@@ -111,14 +141,14 @@ export function notificationPreview(item: AppNotification) {
     const adoptedId = adoption && typeof adoption === 'object' && 'benchmark_id' in adoption
       ? identifier(adoption.benchmark_id) : null;
     if (adoptedId) return preview(title, `Adopted settings from #${adoptedId}`);
-    if (adoption === null) return preview(title, 'No settings adopted');
+    if (adoption === null) return preview(title, 'No new settings adopted');
     return preview(title, fallback.summary);
   }
   if (status === 'adoption_failed' || status === 'failed') {
     const reason = [payload['reason'], payload['interruption_reason']]
       .find((value): value is string => typeof value === 'string' && value.trim().length > 0);
     const title = status === 'adoption_failed' ? 'Nightly adoption failed' : 'Nightly benchmark failed';
-    return preview(title, reason?.trim().split('\n', 1)[0].trim() ?? fallback.summary);
+    return preview(title, reason ? formatBenchmarkTimings(reason.trim().split('\n', 1)[0].trim(), {}) : fallback.summary);
   }
   return Object.hasOwn(NIGHTLY_OUTCOMES, status) ? preview(...NIGHTLY_OUTCOMES[status]) : fallback;
 }

@@ -9,14 +9,14 @@ from __future__ import annotations
 import pytest
 
 from logos_worker_node.calibration import CalibrationResult, _build_vllm_cmd, result_to_profile_dict
-from logos_worker_node.model_profiles import merge_profile
+from logos_worker_node.model_profiles import ModelProfileRegistry, merge_profile
 
 # ---------------------------------------------------------------------------
 # Merging: a measurement updates a profile, it does not replace it
 # ---------------------------------------------------------------------------
 
 
-def test_merge_keeps_fields_the_probe_never_measures():
+def test_merge_keeps_fields_the_probe_did_not_measure():
     """These are set elsewhere — by the sleep gate, the unsupported list, the
     host-RAM tracker — and assigning the result over the entry dropped them.
     A nosleep model losing sleep_mode_disabled is the worst case: the flag is
@@ -41,6 +41,61 @@ def test_merge_writes_new_fields_including_nulls():
     merged = merge_profile({}, {"base_residency_mb": 1.0, "sleeping_residual_mb": None})
 
     assert merged == {"base_residency_mb": 1.0, "sleeping_residual_mb": None}
+
+
+@pytest.mark.parametrize(
+    ("prior", "sample", "expected"),
+    [(None, 4500.0, 4500.0), (6000.0, 4500.0, 6000.0), (4000.0, 4500.0, 4500.0), (4000.0, None, 4000.0)],
+)
+def test_calibrated_host_ram_preserves_local_high_water(prior, sample, expected):
+    profile = merge_profile({"host_ram_mb": prior}, {"host_ram_mb": sample})
+    assert profile["host_ram_mb"] == expected
+
+
+def test_a_stale_calibration_can_lower_the_host_ram_estimate():
+    prior = {"host_ram_mb": 8000.0, "calibration_stale": True}
+    assert merge_profile(prior, {"host_ram_mb": 4500.0})["host_ram_mb"] == 4500.0
+
+
+def test_shared_calibration_seeds_awake_host_ram_without_sharing_runtime_growth():
+    result = CalibrationResult(
+        model="org/model",
+        tensor_parallel_size=2,
+        gpu_devices="0,1",
+        kv_cache_sent_mb=2048.0,
+        success=True,
+        host_ram_mb=5200.44,
+        base_residency_mb=12000.0,
+    )
+    result.other_tp_results.append(
+        CalibrationResult(
+            model=result.model,
+            tensor_parallel_size=1,
+            gpu_devices="0",
+            kv_cache_sent_mb=2048.0,
+            success=True,
+            host_ram_mb=3700.0,
+        )
+    )
+    local = ModelProfileRegistry()
+    local.apply_calibration_result(result.model, result_to_profile_dict(result))
+    assert local.get_profile(result.model).host_ram_mb == 5200.4
+    local.record_host_ram(result.model, 9000.0)
+    echo = local.get_all_profiles()[result.model]
+    assert echo["host_ram_mb"] == 9000.0
+    assert [row["host_ram_mb"] for row in echo["calibrations_by_tp"]] == [3700.0, 5200.4]
+
+    shared = {key: echo[key] for key in ("tensor_parallel_size", "calibrations_by_tp")}
+    peer = ModelProfileRegistry()
+    peer.replace_from_sync({result.model: shared})
+    assert peer.get_profile(result.model).host_ram_mb == 5200.4
+    other_size = ModelProfileRegistry()
+    other_size.replace_from_sync({result.model: {**shared, "tensor_parallel_size": 1}})
+    assert other_size.host_ram_for_load_mb(result.model) == 3700.0
+    assert other_size.host_ram_for_load_mb(result.model, tp=2) == 5200.4
+    overridden = ModelProfileRegistry({result.model: {"host_ram_mb": 4100.0}})
+    overridden.replace_from_sync({result.model: shared})
+    assert overridden.host_ram_for_load_mb(result.model) == 4100.0
 
 
 def test_merge_clears_a_stale_sleep_measurement():
@@ -114,6 +169,14 @@ def _plan() -> dict:
 def test_probe_enables_sleep_mode_by_default():
     cmd = _build_vllm_cmd(_plan(), "vllm", "127.0.0.1", 18000, "8G")
     assert "--enable-sleep-mode" in cmd
+
+
+def test_probe_uses_configured_cpu_offload_and_processor_cache():
+    plan = {**_plan(), "cpu_offload_gb": 8, "mm_processor_cache_gb": 0}
+    cmd = _build_vllm_cmd(plan, "vllm", "127.0.0.1", 18000, "8G")
+    assert cmd[cmd.index("--cpu-offload-gb") + 1] == "8.0"
+    assert cmd[cmd.index("--mm-processor-cache-gb") + 1] == "0.0"
+    assert "--cpu-offload-gb" not in _build_vllm_cmd(_plan(), "vllm", "127.0.0.1", 18000, "8G")
 
 
 def test_probe_omits_sleep_mode_for_a_nosleep_run():

@@ -36,7 +36,14 @@ function runtimeStatus() {
     lanes: models.map((model, index) => ({
       lane_id: `docs-lane-${index}`, model, backend: 'vllm', runtime_state: 'running', sleep_state: 'awake', loaded: true, sleeping: false,
       // Deliberately differs from the last benchmark's 20 sequences.
-      lane_config: { vllm: true, vllm_config: { max_num_seqs: 24, max_num_batched_tokens: 8192, enable_prefix_caching: false } },
+      lane_config: {
+        vllm: true,
+        vllm_config: {
+          ...(index === 0 ? { tensor_parallel_size: 1, kv_cache_memory_bytes: '4G', max_model_len: 32768 } : {}),
+          max_num_seqs: 24, max_num_batched_tokens: 8192, enable_prefix_caching: false,
+        },
+      },
+      backend_metrics: { resolved_kv_cache_dtype: 'bfloat16' },
       launch_settings: {
         kv_cache_dtype: 'auto',
         speculative_config: JSON.stringify({ method: 'ngram', num_speculative_tokens: 3, prompt_lookup_min: 2, prompt_lookup_max: 5 }),

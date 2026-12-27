@@ -74,7 +74,7 @@ When `LOGOS_CAPACITY_PLANNER_ENABLED=true` (default) on the Logos server, sleep 
 
 If another model needs the VRAM, the planner sleeps or stops an idle lane at once, without these timers.
 
-Lanes are woken automatically when demand is detected (exponential-decay demand score >= 1.0). New lanes can also be loaded preemptively when demand score >= 2.0, subject to VRAM budget validation.
+Lanes are woken automatically when demand is detected (exponential-decay demand score >= 1.0). New lanes can also be loaded preemptively when demand score >= 2.0, subject to the worker's VRAM and host RAM budgets.
 
 The background planner does not automatically stop/remove idle lanes. Lane removal happens only as reclaim when another request or load actually needs the VRAM.
 
@@ -84,15 +84,20 @@ For vLLM lanes, the planner also auto-tunes `gpu_memory_utilization`:
 
 ## Model profiles
 
-The worker automatically measures memory footprints:
-- **loaded_vram_mb**: observed loaded reservation for the whole lane
-- **sleeping_residual_mb**: observed reservation while the lane is sleeping
-- **base_residency_mb**: estimated floor for weights + runtime overhead
-- **kv_budget_mb**: observed reservation above the base floor, used as the KV/cache budget
+CUDA calibration measures the warmed vLLM process before testing sleep. Each successful tensor-parallel size has its own entry in `calibrations_by_tp`. Memory values below are in MiB for the whole lane.
 
-For vLLM, Logos does not blindly reuse `loaded_vram_mb` as the next load cost. It uses `base_residency_mb` plus a scaled `kv_budget_mb`, then chooses a lower or higher automatic `gpu_memory_utilization` target based on how large the model is relative to the provider VRAM budget.
+| Field | What it measures |
+|---|---|
+| `base_residency_mb` | Calibrated VRAM including the KV cache used by the probe |
+| `loaded_vram_mb` | Observed VRAM while awake |
+| `sleeping_residual_mb` | VRAM retained during sleep |
+| `host_ram_mb` | Awake host RAM across the process tree, using proportional set size (PSS) when available and resident set size (RSS) as a fallback |
 
-Profiles update via exponential moving average (alpha=0.3). The worker keeps them only in memory: Logos stores them in its database (`model_profiles`, with calibration snapshots in `model_calibrations`) from the runtime status the worker sends every few seconds, and hands them back when the worker starts. The worker therefore waits for Logos before it starts any lane, and a profile survives the node being reinstalled. The capacity planner reads the same profiles to validate VRAM budgets before loading or waking lanes.
+The worker keeps the highest awake host RAM it observes locally. Other workers can reuse the probe readings independently of that local history. The first probe uses the size of known host-resident checkpoint shards when available. Before each launch, the worker checks the known requirement against Linux `MemAvailable` after any tmpfs copy. Insufficient RAM defers the probe. A missing measurement or unavailable memory counters leave the probe eligible.
+
+The orchestrator checks host RAM separately from VRAM before starting a new lane. It reserves host RAM for concurrent starts and leaves a safety margin. Running lanes already reduce `MemAvailable`. On Metal, the existing unified memory budget covers both uses.
+
+Logos stores profiles in `model_profiles` and calibration snapshots in `model_calibrations`. Workers fetch their profiles at startup and send updates in their runtime status. Older CUDA profiles remain usable until the next calibration window refreshes them.
 
 Example profiles as the worker reports them:
 ```yaml

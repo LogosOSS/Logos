@@ -58,6 +58,32 @@ export function contextCapacity(pairs: CalibrationPair[], kvGb: number, limit: n
   return limit ? Math.min(stepped, limit) : stepped;
 }
 
+export function samePlacement(a: Placement | null, b: Placement | null): boolean {
+  return a !== null && b !== null && a.tp === b.tp && a.kvGb === b.kvGb && a.ctx === b.ctx;
+}
+
+const PLACEMENT_KEYS = ['tensor_parallel_size', 'kv_cache_memory_bytes', 'max_model_len'];
+
+/** Whether any of TP, KV cache and context is stored, even when the others are not. */
+export function hasStoredPlacement(entry: NodeConfigEntry | undefined): boolean {
+  return !!entry && PLACEMENT_KEYS.some((key) => key in entry.capability || key in entry.overrides);
+}
+
+/** The list without TP, KV cache and context of one model. */
+export function withoutPlacement(entries: NodeConfigEntry[], model: string): NodeConfigEntry[] {
+  const keys = PLACEMENT_KEYS;
+  const without = (values: Record<string, unknown>) => Object.fromEntries(Object.entries(values).filter(([key]) => !keys.includes(key)));
+  return entries.map((e) =>
+    e.model_name === model
+      ? {
+          ...e,
+          capability: without(e.capability),
+          overrides: without(e.overrides),
+        }
+      : e,
+  );
+}
+
 /** The list with one model's placement written as the orchestrator expects. */
 export function withPlacement(
   entries: NodeConfigEntry[],
@@ -101,9 +127,21 @@ export function withSettings(entries: NodeConfigEntry[], model: string, advanced
 }
 
 /** What a failed save means for the editor, from the HTTP answer of Logos. */
+/**
+ * The text of an error body: a plain string, or the message of an OpenAI-style error object, which is what the
+ * orchestrator answers for an exception raised inside an endpoint or for a route it does not have.
+ */
+function failureText(error: unknown): string | null {
+  if (typeof error === 'string') {
+    return error.trim() ? error : null;
+  }
+  const message = (error as { message?: unknown } | null)?.message;
+  return typeof message === 'string' && message.trim() ? message : null;
+}
+
 export function saveFailure(e: unknown): SaveFailure {
-  const response = (e as { status?: number; error?: { error?: string; errors?: ErrorItem[] }; message?: string }) ?? {};
-  const text = response.error?.error || response.message || 'The configuration could not be saved.';
+  const response = (e as { status?: number; error?: { error?: unknown; errors?: ErrorItem[] }; message?: string }) ?? {};
+  const text = failureText(response.error?.error) || response.message || 'The configuration could not be saved.';
   switch (response.status) {
     case 409:
       return { kind: 'conflict', message: text, items: [] };

@@ -111,10 +111,12 @@ def build_markdown(result: Dict[str, Any]) -> str:
         "- Overhead p50/p95 = the matching percentile of via Logos minus the same "
         "percentile of the direct baseline, with interleaved blocks to cancel common-mode drift."
     )
-    lines.append(
-        "- No GPU host in CI: nvidia-smi and /proc-walk costs in the worker degrade to cheap "
-        "no-ops (documented under-estimation); the optimizations remove most of that path anyway."
-    )
+    if result.get("env", {}).get("worker_runtime") == "Go":
+        lines.append(
+            "- The release Go worker launches the HTTP engine as a real local process with simulated NVIDIA telemetry."
+        )
+    else:
+        lines.append("- The Python reference uses a synthetic process handle for the HTTP engine.")
     lines.append(f"- Env: `{json.dumps(result.get('env', {}), sort_keys=True)}`")
     lines.append("")
     return "\n".join(lines)

@@ -1,5 +1,7 @@
 package de.tum.cit.aet.logos.logoswebservice.gateway;
 
+import org.springframework.util.StringUtils;
+
 /**
  * One permitted model↔provider deployment row for gateway routing.
  *
@@ -38,7 +40,7 @@ public record GatewayDeployment(
         if ("anthropic".equals(cloud)) {
             return true;
         }
-        String ep = endpoint == null ? "" : endpoint.split("\\?", 2)[0].replaceAll("/+$", "");
+        String ep = endpoint == null ? "" : StringUtils.trimTrailingCharacter(endpoint.split("\\?", 2)[0], '/');
         return ep.endsWith("/anthropic/v1/messages");
     }
 }

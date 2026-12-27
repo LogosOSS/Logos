@@ -204,12 +204,19 @@ func readBatchResponse(resp *http.Response, limit int64) ([]byte, error) {
 	return body, nil
 }
 func (g *Gateway) batchContent(ctx context.Context, p batchProvider, id string) ([]byte, error) {
+	return g.batchInputContent(ctx, p, id, false)
+}
+
+func (g *Gateway) batchInputContent(ctx context.Context, p batchProvider, id string, allowDeleted bool) ([]byte, error) {
 	resp, err := g.batchCall(ctx, p, "GET", "files", id, "content", "", nil, "")
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		resp.Body.Close()
+		if allowDeleted && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone) {
+			return nil, nil
+		}
 		return nil, batchFail(502, "batch_upstream_unreachable", fmt.Sprintf("Batch provider could not read the input file (HTTP %d)", resp.StatusCode))
 	}
 	return readBatchResponse(resp, int64(batchSetting("LOGOS_MAX_BATCH_FILE_BYTES", 50<<20)))

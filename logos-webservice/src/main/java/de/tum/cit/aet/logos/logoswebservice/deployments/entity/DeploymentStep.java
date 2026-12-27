@@ -34,6 +34,8 @@ public class DeploymentStep {
     @Column(nullable = false)
     private DeployerKind kind;
 
+    private boolean nativeMlx;
+
     private UUID deployerId;
 
     @Column(nullable = false)
@@ -91,6 +93,8 @@ public class DeploymentStep {
     public void setId(UUID id) { this.id = id; }
     public void setPlanId(UUID planId) { this.planId = planId; }
     public void setPosition(int position) { this.position = position; }
+    public boolean isNativeMlx() { return nativeMlx; }
+    public void setNativeMlx(boolean nativeMlx) { this.nativeMlx = nativeMlx; }
     public void setKind(DeployerKind kind) { this.kind = kind; }
     public void setDeployerId(UUID deployerId) { this.deployerId = deployerId; }
     public void setDeployerName(String deployerName) { this.deployerName = deployerName; }

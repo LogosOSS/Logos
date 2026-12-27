@@ -24,8 +24,11 @@ public interface ApiKeyModelPermissionRepository
         WHERE api_key_id = :keyId
           AND model_id NOT IN (
               SELECT DISTINCT mp.model_id FROM model_provider mp
-              JOIN api_key_provider_permissions akpp ON mp.provider_id = akpp.provider_id
-              WHERE akpp.api_key_id = :keyId
+              JOIN providers p ON p.id = mp.provider_id
+              WHERE EXISTS (SELECT 1 FROM api_key_provider_permissions g
+                            WHERE g.api_key_id = :keyId AND g.provider_id = mp.provider_id)
+                 OR (p.provider_type = 'logosnode' AND p.privacy_level = 'LOCAL' AND NOT p.reserved
+                     AND EXISTS (SELECT 1 FROM api_keys k WHERE k.id = :keyId AND k.all_local_providers))
           )
         """, nativeQuery = true)
     void deleteCascadeForApiKey(@Param("keyId") int keyId);

@@ -1,0 +1,26 @@
+services:
+  candidate:
+    user: ${CORE_CHECK_USER:-0:0}
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    environment:
+      LOGOS_AGENT_WORKER_KEYS_FILE: /run/secrets/agent_worker_keys
+      LOGOS_AGENT_TRIGGERS_ENABLED: "false"
+      LOGOS_AGENT_SECURITY_ENABLED: "false"
+    volumes:
+      - identity:/run/secrets:ro
+      - historical:/var/lib/logos-agent/artifacts:ro
+  verifier:
+    profiles: [check]
+    image: ${BASELINE_IMAGE:?Set the Python fixture image}
+    network_mode: service:db
+    entrypoint: [python, /release_check.py]
+    volumes:
+      - ./release_check.py:/release_check.py:ro
+      - ./replay.py:/replay.py:ro
+      - identity:/identity
+      - historical:/historical
+volumes:
+  historical: {}

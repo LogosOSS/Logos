@@ -128,10 +128,10 @@ export class NightlyBenchmarks implements OnChanges, OnDestroy {
       if (version !== this.version || this.destroyed) return;
       this.state.set(state);
       if (!this.sourceEdited) this.selectedWorkload = state.workload_id ?? null;
-      if (this.error() === 'Could not load nightly benchmark status.') this.error.set(null);
+      if (this.error() === 'Could not load automatic benchmark status.') this.error.set(null);
     } catch {
       if (version !== this.version || this.destroyed) return;
-      this.error.set('Could not load nightly benchmark status.');
+      this.error.set('Could not load automatic benchmark status.');
     } finally {
       if (version === this.version && !this.destroyed) {
         clearTimeout(this.timer);
@@ -183,7 +183,7 @@ export class NightlyBenchmarks implements OnChanges, OnDestroy {
     if (state.recovery_required) {
       return this.showRecoveryWarning ? 'Wait for worker recovery to finish.' : 'Wait for the current benchmark to stop.';
     }
-    if (!state.worker_ready) return 'Connect a worker that supports nightly benchmarks.';
+    if (!state.worker_ready) return 'Connect a worker that supports automatic benchmarks.';
     if (!state.window) return 'Waiting for the maintenance window settings.';
     if (this.sourceEdited) return 'Apply your dataset to enable automatic benchmarks.';
     return null;
@@ -292,7 +292,7 @@ export class NightlyBenchmarks implements OnChanges, OnDestroy {
     } catch (error) {
       if (version !== this.version || this.destroyed) return;
       this.error.set(error instanceof HttpErrorResponse && typeof error.error?.detail === 'string'
-        ? error.error.detail : 'Could not change nightly benchmarks. Refresh and try again.');
+        ? error.error.detail : 'Could not change automatic benchmarks. Refresh and try again.');
     } finally {
       if (version === this.version && !this.destroyed) {
         this.saving.set(false);

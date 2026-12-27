@@ -10,6 +10,11 @@ public class ApiKeyProviderPermission {
     @EmbeddedId
     private ApiKeyProviderPermissionId id;
 
+    private boolean allSyncedModels;
+
+    public boolean isAllSyncedModels() { return allSyncedModels; }
+    public void setAllSyncedModels(boolean enabled) { allSyncedModels = enabled; }
+
     public ApiKeyProviderPermission() {}
     public ApiKeyProviderPermission(Integer apiKeyId, Integer providerId) {
         this.id = new ApiKeyProviderPermissionId(apiKeyId, providerId);
