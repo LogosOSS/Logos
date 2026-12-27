@@ -215,6 +215,20 @@ func (summary coldDevices) canWake(l *coldLane, profile coldProfile, required fl
 	return true
 }
 
+type coldModelConfig struct {
+	GMU      float64         `json:"gpu_memory_utilization"`
+	TP       int             `json:"tensor_parallel_size"`
+	KV       json.RawMessage `json:"kv_cache_memory_bytes"`
+	Window   json.RawMessage `json:"max_model_len"`
+	RustText bool            `json:"rust_text_only"`
+}
+
+func modelLaunchConfig(runtime map[string]json.RawMessage, model string) coldModelConfig {
+	var configured map[string]coldModelConfig
+	_ = json.Unmarshal(runtime["configured_vllm_by_model"], &configured)
+	return configured[model]
+}
+
 type loadOptions struct {
 	diskFallback bool
 	allowNarrow  bool
@@ -240,14 +254,10 @@ func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, rows []c
 		GMU float64 `json:"gpu_memory_utilization"`
 	}
 	_ = json.Unmarshal(runtime["startup_gmu_by_model"], &startup)
-	var configured map[string]struct {
-		GMU    float64         `json:"gpu_memory_utilization"`
-		TP     int             `json:"tensor_parallel_size"`
-		KV     json.RawMessage `json:"kv_cache_memory_bytes"`
-		Window json.RawMessage `json:"max_model_len"`
+	conf := modelLaunchConfig(runtime, model)
+	if profile.Stale && conf.RustText {
+		return nil
 	}
-	_ = json.Unmarshal(runtime["configured_vllm_by_model"], &configured)
-	conf := configured[model]
 	tp := max(profile.TP, 1)
 	if conf.TP > 0 && conf.TP != tp {
 		return nil

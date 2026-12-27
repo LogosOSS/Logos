@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"logos.local/worker/device"
+	"logos.local/worker/lane"
 	"logos.local/worker/settings"
 )
 
@@ -220,6 +221,10 @@ func TestCalibrationSessionPublishesSuccessAndRejectsUnsupportedModels(t *testin
 	e := newLaneEngine(settings.Defaults())
 	e.gpu = simulatedInventory(t)
 	e.cfg.Logos.Configured = []string{"fixture/excluded", "fixture/skipped", "fixture/measured", "fixture/rejected"}
+	rust := map[string]any{"env_overrides": map[string]any{"VLLM_USE_RUST_FRONTEND": "1"}}
+	e.cfg.Entries = []settings.ModelEntry{{Name: "fixture/measured", Overrides: rust}}
+	e.cfg.Engines.VLLM.Overrides = map[string]map[string]any{"fixture/measured": rust}
+	e.profiles["fixture/measured"] = map[string]any{"calibration_stale": true}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	s := &activeCalibration{cancel: cancel, done: make(chan struct{}), level: 1, only: e.cfg.Logos.Configured[1:], skip: []string{"fixture/skipped"}}
@@ -231,6 +236,9 @@ func TestCalibrationSessionPublishesSuccessAndRejectsUnsupportedModels(t *testin
 		}
 		switch name {
 		case "fixture/measured":
+			if !lane.ModelRustText(plan) {
+				t.Fatal("the requested recalibration lost the Rust model setting")
+			}
 			return probeMeasurement{map[string]any{"success": true, "base_residency_mb": 1200, "tensor_parallel_size": plan["tensor_parallel_size"]}, map[string]any{"base_residency_mb": 1200, "tensor_parallel_size": plan["tensor_parallel_size"]}}, nil
 		case "fixture/rejected":
 			if err := os.WriteFile(modelLog(dir, name), []byte("unsupported engine"), 0600); err != nil {

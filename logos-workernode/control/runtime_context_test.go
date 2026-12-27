@@ -38,3 +38,21 @@ func TestRuntimeReportsOnlyFixedEngineContext(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeReportsRustOptInWithoutModelEnvironment(t *testing.T) {
+	cfg := settings.Defaults()
+	cfg.Logos.Configured = []string{"text", "ordinary"}
+	cfg.Engines.VLLM.Overrides = map[string]map[string]any{
+		"text":     {"env_overrides": map[string]any{"VLLM_USE_RUST_FRONTEND": "1", "HF_TOKEN": "fixture-value"}},
+		"ordinary": {"env_overrides": map[string]any{"HF_TOKEN": "fixture-value"}},
+	}
+	e := newLaneEngine(cfg)
+	status, err := e.Runtime(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	configured := status["configured_vllm_by_model"].(map[string]map[string]any)
+	if len(configured) != 1 || len(configured["text"]) != 1 || configured["text"]["rust_text_only"] != true {
+		t.Fatal("configured model status must project only the enabled Rust flag")
+	}
+}

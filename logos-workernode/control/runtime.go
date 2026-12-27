@@ -240,6 +240,9 @@ func (e *laneEngine) Runtime(ctx context.Context) (map[string]any, error) {
 		} else {
 			delete(pub, "max_model_len")
 		}
+		if lane.ModelRustText(e.cfg.Engines.VLLM.Overrides[model]) {
+			pub["rust_text_only"] = true
+		}
 		if len(pub) > 0 {
 			configured[model] = pub
 		}

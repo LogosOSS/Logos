@@ -135,3 +135,44 @@ func TestColdPlacementRespectsObservedFootprintAndOperatorKV(t *testing.T) {
 		t.Fatalf("planned KV cache %v, want the 13 GiB configured on the node", v)
 	}
 }
+
+func TestColdRustLoadAndReclaimRequireFreshCalibration(t *testing.T) {
+	const model = "org/model"
+	for _, tc := range []struct {
+		name        string
+		rust, stale bool
+		wantLoad    bool
+	}{
+		{"stale Rust", true, true, false},
+		{"remeasured Rust", true, false, true},
+		{"ordinary Python", false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configure := func(f map[string]any) {
+				f["model_profiles"].(map[string]any)[model].(map[string]any)["calibration_stale"] = tc.stale
+				if tc.rust {
+					f["configured_vllm_by_model"] = map[string]any{model: map[string]any{"rust_text_only": true}}
+				}
+			}
+			free := coldFixture()
+			configure(free)
+			s := &session{Snapshot: Snapshot{HasStatus: true, Capabilities: []string{model}, Runtime: coldRuntime(t, free)}}
+			load := planCold(s, model)
+			if (load != nil) != tc.wantLoad || (load != nil && load.action != "add_lane") {
+				t.Errorf("cold placement: %+v", load)
+			}
+			r, restoreSession, _ := residentRegistry(t, free)
+			saved := &restoreWork{id: "saved", model: model, command: "add_lane"}
+			if got := r.canRestore(restoreSession, saved, &residencyAction{}); got != tc.wantLoad {
+				t.Errorf("restore of an absent lane: allowed=%v", got)
+			}
+			crowded := residentFixture()
+			configure(crowded)
+			r, s, now := residentRegistry(t, crowded)
+			action := r.reclaim(s, model, now, false)
+			if (action != nil) != tc.wantLoad || (action != nil && (action.command != "sleep_lane" || action.targetCommand != "add_lane")) {
+				t.Errorf("reclaim of an existing lane: %+v", action)
+			}
+		})
+	}
+}

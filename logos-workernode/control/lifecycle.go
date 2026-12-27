@@ -174,6 +174,9 @@ func (e *laneEngine) claimLocked(request laneStart, static bool, budget *budgetO
 			}
 		}
 	}
+	if c.RustText() && e.profiles[c.Model]["calibration_stale"] == true {
+		return nil, lane.Launch{}, fmt.Errorf("Rust text model %q has a stale calibration; recalibrate before starting the lane", c.Model)
+	}
 	if _, err := e.modelSourceLocked(c.Model, c.Engine.Args); err != nil {
 		return nil, lane.Launch{}, err
 	}

@@ -374,6 +374,9 @@ func (r *Registry) canRestore(s *session, job *restoreWork, action *residencyAct
 	l, found := s.residency.lane(job.id)
 	if job.command == "add_lane" {
 		profile := s.residency.profiles[job.model]
+		if profile.Stale && modelLaunchConfig(s.Runtime, job.model).RustText {
+			return false
+		}
 		action.hostMB = max(action.hostMB, profile.hostFootprint(job.model, s.residency.rows, job.restoreTP(), false))
 		return !found && hostFits(s.Runtime, action.hostMB, 0)
 	}

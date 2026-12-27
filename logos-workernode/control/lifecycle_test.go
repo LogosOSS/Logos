@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -403,4 +404,51 @@ func TestRustLaneRequiresMatchingAPIIdentityBeforeRouting(t *testing.T) {
 		t.Fatalf("acquired lane %+v, error %v", leased, err)
 	}
 	leased.release()
+}
+
+func TestColdAddUsesFreshProfileWhenModelSelectsRust(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		rust, stale bool
+		wantStart   bool
+	}{
+		{"stale Rust", true, true, false},
+		{"remeasured Rust", true, false, true},
+		{"ordinary Python", false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, c := newTestLaneEngine(t)
+			e.version = "0.36.0"
+			if tc.rust {
+				e.cfg.Engines.VLLM.Overrides = map[string]map[string]any{
+					c.Model: {"env_overrides": map[string]any{"VLLM_USE_RUST_FRONTEND": "1"}},
+				}
+			}
+			e.profiles[c.Model] = map[string]any{
+				"residency_source": "calibrated", "base_residency_mb": 2048, "calibration_stale": tc.stale,
+			}
+			t.Setenv("LOGOS_TEST_VERSION_RESPONSE", `{"version":"0.36.0","rust_frontend_version":"0.36.0"}`)
+			_, err := e.Command(t.Context(), "add_lane", map[string]any{"lane_id": "cold", "model": c.Model})
+			if !tc.wantStart {
+				if err == nil {
+					t.Fatal("add_lane started a Rust process with the stale model profile")
+				}
+				if !strings.Contains(err.Error(), "stale calibration") {
+					t.Fatalf("unexpected cold start error: %v", err)
+				}
+				if e.lanes["cold"] != nil {
+					t.Fatal("the rejected cold start claimed the lane")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease, err := e.Acquire(t.Context(), "cold")
+			if err != nil || lease.RustText != tc.rust {
+				t.Fatalf("acquired lane %+v, error %v", lease, err)
+			}
+			lease.release()
+		})
+	}
 }

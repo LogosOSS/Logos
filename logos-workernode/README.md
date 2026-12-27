@@ -74,8 +74,10 @@ Set the override on the managed model entry, using a quoted string. Drain
 and unload existing lanes of that model when changing the server. Run the
 usual calibration and load the model again. Remove the override and repeat
 these steps to return to Python. The model's existing calibration key covers
-the choice of server. The scheduler checks per-GPU headroom and skips a
-sleeping Rust lane if its measurement is stale. No GPU is permanently reserved.
+the choice of server. While the Rust model's measurement is stale, the
+scheduler waits before waking a sleeping Rust lane, starting another copy or
+freeing a neighbouring lane for that copy. The worker also checks the profile
+before starting the process. Calibration uses the usual temporary GPU reservation.
 
 The calibration probe and serving lane use loopback and
 `--language-model-only`. Both check the engine and Rust versions at
