@@ -3,14 +3,14 @@
 # line talks to the engine of the host through the mounted socket and is compatible with older engines.
 FROM docker:29.10.2-cli AS docker-cli
 
-FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS build
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 WORKDIR /src
 COPY logos-node-manager/go/go.mod logos-node-manager/go/*.go ./
 ARG SMOKE_COVERAGE=false
 RUN if [ "$SMOKE_COVERAGE" = true ]; then set -- -cover -covermode=atomic; else set --; fi \
     && CGO_ENABLED=0 go build -mod=readonly -trimpath "$@" -o /node-manager .
 
-FROM alpine:3.24.0@sha256:a2d49ea686c2adfe3c992e47dc3b5e7fa6e6b5055609400dc2acaeb241c829f4
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt

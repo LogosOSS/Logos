@@ -103,7 +103,7 @@ ARG NCCL_PIP_SPEC=
 # ---------------------------------------------------------------------------
 FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 
-FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS control-build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS control-build
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY control/go.mod control/go.sum ./
