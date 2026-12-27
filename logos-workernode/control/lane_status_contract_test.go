@@ -31,6 +31,40 @@ func mockLaneStatus(t *testing.T, respond func(*http.Request) (int, string, erro
 	})
 }
 
+func TestStartupProbesCannotArmRecoveryBeforeReadiness(t *testing.T) {
+	e, l := observedTestLane()
+	l.state = "starting"
+	starting := e.endpoints()[0]
+	start := time.Now()
+	sample := func(ep laneEndpoint, offset time.Duration) {
+		e.applyLaneObservation(ep, laneObservation{
+			at: start.Add(offset), usage: device.ProcessUsage{Host: 1024},
+		}, context.DeadlineExceeded, nil)
+	}
+	for i := range 5 {
+		sample(starting, time.Duration(i)*time.Minute)
+	}
+	if l.livenessFailures != 0 || !l.stuckSince.IsZero() {
+		t.Fatalf("recovery armed during startup after %d failed probes", l.livenessFailures)
+	}
+	if l.observation.usage.Host != 1024 {
+		t.Fatal("startup memory observations were lost")
+	}
+	l.state = "loaded"
+	// A probe in flight during startup finishes after the first healthy response.
+	sample(starting, 5*time.Minute)
+	loaded := e.endpoints()[0]
+	sample(loaded, 6*time.Minute)
+	sample(loaded, 7*time.Minute)
+	if l.livenessFailures != 2 || !l.stuckSince.IsZero() {
+		t.Fatal("startup failures counted against the running process")
+	}
+	sample(loaded, 8*time.Minute)
+	if !l.stuckSince.Equal(start.Add(8 * time.Minute)) {
+		t.Fatal("three failures after readiness must still arm recovery")
+	}
+}
+
 func TestSleepProbeKeepsAdmissionConsistentWithKnownState(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, initial, want string

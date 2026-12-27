@@ -50,7 +50,8 @@ func (e *laneEngine) recoverLanes(ctx context.Context, now time.Time) {
 	grace := durationEnv("LOGOS_STUCK_DURATION_SECONDS", 180*time.Second)
 	for _, id := range e.order {
 		l := e.lanes[id]
-		if l == nil || l.transition != "" || l.stuckVRAM || l.fatal || l.recoveryAttempts >= 5 || now.Before(l.retryAfter) {
+		// The launch loop owns starting lanes until readiness, exit or timeout.
+		if l == nil || l.state == "starting" || l.transition != "" || l.stuckVRAM || l.fatal || l.recoveryAttempts >= 5 || now.Before(l.retryAfter) {
 			continue
 		}
 		if err := e.allowedLocked(l.config, false); err != nil {
