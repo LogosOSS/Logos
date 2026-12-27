@@ -76,22 +76,25 @@ def run(args, scratch, *, workload=None, native_protocols=False):
         if not (args.smoke and native_protocols and not args.reference_only and args.native_orchestrator):
             raise ValueError("coverage requires a native-only smoke run")
         coverage = coverage.resolve()
-    paths = ["logos-orchestrator/src"]
+    reference_worker = getattr(args, "reference_worker", None)
     fixture_mounts = []
     if native_protocols:
-        paths.append("logos-workernode/logos_worker_node")
         for simulated in ("gpusim/server.py", "fake_vllm/native.py", "fake_vllm/structured.py", "fake_vllm/audio.py"):
             snapshot = scratch / "harness" / simulated
             snapshot.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REPO / "e2e/harness" / simulated, snapshot)
             fixture_mounts.extend(["-v", f"{snapshot}:/app/harness/{simulated}:ro"])
-    archive = subprocess.check_output(["git", "-C", REPO, "archive", args.base, *paths])
-    subprocess.run(["tar", "-xf", "-", "-C", scratch], input=archive, check=True)
-    reference = scratch / "logos-orchestrator/src"
+    if not reference_worker:
+        paths = ["logos-orchestrator/src"]
+        if native_protocols:
+            paths.append("logos-workernode/logos_worker_node")
+        archive = subprocess.check_output(["git", "-C", REPO, "archive", args.base, *paths])
+        subprocess.run(["tar", "-xf", "-", "-C", scratch], input=archive, check=True)
     runs = []
-    arms = ["python", "go", "go", "python", "python", "go"]
+    before, after = ("reference", "candidate") if native_protocols else ("python", "go")
+    arms = [before, after, after, before, before, after]
     if args.smoke or args.reference_only:
-        arms = ["python"] if args.reference_only else ["go"]
+        arms = [before] if args.reference_only else [after]
     client_script = "client.py"
     worker_memory = []
     if args.cold or (workload and workload.name == "lifecycle_client.py"):
@@ -125,15 +128,15 @@ def run(args, scratch, *, workload=None, native_protocols=False):
         ):
             common = ["--network", args.network, "--cpus", "2", "-e", "HF_HUB_OFFLINE=1"]
             controller = args.orchestrator_image
-            server_code = ["-v", str(reference) + ":/app/src:ro"]
-            if arm == "python" and args.reference_model:
+            server_code = [] if reference_worker else ["-v", f"{scratch}/logos-orchestrator/src:/app/src:ro"]
+            if arm == before and args.reference_model:
                 server_code += [
                     "-v",
                     str(args.reference_model.resolve()) + ":/opt/python-encoder:ro",
                     "-e",
                     "LOGOS_CLASSIFIER_MODEL_DIR=/opt/python-encoder",
                 ]
-            if arm == "go" and args.native_orchestrator:
+            if arm == after and args.native_orchestrator:
                 controller = args.native_orchestrator
                 server_code = []
             if workload and workload.name == "lifecycle_client.py":
@@ -272,16 +275,17 @@ def run(args, scratch, *, workload=None, native_protocols=False):
             worker = name + "-gpu"
             if not args.batch_gateway:
                 command = [args.worker_image]
-                if arm == "python" and native_protocols:
+                if arm == before and native_protocols and not reference_worker:
                     command = [
                         "-v",
                         f"{scratch}/logos-workernode/logos_worker_node:/app/logos_worker_node:ro",
                         *command,
                     ]
-                if arm == "go" and (workload is None or native_protocols):
+                binary = reference_worker if arm == before else getattr(args, "candidate", None)
+                if binary and (workload is None or native_protocols):
                     command = [
                         "-v",
-                        str(args.candidate.resolve()) + ":/bench-worker:ro",
+                        str(binary.resolve()) + ":/bench-worker:ro",
                         "-v",
                         str(HERE.parent / "native_fixture.py") + ":/native_fixture.py:ro",
                         "--entrypoint",
@@ -345,7 +349,7 @@ def run(args, scratch, *, workload=None, native_protocols=False):
                 ),
                 "--entrypoint",
                 "python",
-                args.orchestrator_image,
+                getattr(args, "client_image", None) or args.orchestrator_image,
                 "/workload/" + workload.name if workload else "/replay/" + client_script,
                 "--orchestrator",
                 "http://" + name + ":8080",

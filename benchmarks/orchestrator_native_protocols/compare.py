@@ -34,10 +34,10 @@ def summarize(rounds):
     }
     failures = []
     if len(medians) == 2:
-        for k, go in medians["go"].items():
-            py = medians["python"][k]
-            if (k.endswith(("p95_ms", "p99_ms")) and go > max(py * 1.1, py + 1)) or (
-                k.endswith("_rps") and go < py * 0.9
+        for k, candidate in medians["candidate"].items():
+            reference = medians["reference"][k]
+            if (k.endswith(("p95_ms", "p99_ms")) and candidate > max(reference * 1.1, reference + 1)) or (
+                k.endswith("_rps") and candidate < reference * 0.9
             ):
                 failures.append(k)
     return metrics, medians, failures
@@ -49,6 +49,8 @@ def main(workload=None, summarize_rounds=summarize):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--base", default="origin/main")
     parser.add_argument("--native-orchestrator")
+    parser.add_argument("--client-image", help="Python replay client image with httpx and psycopg2")
+    parser.add_argument("--reference-worker", type=Path, help="Go worker binary for a native reference release")
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--aisim", type=Path, required=True)
     parser.add_argument("--output", required=True, type=Path)
@@ -79,15 +81,17 @@ def main(workload=None, summarize_rounds=summarize):
             parser.error("node checks require a native-only smoke run")
         workload = HERE / "node_client.py"
     args.base = revision(args.base + "^{commit}")
-    source_trees = {
-        source: revision(args.base + ":" + source)
-        for source in ("logos-orchestrator/src", "logos-workernode/logos_worker_node")
-    }
+    if args.reference_worker:
+        paths = ("logos-orchestrator/go", "logos-workernode/control")
+    else:
+        paths = ("logos-orchestrator/src", "logos-workernode/logos_worker_node")
+    source_trees = {source: revision(args.base + ":" + source) for source in paths}
     images = {}
     for arg, label in (
         ("worker_image", "worker_fixture"),
-        ("orchestrator_image", "python_controller"),
-        ("native_orchestrator", "go_controller"),
+        ("client_image", "replay_client"),
+        ("orchestrator_image", "reference_controller"),
+        ("native_orchestrator", "candidate_controller"),
     ):
         tag = getattr(args, arg)
         if tag and (arg != "native_orchestrator" or not args.reference_only):
@@ -96,7 +100,12 @@ def main(workload=None, summarize_rounds=summarize):
     binaries = {}
     with tempfile.TemporaryDirectory() as tmp:
         scratch = Path(tmp)
-        for arg in (("aisim",) if args.reference_only else ("aisim", "candidate")):
+        artifacts = ["aisim"]
+        if args.reference_worker:
+            artifacts.append("reference_worker")
+        if not args.reference_only:
+            artifacts.append("candidate")
+        for arg in artifacts:
             snapshot = scratch / arg
             shutil.copy2(getattr(args, arg), snapshot)
             setattr(args, arg, snapshot)
@@ -134,14 +143,14 @@ def main(workload=None, summarize_rounds=summarize):
             # Keep all regression checks active even when the totals cover different work.
             non_comparable["journal_to_restored"] = "Nightly rounds executed different job sequences."
     if args.media:
-        if any(row["arm"] == "python" and row["speech_contract"]["exact_replies"] != 65 for row in rounds):
+        if any(row["arm"] == "reference" and row["speech_contract"]["exact_replies"] != 65 for row in rounds):
             non_comparable["speech"] = "The released reference returned different bytes or content type."
             # Only compare speed when both implementations deliver the requested audio.
             failures = [key for key in failures if not key.startswith("speech_")]
         for row in rounds:
-            if row["arm"] == "go" and row["speech_contract"]["exact_replies"] != 65:
+            if row["arm"] == "candidate" and row["speech_contract"]["exact_replies"] != 65:
                 failures.append("speech response byte or content-type mismatch")
-    if args.structured and any(r["arm"] == "go" and r["unstreamed_probe"]["http"] != 200 for r in rounds):
+    if args.structured and any(r["arm"] == "candidate" and r["unstreamed_probe"]["http"] != 200 for r in rounds):
         failures.append("unstreamed job did not return its score")
     args.output.mkdir(parents=True, exist_ok=True)
     with gzip.open(args.output / "samples.json.gz", "wt") as f:
@@ -156,6 +165,7 @@ def main(workload=None, summarize_rounds=summarize):
         "non_comparable": non_comparable,
         "images": images,
         "reference_source_trees": source_trees,
+        "reference_worker_sha256": binaries.get("reference_worker"),
         "go_worker_sha256": binaries.get("candidate"),
         "aisim_sha256": binaries["aisim"],
         "lane_fixture_sha256": fixtures,
