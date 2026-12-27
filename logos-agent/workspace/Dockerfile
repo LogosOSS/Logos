@@ -7,7 +7,7 @@
 # Resolve the same Maven toolchain and project dependencies as the application
 # image while build-time network access is available. Running test-compile
 # warms compiler/plugin dependencies that dependency:go-offline can miss.
-FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS workspace-control
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS workspace-control
 WORKDIR /src
 COPY logos-agent/worker/go.mod logos-agent/worker/go.sum ./
 COPY logos-agent/worker/cmd/workspace ./cmd/workspace
@@ -32,7 +32,7 @@ RUN --network=none rm -rf target \
 # Keep the content-addressed npm cache so npm ci can validate each session's
 # actual lockfile offline; changed dependency versions fail instead of using
 # node_modules from a different revision.
-FROM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS ui-verification
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS ui-verification
 WORKDIR /build/logos-ui
 COPY logos-ui/package.json logos-ui/package-lock.json ./
 RUN npm ci --cache /opt/logos-verification/npm-cache --no-audit --no-fund
@@ -45,7 +45,7 @@ RUN --network=none npm ci --offline --cache /opt/logos-verification/npm-cache --
   && node node_modules/@angular/cli/bin/ng.js build --configuration production \
   && node node_modules/@angular/cli/bin/ng.js test --watch=false
 
-FROM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \

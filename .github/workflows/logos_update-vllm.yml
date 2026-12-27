@@ -65,6 +65,7 @@ jobs:
           BRANCH: ${{ steps.version.outputs.branch }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -eo pipefail
           # The pin may carry extras (vllm[audio]==vX.Y.Z). Capture only the
           # version: matching the extras as part of it would make the pin never
           # compare equal to the PyPI version, and this workflow would open the
@@ -89,9 +90,8 @@ jobs:
             # release candidate, so a wheel built from main after that cut
             # (0.35.0rc1.dev243+g<commit>) has commits that v0.35.0 lacks, and
             # pull requests carried on top (.pr<number>) may never be merged.
-            # Replace such a wheel only by a release whose tag contains its
-            # build commit and every pull request it carries, merged or
-            # cherry-picked; anything else stays a manual decision.
+            # Require the build commit (or its upstream squash merge) and
+            # every carried pull request before replacing the wheel.
             WHEEL_VERSION=$(sed -nE 's|^ARG VLLM_PIP_SPEC="vllm(\[[^]]*\])? @ https://[^"]*/vllm-([^/"-]+)-[^/"]*\.whl"$|\2|p' "$DOCKERFILE" | sed -E 's/%2[Bb]/+/')
             if [ "$WHEEL_VERSION" != "$WHEEL_BASE" ]; then
               keep_wheel() {
@@ -104,24 +104,43 @@ jobs:
               # takes fixes merged into main after the cut as new commits whose
               # subject keeps "(#<number>)".
               release_contains() {
-                gh api "repos/vllm-project/vllm/compare/$1...v$VERSION" \
-                  | jq -e --arg ref "(#${2:-none})" \
-                    '.status == "ahead" or .status == "identical"
-                     or ($ref != "(#none)" and any(.commits[]; .commit.message | split("\n")[0] | contains($ref)))' \
-                    >/dev/null
+                # A failed lookup must fail the run even inside an if condition.
+                local comparison
+                comparison=$(gh api "repos/vllm-project/vllm/compare/$1...v$VERSION") || exit 1
+                jq -e --arg ref "(#${2:-none})" \
+                  '.status == "ahead" or .status == "identical"
+                   or ($ref != "(#none)" and any(.commits[]; .commit.message | split("\n")[0] | contains($ref)))' \
+                  <<< "$comparison" >/dev/null
               }
               LOCAL_PARTS=$(printf '%s\n' "${WHEEL_VERSION#*+}" | tr . '\n')
               WHEEL_COMMIT=$(printf '%s\n' "$LOCAL_PARTS" | sed -nE 's/^g([0-9a-f]{7,40})$/\1/p')
               WHEEL_PRS=$(printf '%s\n' "$LOCAL_PARTS" | sed -nE 's/^pr([0-9]+)$/\1/p')
               [ -n "$WHEEL_COMMIT" ] || keep_wheel "its version names no build commit"
-              release_contains "$WHEEL_COMMIT" || keep_wheel "v$VERSION does not contain build commit $WHEEL_COMMIT, or GitHub could not confirm it"
+              if ! release_contains "$WHEEL_COMMIT"; then
+                # A build from a PR branch can predate its final head. After a
+                # squash, only the merge commit is in the release history.
+                # Verify membership in the merged PR, not just an association.
+                candidates=$(gh api "repos/vllm-project/vllm/commits/$WHEEL_COMMIT/pulls" --paginate |
+                  jq -r '.[] | select(.merged_at and .base.repo.full_name == "vllm-project/vllm" and .base.ref == "main")
+                         | [.number, .merge_commit_sha] | @tsv')
+                found=false
+                while read -r pr merge; do
+                  [ -n "$merge" ] || continue
+                  commits=$(gh api "repos/vllm-project/vllm/pulls/$pr/commits?per_page=100" --paginate | jq -r '.[].sha')
+                  if grep -q "^$WHEEL_COMMIT" <<< "$commits" && release_contains "$merge"; then
+                    echo "v$VERSION includes build $WHEEL_COMMIT via vllm-project/vllm#$pr ($merge)."
+                    found=true
+                    break
+                  fi
+                done <<< "$candidates"
+                [ "$found" = true ] || keep_wheel "v$VERSION lacks build $WHEEL_COMMIT and its upstream merge"
+              fi
               for pr in $WHEEL_PRS; do
-                MERGE_COMMIT=$(gh api "repos/vllm-project/vllm/pulls/$pr" --jq 'if .merged_at then .merge_commit_sha else "" end') \
-                  || keep_wheel "vllm-project/vllm#$pr could not be looked up"
+                MERGE_COMMIT=$(gh api "repos/vllm-project/vllm/pulls/$pr" | jq -r 'if .merged_at then .merge_commit_sha else "" end')
                 [ -n "$MERGE_COMMIT" ] || keep_wheel "vllm-project/vllm#$pr is not merged"
-                release_contains "$MERGE_COMMIT" "$pr" || keep_wheel "v$VERSION does not contain vllm-project/vllm#$pr, or GitHub could not confirm it"
+                release_contains "$MERGE_COMMIT" "$pr" || keep_wheel "v$VERSION does not contain vllm-project/vllm#$pr"
               done
-              echo "v$VERSION contains build commit $WHEEL_COMMIT${WHEEL_PRS:+ and every carried pull request}."
+              echo "v$VERSION includes the wheel's build changes${WHEEL_PRS:+ and every carried pull request}."
             fi
           fi
           if [ "$CURRENT" = "$VERSION" ]; then

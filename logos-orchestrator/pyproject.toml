@@ -6,8 +6,8 @@ dependencies = []
 
 # Installed only in the GuideLLM environment used by operator benchmarks.
 [dependency-groups]
-benchmark-cli = ["guidellm==0.8.1", "torch==2.14.0"]
-test-coverage = ["coverage[toml]==7.17.2"]
+benchmark-cli = ["guidellm==0.9.0", "torch==2.16.0"]
+test-coverage = ["coverage[toml]==7.18.0"]
 
 # GuideLLM uses torch for measurements. Keep the CPU wheels on the core host.
 [[tool.uv.index]]
