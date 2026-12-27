@@ -459,6 +459,7 @@ jobs:
       - build-ui
       - build-db
       - build-workernode-vllm
+      - build-workernode-modelexpress
       - tag-workernode-vllm
       - build-workernode-mlx
       - build-node-manager
