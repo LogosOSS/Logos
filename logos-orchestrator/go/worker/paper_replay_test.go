@@ -1,0 +1,458 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+)
+
+type replayProfile struct {
+	Serial   bool       `json:"serial_prefill"`
+	KV       int        `json:"kv_tokens"`
+	Prefill  float64    `json:"prefill_tokens_s"`
+	Decode   [4]float64 `json:"decode_s"`
+	Context  int
+	TP       int     `json:"tensor_parallel_size"`
+	Loaded   float64 `json:"loaded_vram_mb"`
+	Residual float64 `json:"sleeping_residual_mb"`
+	Cold     float64 `json:"cold_load_time_s"`
+	Wake     float64 `json:"wake_from_sleep_time_s"`
+	Budget   float64 `json:"kv_budget_mb"`
+}
+
+type replayRequest struct {
+	Index          int      `json:"index"`
+	Model          string   `json:"model"`
+	Prompt         int      `json:"prompt_tokens"`
+	Output         int      `json:"output_tokens"`
+	Limit          bool     `json:"context_limit"`
+	Arrival        float64  `json:"arrival_s"`
+	OK             bool     `json:"ok"`
+	First          *float64 `json:"ttft_s"`
+	Last           float64  `json:"ttlt_s"`
+	Shadow         *float64 `json:"shadow_s"`
+	Estimate       *float64 `json:"estimate_s"`
+	Tier           string   `json:"tier"`
+	Rerouted       bool     `json:"rerouted"`
+	Queue          float64  `json:"queue_s"`
+	Depth          int      `json:"depth"`
+	PredictedQueue float64  `json:"predicted_queue_s"`
+}
+
+type replayPlacement struct {
+	Model, Devices string
+	Awake          bool
+}
+
+type replayInput struct {
+	Policy   string
+	Models   map[string]*replayProfile
+	Initial  [][]replayPlacement
+	Patterns [][]replayRequest
+}
+
+type replayLane struct {
+	replayPlacement
+	*replayEngine
+	recent []float64
+}
+
+type replayNode struct {
+	mu       sync.Mutex
+	t        *testing.T
+	r        *Registry
+	s        *session
+	profiles map[string]*replayProfile
+	lanes    map[string]*replayLane
+	pending  bool
+	actions  map[string]int
+}
+
+const replayGPU = 49152
+
+func (n *replayNode) install(id string, p replayPlacement) {
+	n.lanes[id] = &replayLane{replayPlacement: p, replayEngine: &replayEngine{profile: n.profiles[p.Model], lock: n.mu.Lock, unlock: n.mu.Unlock}}
+}
+
+// Report only work already visible to the simulated engine. The scheduler
+// never sees a requested job's eventual output length or completion time.
+func (n *replayNode) report() {
+	rows := []any{}
+	free := []float64{replayGPU, replayGPU}
+	for _, id := range slices.Sorted(maps.Keys(n.lanes)) {
+		l := n.lanes[id]
+		l.advance()
+		p := l.profile
+		running, waiting := l.counts()
+		state, sleep, resident := "sleeping", "sleeping", p.Residual
+		if l.Awake {
+			state, sleep, resident = "loaded", "awake", p.Loaded
+			if running > 0 {
+				state = "running"
+			}
+		}
+		for _, device := range strings.Split(l.Devices, ",") {
+			d, err := strconv.Atoi(device)
+			if err != nil {
+				panic("invalid replay placement")
+			}
+			free[d] -= resident / float64(p.TP)
+			if free[d] < 0 {
+				panic("replay VRAM overcommit")
+			}
+		}
+		service := 0.
+		if len(l.recent) > 0 {
+			v := slices.Clone(l.recent)
+			slices.Sort(v)
+			service = v[len(v)/2]
+		}
+		rows = append(rows, map[string]any{
+			"model": l.Model, "lane_id": id, "gpu_devices": l.Devices, "effective_vram_mb": resident, "runtime_state": state, "sleep_state": sleep, "sleep_mode_enabled": true,
+			"num_parallel": max(1, p.KV/p.Context), "context_length": p.Context, "active_requests": running + waiting,
+			"lane_config":     map[string]any{"model": l.Model, "vllm": true, "gpu_devices": l.Devices},
+			"backend_metrics": map[string]any{"requests_running": running, "queue_waiting": waiting, "e2e_latency_p50_seconds": service, "gpu_cache_usage_percent": 100 * l.usage() / float64(p.KV)},
+		})
+	}
+	devices := []any{}
+	for d, mb := range free {
+		devices = append(devices, map[string]any{"health": "ok", "memory_total_mb": replayGPU, "memory_free_mb": mb, "extra": map[string]int{"index": d}})
+	}
+	profiles := map[string]coldProfile{}
+	for model, p := range n.profiles {
+		profiles[model] = coldProfile{Engine: "vllm", Source: "calibrated", Base: p.Loaded, Loaded: p.Loaded, Residual: p.Residual, ColdSeconds: p.Cold, WakeSeconds: p.Wake, TP: p.TP, KV: p.Budget, GMU: p.Loaded / float64(replayGPU*p.TP), MaxContext: p.Context, Pairs: []coldKV{{MB: p.Budget, Context: p.Context}}}
+	}
+	rt := coldRuntime(n.t, map[string]any{"lanes": rows, "devices": map[string]any{"mode": "nvidia", "devices": devices, "telemetry_available": true, "free_memory_mb": free[0] + free[1]}, "gpu_devices": "all", "model_profiles": profiles, "max_lanes": 8})
+	if err := n.r.receive(n.s, Frame{Type: "status", Runtime: rt}); err != nil {
+		n.t.Error(err)
+	}
+}
+
+func (n *replayNode) changed() {
+	if n.pending {
+		return
+	}
+	n.pending = true
+	time.AfterFunc(100*time.Millisecond, func() {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		n.pending = false
+		if n.s.life.Err() == nil {
+			n.report()
+		}
+	})
+}
+
+// Mirror the EWMA in latency_observations without a database. We observe
+// completed work, with no samples carried across seeds or policy runs.
+func (n *replayNode) learn(model, metric string, seconds float64) {
+	if seconds <= 0 {
+		return
+	}
+	n.r.mu.Lock()
+	defer n.r.mu.Unlock()
+	key := latencyKey{model, n.s.Provider, metric}
+	v := n.r.latency[key]
+	if v.count == 0 {
+		v.seconds = seconds
+	} else {
+		v.seconds = .8*v.seconds + .2*seconds
+	}
+	v.count++
+	n.r.latency[key] = v
+}
+
+func (n *replayNode) commands(peer *websocket.Conn) {
+	for {
+		var c struct {
+			ID     string `json:"cmd_id"`
+			Action string
+			Params map[string]any
+		}
+		if err := wsjson.Read(n.s.life, peer, &c); err != nil {
+			if n.s.life.Err() == nil {
+				n.t.Error(err)
+			}
+			return
+		}
+		id := c.Params["lane_id"].(string)
+		n.mu.Lock()
+		l := n.lanes[id]
+		delay := 1.
+		switch c.Action {
+		case "add_lane":
+			delay = n.profiles[c.Params["model"].(string)].Cold
+		case "wake_lane":
+			delay = l.profile.Wake
+		case "sleep_lane", "delete_lane":
+		default:
+			panic("unexpected command " + c.Action)
+		}
+		n.mu.Unlock()
+		select {
+		case <-n.s.life.Done():
+			// A planner-initiated sleep can outlive the last response.
+			return
+		case <-time.After(replayTime(delay)):
+		}
+		n.mu.Lock()
+		n.actions[c.Action]++
+		switch c.Action {
+		case "add_lane":
+			n.install(id, replayPlacement{c.Params["model"].(string), c.Params["gpu_devices"].(string), true})
+			n.learn(n.lanes[id].Model, "cold", delay)
+		case "wake_lane":
+			l.Awake = true
+			n.learn(l.Model, "sleeping", delay)
+		default:
+			if a, b := l.counts(); a+b > 0 {
+				panic("busy eviction")
+			}
+			if c.Action == "delete_lane" {
+				delete(n.lanes, id)
+			} else {
+				l.Awake = false
+			}
+		}
+		if err := n.r.receive(n.s, Frame{Type: "command_result", ID: c.ID, Success: true}); err != nil {
+			n.t.Error(err)
+		}
+		n.report()
+		n.mu.Unlock()
+	}
+}
+
+func replayTime(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
+
+func (n *replayNode) serve(ctx context.Context, lease *WarmLease, req *replayRequest, start time.Time) {
+	j := &replayJob{prompt: req.Prompt, output: req.Output, done: make(chan struct{})}
+	n.mu.Lock()
+	l := n.lanes[lease.Lane]
+	if l == nil || !l.Awake || l.Model != req.Model {
+		panic("lease has no serving lane")
+	}
+	l.add(j)
+	n.changed()
+	n.mu.Unlock()
+	select {
+	case <-ctx.Done():
+	case <-j.done:
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	req.Last = time.Since(start).Seconds()
+	if !j.first.IsZero() && !j.first.After(time.Now()) {
+		v := j.first.Sub(start).Seconds()
+		req.First = &v
+	}
+	select {
+	case <-j.done:
+		req.OK = !req.Limit
+		elapsed := req.Last - req.Queue
+		l.recent = append(l.recent, elapsed)
+		if len(l.recent) > 32 {
+			l.recent = l.recent[1:]
+		}
+		if req.First == nil {
+			panic("completed without content")
+		}
+		n.learn(req.Model, "e2e", elapsed)
+		if req.Output > 1 {
+			// The worker removes one decode step from the prefill
+			// observation. The registry adds that intercept back once.
+			step := (req.Last - *req.First) / float64(req.Output-1)
+			n.learn(req.Model, "ttft", step)
+			n.learn(req.Model, "prefill_per_token", (*req.First-req.Queue-step)/float64(req.Prompt))
+		}
+	default:
+		l.remove(j)
+	}
+	n.changed()
+}
+
+// Evaluate the previous warm queue formula on the same pre-admission state.
+// The comparison has no say in routing. All non-queue terms are shared.
+func replayForecast(r *Registry, id int64, model string, prompt int) (Readiness, float64, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	depth := r.providerQueueDepth(id, model)
+	e, ok := r.estimateWithDepth(id, model, prompt, depth)
+	if !ok || e.Tier != "warm" {
+		return e, e.Seconds, ok
+	}
+	s := r.sessions[id]
+	var old laneLoad
+	for _, l := range s.warm.lanes {
+		if !r.canUseWarmLane(s, l, model, nil) {
+			continue
+		}
+		old.parallel += l.parallel
+		old.running += l.engineRunning
+		old.waiting += l.waiting
+		old.accepted += max(l.running, float64(s.warm.active[l.id]))
+		old.service = max(old.service, l.service)
+	}
+	queue := old.wait(depth, r.latency[latencyKey{model, id, "e2e"}].seconds)
+	return e, queue + e.Learned + e.Prefill, true
+}
+
+func replayOne(ctx context.Context, r *Registry, nodes map[int64]*replayNode, providers []int64, req *replayRequest) {
+	ctx, cancel := context.WithTimeout(ctx, time.Hour)
+	defer cancel()
+	r.RecordDemand(req.Model, false)
+	start := time.Now()
+	estimates := make(map[int64]Readiness)
+	shadows := make(map[int64]float64)
+	for _, id := range providers {
+		if e, prev, ok := replayForecast(r, id, req.Model, req.Prompt); ok {
+			shadows[id] = prev
+			estimates[id] = e
+		}
+	}
+	_, req.Depth = r.QueueDepth(req.Model)
+	lease, err := r.AcquireQueued(ctx, providers, req.Model, req.Prompt+23000, QueuePriority{Value: 5}, PeerRouting{QueueEstimates: estimates, PromptTokens: req.Prompt})
+	req.Queue = time.Since(start).Seconds()
+	if err != nil {
+		if err != context.DeadlineExceeded {
+			panic(err)
+		}
+		req.Last = req.Queue
+		return
+	}
+	defer lease.Release()
+	id := lease.PredictedProvider
+	if id == 0 {
+		id = lease.Provider
+	}
+	req.Rerouted = id != lease.Provider
+	if e, ok := estimates[id]; ok {
+		prev := shadows[id]
+		req.Shadow = &prev
+		req.Tier = e.Tier
+		req.Estimate = &e.Seconds
+		req.PredictedQueue = e.Queue
+	}
+	nodes[lease.Provider].serve(ctx, lease, req, start)
+}
+
+func replayRun(t *testing.T, input *replayInput) {
+	ctx, stop := context.WithCancel(t.Context())
+	r := NewRegistry(24 * time.Hour)
+	r.latency = map[latencyKey]latencyValue{}
+	r.ColdGuards = coldGuardsFunc(func(context.Context, int64, string, string, bool) (bool, error) { return true, nil })
+	simple, ettft := r.AutomaticRouting()
+	if r.planner.mode != input.Policy || simple != (input.Policy == "simple") || simple == ettft || r.coldDisabled || r.coldApply {
+		t.Fatal("unexpected scheduler configuration")
+	}
+	providers := []int64{}
+	nodes := map[int64]*replayNode{}
+	defer stop()
+	for i, initial := range input.Initial {
+		id := int64(i + 1)
+		providers = append(providers, id)
+		s, err := r.attach(ctx, nil, Admission{Provider: id, Worker: fmt.Sprintf("sim-%d", id), Capabilities: slices.Sorted(maps.Keys(input.Models))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.actions = map[string]bool{"add_lane": true, "delete_lane": true, "wake_lane": true, "sleep_lane": true}
+		handshake := &memoryHandshake{ResponseRecorder: httptest.NewRecorder(), s: s}
+		peer, _, err := websocket.Dial(ctx, "ws://synthetic.invalid/", &websocket.DialOptions{HTTPClient: &http.Client{Transport: handshake}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.conn.CloseNow()
+		defer peer.CloseNow()
+		n := &replayNode{t: t, r: r, s: s, profiles: input.Models, lanes: map[string]*replayLane{}, actions: map[string]int{}}
+		for k, p := range initial {
+			n.install(fmt.Sprintf("warm-%d", k), p)
+		}
+		nodes[id] = n
+		n.report()
+		go n.commands(peer)
+		go r.residencyLoop(s)
+	}
+	synctest.Wait()
+	for i, pattern := range input.Patterns {
+		if i > 0 {
+			time.Sleep(90 * time.Second)
+		}
+		start := time.Now()
+		var wg sync.WaitGroup
+		for j := range pattern {
+			req := &pattern[j]
+			time.Sleep(time.Until(start.Add(replayTime(req.Arrival))))
+			wg.Go(func() { replayOne(ctx, r, nodes, providers, req) })
+			synctest.Wait()
+		}
+		wg.Wait()
+		t.Logf("pattern %d, %d requests, %.2fs virtual", i, len(pattern), time.Since(start).Seconds())
+	}
+	stop()
+	synctest.Wait()
+	for _, id := range providers {
+		t.Logf("node %d %v", id, nodes[id].actions)
+	}
+}
+
+// TestPaperReplay runs only with a local synthetic workload. The registry,
+// scheduler and planner execute unchanged, including worker command messages.
+func TestPaperReplay(t *testing.T) {
+	base := os.Getenv("LOGOS_REPLAY_PATH")
+	if base == "" {
+		t.Skip("set LOGOS_REPLAY_PATH to a prepared replay file stem")
+	}
+	data, err := os.ReadFile(base + ".in.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input replayInput
+	if err = json.Unmarshal(data, &input); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LOGOS_RESIDENCY_POLICY", input.Policy)
+	t.Setenv("LOGOS_SCHEDULER_ETTFT_ENABLED", "true")
+	t.Setenv("LOGOS_IDLE_SLEEP_L1_S", "60")
+	synctest.Test(t, func(t *testing.T) { replayRun(t, &input) })
+	data, err = json.Marshal(input.Patterns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(base+".out.json", data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReplayCountsContentAndContextExhaustion(t *testing.T) {
+	for _, policy := range []string{"demand", "simple"} {
+		t.Run(policy, func(t *testing.T) {
+			t.Setenv("LOGOS_RESIDENCY_POLICY", policy)
+			t.Setenv("LOGOS_SCHEDULER_ETTFT_ENABLED", "true")
+			p := &replayProfile{TP: 1, Loaded: 1024, KV: 200, Context: 100, Prefill: 20, Decode: [4]float64{.25, .25, .25, .25}}
+			input := replayInput{Policy: policy, Models: map[string]*replayProfile{"m": p}, Initial: [][]replayPlacement{{{"m", "0", true}}}, Patterns: [][]replayRequest{{
+				{Model: "m", Prompt: 10, Output: 4}, {Model: "m", Index: 1, Prompt: 10, Output: 90, Limit: true, Arrival: 4},
+			}}}
+			synctest.Test(t, func(t *testing.T) { replayRun(t, &input) })
+			a, b := input.Patterns[0][0], input.Patterns[0][1]
+			if !a.OK || b.OK || a.First == nil || *a.First != .5 || a.Last != 1.25 || b.First == nil || *b.First != .5 || b.Last != 22.75 {
+				t.Fatalf("invalid replay outcomes: %+v %+v", a, b)
+			}
+			if a.Estimate == nil || *a.Estimate != 0 || b.Estimate == nil || *b.Estimate != .5 || b.Shadow == nil || *b.Shadow != *b.Estimate {
+				t.Fatal("forecast did not use only earlier completions")
+			}
+		})
+	}
+}

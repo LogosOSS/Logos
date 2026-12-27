@@ -28,18 +28,35 @@ from harness.benchmark_topology import (
 from harness.clients.admin import AdminClient
 from harness.gpusim.aisim import AISIM_VERSION
 from harness.gpusim.performance import DEFAULT_PROFILE, load_timing_profile
+from harness.paper_workload import PAPER_CONTEXT, PAPER_REQUESTS, build_paper_schedule, validate_paper_profile
 from harness.sim_report import git_head_sha
 from harness.stack import compose
 from harness.stack.bootstrap_benchmark import bootstrap
 from harness.workload import stable_pattern_seed
 
 POLICIES = ("demand", "lru", "simple")
+PAPER_SCOPE = (
+    "Paper inputs use reconstructed arrivals and joint synthetic token draws. "
+    "Each case starts a fresh stack with AISim lane timings. No timing parity with the paper is implied. "
+    "Scheduled context exhaustion is an incomplete response. The deadline is in simulated seconds."
+)
 
 
 def served_context(model: str) -> int:
     """Context window a benchmark lane serves: its engine pin, else its calibrated profile."""
     spec = (BENCHMARK_ENGINE_SPECS.get(model) or {}).get("spec") or {}
     return int(spec.get("max_model_len") or BENCHMARK_MODEL_PROFILES[model]["max_context_length"])
+
+
+def _request_body(model: str, prompt_tokens: int, output_tokens: int) -> dict:
+    return {
+        "model": model,
+        "messages": [{"role": "user", "content": " ".join(["synthetic"] * prompt_tokens)}],
+        "max_tokens": output_tokens,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        **BENCHMARK_REQUEST_TEMPLATES.get(model, {}),
+    }
 
 
 def build_schedule(pattern: str, n: int, seed: int, rate: float, profile: dict) -> list[dict]:
@@ -72,25 +89,30 @@ def build_schedule(pattern: str, n: int, seed: int, rate: float, profile: dict) 
         # prompt. The lane refuses a request beyond its context, as vLLM does,
         # so the output is capped at what remains next to the drawn prompt.
         output_tokens = min(rng.choice(values["output_token_samples"]), served_context(model) - prompt_tokens)
-        body = {
-            "model": model,
-            "messages": [{"role": "user", "content": " ".join(["synthetic"] * prompt_tokens)}],
-            "max_tokens": output_tokens,
-            "stream": True,
-            "stream_options": {"include_usage": True},
-            **BENCHMARK_REQUEST_TEMPLATES.get(model, {}),
-        }
         out.append(
             {
                 "index": index,
                 "model": model,
                 "arrival_s": at,
-                "body": body,
+                "body": _request_body(model, prompt_tokens, output_tokens),
                 "prompt_tokens": prompt_tokens,
                 "output_tokens": output_tokens,
             }
         )
     return out
+
+
+def _case_schedule(args: argparse.Namespace, pattern: str, seed: int, profile: dict) -> tuple[list[dict], dict]:
+    digests = {}
+    if args.paper_workload is None:
+        schedule = build_schedule(pattern, args.requests_per_pattern, seed, args.rate, profile)
+    else:
+        schedule = build_paper_schedule(pattern, seed, args.paper_workload, args.rate)
+        digests["paper_schedule_sha256"] = hashlib.sha256(json.dumps(schedule, sort_keys=True).encode()).hexdigest()
+        for row in schedule:
+            row["body"] = _request_body(row["model"], row["prompt_tokens"], row["output_tokens"])
+    digests["workload_sha256"] = hashlib.sha256(json.dumps(schedule, sort_keys=True).encode()).hexdigest()
+    return schedule, digests
 
 
 def percentile(values: list[float], q: float) -> float | None:
@@ -114,6 +136,8 @@ async def run_requests(schedule: list[dict], *, url: str, speed: float, timeout_
             await asyncio.sleep(max(0, spec["arrival_s"] / speed - (time.monotonic() - origin)))
             started = time.monotonic()
             result = {k: spec[k] for k in ("index", "model", "arrival_s", "prompt_tokens", "output_tokens")}
+            if "context_limit" in spec:
+                result["context_limit"] = spec["context_limit"]
             result.update(
                 ok=False,
                 status=0,
@@ -158,6 +182,8 @@ async def run_requests(schedule: list[dict], *, url: str, speed: float, timeout_
                                 if chunk.get("usage"):
                                     result["reported_completion_tokens"] = chunk["usage"].get("completion_tokens")
                 result["ok"] = terminal and finished and result["ttft_s"] is not None
+                if result["ok"] and spec.get("context_limit"):
+                    result.update(ok=False, error="Simulated context exhaustion")
             except Exception as exc:
                 result["error"] = f"{type(exc).__name__}: {exc}"[:300]
             result["time_to_outcome_s"] = (time.monotonic() - started) * speed
@@ -172,6 +198,9 @@ async def run_requests(schedule: list[dict], *, url: str, speed: float, timeout_
 def summarize(results: list[dict], events: list[dict]) -> dict[str, Any]:
     good = [r for r in results if r["ok"]]
     summary = {"submitted": len(results), "completed": len(good), "failures": len(results) - len(good)}
+    if any("context_limit" in r for r in results):
+        summary["context_exhausted"] = sum(r.get("error") == "Simulated context exhaustion" for r in results)
+        summary["unexpected_failures"] = summary["failures"] - summary["context_exhausted"]
     for metric in ("ttft_s", "ttlt_s", "time_to_outcome_s"):
         samples = results if metric == "time_to_outcome_s" else good
         for name, q in [("p50", 0.5), ("p95", 0.95), ("p99", 0.99)]:
@@ -211,7 +240,7 @@ def write_outputs(path: Path, payload: dict) -> None:
         "PASS"
         if payload["matrix_complete"]
         and all(
-            not c["summary"]["failures"]
+            not c["summary"].get("unexpected_failures", c["summary"]["failures"])
             and not c["summary"]["vram_violations"]
             and c["summary"]["vram_observations"] > 0
             and not c["summary"]["models_without_aisim"]
@@ -234,6 +263,7 @@ def write_outputs(path: Path, payload: dict) -> None:
         f"The Logos orchestrator and workers drive AISim's vLLM scheduler (aisim-core {AISIM_VERSION}).",
         "No GPU performance or energy claim. Latencies below are wall seconds multiplied by the time factor.",
         f"The `{payload['timing_profile']}` calibration profile runs at a {payload['time_factor']}x time factor.",
+        *([PAPER_SCOPE] if "paper_workload" in payload else []),
         "",
         "| Policy | Pattern | Seed | Completion | TTFT p50/p95 | TTLT p50/p95 | "
         "Cold | Sleep | Wake | 507 | VRAM violations |",
@@ -351,6 +381,13 @@ def _run(args: argparse.Namespace, binary: Path) -> int:
         ),
         "cases": [],
     }
+    if args.paper_workload is not None:
+        payload["paper_workload"] = {
+            "profile_sha256": args.paper_profile_sha256,
+            "requests_per_pattern": PAPER_REQUESTS,
+            "deadline_simulated_s": args.timeout_s * args.time_factor,
+            "scope": PAPER_SCOPE,
+        }
     payload["source_dirty"] = bool(
         subprocess.check_output(["git", "status", "--porcelain"], cwd=Path(__file__).parents[3])
     )
@@ -369,8 +406,7 @@ def _run(args: argparse.Namespace, binary: Path) -> int:
     try:
         for seed in seeds:
             for pattern in patterns:
-                schedule = build_schedule(pattern, args.requests_per_pattern, seed, args.rate, profile)
-                digest = hashlib.sha256(json.dumps(schedule, sort_keys=True).encode()).hexdigest()
+                schedule, digests = _case_schedule(args, pattern, seed, profile)
                 for policy in policies:
                     print(
                         f"CASE {policy}/{pattern}/seed={seed} n={len(schedule)} factor={args.time_factor}", flush=True
@@ -407,7 +443,7 @@ def _run(args: argparse.Namespace, binary: Path) -> int:
                         "policy": policy,
                         "pattern": pattern,
                         "seed": seed,
-                        "workload_sha256": digest,
+                        **digests,
                         "wall_duration_s": time.monotonic() - started,
                         "summary": summary,
                         "requests": results,
@@ -422,23 +458,62 @@ def _run(args: argparse.Namespace, binary: Path) -> int:
     return int(payload["verdict"] != "PASS")
 
 
-def main() -> int:
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--policy", choices=POLICIES, action="append")
     parser.add_argument("--pattern", choices=BENCHMARK_TRAFFIC_PATTERNS, action="append")
     parser.add_argument("--seed", type=int, action="append")
-    parser.add_argument("--requests-per-pattern", type=int, default=250)
+    parser.add_argument("--requests-per-pattern", type=int, help="default 250, fixed at 1500 for paper schedules")
+    parser.add_argument(
+        "--paper-workload",
+        type=Path,
+        metavar="PATH",
+        help="JSON with joint token pairs per model. Requires explicit --seed. " + PAPER_SCOPE,
+    )
     parser.add_argument("--time-factor", type=float, default=10)
     parser.add_argument("--rate", type=float, default=0.3)
-    parser.add_argument("--timeout-s", type=float, default=300)
+    parser.add_argument(
+        "--timeout-s", type=float, help="Wall seconds per request (default 300, or 3600 / factor in paper mode)"
+    )
     parser.add_argument("--timing-profile", type=Path, default=DEFAULT_PROFILE)
     parser.add_argument("--project", default="logos-e2e-perf-local")
     parser.add_argument("--local-images", action="store_true", help="reuse existing local simulation images")
     parser.add_argument("--out", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not math.isfinite(args.time_factor) or args.time_factor <= 0:
         parser.error("time factor must be finite and positive")
-    return run(args)
+    if args.timeout_s is None:
+        args.timeout_s = 3600 / args.time_factor if args.paper_workload else 300
+    if not math.isfinite(args.timeout_s) or args.timeout_s <= 0:
+        parser.error("timeout must be finite and positive")
+    if args.paper_workload is not None:
+        if not args.seed or len(set(args.seed)) != len(args.seed):
+            parser.error("--paper-workload requires explicit, distinct --seed values")
+        if args.requests_per_pattern not in (None, PAPER_REQUESTS):
+            parser.error(f"--paper-workload requires {PAPER_REQUESTS} requests per pattern")
+        args.requests_per_pattern = PAPER_REQUESTS
+        if not math.isfinite(args.rate) or args.rate <= 0:
+            parser.error("paper workload rate must be finite and positive")
+        if any(served_context(model) != limit for model, limit in PAPER_CONTEXT.items()):
+            parser.error("lane context limits differ from the paper")
+        try:
+            raw = args.paper_workload.read_bytes()
+            args.paper_workload = json.loads(raw)
+            validate_paper_profile(args.paper_workload)
+            if "control_lengths" in args.paper_workload:
+                for seed in args.seed:
+                    for pattern in args.pattern or BENCHMARK_TRAFFIC_PATTERNS:
+                        build_paper_schedule(pattern, seed, args.paper_workload, args.rate)
+            args.paper_profile_sha256 = hashlib.sha256(raw).hexdigest()
+        except (OSError, ValueError) as exc:
+            parser.error(f"invalid paper workload: {exc}")
+    elif args.requests_per_pattern is None:
+        args.requests_per_pattern = 250
+    return args
+
+
+def main() -> int:
+    return run(_parse_args())
 
 
 if __name__ == "__main__":
