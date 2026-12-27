@@ -1,5 +1,5 @@
 # Older dedicated worker deployers also start the Go model relays from the pinned runner image.
-FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS model-relay
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS model-relay
 WORKDIR /src
 COPY logos-agent/model-relay/go.mod logos-agent/model-relay/*.go ./
 RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /model-relay .
@@ -8,7 +8,7 @@ RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /agent-health ./cmd/agent-
 COPY logos-agent/model-relay/cmd/worker-compat ./cmd/worker-compat
 RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /worker-compat ./cmd/worker-compat
 
-FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS core-build
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS core-build
 WORKDIR /src
 COPY logos-agent/go/go.mod logos-agent/go/go.sum ./
 RUN go mod download
@@ -19,7 +19,7 @@ COPY logos-agent/go/prompts ./prompts
 RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /agent-api .
 
 # The worker is also copied to the aggregate image pinned by dedicated deployments.
-FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS worker-build
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS worker-build
 WORKDIR /src/worker
 COPY logos-agent/worker/go.mod logos-agent/worker/go.sum ./
 COPY logos-agent/worker/cmd/worker ./cmd/worker

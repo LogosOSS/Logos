@@ -34,11 +34,13 @@ A second hosted run repeated all six arms and 1,170 accounting checks. Transcrip
 
 ## Reproduction
 
-Use the [warm-worker fixture](../gpu_worker/warm_inference/README.md#reproduction) to prepare the internal Docker network, database template, Python images, native controller image, GPU worker binary and AISim launcher. Run from the repository root with three disjoint CPU pairs available in your Docker engine. Use `--before --smoke` for the Python functional check, `--smoke` for Go, or omit both for all six arms.
+The release workflow measures the PR base against the candidate. A Go base uses the published controller for that commit and the worker built from its nodesim Dockerfile. A Python base still mounts the matching sources. Both arms use the same Python client image for database setup and requests. Reports label the arms `reference` and `candidate`.
+
+Use the [warm-worker fixture](../gpu_worker/warm_inference/README.md#reproduction) to prepare the internal Docker network, database template, Python images, native controller image, GPU worker binary and AISim launcher. Run from the repository root with three disjoint CPU pairs available in your Docker engine. Use `--before --smoke` for the reference functional check, `--smoke` for the candidate, or omit both for all six arms. Set `CLIENT_IMAGE` to the Python fixture from `prepare.sh` and pull it before launching the comparison.
 
 ```sh
 python3 benchmarks/orchestrator_native_protocols/compare.py \
-  --network "$INTERNAL_NETWORK" --db-container "$DB_CONTAINER" \
+  --client-image "$CLIENT_IMAGE" --network "$INTERNAL_NETWORK" --db-container "$DB_CONTAINER" \
   --worker-image "$REFERENCE_WORKER_IMAGE" --orchestrator-image "$REFERENCE_ORCHESTRATOR_IMAGE" \
   --native-orchestrator "$GO_ORCHESTRATOR_IMAGE" --candidate "$WORKER_BINARY" --aisim "$AISIM_BINARY" \
   --controller-cpus 12,13 --worker-cpus 6,7 --client-cpus 8,9 --output "$RESULT_DIR"
