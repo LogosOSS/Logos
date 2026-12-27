@@ -172,13 +172,15 @@ func calibratedRust(profile map[string]any, tp int) bool {
 	if !RustAuto() || profile["residency_source"] != "calibrated" {
 		return false
 	}
-	if int(num(profile["tensor_parallel_size"])) == tp {
-		return profile["vllm_api_server"] == "rust"
-	}
+	// The effective TP can be overlaid by node configuration. The individual
+	// samples retain the layout that each HTTP server actually measured.
 	rows, _ := profile["calibrations_by_tp"].([]any)
+	if len(rows) == 0 {
+		return num(profile["tensor_parallel_size"]) == float64(tp) && profile["vllm_api_server"] == "rust"
+	}
 	for _, raw := range rows {
 		row, _ := raw.(map[string]any)
-		if int(num(row["tp"])) == tp {
+		if num(row["tp"]) == float64(tp) {
 			return row["vllm_api_server"] == "rust"
 		}
 	}

@@ -496,3 +496,28 @@ func TestAutomaticWorkerDoesNotChangeServersOnUnexpectedRustIdentity(t *testing.
 		t.Fatalf("server choice was not enforced before readiness: %v", err)
 	}
 }
+
+func TestServerSelectionUsesTheMeasuredLayoutAfterCapabilityOverlay(t *testing.T) {
+	t.Setenv("LOGOS_VLLM_RUST_AUTO", "1")
+	e, c := newTestLaneEngine(t)
+	e.profiles[c.Model] = map[string]any{
+		"residency_source": "calibrated", "tensor_parallel_size": 1, "vllm_api_server": "rust",
+		"calibrations_by_tp": []any{
+			map[string]any{"tp": 1, "vllm_api_server": "rust"},
+			map[string]any{"tp": 2, "vllm_api_server": "python"},
+		},
+	}
+	for _, tp := range []int{2, 4, 1} {
+		e.cfg.Logos.Overrides[c.Model] = map[string]any{"tensor_parallel_size": tp}
+		e.overlayLocked(c.Model)
+		profile := e.profiles[c.Model]
+		if got, _ := nodeInt(profile["tensor_parallel_size"]); got != tp {
+			t.Fatalf("expected TP=%d, got %d", tp, got)
+		}
+		c.Engine.TP = tp
+		launch, err := c.Launch(e.cfg, 11436, profile, 16000, "7.5", "")
+		if err != nil || launch.Rust() != (tp == 1) {
+			t.Errorf("TP=%d selected Rust=%v, err=%v", tp, launch.Rust(), err)
+		}
+	}
+}

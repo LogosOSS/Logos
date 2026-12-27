@@ -10,8 +10,9 @@ import (
 const hostMarginMB = 4096
 
 type hostCalibration struct {
-	TP   int     `json:"tp"`
-	Host float64 `json:"host_ram_mb"`
+	APIServer string  `json:"vllm_api_server"`
+	TP        int     `json:"tp"`
+	Host      float64 `json:"host_ram_mb"`
 }
 
 func positiveMB(n float64) float64 {

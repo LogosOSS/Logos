@@ -179,3 +179,12 @@ func TestColdRustLoadAndReclaimRequireFreshCalibration(t *testing.T) {
 		})
 	}
 }
+
+func TestStaleServerDecisionFollowsTheRequestedLayout(t *testing.T) {
+	profile := coldProfile{TP: 2, Stale: true, APIServer: "rust", CalibrationsByTP: []hostCalibration{
+		{TP: 1, APIServer: "rust"}, {TP: 2, APIServer: "python"},
+	}}
+	if profile.staleRust(0) || profile.staleRust(2) || profile.staleRust(4) || !profile.staleRust(1) {
+		t.Fatal("configured and restored layouts must use their own HTTP server measurements")
+	}
+}

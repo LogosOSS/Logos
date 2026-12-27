@@ -224,6 +224,8 @@ func TestServerFixedByCalibrationBeforeServing(t *testing.T) {
 	profile["calibrations_by_tp"] = []any{map[string]any{"tp": 2, "vllm_api_server": "rust"}}
 	check(profile, true)
 	c.Engine.TP = 1
+	check(profile, false)
+	delete(profile, "calibrations_by_tp")
 	profile["vllm_api_server"] = "python"
 	check(profile, false)
 	profile["vllm_api_server"] = "rust"

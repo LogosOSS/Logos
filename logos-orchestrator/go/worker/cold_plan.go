@@ -52,6 +52,27 @@ type coldProfile struct {
 	ContextFloor      float64           `json:"min_context_fraction"`
 	Pairs             []coldKV          `json:"kv_cache_to_max_model_len_pairs"`
 }
+
+// Node overrides can change the effective TP without changing the original
+// profile's server. Match the launcher's per-layout selection before reclaim.
+func (p coldProfile) staleRust(tp int) bool {
+	if !p.Stale {
+		return false
+	}
+	if tp <= 0 {
+		tp = max(p.TP, 1)
+	}
+	if len(p.CalibrationsByTP) == 0 {
+		return tp == max(p.TP, 1) && p.APIServer == "rust"
+	}
+	for _, sample := range p.CalibrationsByTP {
+		if sample.TP == tp {
+			return sample.APIServer == "rust"
+		}
+	}
+	return false
+}
+
 type coldKV struct {
 	MB       float64 `json:"kv_mb"`
 	Context  int     `json:"max_model_len"`
@@ -223,7 +244,7 @@ type loadOptions struct {
 }
 
 func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, rows []coldLane, model string, profile coldProfile, mem float64, options loadOptions) *coldProposal {
-	if profile.Stale && profile.APIServer == "rust" {
+	if profile.staleRust(profile.TP) {
 		return nil
 	}
 	required := profile.hostFootprint(model, rows, profile.TP, options.diskFallback)
