@@ -71,3 +71,13 @@ def test_probe_disallows_server_overrides(flag):
     }
     with pytest.raises(ValueError, match="managed Rust text lane"):
         calibration._build_vllm_cmd(plan, "vllm", "127.0.0.1", 18080, "1G")
+
+
+def test_probe_needs_local_version_metadata_before_querying_server():
+    with (
+        patch.object(calibration.metadata, "version", side_effect=calibration.metadata.PackageNotFoundError("vllm")),
+        patch.object(calibration, "_get") as get,
+        pytest.raises(RuntimeError, match="Cannot verify installed vLLM version"),
+    ):
+        calibration._verify_rust_probe("http://127.0.0.1:18080")
+    get.assert_not_called()

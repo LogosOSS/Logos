@@ -25,6 +25,8 @@ type testEngine struct {
 	active atomic.Int32
 }
 
+func (*testEngine) AllowedMediaDomains() []string { return []string{"media.example"} }
+
 func (e *testEngine) Command(ctx context.Context, action string, params map[string]any) (any, error) {
 	if action == "get_lanes" {
 		return map[string]any{"lanes": []map[string]any{{"lane_id": "model"}}}, nil
@@ -36,7 +38,11 @@ func (e *testEngine) Acquire(ctx context.Context, id string) (inferenceLane, err
 		return inferenceLane{}, errors.New("unknown lane")
 	}
 	e.active.Add(1)
-	return inferenceLane{Port: e.port, RustText: id == "rust"}, nil
+	lease := inferenceLane{Port: e.port, RustText: id == "rust"}
+	if lease.RustText {
+		lease.release = func() { e.Release(id) }
+	}
+	return lease, nil
 }
 func (e *testEngine) Release(string) { e.active.Add(-1) }
 func (e *testEngine) Hello(context.Context) map[string]any {
@@ -162,18 +168,44 @@ func TestWorkerSessionRelaysAndCancels(t *testing.T) {
 			t.Fatal(trace)
 		}
 	}
-	for _, action := range []string{"infer", "infer_stream"} {
-		command("media", action, map[string]any{"lane_id": "rust", "request_path": "v1/audio/speech", "payload": map[string]any{"input": "hello"}})
-		frame := read()
-		result := frame
-		if action == "infer" {
-			result = object(frame["result"])
-		} else if frame["type"] != "stream_end" || frame["success"] != false {
-			t.Fatal(frame)
+	for _, tc := range []struct {
+		id, lane, code, message string
+		path, payload           any
+	}{
+		{"rust-audio", "rust", "invalid_request", "text lane", "v1/audio/speech", map[string]any{"input": "hello"}},
+		{"rust-path-type", "rust", "invalid_request", "path must be a string", 8, nil},
+		{"blocked-media", "model", "invalid_media_url", mediaPolicyMessage, nil, map[string]any{"image_url": "https://other.example/photo"}},
+		{"invalid-payload", "model", "", "payload must be an object", nil, []any{}},
+		{"absent-lane", "absent", "", "unknown lane", nil, nil},
+		{"control-path", "model", "", "is not allowed", "/sleep", nil},
+	} {
+		for _, action := range []string{"infer", "infer_stream"} {
+			command(tc.id, action, map[string]any{"lane_id": tc.lane, "request_path": tc.path, "payload": tc.payload})
+			frame := read()
+			if frame["cmd_id"] != tc.id || engine.active.Load() != 0 {
+				t.Fatal(action, tc.id, frame)
+			}
+			result := frame
+			if action == "infer" {
+				result = object(frame["result"])
+			} else if frame["type"] != "stream_end" || frame["success"] != false {
+				t.Fatal(frame)
+			}
+			if tc.code == "" {
+				if frame["success"] != false || !strings.Contains(stringField(frame, "error"), tc.message) {
+					t.Fatal(action, tc.id, frame)
+				}
+				continue
+			}
+			requestError := object(object(result["body"])["error"])
+			if result["status_code"] != 400.0 || requestError["code"] != tc.code || !strings.Contains(stringField(requestError, "message"), tc.message) {
+				t.Fatal(action, tc.id, frame)
+			}
 		}
-		if result["status_code"] != 400.0 || object(object(result["body"])["error"])["code"] != "invalid_request" || engine.active.Load() != 0 {
-			t.Fatal(frame)
-		}
+	}
+	command("allowed-media", "infer", map[string]any{"lane_id": "model", "payload": map[string]any{"image_url": "https://media.example/photo"}})
+	if r := read(); object(r["result"])["status_code"] != 200.0 || engine.active.Load() != 0 {
+		t.Fatal(r)
 	}
 	command("rust-chat", "infer", map[string]any{"lane_id": "rust", "payload": map[string]any{
 		"messages": []any{map[string]any{"role": "user", "content": "Describe an image URL."}},

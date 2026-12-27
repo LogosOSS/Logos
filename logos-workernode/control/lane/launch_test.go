@@ -187,6 +187,12 @@ func TestRustTextLaunchRequiresExplicitPerModelSelection(t *testing.T) {
 	if err != nil || l.Env[rustSelectionEnv] != "1" || l.Env["VLLM_MEDIA_URL_ALLOW_REDIRECTS"] != "1" || !slices.Contains(l.Args, "--language-model-only") || slices.Contains(l.Args, "media.example") || !slices.Contains(l.Args, "logos-media-disabled.invalid") {
 		t.Fatalf("Rust lane flags %v, error %v", l.Args, err)
 	}
+	c.Engine.Args = []string{"--max-num-batched-tokens", "2048"}
+	l, err = c.Launch(w, 8000, nil, 0, "", "")
+	index := slices.Index(l.Args, "--max-num-batched-tokens")
+	if err != nil || index < 0 || index+1 >= len(l.Args) || l.Args[index+1] != "2048" || slices.Index(l.Args, "--language-model-only") <= index+1 {
+		t.Fatalf("valid Rust tuning flags were lost or reordered: %v, %v", l.Args, err)
+	}
 	for _, arg := range []string{"--allowed_local_media_path=/", "--allowed_loc=/", "--no_language_model_only", "--config=other", "--uds=/tmp/other", "--por=4040", "--"} {
 		c.Engine.Args = []string{arg}
 		if _, err := c.Launch(w, 8000, nil, 0, "", ""); err == nil {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -449,6 +450,31 @@ func TestColdAddUsesFreshProfileWhenModelSelectsRust(t *testing.T) {
 				t.Fatalf("acquired lane %+v, error %v", lease, err)
 			}
 			lease.release()
+		})
+	}
+}
+
+func TestRustIdentityRequiresReachableVersionAndKnownInstallation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/version" {
+			t.Errorf("unexpected version check: %s %s", r.Method, r.URL.Path)
+		}
+		http.Error(w, "starting", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	if err := verifyRustVersion(t.Context(), port, "0.36.0"); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
+		t.Fatalf("version endpoint error was lost: %v", err)
+	}
+	for _, version := range []string{"", "unknown"} {
+		t.Run("installed="+version, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"version":%q,"rust_frontend_version":%q}`, version, version)
+			}))
+			defer server.Close()
+			if err := verifyRustVersion(t.Context(), server.Listener.Addr().(*net.TCPAddr).Port, version); err == nil {
+				t.Fatal("accepted a Rust server without a known installed version")
+			}
 		})
 	}
 }

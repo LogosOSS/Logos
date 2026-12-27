@@ -35,6 +35,14 @@ func TestRustTextRequests(t *testing.T) {
 		{`{"prompt":{"multi_modal_data":{}}}`, false},
 		{`{"tools":[{"type":"web_search"}]}`, false},
 		{`{"tools":{}}`, false},
+		{`{"messages":[null]}`, false},
+		{`{"messages":[{"role":"user","content":[{"type":"text","text":12}]}]}`, false},
+		{`{"messages":[{"role":"user","content":"generate"}],"media_io_kwargs":{"audio":{}}}`, false},
+		{`{"mm_processor_kwargs":{}}`, false},
+		{`{"messages":[{"role":"user","content":"ok"}],"prompt_embeds":"encoded"}`, false},
+		{`{"other":[{"type":"audio_url"}]}`, false},
+		{`{"modalities":"text"}`, false},
+		{`{"chat_template_kwargs":{"instructions":"Keep URLs as text"},"messages":[{"role":"assistant","content":null}]}`, true},
 	} {
 		var payload map[string]any
 		if err := json.Unmarshal([]byte(tc.raw), &payload); err != nil {
