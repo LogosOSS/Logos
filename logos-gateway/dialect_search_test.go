@@ -92,7 +92,7 @@ func TestSearchToolDiscoveryAndExecution(t *testing.T) {
 		count        int
 	}{
 		{"/v1", `{"query":" Go & Python ","max_results":1}`, 1},
-		{"/v1/v1", `{"query":"Go & Python","maxResults":1}`, 1},
+		{"/openai", `{"query":"Go & Python","maxResults":1}`, 1},
 		{"/openai/v1", `{"query":"Go & Python","maxResults":20}`, 2},
 	} {
 		list := request("GET", tc.prefix+"/search/tools", "")
@@ -134,6 +134,10 @@ func TestSearchToolRejectsInvalidRequestsBeforeLookup(t *testing.T) {
 		{"POST", "/v1/search/tools", "", 405},
 		{"GET", search, "", 405},
 		{"POST", "/v1/search/unknown", `{"query":"test"}`, 404},
+		{"GET", "/v1/v1/search/tools", "", 404},
+		{"POST", "/v1/v1/search/" + searchToolName, `{"query":"test"}`, 404},
+		{"GET", "/openai/v1/v1/search/tools", "", 404},
+		{"POST", "/openai/v1/v1/search/" + searchToolName, `{"query":"test"}`, 404},
 		{"POST", "/v1/v1/web-search", `{"query":"test"}`, 404},
 		{"POST", search, `{"query":"a"}{}`, 422},
 		{"POST", search, `{"query":true}`, 422},

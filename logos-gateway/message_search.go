@@ -367,10 +367,6 @@ const searchToolName = "logos-search"
 
 func (g *Gateway) serveWebSearch(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	path := normalizedPath(r.URL.Path)
-	// OpenClient appends v1/search/... even when its configured base ends in /v1.
-	if strings.HasPrefix(path, "/v1/v1/search/") {
-		path = strings.TrimPrefix(path, "/v1")
-	}
 	switch path {
 	case "/v1/search/tools":
 		if r.Method != http.MethodGet {
