@@ -59,6 +59,7 @@ COPY --from=control-build /worker /usr/local/bin/logos-worker
 COPY logos-workernode/logos_worker_node/__init__.py \
      logos-workernode/logos_worker_node/_sharded_convert.py \
      logos-workernode/logos_worker_node/calibration.py \
+     logos-workernode/logos_worker_node/flashinfer_cache.py \
      logos-workernode/logos_worker_node/flashinfer_warmup.py \
      logos-workernode/logos_worker_node/gpu_slice.py \
      logos-workernode/logos_worker_node/host_ram.py \
