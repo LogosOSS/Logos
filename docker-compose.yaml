@@ -6,7 +6,7 @@
 # Self-built installations can override REGISTRY with their own image source.
 services:
   traefik-discovery:
-    image: ghcr.io/codeswhat/sockguard:3.5.12@sha256:1cd224bf25ca47a9ea633161312f32e78cd2bbc4c7bbd22f54350bfb7576ef89
+    image: ghcr.io/codeswhat/sockguard:3.5.16@sha256:720e23ed105e3db27ef5cf2e14634b9d2c776c1b8de76ec9c419b2027273cd58
     command: ["serve", "--config", "/etc/sockguard/traefik.yaml"]
     # The daemon socket belongs to root on the deployment hosts. The consumer
     # socket also belongs to root, so Traefik needs no extra capabilities.
@@ -655,7 +655,7 @@ services:
   # A restart clears up to 60 seconds of rate-limit history.
   # Keep the existing credential keys for upgrades and rollback.
   logos-valkey:
-    image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
+    image: valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
     tmpfs:
       - /data
     container_name: logos-valkey
