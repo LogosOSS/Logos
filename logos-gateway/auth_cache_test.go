@@ -46,7 +46,7 @@ func (r *activeKeyRow) Next(dst []driver.Value) error {
 	if r.id == 0 {
 		return io.EOF
 	}
-	copy(dst, []driver.Value{r.id, r.key, "fixture", "application", int64(2), int64(3), "test", false, `{"cloud_rpm_limit":11}`, nil, "FULL", int64(7), int64(90)})
+	copy(dst, []driver.Value{r.id, r.key, "fixture", "application", int64(2), int64(3), "test", false, `{"cloud_rpm_limit":11}`, "FULL", int64(7), int64(90)})
 	r.id = 0
 	return nil
 }

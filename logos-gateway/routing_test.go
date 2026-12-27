@@ -235,7 +235,7 @@ func (a *authDB) Query([]driver.Value) (driver.Rows, error) { a.queries++; retur
 
 type emptyAuthRows struct{}
 
-func (emptyAuthRows) Columns() []string         { return make([]string, 13) }
+func (emptyAuthRows) Columns() []string         { return make([]string, 12) }
 func (emptyAuthRows) Close() error              { return nil }
 func (emptyAuthRows) Next([]driver.Value) error { return io.EOF }
 
