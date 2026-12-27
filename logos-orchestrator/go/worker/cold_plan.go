@@ -32,6 +32,7 @@ type coldProfile struct {
 	HostResidual      float64           `json:"host_ram_residual_mb"`
 	Source            string            `json:"residency_source"`
 	Stale             bool              `json:"calibration_stale"`
+	APIServer         string            `json:"vllm_api_server"`
 	Engine            string            `json:"engine"`
 	Base              float64           `json:"base_residency_mb"`
 	Loaded            float64           `json:"loaded_vram_mb"`
@@ -73,6 +74,7 @@ type coldLane struct {
 	Host         float64        `json:"host_ram_mb"`
 	SleepEnabled bool           `json:"sleep_mode_enabled"`
 	Static       bool           `json:"is_static"`
+	APIServer    string         `json:"vllm_api_server"`
 	Config       map[string]any `json:"lane_config"`
 	laneTelemetry
 	GPUs      string `json:"gpu_devices"`
@@ -181,7 +183,7 @@ func (summary coldDevices) wakePlan(model string, rows []coldLane, profile coldP
 		if l.Model != model || l.ID == "" || l.Cold || l.State == "error" || l.State == "starting" || l.Transition != "" || l.Sleep != "sleeping" || signalNumber(l.Active) > 0 {
 			return nil
 		}
-		if profile.Stale && l.environment()["VLLM_USE_RUST_FRONTEND"] == "1" {
+		if profile.Stale && l.APIServer == "rust" {
 			continue
 		}
 		if summary.canWake(l, profile, required) && (best == nil || compareWakeLane(l, best) < 0) {
@@ -215,26 +217,15 @@ func (summary coldDevices) canWake(l *coldLane, profile coldProfile, required fl
 	return true
 }
 
-type coldModelConfig struct {
-	GMU      float64         `json:"gpu_memory_utilization"`
-	TP       int             `json:"tensor_parallel_size"`
-	KV       json.RawMessage `json:"kv_cache_memory_bytes"`
-	Window   json.RawMessage `json:"max_model_len"`
-	RustText bool            `json:"rust_text_only"`
-}
-
-func modelLaunchConfig(runtime map[string]json.RawMessage, model string) coldModelConfig {
-	var configured map[string]coldModelConfig
-	_ = json.Unmarshal(runtime["configured_vllm_by_model"], &configured)
-	return configured[model]
-}
-
 type loadOptions struct {
 	diskFallback bool
 	allowNarrow  bool
 }
 
 func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, rows []coldLane, model string, profile coldProfile, mem float64, options loadOptions) *coldProposal {
+	if profile.Stale && profile.APIServer == "rust" {
+		return nil
+	}
 	required := profile.hostFootprint(model, rows, profile.TP, options.diskFallback)
 	if !hostFits(runtime, required, 0) {
 		return nil
@@ -254,10 +245,14 @@ func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, rows []c
 		GMU float64 `json:"gpu_memory_utilization"`
 	}
 	_ = json.Unmarshal(runtime["startup_gmu_by_model"], &startup)
-	conf := modelLaunchConfig(runtime, model)
-	if profile.Stale && conf.RustText {
-		return nil
+	var configured map[string]struct {
+		GMU    float64         `json:"gpu_memory_utilization"`
+		TP     int             `json:"tensor_parallel_size"`
+		KV     json.RawMessage `json:"kv_cache_memory_bytes"`
+		Window json.RawMessage `json:"max_model_len"`
 	}
+	_ = json.Unmarshal(runtime["configured_vllm_by_model"], &configured)
+	conf := configured[model]
 	tp := max(profile.TP, 1)
 	if conf.TP > 0 && conf.TP != tp {
 		return nil
@@ -350,19 +345,14 @@ func pinnedKV(raw json.RawMessage) (float64, bool) {
 	return v * scale, err == nil && v > 0 && !math.IsInf(v, 0)
 }
 
-func (l coldLane) environment() map[string]any {
-	config, _ := l.Config["vllm_config"].(map[string]any)
-	env, _ := config["env_overrides"].(map[string]any)
-	return env
-}
-
 // An unresolved launch override makes the configured GPU selector
 // unreliable. Only the final reported occupancy can confirm placement.
 func (l coldLane) unresolvedOverride() bool {
 	if l.Occupied != "" {
 		return false
 	}
-	env := l.environment()
+	config, _ := l.Config["vllm_config"].(map[string]any)
+	env, _ := config["env_overrides"].(map[string]any)
 	_, visible := env["CUDA_VISIBLE_DEVICES"]
 	order, ordered := env["CUDA_DEVICE_ORDER"]
 	return visible || ordered && order != "PCI_BUS_ID"

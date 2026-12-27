@@ -37,7 +37,7 @@ func tracingEnabled() bool {
 	return false
 }
 
-func inferencePath(lane inferenceLane, p map[string]any) string {
+func laneURL(lane inferenceLane, p map[string]any) (string, error) {
 	path := stringField(p, "request_path")
 	if path == "" {
 		path = lane.InferenceEndpoint
@@ -45,11 +45,7 @@ func inferencePath(lane inferenceLane, p map[string]any) string {
 	if path == "" {
 		path = "/v1/chat/completions"
 	}
-	return strings.TrimPrefix(path, "/")
-}
-
-func laneURL(lane inferenceLane, p map[string]any) (string, error) {
-	path := inferencePath(lane, p)
+	path = strings.TrimPrefix(path, "/")
 	switch path {
 	case "v1/chat/completions", "v1/completions", "v1/embeddings", "v1/responses", "v1/messages", "v1/audio/transcriptions", "v1/audio/translations", "v1/audio/speech", "v1/models", "v1/systemone", "v1/rerank", "v1/score", "v2/embed", "v2/rerank", "pooling", "score", "rerank", "classify", "tokenize", "detokenize":
 	default:
@@ -62,18 +58,18 @@ func laneURL(lane inferenceLane, p map[string]any) (string, error) {
 }
 
 func (s *workerSession) infer(ctx context.Context, id string, stream bool, p map[string]any) {
-	failure := func(err error, code string) {
+	failure := func(err error, invalidMedia bool) {
 		if ctx.Err() != nil {
 			return
 		}
-		body := map[string]any{"error": map[string]any{"message": err.Error(), "type": "invalid_request_error", "param": nil, "code": code}}
+		body := map[string]any{"error": map[string]any{"message": mediaPolicyMessage, "type": "invalid_request_error", "param": nil, "code": "invalid_media_url"}}
 		if stream {
 			end := map[string]any{"type": "stream_end", "cmd_id": id, "success": false, "error": err.Error()}
-			if code != "" {
+			if invalidMedia {
 				end["status_code"], end["body"] = 400, body
 			}
 			_ = s.send(end)
-		} else if code != "" {
+		} else if invalidMedia {
 			s.commandReply(id, map[string]any{"status_code": 400, "body": body, "headers": map[string]string{"content-type": "application/json"}}, nil)
 		} else {
 			s.commandReply(id, nil, err)
@@ -83,7 +79,15 @@ func (s *workerSession) infer(ctx context.Context, id string, stream bool, p map
 	if p["payload"] == nil {
 		payload = map[string]any{}
 	} else if !ok {
-		failure(errors.New("payload must be an object"), "")
+		failure(errors.New("payload must be an object"), false)
+		return
+	}
+	domains := s.b.cfg.AllowedMediaDomains
+	if provider, ok := s.b.engine.(interface{ AllowedMediaDomains() []string }); ok {
+		domains = provider.AllowedMediaDomains()
+	}
+	if !validateMedia(payload, domains, false, false) {
+		failure(errors.New(mediaPolicyMessage), true)
 		return
 	}
 	laneID := strings.TrimSpace(stringField(p, "lane_id"))
@@ -95,7 +99,7 @@ func (s *workerSession) infer(ctx context.Context, id string, stream bool, p map
 	lane, err := s.b.engine.Acquire(ctx, laneID)
 	trace.end("lane.acquire", start)
 	if err != nil {
-		failure(err, "")
+		failure(err, false)
 		return
 	}
 	release := sync.OnceFunc(func() {
@@ -107,28 +111,6 @@ func (s *workerSession) infer(ctx context.Context, id string, stream bool, p map
 		}
 		trace.end("lane.decrement", start)
 	})
-	if lane.RustText {
-		if _, ok := p["request_path"].(string); !ok && p["request_path"] != nil {
-			release()
-			failure(errors.New("the inference request path must be a string"), "invalid_request")
-			return
-		}
-		if err := validateRustText(inferencePath(lane, p), payload); err != nil {
-			release()
-			failure(err, "invalid_request")
-			return
-		}
-	} else {
-		domains := s.b.cfg.AllowedMediaDomains
-		if provider, ok := s.b.engine.(interface{ AllowedMediaDomains() []string }); ok {
-			domains = provider.AllowedMediaDomains()
-		}
-		if !validateMedia(payload, domains, false, false) {
-			release()
-			failure(errors.New(mediaPolicyMessage), "invalid_media_url")
-			return
-		}
-	}
 	end, result, err := s.relay(ctx, id, stream, lane, p, payload, release, trace)
 	// Release before the terminal frame so a following sleep can acquire the
 	// lane. This also covers failures before receiving HTTP response headers.
@@ -137,7 +119,7 @@ func (s *workerSession) infer(ctx context.Context, id string, stream bool, p map
 		return
 	}
 	if err != nil {
-		failure(err, "")
+		failure(err, false)
 		return
 	}
 	if stream {

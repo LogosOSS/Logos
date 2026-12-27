@@ -120,11 +120,6 @@ func modelPlan(entry settings.ModelEntry, global []string) map[string]any {
 			plan[k] = v
 		}
 	}
-	// A Rust serving lane and its measurement must use the same per-model
-	// environment even when an older capability also defines env_overrides.
-	if env := entry.Overrides["env_overrides"]; env != nil && (lane.ModelRustText(entry.Overrides) || lane.ModelRustText(entry.Capability)) {
-		plan["env_overrides"] = env
-	}
 	if len(global) > 0 {
 		args, _ := textList(plan["extra_args"])
 		plan["extra_args"] = append(slices.Clone(global), args...)
@@ -157,6 +152,10 @@ func calibrationKey(cfg *settings.Config, entry settings.ModelEntry, hw device.S
 		if k != "model" && k != "gpu_devices" && !strings.HasPrefix(k, "_") {
 			relevant[k] = v
 		}
+	}
+	// A Python-only measurement must not supply a server choice to automatic workers.
+	if lane.RustAuto() {
+		relevant["_vllm_api_server_policy"] = "auto"
 	}
 	fingerprint := digest(relevant)
 	for _, k := range []string{"tensor_parallel_size", "max_model_len", "kv_cache_memory_bytes"} {

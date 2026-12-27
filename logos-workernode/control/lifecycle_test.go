@@ -381,9 +381,8 @@ func TestDynamicLayoutReplansGPUSelection(t *testing.T) {
 func TestRustLaneRequiresMatchingAPIIdentityBeforeRouting(t *testing.T) {
 	e, config := newTestLaneEngine(t)
 	e.version = "0.36.0"
-	e.cfg.Engines.VLLM.Overrides = map[string]map[string]any{config.Model: {
-		"env_overrides": map[string]any{"VLLM_USE_RUST_FRONTEND": "1"},
-	}}
+	t.Setenv("LOGOS_VLLM_RUST_AUTO", "1")
+	e.profiles[config.Model] = map[string]any{"residency_source": "calibrated", "vllm_api_server": "rust", "tensor_parallel_size": 1}
 	for _, response := range []string{
 		`{"version":"0.36.0"}`, `{"version":"0.36.0","rust_frontend_version":"other"}`,
 		`{"version":"other","rust_frontend_version":"other"}`, `invalid`,
@@ -401,7 +400,7 @@ func TestRustLaneRequiresMatchingAPIIdentityBeforeRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	leased, err := e.Acquire(t.Context(), config.LaneID())
-	if err != nil || !leased.RustText {
+	if err != nil || e.lanes[config.LaneID()].apiServer != "rust" {
 		t.Fatalf("acquired lane %+v, error %v", leased, err)
 	}
 	leased.release()
@@ -420,15 +419,20 @@ func TestColdAddUsesFreshProfileWhenModelSelectsRust(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e, c := newTestLaneEngine(t)
 			e.version = "0.36.0"
+			t.Setenv("LOGOS_VLLM_RUST_AUTO", "true")
+			server := "python"
 			if tc.rust {
-				e.cfg.Engines.VLLM.Overrides = map[string]map[string]any{
-					c.Model: {"env_overrides": map[string]any{"VLLM_USE_RUST_FRONTEND": "1"}},
-				}
+				server = "rust"
 			}
 			e.profiles[c.Model] = map[string]any{
 				"residency_source": "calibrated", "base_residency_mb": 2048, "calibration_stale": tc.stale,
+				"vllm_api_server": server, "tensor_parallel_size": 1,
 			}
-			t.Setenv("LOGOS_TEST_VERSION_RESPONSE", `{"version":"0.36.0","rust_frontend_version":"0.36.0"}`)
+			if tc.rust {
+				t.Setenv("LOGOS_TEST_VERSION_RESPONSE", `{"version":"0.36.0","rust_frontend_version":"0.36.0"}`)
+			} else {
+				t.Setenv("LOGOS_TEST_VERSION_RESPONSE", "{\"version\":\"0.36.0\"}")
+			}
 			_, err := e.Command(t.Context(), "add_lane", map[string]any{"lane_id": "cold", "model": c.Model})
 			if !tc.wantStart {
 				if err == nil {
@@ -446,7 +450,10 @@ func TestColdAddUsesFreshProfileWhenModelSelectsRust(t *testing.T) {
 				t.Fatal(err)
 			}
 			lease, err := e.Acquire(t.Context(), "cold")
-			if err != nil || lease.RustText != tc.rust {
+			e.mu.Lock()
+			status := e.laneStatusLocked(e.lanes["cold"])
+			e.mu.Unlock()
+			if err != nil || status["vllm_api_server"] != server {
 				t.Fatalf("acquired lane %+v, error %v", lease, err)
 			}
 			lease.release()
@@ -463,7 +470,7 @@ func TestRustIdentityRequiresReachableVersionAndKnownInstallation(t *testing.T) 
 	}))
 	defer srv.Close()
 	port := srv.Listener.Addr().(*net.TCPAddr).Port
-	if err := verifyRustVersion(t.Context(), port, "0.36.0"); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
+	if err := verifyAPIServer(t.Context(), port, "0.36.0", true); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
 		t.Fatalf("version endpoint error was lost: %v", err)
 	}
 	for _, version := range []string{"", "unknown"} {
@@ -472,9 +479,20 @@ func TestRustIdentityRequiresReachableVersionAndKnownInstallation(t *testing.T) 
 				fmt.Fprintf(w, `{"version":%q,"rust_frontend_version":%q}`, version, version)
 			}))
 			defer server.Close()
-			if err := verifyRustVersion(t.Context(), server.Listener.Addr().(*net.TCPAddr).Port, version); err == nil {
+			if err := verifyAPIServer(t.Context(), server.Listener.Addr().(*net.TCPAddr).Port, version, true); err == nil {
 				t.Fatal("accepted a Rust server without a known installed version")
 			}
 		})
+	}
+}
+
+func TestAutomaticWorkerDoesNotChangeServersOnUnexpectedRustIdentity(t *testing.T) {
+	e, c := newTestLaneEngine(t)
+	t.Setenv("LOGOS_VLLM_RUST_AUTO", "on")
+	e.version = "0.36.0"
+	e.profiles[c.Model] = map[string]any{"vllm_api_server": "python", "residency_source": "calibrated", "tensor_parallel_size": 1}
+	t.Setenv("LOGOS_TEST_VERSION_RESPONSE", `{"version":"0.36.0","rust_frontend_version":"0.36.0"}`)
+	if _, err := e.add(t.Context(), c, false); err == nil || !strings.Contains(err.Error(), "disagrees") {
+		t.Fatalf("server choice was not enforced before readiness: %v", err)
 	}
 }

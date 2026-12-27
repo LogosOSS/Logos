@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"logos.local/worker/device"
-	"logos.local/worker/lane"
 	"logos.local/worker/settings"
 )
 
@@ -203,52 +202,28 @@ func TestRemovingProfileOverrideRestoresCurrentCoreMeasurement(t *testing.T) {
 	}
 }
 
-func TestChangedRustSelectionReachesServingAndCalibration(t *testing.T) {
+func TestServerPolicySeparatesAutomaticAndPythonCalibrationKeys(t *testing.T) {
 	e := newLaneEngine(settings.Defaults())
 	const name = "fixture/text"
-	apply := func(revision int, capability, overrides map[string]any) {
-		t.Helper()
-		entry := map[string]any{"model_name": name, "capability": capability, "overrides": overrides}
-		out, _, err := e.syncCommand(t.Context(), "sync_node_config", map[string]any{"revision": revision, "entries": []any{entry}})
-		if err != nil || object(out)["applied"] != true {
-			t.Fatalf("config revision %d: %v, %v", revision, out, err)
-		}
-	}
-	apply(1, nil, nil)
+	e.cfg.Entries = []settings.ModelEntry{{Name: name}}
+	t.Setenv("LOGOS_VLLM_RUST_AUTO", "0")
+	e.refreshKeysLocked()
 	pythonKey := e.central.keys[name]
 	e.profiles[name] = map[string]any{"calibration_id": 1, "config_fingerprint": pythonKey.Fingerprint}
-	capability := map[string]any{"env_overrides": map[string]any{"VLLM_USE_RUST_FRONTEND": "0"}}
-	overrides := map[string]any{"env_overrides": map[string]any{"VLLM_USE_RUST_FRONTEND": "1"}}
-	apply(2, capability, overrides)
-	rustKey := e.central.keys[name]
-	if !lane.ModelRustText(e.planLocked(name)) || !lane.ModelRustText(e.cfg.Engines.VLLM.Overrides[name]) || rustKey.Hash == pythonKey.Hash || rustKey.Fingerprint == pythonKey.Fingerprint || e.profiles[name]["calibration_stale"] != true {
-		t.Fatal("the model override did not reach both the calibration key and the serving config")
+	t.Setenv("LOGOS_VLLM_RUST_AUTO", "true")
+	e.refreshKeysLocked()
+	autoKey := e.central.keys[name]
+	if autoKey.Hash == pythonKey.Hash || autoKey.Fingerprint == pythonKey.Fingerprint || e.profiles[name]["calibration_stale"] != true {
+		t.Fatal("automatic selection reused the Python calibration key")
 	}
-	e.profiles[name]["calibration_stale"] = false
-	e.profiles[name]["config_fingerprint"] = rustKey.Fingerprint
-	apply(3, nil, nil)
-	if lane.ModelRustText(e.planLocked(name)) || lane.ModelRustText(e.cfg.Engines.VLLM.Overrides[name]) || e.central.keys[name].Hash != pythonKey.Hash || e.profiles[name]["calibration_stale"] != true {
-		t.Fatal("the Rust measurement stayed eligible after the model override was removed")
+	e.profiles[name] = map[string]any{"calibration_id": 2, "config_fingerprint": autoKey.Fingerprint, "vllm_api_server": "rust"}
+	t.Setenv("LOGOS_VLLM_RUST_AUTO", "0")
+	e.refreshKeysLocked()
+	if e.central.keys[name].Hash != pythonKey.Hash || e.profiles[name]["calibration_stale"] != true {
+		t.Fatal("disabling automatic selection should restore the Python key")
 	}
-}
-
-func TestRustProbeNeedsExplicitModelOverride(t *testing.T) {
-	e := newLaneEngine(settings.Defaults())
-	caps := map[string]any{"env_overrides": map[string]any{"VLLM_USE_RUST_FRONTEND": "1"}}
-	entries := []any{map[string]any{"model_name": "fixture/text", "capability": caps}}
-	if problems := validateNodeEntries(entries); len(problems) != 1 {
-		t.Fatal(problems)
+	mergeMeasurement(e.profiles[name], map[string]any{"base_residency_mb": 1200})
+	if _, ok := e.profiles[name]["vllm_api_server"]; ok {
+		t.Fatal("Python calibration inherited a previous server choice")
 	}
-	cfg, err := nodeEntries(entries)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.applyConfigLocked(cfg, 1, true)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	session := &activeCalibration{cancel: cancel, done: make(chan struct{})}
-	e.calibrate(ctx, session, func(context.Context, map[string]any, int, bool, string) (probeMeasurement, error) {
-		t.Fatal("a capability selected Rust without a per-model override")
-		return probeMeasurement{}, nil
-	})
 }

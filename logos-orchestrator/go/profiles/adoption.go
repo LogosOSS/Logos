@@ -13,7 +13,7 @@ import (
 )
 
 // Only calibration measurements move between nodes. Per-node hardware observations and operator settings stay local.
-var measuredFields = []string{"base_residency_mb", "loaded_vram_mb", "kv_budget_mb", "min_kv_cache_mb", "max_kv_cache_mb", "kv_cache_to_max_model_len_pairs", "calibration_max_model_len", "calibration_max_num_seqs", "tensor_parallel_size", "enforce_eager_at_calibration", "sleep_mode_disabled", "engine", "sleeping_residual_mb", "sleep_l1_transient_host_ram_mb", "sleep_l2_transient_host_ram_mb", "host_ram_residual_mb", "cold_load_time_s", "wake_from_sleep_time_s", "residency_source", "last_measured_epoch", "config_fingerprint", "calibrations_by_tp", "calibrated_kv_mb", "calibrated_footprint_mb"}
+var measuredFields = []string{"base_residency_mb", "loaded_vram_mb", "kv_budget_mb", "min_kv_cache_mb", "max_kv_cache_mb", "kv_cache_to_max_model_len_pairs", "calibration_max_model_len", "calibration_max_num_seqs", "tensor_parallel_size", "enforce_eager_at_calibration", "vllm_api_server", "sleep_mode_disabled", "engine", "sleeping_residual_mb", "sleep_l1_transient_host_ram_mb", "sleep_l2_transient_host_ram_mb", "host_ram_residual_mb", "cold_load_time_s", "wake_from_sleep_time_s", "residency_source", "last_measured_epoch", "config_fingerprint", "calibrations_by_tp", "calibrated_kv_mb", "calibrated_footprint_mb"}
 
 type nodeMeasurements struct {
 	Profile                     Profile

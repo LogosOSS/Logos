@@ -124,7 +124,7 @@ func (e *laneEngine) laneStatusLocked(l *managedLane) map[string]any {
 	allMetrics := map[string]any{}
 	_ = json.Unmarshal(base, &allMetrics)
 	maps.Copy(allMetrics, metrics)
-	return map[string]any{
+	status := map[string]any{
 		"lane_id":                        config.LaneID(),
 		"lane_uid":                       "vllm:" + config.LaneID(),
 		"model":                          config.Model,
@@ -163,6 +163,10 @@ func (e *laneEngine) laneStatusLocked(l *managedLane) map[string]any {
 		"last_cold_load_s":               l.coldSeconds,
 		"last_wake_from_sleep_s":         l.wakeSeconds,
 	}
+	if l.apiServer != "" {
+		status["vllm_api_server"] = l.apiServer
+	}
+	return status
 }
 func (e *laneEngine) lanesLocked() []map[string]any {
 	out := make([]map[string]any, 0, len(e.order))
@@ -239,9 +243,6 @@ func (e *laneEngine) Runtime(ctx context.Context) (map[string]any, error) {
 			pub["max_model_len"] = c.Engine.MaxLen
 		} else {
 			delete(pub, "max_model_len")
-		}
-		if lane.ModelRustText(e.cfg.Engines.VLLM.Overrides[model]) {
-			pub["rust_text_only"] = true
 		}
 		if len(pub) > 0 {
 			configured[model] = pub

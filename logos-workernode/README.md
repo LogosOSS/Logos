@@ -52,40 +52,41 @@ list. Media access flags cannot be supplied through vLLM extra arguments.
 See the [vLLM 0.33 serve options](https://docs.vllm.ai/en/v0.33.0/cli/serve/)
 and [media redirect setting](https://docs.vllm.ai/en/v0.33.0/configuration/env_vars/).
 
-## Rust text serving on Linux
+## Select the vLLM HTTP server during calibration
 
-The Go worker can run the Rust HTTP server bundled with vLLM 0.36.0 for a
-specific text generation model. Use this only for clients of
-`/v1/completions` and `/v1/chat/completions` that send text or token IDs.
-Keep models used for images, audio, embeddings, Responses or native APIs
-on the default Python server. The worker returns HTTP 400 for an unsupported
-request on a Rust lane. It does not reroute that request to another model.
+Linux Docker workers use the Python API by default. To enable automatic
+selection across a worker, set `LOGOS_VLLM_RUST_AUTO=1` in the worker's
+Compose environment, recreate the worker and run the usual calibration
+before bringing the models into service. A change to this setting changes
+the calibration key. No per-model switch or extra GPU is required.
 
-```yaml
-engines:
-  vllm:
-    model_overrides:
-      Qwen/Qwen2.5-0.5B-Instruct:
-        env_overrides:
-          VLLM_USE_RUST_FRONTEND: "1"
-```
+During calibration, Logos checks the full architecture and serving options
+using [vLLM 0.36.0's selection checks](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/entrypoints/launchers/frontend_selection.py).
+Vision and other multimodal architectures, transcription, pooling, incompatible
+plugins and inconclusive results use Python. Only a text generation model that
+passes the Rust dry run can receive a Rust measurement. The probe checks the
+live server version and records `vllm_api_server` in the profile and each
+measured tensor-parallel layout. Profiles without a decision use Python.
 
-Set the override on the managed model entry, using a quoted string. Drain
-and unload existing lanes of that model when changing the server. Run the
-usual calibration and load the model again. Remove the override and repeat
-these steps to return to Python. The model's existing calibration key covers
-the choice of server. While the Rust model's measurement is stale, the
-scheduler waits before waking a sleeping Rust lane, starting another copy or
-freeing a neighbouring lane for that copy. The worker also checks the profile
-before starting the process. Calibration uses the usual temporary GPU reservation.
+The Go worker starts the selected server directly on loopback. It verifies
+the server identity before advertising the lane. An incoming request never
+changes the server, retries a stream, or starts a second copy of the model.
+The scheduler waits for recalibration before automatically placing or waking
+a Rust lane with a stale measurement. Running lanes retain their server until
+unloaded. To roll back, drain the worker, unset `LOGOS_VLLM_RUST_AUTO`,
+recreate it and recalibrate.
 
-The calibration probe and serving lane use loopback and
-`--language-model-only`. Both check the engine and Rust versions at
-`/version`. The [Rust media parser](https://github.com/vllm-project/vllm/blob/v0.36.0/rust/src/cmd/src/cli/media.rs)
-requires its redirect setting to be on. For that process the worker passes
-only the reserved domain `logos-media-disabled.invalid` and rejects media
-input at the relay. The ordinary Python server keeps its configured allowlist
-and disables redirects.
+The existing inference relay and URL policy remain in use. Python keeps the
+configured media domains and disables redirects. The
+[Rust media parser](https://github.com/vllm-project/vllm/blob/v0.36.0/rust/src/cmd/src/cli/media.rs)
+requires redirects enabled. Only the Rust text process gets this setting,
+`--language-model-only` and the reserved domain `logos-media-disabled.invalid`.
+
+The selection checks model compatibility. It cannot certify every request
+option. For example, the Rust Responses API has no response store and rejects
+`background=true` and `previous_response_id`. Text completions lack
+`prompt_embeds`. Keep automatic selection off for workloads that require
+these options. See the [upstream validation rules](https://github.com/vllm-project/vllm/blob/v0.36.0/rust/src/server/src/routes/openai/responses/validate.rs).
 
 ## Custom chat templates
 

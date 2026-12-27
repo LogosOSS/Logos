@@ -57,6 +57,7 @@ RUN uv pip install --system --no-cache --no-deps --require-hashes -r /tmp/requir
 COPY --from=control-build /worker /usr/local/bin/logos-worker
 # Only vLLM helpers belong in the Linux image. The simulator peer also validates status models.
 COPY logos-workernode/logos_worker_node/__init__.py \
+     logos-workernode/logos_worker_node/auto_serve.py \
      logos-workernode/logos_worker_node/_sharded_convert.py \
      logos-workernode/logos_worker_node/calibration.py \
      logos-workernode/logos_worker_node/flashinfer_warmup.py \

@@ -139,19 +139,22 @@ func TestColdPlacementRespectsObservedFootprintAndOperatorKV(t *testing.T) {
 func TestColdRustLoadAndReclaimRequireFreshCalibration(t *testing.T) {
 	const model = "org/model"
 	for _, tc := range []struct {
-		name        string
-		rust, stale bool
-		wantLoad    bool
+		name     string
+		server   string
+		stale    bool
+		wantLoad bool
 	}{
-		{"stale Rust", true, true, false},
-		{"remeasured Rust", true, false, true},
-		{"ordinary Python", false, true, true},
+		{"stale Rust", "rust", true, false},
+		{"remeasured Rust", "rust", false, true},
+		{"ordinary Python", "python", true, true},
+		{"existing profile", "", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configure := func(f map[string]any) {
-				f["model_profiles"].(map[string]any)[model].(map[string]any)["calibration_stale"] = tc.stale
-				if tc.rust {
-					f["configured_vllm_by_model"] = map[string]any{model: map[string]any{"rust_text_only": true}}
+				profile := f["model_profiles"].(map[string]any)[model].(map[string]any)
+				profile["calibration_stale"] = tc.stale
+				if tc.server != "" {
+					profile["vllm_api_server"] = tc.server
 				}
 			}
 			free := coldFixture()

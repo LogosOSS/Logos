@@ -142,20 +142,17 @@ type Launch struct {
 	Env  map[string]string
 }
 
+const rustAutoEnv = "LOGOS_VLLM_RUST_AUTO"
 const rustSelectionEnv = "VLLM_USE_RUST_FRONTEND"
 
-// ModelRustText reads a model entry from YAML or from the control connection.
-func ModelRustText(overrides map[string]any) bool {
-	switch env := overrides["env_overrides"].(type) {
-	case map[string]string:
-		return env[rustSelectionEnv] == "1"
-	case map[string]any:
-		return env[rustSelectionEnv] == "1"
+// RustAuto is the worker-wide opt-in for vLLM's automatic HTTP server selection.
+func RustAuto() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(rustAutoEnv))) {
+	case "1", "true", "yes", "on":
+		return true
 	}
 	return false
 }
-
-func (c Config) RustText() bool { return c.Engine.Env[rustSelectionEnv] == "1" }
 
 func managedRustFlag(flag string) bool {
 	if !strings.HasPrefix(flag, "--") {
@@ -169,15 +166,32 @@ func managedRustFlag(flag string) bool {
 	return false
 }
 
+// A server decision belongs to the measured tensor-parallel layout. Profiles
+// from before automatic selection and unmeasured layouts retain Python.
+func calibratedRust(profile map[string]any, tp int) bool {
+	if !RustAuto() || profile["residency_source"] != "calibrated" {
+		return false
+	}
+	if int(num(profile["tensor_parallel_size"])) == tp {
+		return profile["vllm_api_server"] == "rust"
+	}
+	rows, _ := profile["calibrations_by_tp"].([]any)
+	for _, raw := range rows {
+		row, _ := raw.(map[string]any)
+		if int(num(row["tp"])) == tp {
+			return row["vllm_api_server"] == "rust"
+		}
+	}
+	return false
+}
+
+func (l Launch) Rust() bool { return l.Env[rustSelectionEnv] == "1" }
+
 func (c Config) Launch(worker settings.Config, port int, profile map[string]any, total float64, arch, sharded string) (Launch, error) {
 	vc := c.Engine
-	switch vc.Env[rustSelectionEnv] {
-	case "", "0", "1":
-	default:
-		return Launch{}, fmt.Errorf("%s must be 0 or 1 for a managed lane", rustSelectionEnv)
-	}
-	if c.RustText() != ModelRustText(worker.Engines.VLLM.Overrides[c.Model]) {
-		return Launch{}, fmt.Errorf("Rust selection must match the explicit model_overrides for %q", c.Model)
+	rust := calibratedRust(profile, vc.TP)
+	if rust && profile["calibration_stale"] == true {
+		return Launch{}, errors.New("Rust server has a stale calibration; recalibrate before starting the lane")
 	}
 	binary, err := exec.LookPath(vc.Binary)
 	var prefix []string
@@ -297,21 +311,27 @@ func (c Config) Launch(worker settings.Config, port int, profile map[string]any,
 		if strings.HasPrefix(flag, "--allowed-media") || strings.HasPrefix(flag, "--allowed-local-media") {
 			return Launch{}, errors.New("media access flags are controlled by allowed_media_domains")
 		}
-		if c.RustText() && managedRustFlag(flag) {
-			return Launch{}, fmt.Errorf("%s conflicts with the managed Rust text lane", flag)
+		if rust && managedRustFlag(flag) {
+			return Launch{}, fmt.Errorf("%s conflicts with the calibrated Rust server", flag)
 		}
 		args = append(args, extra[i])
 	}
 	domains := worker.Engines.VLLM.Domains
-	if c.RustText() {
+	if rust {
 		args = append(args, "--language-model-only")
 	}
-	if len(domains) == 0 || c.RustText() {
+	if len(domains) == 0 || rust {
 		domains = []string{"logos-media-disabled.invalid"}
 	}
 	args = append(args, "--allowed-media-domains")
 	args = append(args, domains...)
 	env := c.environment(worker, root, arch)
+	if rust {
+		// Rust requires redirects enabled. This process serves a calibrated
+		// text-only architecture and cannot fetch from any real media domain.
+		env[rustSelectionEnv] = "1"
+		env["VLLM_MEDIA_URL_ALLOW_REDIRECTS"] = "1"
+	}
 	return Launch{args, env}, nil
 }
 
@@ -377,14 +397,9 @@ func (c Config) environment(w settings.Config, root, arch string) map[string]str
 		env["VLLM_SERVER_DEV_MODE"] = "1"
 	}
 	maps.Copy(env, c.Engine.Env)
-	// Parent process settings cannot select an API implementation for a lane.
+	// Neither inherited settings nor model overrides can force Rust.
+	delete(env, rustAutoEnv)
 	env[rustSelectionEnv] = "0"
 	env["VLLM_MEDIA_URL_ALLOW_REDIRECTS"] = "0"
-	if c.RustText() {
-		env[rustSelectionEnv] = "1"
-		// vLLM 0.36's Rust parser accepts only true. This child has no media
-		// domains and the relay accepts only JSON text generation requests.
-		env["VLLM_MEDIA_URL_ALLOW_REDIRECTS"] = "1"
-	}
 	return env
 }

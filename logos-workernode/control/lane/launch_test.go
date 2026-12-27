@@ -167,43 +167,70 @@ func TestPlacementAccountsForSharedReplicasAndNightlyReserve(t *testing.T) {
 	}
 }
 
-func TestRustTextLaunchRequiresExplicitPerModelSelection(t *testing.T) {
+func TestRustAutoReadsOnlyTheWorkerSetting(t *testing.T) {
+	for _, value := range []string{"1", " True ", "YES", "on"} {
+		t.Setenv(rustAutoEnv, value)
+		if !RustAuto() {
+			t.Errorf("selection %q should enable automatic mode", value)
+		}
+	}
+	for _, value := range []string{"", "0", "false", "auto", "unknown"} {
+		t.Setenv(rustAutoEnv, value)
+		if RustAuto() {
+			t.Errorf("selection %q should keep the Python server", value)
+		}
+	}
+}
+
+func TestServerFixedByCalibrationBeforeServing(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "vllm")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	w := settings.Defaults()
 	w.Engines.VLLM.Domains = []string{"media.example"}
 	c := defaults()
-	c.Model = "text-model"
-	c.Engine.Binary = os.Args[0]
-	t.Setenv(rustSelectionEnv, "auto")
-	l, err := c.Launch(w, 8000, nil, 0, "", "")
-	if err != nil || l.Env[rustSelectionEnv] != "0" || l.Env["VLLM_MEDIA_URL_ALLOW_REDIRECTS"] != "0" || slices.Contains(l.Args, "--language-model-only") {
-		t.Fatalf("ordinary lane flags %v, error %v", l.Args, err)
-	}
-	c.Engine.Env[rustSelectionEnv] = "1"
-	if _, err := c.Launch(w, 8000, nil, 0, "", ""); err == nil {
-		t.Fatal("a manual lane opted into Rust without a per-model setting")
-	}
-	w.Engines.VLLM.Overrides = map[string]map[string]any{c.Model: {"env_overrides": map[string]string{rustSelectionEnv: "1"}}}
-	l, err = c.Launch(w, 8000, nil, 0, "", "")
-	if err != nil || l.Env[rustSelectionEnv] != "1" || l.Env["VLLM_MEDIA_URL_ALLOW_REDIRECTS"] != "1" || !slices.Contains(l.Args, "--language-model-only") || slices.Contains(l.Args, "media.example") || !slices.Contains(l.Args, "logos-media-disabled.invalid") {
-		t.Fatalf("Rust lane flags %v, error %v", l.Args, err)
-	}
-	c.Engine.Args = []string{"--max-num-batched-tokens", "2048"}
-	l, err = c.Launch(w, 8000, nil, 0, "", "")
-	index := slices.Index(l.Args, "--max-num-batched-tokens")
-	if err != nil || index < 0 || index+1 >= len(l.Args) || l.Args[index+1] != "2048" || slices.Index(l.Args, "--language-model-only") <= index+1 {
-		t.Fatalf("valid Rust tuning flags were lost or reordered: %v, %v", l.Args, err)
-	}
-	for _, arg := range []string{"--allowed_local_media_path=/", "--allowed_loc=/", "--no_language_model_only", "--config=other", "--uds=/tmp/other", "--por=4040", "--"} {
-		c.Engine.Args = []string{arg}
-		if _, err := c.Launch(w, 8000, nil, 0, "", ""); err == nil {
-			t.Fatalf("accepted %q for Rust text lane", arg)
+	c.Model = "fixture/model"
+	c.Engine.Binary = bin
+	c.Engine.TP = 1
+	c.Engine.Env = map[string]string{rustAutoEnv: "1", rustSelectionEnv: "1", "VLLM_MEDIA_URL_ALLOW_REDIRECTS": "1"}
+	t.Setenv(rustSelectionEnv, "1")
+	profile := map[string]any{"residency_source": "calibrated", "vllm_api_server": "rust", "tensor_parallel_size": 1}
+	check := func(profile map[string]any, rust bool) {
+		t.Helper()
+		cmd, err := c.Launch(w, 8000, profile, 0, "", "/cache/fixture-shards")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cmd.Args[0] != bin || cmd.Args[2] != "/cache/fixture-shards" || cmd.Rust() != rust {
+			t.Fatal(cmd.Args)
+		}
+		if cmd.Env[rustSelectionEnv] == "auto" || cmd.Env["VLLM_MEDIA_URL_ALLOW_REDIRECTS"] != cmd.Env[rustSelectionEnv] {
+			t.Fatal("wrong server or redirect setting")
+		}
+		if slices.Contains(cmd.Args, "--language-model-only") != rust ||
+			slices.Contains(cmd.Args, "media.example") == rust ||
+			slices.Contains(cmd.Args, "logos-media-disabled.invalid") != rust {
+			t.Fatal(cmd.Args, cmd.Env[rustSelectionEnv])
 		}
 	}
-	c.Engine.Args = nil
-	for _, value := range []string{"auto", "true", "2"} {
-		c.Engine.Env[rustSelectionEnv] = value
-		if _, err := c.Launch(w, 8000, nil, 0, "", ""); err == nil {
-			t.Fatalf("accepted %q for %s", value, rustSelectionEnv)
+	t.Setenv(rustAutoEnv, "0")
+	check(profile, false)
+	t.Setenv(rustAutoEnv, "yes")
+	check(nil, false)
+	check(profile, true)
+	c.Engine.TP = 2
+	check(profile, false)
+	profile["calibrations_by_tp"] = []any{map[string]any{"tp": 2, "vllm_api_server": "rust"}}
+	check(profile, true)
+	c.Engine.TP = 1
+	profile["vllm_api_server"] = "python"
+	check(profile, false)
+	profile["vllm_api_server"] = "rust"
+	for _, flag := range []string{"--config=cfg.yml", "--port=1", "--uds", "--no-language-model-only", "--no_language_model_only", "--allowed-media-domains", "--allowed-local-media-path"} {
+		c.Engine.Args = []string{"--extra", "text", flag}
+		if _, err := c.Launch(w, 8000, profile, 0, "", ""); err == nil {
+			t.Errorf("accepted reserved flag %s", flag)
 		}
 	}
 }

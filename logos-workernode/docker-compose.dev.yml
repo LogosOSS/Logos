@@ -27,6 +27,7 @@ services:
       WORKER_PORT: ${WORKER_PORT:-80}
       LOGOS_WORKER_NODE_CONFIG: /app/config.yml
       LOGOS_STATE_DIR: /app/data
+      LOGOS_VLLM_RUST_AUTO: ${LOGOS_VLLM_RUST_AUTO:-0}
       HF_HOME: /usr/share/logos/models/.hf_cache
       # ── GPU / CUDA ───────────────────────────────────────────────────────
       NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-all}

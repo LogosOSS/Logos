@@ -22,7 +22,7 @@ func TestRustWakeUsesCurrentCalibration(t *testing.T) {
 				return map[string]any{"lane_id": id, "model": model, "runtime_state": "sleeping", "sleep_state": "sleeping", "occupied_gpu_devices": "1,2"}
 			}
 			rust := lane("rust")
-			rust["lane_config"] = map[string]any{"vllm_config": map[string]any{"env_overrides": map[string]string{"VLLM_USE_RUST_FRONTEND": "1"}}}
+			rust["vllm_api_server"] = "rust"
 			rows := []any{rust}
 			if tc.withPython {
 				rows = append(rows, lane("python"))

@@ -275,6 +275,7 @@ RUN /opt/venv/bin/python -c "from vllm.model_executor.layers.quantization import
 
 # Only the short-lived vLLM helpers and their imports belong in the Linux runtime.
 COPY logos_worker_node/__init__.py \
+     logos_worker_node/auto_serve.py \
      logos_worker_node/_sharded_convert.py \
      logos_worker_node/calibration.py \
      logos_worker_node/flashinfer_warmup.py \
@@ -285,7 +286,7 @@ COPY logos_worker_node/__init__.py \
      logos_worker_node/vllm_launch.py \
      logos_worker_node/vllm_probe.py /app/logos_worker_node/
 COPY logos_worker_node/fixtures/ /app/logos_worker_node/fixtures/
-RUN --network=none /opt/venv/bin/python -c "from logos_worker_node import vllm_probe, vllm_launch, flashinfer_warmup"
+RUN --network=none /opt/venv/bin/python -c "from logos_worker_node import auto_serve, vllm_probe, vllm_launch, flashinfer_warmup"
 COPY tools/ /app/tools/
 RUN mkdir -p /app/certs /app/data
 

@@ -39,6 +39,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -1125,27 +1126,30 @@ def _post_multipart(
 # ---------------------------------------------------------------------------
 
 
-def _rust_text_probe(plan: dict[str, Any]) -> bool:
-    overrides = plan.get("env_overrides")
-    selection = overrides.get("VLLM_USE_RUST_FRONTEND", "") if isinstance(overrides, dict) else ""
-    if selection not in ("", "0", "1"):
-        raise ValueError("VLLM_USE_RUST_FRONTEND must be 0 or 1")
-    return selection == "1"
+def _rust_auto_enabled() -> bool:
+    return sys.platform == "linux" and os.environ.get("LOGOS_VLLM_RUST_AUTO", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
-def _verify_rust_probe(base_url: str) -> None:
+def _verify_auto_probe(base_url: str) -> str:
     try:
         version = metadata.version("vllm")
     except metadata.PackageNotFoundError as error:
         raise RuntimeError("Cannot verify installed vLLM version") from error
     status, info = _get(f"{base_url}/version", timeout_s=5.0)
     if (
-        status != 200
+        not version
+        or status != 200
         or not isinstance(info, dict)
         or info.get("version") != version
-        or info.get("rust_frontend_version") != version
+        or ("rust_frontend_version" in info and info["rust_frontend_version"] != version)
     ):
-        raise RuntimeError("Calibration requires the matching Rust text server and vLLM engine")
+        raise RuntimeError("Calibration server did not confirm the installed vLLM version")
+    return "rust" if "rust_frontend_version" in info else "python"
 
 
 def _build_vllm_cmd(
@@ -1245,24 +1249,9 @@ def _build_vllm_cmd(
         from logos_worker_node.vllm_launch import ATTENTION_BACKEND_FLAG  # noqa: PLC0415
 
         cmd.extend([ATTENTION_BACKEND_FLAG, backend])
-    extra = strip_host_args(extra_args)
-    rust = _rust_text_probe(plan)
-    if rust:
-        managed = (
-            "--config",
-            "--uds",
-            "--port",
-            "--no-language-model-only",
-            "--allowed-media-domains",
-            "--allowed-local-media-path",
-        )
-        for arg in extra:
-            flag = arg.partition("=")[0].replace("_", "-")
-            if flag.startswith("--") and any(option.startswith(flag) for option in managed):
-                raise ValueError(f"{flag} conflicts with the managed Rust text lane")
-    cmd.extend(extra)
-    if rust:
-        cmd.extend(["--language-model-only", "--allowed-media-domains", "logos-media-disabled.invalid"])
+    if _rust_auto_enabled():
+        cmd[:1] = [sys.executable, "-m", "logos_worker_node.auto_serve"]
+    cmd.extend(strip_host_args(extra_args))
     return cmd
 
 
@@ -1323,13 +1312,12 @@ def spawn_vllm(
     # process env, matching the serving lane's _build_env order.
     overrides = plan.get("env_overrides") if isinstance(plan.get("env_overrides"), dict) else {}
     for key, value in overrides.items():
-        env[str(key)] = str(value)
+        if key != "LOGOS_VLLM_RUST_AUTO":
+            env[str(key)] = str(value)
 
-    # Match the serving process. The Rust text server requires redirects enabled
-    # even with media disabled. The probe only sends locally generated text.
-    rust = _rust_text_probe(plan)
-    env["VLLM_USE_RUST_FRONTEND"] = "1" if rust else "0"
-    env["VLLM_MEDIA_URL_ALLOW_REDIRECTS"] = "1" if rust else "0"
+    # The worker process owns server selection and the media policy across all calibration attempts.
+    env["VLLM_USE_RUST_FRONTEND"] = "auto" if _rust_auto_enabled() else "0"
+    env["VLLM_MEDIA_URL_ALLOW_REDIRECTS"] = "0"
 
     # Expand ``{model_path}`` the same way serving does, with this probe's
     # effective cache, token, and ``--revision`` pin — otherwise LoRA args
@@ -2173,6 +2161,8 @@ class CalibrationResult:
     # The runs at the other tensor-parallel sizes that also worked; the result
     # itself is the one the lane uses. Filled by the TP search, never by a probe.
     other_tp_results: list[CalibrationResult] = field(default_factory=list)
+    # The server identified by the final live probe when automatic server selection is enabled.
+    vllm_api_server: str | None = None
 
 
 def _sample_awake_host_ram_mb(pid: int) -> float | None:
@@ -2976,8 +2966,8 @@ def _calibrate_model_probe(
                 cancel_event=cancel_event,
                 watchdog=ProbeWatchdog(proc, log_path, _spawn_log_offset, gpu_indices),
             )
-            if _rust_text_probe(planned):
-                _verify_rust_probe(base_url)
+            if _rust_auto_enabled():
+                partial.vllm_api_server = _verify_auto_probe(base_url)
             # This attempt actually came up — anchor the cold-load
             # measurement at ITS spawn, not before the outer call: the
             # retry attempts that recursed into this one each cost a
@@ -4034,6 +4024,7 @@ def _calibrate_model_probe(
             gpu_devices=gpu_devices,
             kv_cache_sent_mb=kv_cache_sent_mb,
             success=True,
+            vllm_api_server=partial.vllm_api_server,
             loaded_vram_mb=loaded_vram_mb,
             sleeping_residual_mb=sleeping_residual_mb,
             base_residency_mb=base_residency_mb,
@@ -4097,6 +4088,7 @@ def calibrations_by_tp(r: CalibrationResult) -> list[dict[str, Any]]:
     return [
         {
             "tp": tp,
+            **({"vllm_api_server": run.vllm_api_server} if run.success and run.vllm_api_server else {}),
             "base_residency_mb": round(run.base_residency_mb, 1),
             "loaded_vram_mb": round(run.loaded_vram_mb, 1),
             "host_ram_mb": round(run.host_ram_mb, 1) if run.host_ram_mb is not None else None,
@@ -4122,6 +4114,7 @@ def result_to_profile_dict(r: CalibrationResult) -> dict[str, Any]:
     ``kv_budget_mb`` is stored for auditing only.
     """
     return {
+        **({"vllm_api_server": r.vllm_api_server} if r.success and r.vllm_api_server else {}),
         "loaded_vram_mb": round(r.loaded_vram_mb, 1),
         "host_ram_mb": round(r.host_ram_mb, 1) if r.host_ram_mb is not None else None,
         "sleeping_residual_mb": (round(r.sleeping_residual_mb, 1) if r.sleeping_residual_mb is not None else None),

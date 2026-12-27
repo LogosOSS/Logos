@@ -135,9 +135,6 @@ func validateNodeEntries(raw any) []string {
 			}
 		}
 		ov, _ := row["overrides"].(map[string]any)
-		if lane.ModelRustText(caps) && !lane.ModelRustText(ov) {
-			problems = append(problems, name+": Rust selection requires an explicit per-model env_overrides setting")
-		}
 		for _, fields := range []map[string]any{caps, ov} {
 			args, _ := textList(fields["extra_args"])
 			if err := parseModelSource(args).validate(); err != nil {
@@ -249,6 +246,7 @@ func importHostRAM(p map[string]any) {
 
 func mergeMeasurement(profile, measured map[string]any) {
 	stale := profile["calibration_stale"] == true
+	delete(profile, "vllm_api_server")
 	for k, v := range measured {
 		if v == nil && k != "sleeping_residual_mb" {
 			continue

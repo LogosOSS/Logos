@@ -29,6 +29,7 @@ func (l *managedLane) restartConfig() laneStart {
 }
 
 type managedLane struct {
+	apiServer        string
 	inherited        *lane.Options
 	calibrationID    int
 	profileState     string
