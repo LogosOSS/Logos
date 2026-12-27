@@ -24,6 +24,9 @@ import os
 import sys
 import time
 from collections.abc import Iterable
+from pathlib import Path
+
+from logos_worker_node import flashinfer_cache
 
 logger = logging.getLogger("logos_worker_node.flashinfer_warmup")
 
@@ -166,15 +169,21 @@ def warmup(
     its JIT cache under ``<workspace_base>/.cache/flashinfer/``.  Should point at
     a persistent volume so compiled kernels survive container restarts.
     """
+    kernel_configs = kernel_configs_for_models(model_names)
     cache_dir: str | None = None
+    receipt = None
+    workspace_base = os.environ.get("FLASHINFER_WORKSPACE_BASE") or workspace_base
     if workspace_base:
         # FLASHINFER_WORKSPACE_BASE is the env var flashinfer 0.6.x actually
         # honors (flashinfer/jit/env.py:52).  FLASHINFER_JIT_DIR is a Python
         # attribute on flashinfer.jit.env, not an env var read at runtime —
         # setting it has no effect.
-        os.environ.setdefault("FLASHINFER_WORKSPACE_BASE", workspace_base)
+        os.environ["FLASHINFER_WORKSPACE_BASE"] = workspace_base
         cache_dir = os.path.join(workspace_base, ".cache", "flashinfer")
-        os.makedirs(cache_dir, exist_ok=True)  # NOSONAR - the operator-configured cache volume, not request input
+        receipt = flashinfer_cache.receipt_path(Path(cache_dir), kernel_configs)
+        if receipt is not None and flashinfer_cache.cache_hit(receipt):
+            logger.info("FlashInfer warmup cache hit; verified persistent kernels")
+            return True
 
     try:
         import torch
@@ -210,7 +219,6 @@ def warmup(
     # num_qo_heads / num_kv_heads do NOT vary the cached kernel.  Each entry
     # below is (num_qo_heads, num_kv_heads, head_dim) — the head counts are
     # only used to size the warmup tensors, not to key the cache.
-    kernel_configs = kernel_configs_for_models(model_names)
 
     # BFloat16 requires Ampere+ (compute >= 8.0).  On Turing (7.x) and
     # older, FlashInfer BF16 kernels trigger cudaErrorLaunchFailure which
@@ -227,6 +235,7 @@ def warmup(
 
     t0 = time.monotonic()
     single_compiled = 0
+    single_prefill_complete = True
     batch_compiled = 0
     single_total = len(kernel_configs) * len(dtypes)
     # batch_prefill caches by head_dim only; one warmup per unique head_dim.
@@ -252,6 +261,7 @@ def warmup(
                     flashinfer.single_prefill_with_kv_cache(q, k, v, causal=True)
                     single_compiled += 1
                 except Exception as e:
+                    single_prefill_complete = False
                     logger.debug("single_prefill_with_kv_cache failed for config: %s", e)
                     try:
                         # Decode path: single query token
@@ -296,6 +306,8 @@ def warmup(
             post_count,
             new_kernels,
         )
+        if receipt is not None and single_prefill_complete and batch_compiled == batch_total:
+            flashinfer_cache.record_kernels(receipt)
         return True
     except Exception as exc:
         elapsed = time.monotonic() - t0

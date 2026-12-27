@@ -273,10 +273,17 @@ RUN set -e; \
 RUN /opt/venv/bin/python -c "from vllm.model_executor.layers.quantization import QUANTIZATION_METHODS; import json; json.dump(QUANTIZATION_METHODS, open('/opt/venv/bin/vllm_quantization_methods.json', 'w'))" \
     || echo "WARNING: could not bake vLLM quantization methods — the check will have nothing to compare against" >&2
 
+# Fingerprint the pinned GPU runtime independently of unrelated worker changes.
+RUN --mount=type=bind,source=requirements.lock,target=/tmp/requirements.lock \
+    grep -E '^(apache-tvm-ffi|torch|vllm|triton|flashinfer-[^=]+|cuda-[^=]+|nvidia-[^=]+)==' /tmp/requirements.lock > /tmp/flashinfer-gpu-pins \
+    && LC_ALL=C sort /tmp/flashinfer-gpu-pins | sha256sum | cut -d' ' -f1 > /app/FLASHINFER_RUNTIME_SHA256 \
+    && rm /tmp/flashinfer-gpu-pins
+
 # Only the short-lived vLLM helpers and their imports belong in the Linux runtime.
 COPY logos_worker_node/__init__.py \
      logos_worker_node/_sharded_convert.py \
      logos_worker_node/calibration.py \
+     logos_worker_node/flashinfer_cache.py \
      logos_worker_node/flashinfer_warmup.py \
      logos_worker_node/gpu_slice.py \
      logos_worker_node/host_ram.py \
