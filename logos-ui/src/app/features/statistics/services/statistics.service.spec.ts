@@ -117,6 +117,30 @@ describe('manual lane calibration API', () => {
     await pending;
   });
 
+  it('passes the accepted load ID when asking about a specific copy', async () => {
+    const http = TestBed.inject(HttpTestingController);
+    const service = TestBed.inject(StatisticsService);
+    const pending = service.addLane(7, 'model');
+    http.expectOne('/api/logosdb/providers/logosnode/lanes/add')
+      .flush({ status: 'accepted', load_id: 'copy-1' }, { status: 202, statusText: 'Accepted' });
+    const load = await pending;
+    const outcome = service.getLaneLoadStatus(7, 'model', load?.load_id);
+    const request = http.expectOne('/api/logosdb/providers/logosnode/lanes/load_status?load_id=copy-1');
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toEqual({ provider_id: 7, model: 'model' });
+    request.flush({ status: 'running', load_id: 'copy-1' });
+    expect((await outcome).load_id).toBe('copy-1');
+  });
+
+  it('keeps the model-only lookup when the server did not assign a load ID', async () => {
+    const http = TestBed.inject(HttpTestingController);
+    const outcome = TestBed.inject(StatisticsService).getLaneLoadStatus(7, 'model');
+    const request = http.expectOne('/api/logosdb/providers/logosnode/lanes/load_status');
+    expect(request.request.body).toEqual({ provider_id: 7, model: 'model' });
+    request.flush({ status: 'unknown' });
+    expect((await outcome).status).toBe('unknown');
+  });
+
   it('requests calibration for the selected worker', async () => {
     const http = TestBed.inject(HttpTestingController);
     const pending = TestBed.inject(StatisticsService).getLaneKvInsights(7, 'org/model-a');

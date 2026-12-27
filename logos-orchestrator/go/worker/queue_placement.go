@@ -13,7 +13,12 @@ func (r *Registry) coversFirstLane(s *session, model string, permit *BenchmarkRe
 	if serving && acceptWarm {
 		return true
 	}
-	return s.cold != nil && s.cold.model == model && (s.cold != s.extra || !serving) && r.benchmarkAllows(s, model, s.cold.lane, permit)
+	for p := range s.pendingLoads {
+		if p.model == model && (p != s.extra || !serving) && r.benchmarkAllows(s, model, p.lane, permit) {
+			return true
+		}
+	}
+	return false
 }
 
 // Compute alternatives per request. A peer available to a different

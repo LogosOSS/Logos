@@ -175,7 +175,7 @@ func (r *Registry) wakeScheduler() {
 	}
 }
 func (r *Registry) canUseWarmLane(s *session, l warmLane, model string, permit *BenchmarkReservation) bool {
-	return l.model == model && (s.cold == nil || s.cold.lane != l.id) && !s.residency.blocked(l.id) && r.benchmarkAllows(s, model, l.id, permit)
+	return l.model == model && !s.loadingLane(l.id) && !s.residency.blocked(l.id) && r.benchmarkAllows(s, model, l.id, permit)
 }
 
 func (r *Registry) bestWarmLocked(providers []int64, model string, tokens int, preferred int64, permit *BenchmarkReservation) (*session, laneRank) {

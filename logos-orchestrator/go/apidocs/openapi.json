@@ -1414,7 +1414,7 @@
           "admin"
         ],
         "summary": "Internal Logosnode Add Lane",
-        "description": "Manually load a single lane on a worker, called by Spring after JWT validation.",
+        "description": "Request a separate copy of the model on the worker. Use the returned load_id to check this attempt while other copies load on different GPUs.",
         "operationId": "internal_logosnode_add_lane_internal_logosnode_lanes_add_post",
         "requestBody": {
           "content": {
@@ -1427,13 +1427,26 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "description": "Successful Response",
+          "202": {
+            "description": "Load accepted",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "model", "provider_id", "load_id"],
+                  "properties": {
+                    "status": { "type": "string", "enum": ["accepted"] },
+                    "model": { "type": "string" },
+                    "provider_id": { "type": "integer" },
+                    "load_id": { "type": "string" },
+                    "lane_id": { "type": "string" }
+                  }
+                }
               }
             }
+          },
+          "409": {
+            "description": "The worker cannot accept this load with the current capacity or configuration."
           },
           "422": {
             "description": "Validation Error",
@@ -1454,7 +1467,7 @@
           "admin"
         ],
         "summary": "Internal Logosnode Lane Load Status",
-        "description": "Outcome of the most recent manual load of a model, for the statistics UI.\n\nThe \"Load lane\" endpoint answers 202 and runs the load in the background,\nwhere a refusal (no VRAM, worker rejection, ...) is currently only a log\nline. The UI polls this endpoint while its \"Loading …\" note is up and\nturns the note into the recorded error once the attempt is over.\n\n``status`` is ``\"running\" | \"succeeded\" | \"failed\" | \"unknown\"`` — unknown\nmeans no manual load of this model is known to the planner (never clicked\nhere, the entry expired, or the orchestrator restarted in between), which\nthe UI must not render as a failure.",
+        "description": "Check a manual lane load by provider, model and load_id. Omit load_id for the latest attempt on this worker for this model. Status is running, succeeded, failed or unknown. An unknown attempt may have expired or the orchestrator may have restarted.",
         "operationId": "internal_logosnode_lane_load_status_internal_logosnode_lanes_load_status_post",
         "requestBody": {
           "content": {
@@ -4453,6 +4466,10 @@
           "model": {
             "type": "string",
             "title": "Model"
+          },
+          "load_id": {
+            "type": "string",
+            "description": "Identifier returned when the worker accepted the load."
           }
         },
         "type": "object",

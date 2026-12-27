@@ -79,6 +79,7 @@ type coldLane struct {
 	Occupied  string `json:"occupied_gpu_devices"`
 }
 type coldDevices struct {
+	restoring map[string]float64
 	Devices   []coldDevice `json:"devices"`
 	Mode      string       `json:"mode"`
 	Telemetry *bool        `json:"telemetry_available"`
@@ -138,6 +139,7 @@ func placementFor(s *session, model string) *placement {
 	if json.Unmarshal(s.Runtime["devices"], &summary) != nil || summary.Mode != "nvidia" || summary.Telemetry != nil && !*summary.Telemetry || len(summary.Devices) == 0 {
 		return nil
 	}
+	s.excludeRestoreGPUs(&summary)
 	return &placement{summary, rows, profile, mem}
 }
 
@@ -160,6 +162,7 @@ func availablePlacement(runtime map[string]json.RawMessage, summary coldDevices,
 	if len(targets) > 0 {
 		return summary.wakePlan(model, targets, profile, mem)
 	}
+	rows = summary.withRestoreSlots(rows)
 	var limit int
 	_ = json.Unmarshal(runtime["max_lanes"], &limit)
 	if limit > 0 && len(rows) >= limit {
@@ -218,7 +221,7 @@ type loadOptions struct {
 
 func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, rows []coldLane, model string, profile coldProfile, mem float64, options loadOptions) *coldProposal {
 	required := profile.hostFootprint(model, rows, profile.TP, options.diskFallback)
-	if !hostFits(runtime, required, 0) {
+	if !hostFits(runtime, required, summary.restoreHostMB()) {
 		return nil
 	}
 	var selector string

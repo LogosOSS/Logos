@@ -32,7 +32,7 @@ type restoreWork struct {
 	config                   map[string]any
 }
 type restoreStore interface {
-	captureLocked(context.Context, int64, []coldLane, map[string]time.Time) (*restoreWork, map[string]lockRevision, error)
+	captureLocked(context.Context, int64, []coldLane, map[string]time.Time) (*restoreWork, *lockSnapshot, error)
 	restoreStillHeld(context.Context, int64, *restoreWork) (bool, error)
 	settleRestoreSleep(context.Context, int64, *restoreWork) error
 }
@@ -206,7 +206,7 @@ ORDER BY lane_id`, id)
 	return state, rows.Err()
 }
 
-func (p Postgres) captureLocked(ctx context.Context, id int64, lanes []coldLane, retry map[string]time.Time) (*restoreWork, map[string]lockRevision, error) {
+func (p Postgres) captureLocked(ctx context.Context, id int64, lanes []coldLane, retry map[string]time.Time) (*restoreWork, *lockSnapshot, error) {
 	tx, e := p.DB.BeginTx(ctx, nil)
 	if e != nil {
 		return nil, nil, e
@@ -217,7 +217,7 @@ func (p Postgres) captureLocked(ctx context.Context, id int64, lanes []coldLane,
 		return nil, nil, e
 	}
 	if len(snapshot.held) == 0 {
-		return nil, snapshot.revisions, nil
+		return nil, snapshot, nil
 	}
 	holds, e := readLaneHolds(ctx, tx, id)
 	if e != nil {
@@ -247,7 +247,7 @@ func (p Postgres) captureLocked(ctx context.Context, id int64, lanes []coldLane,
 	if e = tx.Commit(); e != nil {
 		return nil, nil, e
 	}
-	return job, snapshot.revisions, nil
+	return job, snapshot, nil
 }
 
 func (p Postgres) restoreStillHeld(ctx context.Context, id int64, job *restoreWork) (bool, error) {
@@ -282,6 +282,8 @@ func (s *session) mergeLock(lane string, update lockRevision) {
 	}
 	if previous, exists := s.lockUpdates[lane]; !exists || previous.revision < update.revision {
 		s.lockUpdates[lane] = update
+		delete(s.restorePins, lane)
+		s.coldCache = coldCache{}
 	}
 }
 
@@ -307,10 +309,7 @@ func (o Operations) lockChanged(w http.ResponseWriter, q *http.Request) {
 	r.mu.Lock()
 	if s := r.sessions[*in.Provider]; s != nil {
 		s.mergeLock(*in.Lane, lockRevision{*in.Revision, *in.Locked})
-		select {
-		case s.restoreWake <- struct{}{}:
-		default:
-		}
+		s.requestRestore()
 	}
 	r.mu.Unlock()
 	writeJSON(w, 200, map[string]string{"status": "ok"})
@@ -335,7 +334,7 @@ func (r *Registry) reconcileLockedLanes(s *session) {
 	r.mu.Unlock()
 	ctx, cancel := context.WithTimeout(s.life, 5*time.Second)
 	defer cancel()
-	job, revisions, e := store.captureLocked(ctx, s.Provider, lanes, retry)
+	job, snapshot, e := store.captureLocked(ctx, s.Provider, lanes, retry)
 	if e != nil {
 		log.Printf("worker %d reading locked lanes: %v", s.Provider, e)
 		return
@@ -345,8 +344,8 @@ func (r *Registry) reconcileLockedLanes(s *session) {
 	if r.sessions[s.Provider] != s {
 		return
 	}
-	for lane, update := range revisions {
-		s.mergeLock(lane, update)
+	if s.acceptRestoreSnapshot(snapshot) {
+		r.wakeScheduler()
 	}
 	if !r.canPlan(s) || s.residency.mutating() || s.cold != nil {
 		return
@@ -435,6 +434,9 @@ func (r *Registry) restoreLane(store restoreStore, s *session, a *residencyActio
 				delay = r.coldWakeDelay
 			}
 			s.restoreRetry[job.id] = now.Add(delay)
+		}
+		if job.command == "add_lane" && success {
+			s.requestRestore()
 		}
 		r.wakeScheduler()
 	}()

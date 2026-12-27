@@ -15,7 +15,14 @@ import (
 	"time"
 )
 
+// An empty ID selects the latest attempt for clients that poll by model.
+type manualLoadKey struct {
+	coldKey
+	id string
+}
+
 type manualLoad struct {
+	id                   string
 	status, lane, reason string
 	updated              time.Time
 	kv                   int64
@@ -29,6 +36,7 @@ func (m *manualLoad) payload(k coldKey) map[string]any {
 	if m == nil {
 		return result
 	}
+	result["load_id"] = m.id
 	result["status"], result["updated_at"] = m.status, float64(m.updated.UnixMicro())/1e6
 	if m.lane != "" {
 		result["lane_id"] = m.lane
@@ -69,6 +77,7 @@ func (o Operations) manual(w http.ResponseWriter, q *http.Request, check bool) {
 	var in struct {
 		Provider *int64         `json:"provider_id"`
 		Model    string         `json:"model"`
+		LoadID   string         `json:"load_id"`
 		Lane     map[string]any `json:"lane"`
 	}
 	if !o.read(w, q, &in) {
@@ -98,9 +107,9 @@ func (o Operations) manual(w http.ResponseWriter, q *http.Request, check bool) {
 	k := coldKey{*in.Provider, model}
 	r.mu.Lock()
 	now := time.Now()
-	maps.DeleteFunc(r.manualLoads, func(_ coldKey, m *manualLoad) bool { return now.Sub(m.updated) > 2*time.Hour })
+	maps.DeleteFunc(r.manualLoads, func(_ manualLoadKey, m *manualLoad) bool { return now.Sub(m.updated) > 2*time.Hour })
 	if check {
-		result := r.manualLoads[k].payload(k)
+		result := r.manualLoads[manualLoadKey{k, in.LoadID}].payload(k)
 		r.mu.Unlock()
 		writeJSON(w, 200, result)
 		return
@@ -173,20 +182,27 @@ func (o Operations) manual(w http.ResponseWriter, q *http.Request, check bool) {
 		detail(409, reason)
 		return
 	}
-	if m := r.manualLoads[k]; m != nil && m.status == "running" || s.cold != nil && strings.EqualFold(s.cold.model, model) {
+	plan, reason := r.reserveManual(s, model, kv)
+	if reason != "" {
 		r.mu.Unlock()
-		detail(409, "A load of this model is already in flight on this worker")
+		detail(409, reason)
 		return
 	}
 	if r.manualLoads == nil {
-		r.manualLoads = map[coldKey]*manualLoad{}
+		r.manualLoads = map[manualLoadKey]*manualLoad{}
 	}
-	attempt := &manualLoad{kv: kv}
+	attempt := &manualLoad{id: randomID(), kv: kv}
 	attempt.set("running", "", "")
-	r.manualLoads[k] = attempt
+	accepted := map[string]any{"status": "accepted", "model": model, "provider_id": k.provider, "load_id": attempt.id}
+	if plan != nil {
+		attempt.lane = plan.lane
+		accepted["lane_id"] = plan.lane
+	}
+	r.manualLoads[manualLoadKey{k, attempt.id}] = attempt
+	r.manualLoads[manualLoadKey{coldKey: k}] = attempt
 	r.mu.Unlock()
-	go o.runManual(s, k, attempt)
-	writeJSON(w, 202, map[string]any{"status": "accepted", "model": model, "provider_id": k.provider})
+	go o.runManual(s, k, attempt, plan)
+	writeJSON(w, 202, accepted)
 }
 func manualContext(s *session, model string, kv int64) int {
 	p := s.residency.profiles[model]
@@ -208,6 +224,10 @@ func manualContext(s *session, model string, kv int64) int {
 	return ctx
 }
 func manualPlan(s *session, model string, kv int64) *coldProposal {
+	return s.planManualLoad(model, kv, nil)
+}
+
+func (s *session) planManualLoad(model string, kv int64, current *coldProposal) *coldProposal {
 	// The button adds a fresh copy. Existing awake and sleeping lanes retain
 	// their own GPU allocations and configuration.
 	var d coldDevices
@@ -222,15 +242,9 @@ func manualPlan(s *session, model string, kv int64) *coldProposal {
 	if mem <= 0 {
 		return nil
 	}
-	var limit int
-	_ = json.Unmarshal(s.Runtime["max_lanes"], &limit)
-	if limit > 0 && len(s.residency.rows) >= limit {
+	rows, ok := s.manualCapacity(&d, current)
+	if !ok {
 		return nil
-	}
-	for _, l := range s.residency.rows {
-		if l.Transition != "" || l.State == "starting" {
-			return nil
-		}
 	}
 	runtime := s.Runtime
 	if kv > 0 {
@@ -251,20 +265,27 @@ func manualPlan(s *session, model string, kv int64) *coldProposal {
 		runtime["configured_vllm_by_model"], _ = json.Marshal(overrides)
 		p.Pairs = []coldKV{{MB: float64(kv), Context: ctx}}
 	}
-	proposal := d.loadPlan(runtime, s.residency.rows, model, p, mem, loadOptions{})
-	return proposal.withFreeID(s.residency.rows, false)
+	proposal := d.loadPlan(runtime, rows, model, p, mem, loadOptions{})
+	if proposal == nil || !hostFits(runtime, proposal.hostMB, d.restoreHostMB()+s.reservedHostExcept(current)) {
+		return nil
+	}
+	if current != nil {
+		// Finishing an earlier attempt may free a lower suffix. Keep this
+		// reservation's identity until the worker confirms its own lane.
+		proposal.lane = current.lane
+	}
+	return proposal.withFreeID(rows, false)
 }
-func (o Operations) runManual(s *session, k coldKey, m *manualLoad) {
+func (o Operations) runManual(s *session, k coldKey, m *manualLoad, plan *coldProposal) {
 	r := o.Registry
 	ctx, stop := context.WithTimeout(s.life, 30*time.Minute)
 	defer stop()
-	var plan *coldProposal
 	var err error
 	defer func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if plan != nil && s.cold == plan {
-			s.cold = nil
+		if plan != nil {
+			s.releaseLoad(plan)
 		}
 		if err != nil {
 			m.set("failed", m.lane, err.Error())
@@ -273,7 +294,7 @@ func (o Operations) runManual(s *session, k coldKey, m *manualLoad) {
 		}
 		r.wakeScheduler()
 	}()
-	for {
+	for plan == nil {
 		r.mu.Lock()
 		if r.sessions[s.Provider] != s {
 			r.mu.Unlock()
@@ -285,25 +306,17 @@ func (o Operations) runManual(s *session, k coldKey, m *manualLoad) {
 			err = errors.New(reason)
 			return
 		}
-		if s.cold == nil && !s.residency.mutating() {
-			plan = manualPlan(s, k.model, m.kv)
-			if plan != nil {
-				s.cold = plan
-				m.set("running", plan.lane, "")
-			}
+		var reason string
+		plan, reason = r.reserveManual(s, k.model, m.kv)
+		if reason != "" {
 			r.mu.Unlock()
-			if plan == nil {
-				err = errors.New("No GPU placement has enough free capacity for the requested model and KV cache.")
-				return
-			}
-			break
-		}
-		if s.cold != nil && s.cold.model == k.model {
-			existing := s.cold
-			m.set("running", existing.lane, "")
-			r.mu.Unlock()
-			err = r.waitForCold(ctx, s, existing)
+			err = errors.New(reason)
 			return
+		}
+		if plan != nil {
+			m.set("running", plan.lane, "")
+			r.mu.Unlock()
+			break
 		}
 		changed := r.changeLocked()
 		r.mu.Unlock()
@@ -342,7 +355,7 @@ func (o Operations) runManual(s *session, k coldKey, m *manualLoad) {
 				return false
 			}
 		}
-		return r.manualRejection(s, k.model) == "" && s.cold == plan && s.recheckLoad(plan, manualPlan(s, k.model, m.kv))
+		return r.manualRejection(s, k.model) == "" && s.ownsLoad(plan) && s.recheckLoad(plan, s.planManualLoad(k.model, m.kv, plan))
 	})
 	if e != nil {
 		err = e

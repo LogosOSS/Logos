@@ -15,7 +15,7 @@ import {
 } from './lane-health-panel';
 import { LaneSignalData } from '../../statistics.models';
 import { NodeModelInsight } from '../../../../shared/models/node-config.model';
-import { ProviderModel, StatisticsService } from '../../services/statistics.service';
+import { LaneLoadResult, ProviderModel, StatisticsService } from '../../services/statistics.service';
 
 /**
  * Pulling the reason out of a failed lane action.
@@ -606,7 +606,7 @@ describe('LaneHealthPanel pending-note baseline', () => {
 
     // A fast status update reports the new starting lane before the HTTP
     // promise settles — the stream already contains the accepted replica,
-    // and ngOnChanges cannot act on it yet: acceptedModel is still null.
+    // and ngOnChanges cannot act on it yet: no load has been accepted yet.
     pushLanes({
       'planner-foo': lane({ model: 'foo', runtime_state: 'running' }),
       'planner-foo-2': lane({ model: 'foo', runtime_state: 'starting' }),
@@ -618,8 +618,8 @@ describe('LaneHealthPanel pending-note baseline', () => {
     // The replica the stream has been reporting all along counts as fresh:
     // the note never needs to stay up, and the model is offered again
     // immediately — not on the next update.
-    expect(panel.acceptedModel()).toBeNull();
-    expect(filterLoadableModels(panel.loadModels(), panel.acceptedModel())).toEqual([
+    expect(panel.pendingLoads()).toHaveLength(0);
+    expect(panel.loadableModels).toEqual([
       { model_id: 1, model_name: 'foo' },
     ]);
   });
@@ -633,10 +633,10 @@ describe('LaneHealthPanel pending-note baseline', () => {
 
     resolveAdd?.();
     await inFlight;
-    expect(panel.acceptedModel()).toBe('foo');
+    expect(panel.preparingLoads).toEqual([{ model: 'foo', count: 1 }]);
 
     pushLanes({ 'planner-foo': lane({ model: 'foo', runtime_state: 'loaded' }) });
-    expect(panel.acceptedModel()).toBe('foo');
+    expect(panel.preparingLoads).toEqual([{ model: 'foo', count: 1 }]);
   });
 });
 
@@ -662,13 +662,15 @@ describe('LaneHealthPanel load outcome poll', () => {
   let panel: LaneHealthPanel;
   let loadStatusCalls: number;
   /** What the next poll gets — set per test. */
-  let loadStatusStub: () => Promise<{ status?: string; reason?: string }>;
+  let loadStatusStub: (loadId?: string) => Promise<LaneLoadResult>;
+  const addLane = vi.fn<() => Promise<LaneLoadResult | null>>();
   /** The poll's interval callback, held instead of waiting 2.5 s real time. */
   let pollTick: (() => void) | null = null;
   let clearedIntervals: number;
   let fakeNow: number;
 
   beforeEach(async () => {
+    addLane.mockReset().mockResolvedValue(null);
     loadStatusCalls = 0;
     loadStatusStub = () => Promise.resolve({ status: 'running' });
     pollTick = null;
@@ -692,10 +694,10 @@ describe('LaneHealthPanel load outcome poll', () => {
         {
           provide: StatisticsService,
           useValue: {
-            addLane: () => Promise.resolve(),
-            getLaneLoadStatus: () => {
+            addLane,
+            getLaneLoadStatus: (_provider: number, _model: string, loadId?: string) => {
               loadStatusCalls += 1;
-              return loadStatusStub();
+              return loadStatusStub(loadId);
             },
             getProviderModels: () => Promise.resolve([{ model_id: 1, model_name: 'foo' }]),
           },
@@ -734,10 +736,121 @@ describe('LaneHealthPanel load outcome poll', () => {
   /** The 202 arrives: the note is up and the poll runs behind it. */
   async function acceptLoad(): Promise<void> {
     await panel.handleAddLane();
-    expect(panel.acceptedModel()).toBe('foo');
+    expect(panel.preparingLoads).toEqual([{ model: 'foo', count: 1 }]);
     expect(panel.pickerOpen()).toBe(false);
     expect(pollTick).not.toBeNull();
   }
+
+  async function requestCopy(): Promise<void> {
+    panel.openPicker();
+    await settle();
+    panel.selectedModel.set('foo');
+    await panel.handleAddLane();
+  }
+
+  it('keeps the duplicate guard when the server does not supply a load ID', async () => {
+    await acceptLoad();
+    await requestCopy();
+    expect(addLane).toHaveBeenCalledTimes(1);
+    expect(panel.loadableModels).toEqual([]);
+    expect(panel.addError()).toBe('foo is already being loaded.');
+  });
+
+  it('tracks two copies of one model and surfaces a refusal after the other copy starts', async () => {
+    addLane.mockResolvedValueOnce({ load_id: 'first' }).mockResolvedValueOnce({ load_id: 'second' });
+    await acceptLoad();
+    const first = pollTick;
+    await requestCopy();
+    const second = pollTick;
+    expect(addLane).toHaveBeenCalledTimes(2);
+    expect(panel.loadableModels.map((m) => m.model_name)).toEqual(['foo']);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.lane-load__pending').textContent).toContain('Preparing 2 lanes');
+
+    loadStatusStub = async (id) => ({ status: 'running', load_id: id, lane_id: id === 'first' ? 'copy-a' : null });
+    first?.();
+    second?.();
+    await settle();
+    pushLanes({ 'copy-a': lane({ model: 'foo', runtime_state: 'starting' }) });
+    expect(panel.preparingLoads).toEqual([{ model: 'foo', count: 1 }]);
+    expect(panel.pendingLoads()).toHaveLength(2);
+
+    loadStatusStub = async (id) => id === 'first'
+      ? { load_id: id, status: 'succeeded' }
+      : { load_id: id, status: 'failed', reason: 'insufficient memory' };
+    first?.();
+    await settle();
+    expect(panel.pendingLoads().map((load) => load.loadId)).toEqual(['second']);
+    second?.();
+    await settle();
+    expect(panel.pendingLoads()).toHaveLength(0);
+    expect(panel.addError()).toContain('insufficient memory');
+    expect(panel.pickerOpen()).toBe(true);
+    first?.();
+    second?.();
+    expect(loadStatusCalls).toBe(4);
+  });
+
+  it('keeps a second request visible when telemetry and a delayed response belong to its sibling', async () => {
+    addLane.mockResolvedValueOnce({ load_id: 'first', lane_id: 'copy-a' })
+      .mockResolvedValueOnce({ load_id: 'second' });
+    await acceptLoad();
+    await requestCopy();
+    panel.laneTransfers = [{ operation: 'loading', lane_id: 'copy-a', model: 'foo',
+      resident_vram_mb: null, reference_vram_mb: null }];
+    expect(panel.preparingLoads).toEqual([{ model: 'foo', count: 1 }]);
+    loadStatusStub = async () => ({ status: 'failed', load_id: 'first', reason: 'stale answer' });
+    pollTick?.();
+    await settle();
+    expect(panel.addError()).toBeNull();
+    expect(panel.pendingLoads()).toHaveLength(2);
+    fixture.destroy();
+    expect(clearedIntervals).toBeGreaterThanOrEqual(2);
+    pollTick?.();
+    expect(loadStatusCalls).toBe(1);
+  });
+
+  it('reports both refusals if two copies fail in the same interval', async () => {
+    addLane.mockResolvedValueOnce({ load_id: 'first' }).mockResolvedValueOnce({ load_id: 'second' });
+    await acceptLoad();
+    const first = pollTick;
+    await requestCopy();
+    loadStatusStub = async (id) => ({ load_id: id, status: 'failed', reason: `${id} refusal` });
+    first?.();
+    pollTick?.();
+    pollTick?.(); // an outstanding request must not be sent twice
+    await settle();
+    expect(loadStatusCalls).toBe(2);
+    expect(panel.addError()).toContain('first refusal');
+    expect(panel.addError()).toContain('second refusal');
+    expect(panel.pendingLoads()).toHaveLength(0);
+  });
+
+  it('retires only the tracked copy whose status can no longer be polled', async () => {
+    addLane.mockResolvedValueOnce({ load_id: 'first' }).mockResolvedValueOnce({ load_id: 'second' });
+    await acceptLoad();
+    const first = pollTick;
+    await requestCopy();
+    loadStatusStub = () => Promise.reject(Object.assign(new Error('Not Found'), { status: 404 }));
+    first?.();
+    await settle();
+    expect(panel.pendingLoads().map((load) => load.loadId)).toEqual(['second']);
+    expect(panel.addError()).toBeNull();
+    fakeNow += pollMs.LOAD_STATUS_POLL_CAP_MS + 1;
+    pollTick?.();
+    expect(panel.pendingLoads()).toHaveLength(0);
+  });
+
+  it('ignores a late acceptance after the operator switches workers', async () => {
+    addLane.mockResolvedValueOnce({ load_id: 'first' });
+    const request = panel.handleAddLane();
+    panel.providerMeta = { 'gpu-01': { provider_id: 1 }, 'gpu-02': { provider_id: 2 } };
+    panel.selectedProvider = 'gpu-02';
+    panel.ngOnChanges({ selectedProvider: new SimpleChange('gpu-01', 'gpu-02', false) });
+    await request;
+    expect(panel.pendingLoads()).toHaveLength(0);
+    expect(panel.addingLane()).toBe(false);
+  });
 
   it('turns a background refusal into an error and re-offers the model', async () => {
     await acceptLoad();
@@ -753,12 +866,12 @@ describe('LaneHealthPanel load outcome poll', () => {
 
     // The note is gone, the picker came back with the recorded reason — where
     // a synchronous refusal lands — and the model may be retried.
-    expect(panel.acceptedModel()).toBeNull();
+    expect(panel.pendingLoads()).toHaveLength(0);
     expect(panel.pickerOpen()).toBe(true);
     expect(panel.addError()).toBe(
       'Loading foo failed: not enough free VRAM for this model: it needs ~48.4 GB in total, but the worker reports only 63.4 GB free'
     );
-    expect(filterLoadableModels(panel.loadModels(), panel.acceptedModel())).toEqual([
+    expect(panel.loadableModels).toEqual([
       { model_id: 1, model_name: 'foo' },
     ]);
     // And the poll is over with it — a stray later firing must not re-ask.
@@ -775,7 +888,7 @@ describe('LaneHealthPanel load outcome poll', () => {
     pollTick?.();
     await settle();
     expect(panel.addError()).toBe('Loading foo failed: no reason was recorded');
-    expect(panel.acceptedModel()).toBeNull();
+    expect(panel.pendingLoads()).toHaveLength(0);
   });
 
   it('keeps the note after a recorded success until the lane shows up', async () => {
@@ -786,7 +899,7 @@ describe('LaneHealthPanel load outcome poll', () => {
     loadStatusStub = () => Promise.resolve({ status: 'succeeded' });
     pollTick?.();
     await settle();
-    expect(panel.acceptedModel()).toBe('foo');
+    expect(panel.preparingLoads).toEqual([{ model: 'foo', count: 1 }]);
     expect(panel.addError()).toBeNull();
     expect(clearedIntervals).toBeGreaterThan(0); // a terminal answer stops the poll
 
@@ -795,7 +908,7 @@ describe('LaneHealthPanel load outcome poll', () => {
       'planner-foo': lane({ model: 'foo', runtime_state: 'running' }),
       'planner-foo-2': lane({ model: 'foo', runtime_state: 'loaded' }),
     });
-    expect(panel.acceptedModel()).toBeNull();
+    expect(panel.pendingLoads()).toHaveLength(0);
   });
 
   it('keeps waiting while the load is running or its outcome unrecorded', async () => {
@@ -804,14 +917,14 @@ describe('LaneHealthPanel load outcome poll', () => {
     await acceptLoad();
     pollTick?.();
     await settle();
-    expect(panel.acceptedModel()).toBe('foo');
+    expect(panel.preparingLoads).toEqual([{ model: 'foo', count: 1 }]);
     expect(panel.addError()).toBeNull();
     expect(loadStatusCalls).toBe(1);
 
     loadStatusStub = () => Promise.resolve({ status: 'unknown' });
     pollTick?.();
     await settle();
-    expect(panel.acceptedModel()).toBe('foo');
+    expect(panel.preparingLoads).toEqual([{ model: 'foo', count: 1 }]);
     expect(panel.addError()).toBeNull();
     expect(loadStatusCalls).toBe(2);
   });
@@ -827,7 +940,7 @@ describe('LaneHealthPanel load outcome poll', () => {
     panel.ngOnChanges({
       selectedProvider: new SimpleChange('gpu-01', 'gpu-02', true),
     });
-    expect(panel.acceptedModel()).toBeNull();
+    expect(panel.pendingLoads()).toHaveLength(0);
     expect(clearedIntervals).toBeGreaterThan(0);
     pollTick?.();
     await settle();
@@ -843,7 +956,7 @@ describe('LaneHealthPanel load outcome poll', () => {
       Promise.reject(Object.assign(new Error('Not Found'), { status: 404 }));
     pollTick?.();
     await settle();
-    expect(panel.acceptedModel()).toBe('foo'); // note untouched
+    expect(panel.preparingLoads).toEqual([{ model: 'foo', count: 1 }]); // note untouched
     expect(clearedIntervals).toBeGreaterThan(0);
     pollTick?.();
     await settle();
@@ -863,7 +976,7 @@ describe('LaneHealthPanel load outcome poll', () => {
     fakeNow += pollMs.LOAD_STATUS_POLL_CAP_MS + 1;
     pollTick?.();
     await settle();
-    expect(panel.acceptedModel()).toBe('foo');
+    expect(panel.preparingLoads).toEqual([{ model: 'foo', count: 1 }]);
     expect(clearedIntervals).toBeGreaterThan(0);
     const calls = loadStatusCalls;
     pollTick?.();
@@ -880,7 +993,7 @@ describe('LaneHealthPanel load outcome poll', () => {
     await acceptLoad();
     panel.closePicker();
 
-    expect(panel.acceptedModel()).toBe('foo');
+    expect(panel.preparingLoads).toEqual([{ model: 'foo', count: 1 }]);
     expect(pollTick).not.toBeNull(); // the close did not kill the poll
 
     loadStatusStub = () => Promise.resolve({ status: 'failed', reason: 'denied late' });
@@ -888,7 +1001,7 @@ describe('LaneHealthPanel load outcome poll', () => {
     await settle();
 
     expect(panel.addError()).toBe('Loading foo failed: denied late');
-    expect(panel.acceptedModel()).toBeNull();
+    expect(panel.pendingLoads()).toHaveLength(0);
   });
 
   it('drops a delayed answer from a superseded session of the same model', async () => {
@@ -915,14 +1028,10 @@ describe('LaneHealthPanel load outcome poll', () => {
     await settle();
     expect(loadStatusCalls).toBe(1);
 
-    // The operator retries the same model — the 202 starts a new polling
-    // session. Reached directly, the way pickerProviderId is: what is under
-    // test is what a new session does to an in-flight answer, not the picker
-    // round-trip that leads here.
-    (panel as unknown as { startLoadStatusPoll(pid: number, model: string): void }).startLoadStatusPoll(
-      1,
-      'foo'
-    );
+    // The first lane arrives while its status request is still in flight.
+    // Ask for another copy before that old request resolves.
+    pushLanes({ 'planner-foo-2': lane({ model: 'foo', runtime_state: 'running' }) });
+    await requestCopy();
 
     // Session 1's answer lands now — it belongs to the attempt the note
     // replaced, not the one being polled.
@@ -930,7 +1039,7 @@ describe('LaneHealthPanel load outcome poll', () => {
     await settle();
 
     expect(panel.addError()).toBeNull();
-    expect(panel.acceptedModel()).toBe('foo');
+    expect(panel.preparingLoads).toEqual([{ model: 'foo', count: 1 }]);
     expect(panel.pickerOpen()).toBe(false);
     // And the new session is untouched by it: it still polls and applies
     // its own answers.
@@ -938,7 +1047,7 @@ describe('LaneHealthPanel load outcome poll', () => {
     await settle();
     expect(loadStatusCalls).toBe(2);
     expect(panel.addError()).toBeNull();
-    expect(panel.acceptedModel()).toBe('foo');
+    expect(panel.preparingLoads).toEqual([{ model: 'foo', count: 1 }]);
   });
 });
 

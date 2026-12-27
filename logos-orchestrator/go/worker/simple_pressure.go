@@ -80,8 +80,10 @@ func (r *Registry) measuredLoads(now time.Time, pending *coldProposal) map[strin
 	loads := map[string][]engineLoad{}
 	blocked := map[string]bool{}
 	for _, s := range r.sessions {
-		if s.cold != nil && s.cold != pending {
-			blocked[s.cold.model] = true
+		for p := range s.pendingLoads {
+			if p != pending {
+				blocked[p.model] = true
+			}
 		}
 		if a := s.residency.action; a != nil {
 			blocked[a.target] = true

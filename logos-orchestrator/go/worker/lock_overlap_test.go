@@ -14,7 +14,7 @@ type delayedLockReads struct {
 	pending chan chan map[string]lockRevision
 }
 
-func (d delayedLockReads) captureLocked(ctx context.Context, _ int64, _ []coldLane, _ map[string]time.Time) (*restoreWork, map[string]lockRevision, error) {
+func (d delayedLockReads) captureLocked(ctx context.Context, _ int64, _ []coldLane, _ map[string]time.Time) (*restoreWork, *lockSnapshot, error) {
 	reply := make(chan map[string]lockRevision)
 	select {
 	case d.pending <- reply:
@@ -23,7 +23,7 @@ func (d delayedLockReads) captureLocked(ctx context.Context, _ int64, _ []coldLa
 	}
 	select {
 	case result := <-reply:
-		return nil, result, nil
+		return nil, &lockSnapshot{revisions: result}, nil
 	case <-ctx.Done():
 		return nil, nil, ctx.Err()
 	}

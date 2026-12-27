@@ -408,6 +408,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-statistics-request-error.png` | `tobias.wasner` | **Requests** filtered to **Error**, with the error message visible and **View content** closed | `roles/logos-admin.md#statistics` |
 | `logos-admin-statistics-lanes.png` | `tobias.wasner` | `/statistics` — **Local Providers**, a lane locked (needs a connected worker: the e2e stack, `../e2e`, with a lane loaded) | `roles/logos-admin.md#idle-lanes-and-lane-locks` |
 | `logos-admin-statistics-worker-lock.png` | `tobias.wasner` | `/statistics` — **Local Providers**, a worker locked with two lanes (e2e stack; capture the lane panel) | `roles/logos-admin.md#worker-locks` |
+| `logos-admin-statistics-parallel-loads.png` | any Logos Admin | `/statistics` — **Local Providers**, 1 worker with 1 locked lane and 2 free GPUs. Use **Load lane** twice for the same model. Capture **Preparing 2 lanes** before the worker reports either copy. | `roles/logos-admin.md#parallel-lane-actions` |
 | `logos-admin-statistics-requesters.png` | `tobias.wasner` | `/statistics?tab=requests` — **Requesters** list open | `roles/logos-admin.md` |
 | `logos-admin-models.png` | `tobias.wasner` | `/models` | `roles/logos-admin.md` |
 | `logos-admin-model-alias-move.png` | `tobias.wasner` | `/models` — **Edit Model** of `mistral-small-3.2-24b`, alias `local-default` entered, **Move here** selected (not saved) | `roles/logos-admin.md#model-aliases` |

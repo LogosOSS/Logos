@@ -9,8 +9,40 @@ import (
 	"time"
 )
 
-func TestReactiveCacheRecoveryAcrossLaneRestarts(t *testing.T) {
-	e, c := newTestLaneEngine(t)
+func TestOverlappingCompilesKeepUnpublishedArtifacts(t *testing.T) {
+	e := &laneEngine{}
+	dir := t.TempDir()
+	meta := map[string]string{"model": "example"}
+	seed := func(dir string) {
+		t.Helper()
+		if err := os.Mkdir(filepath.Join(dir, "rank_0"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed(dir)
+	first := e.beginCompile(t.Context(), dir, meta)
+	defer first()
+	// The first launch removed the stale directory and vLLM now recreates it.
+	seed(dir)
+	second := e.beginCompile(t.Context(), dir, meta)
+	defer second()
+	first()
+	if e.recoverCompileCache(t.Context(), "example", dir) || len(cacheArtifacts(dir)) != 1 {
+		t.Fatal("parallel launch or failed sibling deleted in-progress compile artifacts")
+	}
+	other := t.TempDir()
+	seed(other)
+	if !e.recoverCompileCache(t.Context(), "another", other) {
+		t.Fatal("independent cache blocked by an active compile")
+	}
+	second()
+	if !e.recoverCompileCache(t.Context(), "example", dir) {
+		t.Fatal("skipped recovery consumed the cooldown or left the cache busy")
+	}
+}
+
+func installFailingCompiler(t *testing.T, binary string) string {
+	t.Helper()
 	root := t.TempDir()
 	t.Setenv("LOGOS_WORKER_CACHE_ROOT", root)
 	const child = `#!/bin/sh
@@ -18,10 +50,39 @@ echo "FileNotFoundError: torch_compile_cache" >&2
 printf x >> "$LOGOS_WORKER_CACHE_ROOT/attempts"
 exit 1
 `
-	if err := os.WriteFile(c.Engine.Binary, []byte(child), 0700); err != nil {
+	if err := os.WriteFile(binary, []byte(child), 0700); err != nil {
 		t.Fatal(err)
 	}
-	attempts := filepath.Join(root, "attempts")
+	return filepath.Join(root, "attempts")
+}
+
+func TestFailedReplicaDoesNotPurgeSiblingCompile(t *testing.T) {
+	e, c := newTestLaneEngine(t)
+	attempts := installFailingCompiler(t, c.Engine.Binary)
+	dir, meta := e.laneCache(c)
+	finish := e.beginCompile(t.Context(), dir, meta)
+	defer finish()
+	if err := os.MkdirAll(filepath.Join(dir, "torch_compile_cache"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.add(t.Context(), c, false); err == nil {
+		t.Fatal("expected a failed engine launch")
+	}
+	if raw, err := os.ReadFile(attempts); err != nil || len(raw) != 1 {
+		t.Fatalf("expected one launch without a retry, got %d attempts, err=%v", len(raw), err)
+	}
+	if len(cacheArtifacts(dir)) != 1 {
+		t.Fatal("replica deleted the compiling sibling's cache")
+	}
+	finish()
+	if !e.recoverCompileCache(t.Context(), c.Model, dir) {
+		t.Fatal("failed replica kept the cache busy")
+	}
+}
+
+func TestReactiveCacheRecoveryAcrossLaneRestarts(t *testing.T) {
+	e, c := newTestLaneEngine(t)
+	attempts := installFailingCompiler(t, c.Engine.Binary)
 	for _, tc := range []struct {
 		id, model string
 		launches  int

@@ -127,9 +127,10 @@ func (r *Registry) simpleOption(s *session, model string, c contention, now time
 }
 
 func (p *placement) replicaLoad(s *session, model string, tokens int) *coldProposal {
+	rows := p.summary.withRestoreSlots(p.rows)
 	var limit int
 	_ = json.Unmarshal(s.Runtime["max_lanes"], &limit)
-	if limit > 0 && len(p.rows) >= limit {
+	if limit > 0 && len(rows) >= limit {
 		return nil
 	}
 	proposal := p.summary.loadPlan(s.Runtime, p.rows, model, p.profile, p.mem, loadOptions{diskFallback: true})
@@ -141,7 +142,7 @@ func (p *placement) replicaLoad(s *session, model string, tokens int) *coldPropo
 	if window > 0 && window < tokens {
 		return nil
 	}
-	return proposal.withFreeID(p.rows, true)
+	return proposal.withFreeID(rows, true)
 }
 
 // Evaluate the whole set under Registry.mu so independent worker timers
