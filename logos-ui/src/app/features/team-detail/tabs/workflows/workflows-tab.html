@@ -164,10 +164,18 @@
     <app-error-message variant="banner" [message]="actionError()" />
   }
 
-  @if (loading()) {
-    <div class="loading-state">
-      <i class="pi pi-spin pi-spinner" aria-hidden="true"></i>
-      <span>Loading workflows…</span>
+  @if (loading() && !data()) {
+    <div class="workflow-skeleton" role="status" aria-label="Loading workflows">
+      @for (card of [1, 2]; track card) {
+        <div class="workflow-skeleton__card">
+          <span class="skeleton" style="width: 180px; height: 16px"></span>
+          <span class="skeleton" style="width: 320px; height: 12px"></span>
+          <span class="skeleton workflow-skeleton__diagram"></span>
+          @for (row of [1, 2, 3]; track row) {
+            <span class="skeleton" style="height: 44px"></span>
+          }
+        </div>
+      }
     </div>
   } @else if (!data() || data()!.repositories.length === 0) {
     <app-empty-state
@@ -183,6 +191,7 @@
       }
     </app-empty-state>
   } @else {
+    <div class="workflows-body" [class.is-refreshing]="loading()" [attr.aria-busy]="loading()">
     @for (repo of data()!.repositories; track repo.id) {
       <section class="repo-block">
         <header class="repo-header">
@@ -350,5 +359,6 @@
         }
       </section>
     }
+    </div>
   }
 </div>
