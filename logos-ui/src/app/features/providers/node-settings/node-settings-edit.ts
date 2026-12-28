@@ -10,9 +10,11 @@ export interface SettingsDraft {
   args: string;
   reboot: Toggle;
   poll: string;
+  score: string;
 }
 
 export const MAX_POLL_SECONDS = 300;
+export const MAX_PERFORMANCE_SCORE = 10000;
 const MAX_ARGS = 200;
 
 export function initialDraft(settings: NodeSettingsValues): SettingsDraft {
@@ -24,6 +26,7 @@ export function initialDraft(settings: NodeSettingsValues): SettingsDraft {
     args: (settings.global_extra_args ?? []).join('\n'),
     reboot: settings.auto_reboot_on_stuck_gpu === undefined ? '' : (String(settings.auto_reboot_on_stuck_gpu) as Toggle),
     poll: settings.gpu_poll_interval === undefined ? '' : String(settings.gpu_poll_interval),
+    score: settings.gpu_performance_score === undefined ? '' : String(settings.gpu_performance_score),
   };
 }
 
@@ -52,6 +55,10 @@ export function draftErrors(draft: SettingsDraft): Record<string, string> {
   if (poll !== '' && !(/^\d+$/.test(poll) && Number(poll) >= 1 && Number(poll) <= MAX_POLL_SECONDS)) {
     errors['gpu_poll_interval'] = `Use whole seconds from 1 to ${MAX_POLL_SECONDS}.`;
   }
+  const score = draft.score.trim();
+  if (score !== '' && !(/^\d+$/.test(score) && Number(score) >= 1 && Number(score) <= MAX_PERFORMANCE_SCORE)) {
+    errors['gpu_performance_score'] = `Use a whole number from 1 to ${MAX_PERFORMANCE_SCORE}.`;
+  }
   return errors;
 }
 
@@ -73,6 +80,9 @@ export function toSettings(draft: SettingsDraft): NodeSettingsValues {
   if (draft.poll.trim() !== '') {
     settings.gpu_poll_interval = Number(draft.poll);
   }
+  if (draft.score.trim() !== '') {
+    settings.gpu_performance_score = Number(draft.score);
+  }
   return settings;
 }
 
@@ -81,6 +91,7 @@ const LABELS: Record<keyof NodeSettingsValues, string> = {
   gpu_devices: 'GPU pool',
   auto_reboot_on_stuck_gpu: 'Auto-reboot',
   gpu_poll_interval: 'GPU poll interval',
+  gpu_performance_score: 'Performance score',
 };
 
 /** The settings that differ between two documents, for the save bar. */

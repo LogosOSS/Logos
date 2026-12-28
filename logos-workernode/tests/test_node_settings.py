@@ -9,6 +9,7 @@ import pytest
 from logos_worker_node import main as worker_main
 from logos_worker_node.models import AppConfig, LogosConfig
 from logos_worker_node.node_settings import (
+    RESTART_KEYS,
     apply_node_settings,
     normalize_node_settings,
     settings_from_yaml,
@@ -36,7 +37,7 @@ def test_an_unusable_answer_raises(body):
 def test_the_yaml_settings_are_taken_as_written(tmp_path):
     raw = {
         "engines": {"vllm": {"global_extra_args": ["--a=1", 2]}},
-        "worker": {"gpu_devices": "0,1", "auto_reboot_on_stuck_gpu": False, "gpu_poll_interval": 7, "port": 80},
+        "worker": {"gpu_devices": "0,1", "auto_reboot_on_stuck_gpu": False, "gpu_poll_interval": 7, "gpu_performance_score": 40, "port": 80},
     }
 
     assert settings_from_yaml(raw) == {
@@ -44,6 +45,7 @@ def test_the_yaml_settings_are_taken_as_written(tmp_path):
         "gpu_devices": "0,1",
         "auto_reboot_on_stuck_gpu": False,
         "gpu_poll_interval": 7,
+        "gpu_performance_score": 40,
     }
     assert settings_from_yaml({}) == {}
     assert settings_from_yaml({"engines": "x", "worker": []}) == {}
@@ -69,6 +71,12 @@ def test_the_yaml_settings_are_taken_as_written(tmp_path):
         ("gpu_poll_interval", 0, False),
         ("gpu_poll_interval", True, False),
         ("gpu_poll_interval", 301, False),
+        ("gpu_performance_score", 40, True),
+        ("gpu_performance_score", 10000, True),
+        ("gpu_performance_score", 0, False),
+        ("gpu_performance_score", 10001, False),
+        ("gpu_performance_score", True, False),
+        ("gpu_performance_score", "40", False),
         ("colour", "red", False),
     ],
 )
@@ -87,6 +95,19 @@ def test_applying_changes_only_what_is_set_and_reports_it():
     assert cfg.worker.gpu_poll_interval == 9
     assert cfg.worker.gpu_devices == "all"
     assert cfg.logos.node_settings_revision == 5
+
+
+def test_the_performance_score_applies_at_once_and_returns_to_the_yaml_value():
+    cfg = _cfg()
+    cfg.worker.gpu_performance_score = 100
+
+    changed = apply_node_settings(cfg, {"gpu_performance_score": 40}, 1)
+
+    assert changed == ["gpu_performance_score"]
+    assert cfg.worker.gpu_performance_score == 40
+    assert "gpu_performance_score" not in RESTART_KEYS
+    assert apply_node_settings(cfg, {}, 2) == ["gpu_performance_score"]
+    assert cfg.worker.gpu_performance_score == 100
 
 
 def test_a_key_the_document_lacks_keeps_the_yaml_value():

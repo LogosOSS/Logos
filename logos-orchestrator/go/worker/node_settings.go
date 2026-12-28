@@ -163,7 +163,7 @@ func (a *API) nodeSettings(w http.ResponseWriter, r *http.Request, importing boo
 	}
 	known := map[string]json.RawMessage{}
 	for k, v := range input.Settings {
-		if slices.Contains([]string{"global_extra_args", "gpu_devices", "auto_reboot_on_stuck_gpu", "gpu_poll_interval"}, k) && pythonJSONSize(v) <= 64*1024 {
+		if slices.Contains([]string{"global_extra_args", "gpu_devices", "auto_reboot_on_stuck_gpu", "gpu_poll_interval", "gpu_performance_score"}, k) && pythonJSONSize(v) <= 64*1024 {
 			known[k] = v
 		}
 	}

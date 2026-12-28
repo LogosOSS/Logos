@@ -85,3 +85,20 @@ func TestEnvironmentWinsOverConfigAndDotEnv(t *testing.T) {
 		t.Fatal("invalid environment integer")
 	}
 }
+
+func TestDecodeKeepsPerformanceScoreForTheNodeSettingsImport(t *testing.T) {
+	c, err := Decode([]byte("worker:\n  gpu_performance_score: 40\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.NodeSettings["gpu_performance_score"] != 40 {
+		t.Fatal(c.NodeSettings)
+	}
+	c, err = Decode([]byte("worker:\n  port: 80\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, present := c.NodeSettings["gpu_performance_score"]; present {
+		t.Fatal("a default must not be imported", c.NodeSettings)
+	}
+}

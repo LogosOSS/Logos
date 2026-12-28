@@ -116,6 +116,11 @@ func settingProblems(values map[string]json.RawMessage) []string {
 			if e != nil || n < 1 || n > 300 {
 				reason = "whole seconds from 1 to 300"
 			}
+		case "gpu_performance_score":
+			n, e := strconv.Atoi(string(raw))
+			if e != nil || n < 1 || n > 10000 {
+				reason = "whole number from 1 to 10000"
+			}
 		default:
 			reason = "unknown setting"
 		}

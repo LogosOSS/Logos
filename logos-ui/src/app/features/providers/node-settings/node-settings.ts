@@ -10,6 +10,7 @@ import {
   draftErrors,
   GpuMode,
   initialDraft,
+  MAX_PERFORMANCE_SCORE,
   MAX_POLL_SECONDS,
   remeasures,
   SettingsDraft,
@@ -32,6 +33,7 @@ export class NodeSettingsPage implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly maxPoll = MAX_POLL_SECONDS;
+  readonly maxScore = MAX_PERFORMANCE_SCORE;
   readonly providerId = signal<number | null>(null);
   readonly providerName = signal('');
   readonly loading = signal(true);
@@ -166,6 +168,10 @@ export class NodeSettingsPage implements OnInit {
 
   setPoll(value: string): void {
     this.patch({ poll: value });
+  }
+
+  setScore(value: string): void {
+    this.patch({ score: value });
   }
 
   reset(): void {

@@ -160,6 +160,35 @@
         </div>
       </section>
 
+      <section class="card" aria-labelledby="score-title">
+        <h2 id="score-title">Request routing</h2>
+        <p class="sub">How Logos shares requests between workers that are equally ready.</p>
+        <div class="row">
+          <div class="row-text">
+            <label class="label" for="score">Performance score <code class="key">gpu_performance_score</code></label>
+            <p class="hint">A weight from 1 to {{ maxScore }}. When two workers tie for a model, requests split in proportion to this value. Applies at once.</p>
+          </div>
+          <div class="row-control">
+            <div class="control">
+              <input
+                id="score"
+                class="num"
+                type="text"
+                inputmode="numeric"
+                placeholder="Default"
+                [value]="d.score"
+                [class.invalid]="fieldError('gpu_performance_score')"
+                [attr.aria-invalid]="fieldError('gpu_performance_score') ? 'true' : null"
+                (input)="setScore($any($event.target).value)"
+              />
+            </div>
+            @if (fieldError('gpu_performance_score'); as e) {
+              <p class="ferr" role="alert"><i class="pi pi-exclamation-circle" aria-hidden="true"></i>{{ e }}</p>
+            }
+          </div>
+        </div>
+      </section>
+
       <section class="card" aria-labelledby="care-title">
         <h2 id="care-title">Node care</h2>
         <p class="sub">How the worker watches and protects its hardware.</p>

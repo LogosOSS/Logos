@@ -158,6 +158,7 @@ export interface NodeSettingsValues {
   gpu_devices?: string;
   auto_reboot_on_stuck_gpu?: boolean;
   gpu_poll_interval?: number;
+  gpu_performance_score?: number;
 }
 
 export interface NodeSettings {

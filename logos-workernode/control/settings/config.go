@@ -198,7 +198,7 @@ func Decode(raw []byte) (Config, error) {
 		if err := doc.Decode(&legacy); err != nil {
 			return Config{}, err
 		}
-		for _, key := range []string{"gpu_devices", "auto_reboot_on_stuck_gpu", "gpu_poll_interval"} {
+		for _, key := range []string{"gpu_devices", "auto_reboot_on_stuck_gpu", "gpu_poll_interval", "gpu_performance_score"} {
 			if v, ok := legacy.Worker[key]; ok {
 				c.NodeSettings[key] = v
 			}

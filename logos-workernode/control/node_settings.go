@@ -74,14 +74,20 @@ func nodeSetting(key string, v any) (any, bool) {
 			n, ok := nodeInt(v)
 			return n, ok && n >= 1 && n <= 300
 		}
+	case "gpu_performance_score":
+		switch v.(type) {
+		case int, json.Number, float64:
+			n, ok := nodeInt(v)
+			return n, ok && n >= 1 && n <= 10000
+		}
 	}
 	return nil, false
 }
 
 func (e *laneEngine) applySettingsLocked(values map[string]any, revision int) []string {
 	var restart = []string{}
-	current := map[string]any{"global_extra_args": e.cfg.Engines.VLLM.Args, "gpu_devices": e.cfg.Worker.GPUs, "auto_reboot_on_stuck_gpu": e.cfg.Worker.AutoReboot, "gpu_poll_interval": e.cfg.Worker.Poll}
-	for _, key := range []string{"auto_reboot_on_stuck_gpu", "global_extra_args", "gpu_devices", "gpu_poll_interval"} {
+	current := map[string]any{"global_extra_args": e.cfg.Engines.VLLM.Args, "gpu_devices": e.cfg.Worker.GPUs, "auto_reboot_on_stuck_gpu": e.cfg.Worker.AutoReboot, "gpu_poll_interval": e.cfg.Worker.Poll, "gpu_performance_score": e.cfg.Worker.Performance}
+	for _, key := range []string{"auto_reboot_on_stuck_gpu", "global_extra_args", "gpu_devices", "gpu_performance_score", "gpu_poll_interval"} {
 		want, overridden := values[key]
 		if overridden {
 			var usable bool
@@ -115,6 +121,8 @@ func (e *laneEngine) applySettingsLocked(values map[string]any, revision int) []
 		case "gpu_poll_interval":
 			e.cfg.Worker.Poll = want.(int)
 			restart = append(restart, key)
+		case "gpu_performance_score":
+			e.cfg.Worker.Performance = want.(int)
 		}
 	}
 	e.settingsRevision = revision

@@ -64,3 +64,21 @@ func TestPythonSettingsJSONBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestPerformanceScoreIsImportedAndValidated(t *testing.T) {
+	f := &fakeNodeSettings{}
+	a := API{NodeSettings: f, Identities: repository{}, AllowInsecure: true}
+	m := http.NewServeMux()
+	a.Routes(m)
+	w := httptest.NewRecorder()
+	m.ServeHTTP(w, httptest.NewRequest(http.MethodPost, nodePath+"node-settings/import", strings.NewReader(`{"shared_key":"worker-key","settings":{"gpu_performance_score":40}}`)))
+	if w.Code != 200 || string(f.settings["gpu_performance_score"]) != "40" {
+		t.Fatal(w.Code, f.settings)
+	}
+	for raw, bad := range map[string]bool{"1": false, "10000": false, "0": true, "10001": true, `"40"`: true, "4.5": true} {
+		problems := settingProblems(map[string]json.RawMessage{"gpu_performance_score": json.RawMessage(raw)})
+		if (len(problems) > 0) != bad {
+			t.Fatal(raw, problems)
+		}
+	}
+}

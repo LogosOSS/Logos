@@ -132,6 +132,31 @@ func TestRevisionsAreQueuedDuringCalibrationAndRemovedSettingsRestoreYAML(t *tes
 	}
 }
 
+func TestPerformanceScoreAppliesLiveAndFallsBackToYAML(t *testing.T) {
+	e := newLaneEngine(settings.Defaults())
+	push := func(rev int, values map[string]any) map[string]any {
+		t.Helper()
+		r, ok, err := e.syncCommand(t.Context(), "sync_node_settings", map[string]any{"revision": rev, "settings": values})
+		if !ok || err != nil {
+			t.Fatal(r, ok, err)
+		}
+		return r.(map[string]any)
+	}
+	r := push(1, map[string]any{"gpu_performance_score": 40})
+	if e.cfg.Worker.Performance != 40 || r["restart_needed"] != nil && len(r["restart_needed"].([]string)) != 0 {
+		t.Fatal(e.cfg.Worker.Performance, r)
+	}
+	push(2, map[string]any{"gpu_performance_score": 0})
+	if e.cfg.Worker.Performance != 40 {
+		t.Fatal("an unusable score must leave the current value", e.cfg.Worker.Performance)
+	}
+	push(3, map[string]any{"gpu_performance_score": 20})
+	push(4, map[string]any{})
+	if e.cfg.Worker.Performance != 100 {
+		t.Fatal(e.cfg.Worker.Performance)
+	}
+}
+
 func TestProfileSyncRefreshesFlagsKeepsNewerLocalMeasurement(t *testing.T) {
 	e := newLaneEngine(settings.Defaults())
 	e.cfg.Logos.Configured = []string{"m"}
