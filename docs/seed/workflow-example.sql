@@ -7,17 +7,17 @@
 -- (file and line on branch develop). The SLO proposals, review states, tags and trigger texts are
 -- invented examples; no agent produced this analysis.
 --
--- Idempotent: it replaces its own rows (analysis commit 'workflowexample0001') and touches nothing
+-- Idempotent: it replaces its own rows (analysis commit 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678') and touches nothing
 -- else, including the repositories of other teams. To remove the example, run it with -v remove=1. The old placeholder repository
 -- 'example/workflow-demo' of an earlier version of this script is removed as well.
 
 BEGIN;
 
 DELETE FROM ai_llm_call_recommendations
-WHERE analysis_id IN (SELECT id FROM ai_workflow_analyses WHERE commit_sha = 'workflowexample0001');
+WHERE analysis_id IN (SELECT id FROM ai_workflow_analyses WHERE commit_sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678');
 DELETE FROM ai_workflows
-WHERE analysis_id IN (SELECT id FROM ai_workflow_analyses WHERE commit_sha = 'workflowexample0001');
-DELETE FROM ai_workflow_analyses WHERE commit_sha = 'workflowexample0001';
+WHERE analysis_id IN (SELECT id FROM ai_workflow_analyses WHERE commit_sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678');
+DELETE FROM ai_workflow_analyses WHERE commit_sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 DELETE FROM team_repositories tr
 WHERE tr.team_id = (SELECT id FROM teams WHERE name = :'team')
   AND (tr.repo_slug = 'example/workflow-demo'
@@ -39,7 +39,7 @@ WHERE t.name = :'team'
   );
 
 INSERT INTO ai_workflow_analyses (team_id, team_repository_id, commit_sha, status, source, finished_at)
-SELECT tr.team_id, tr.id, 'workflowexample0001', 'succeeded', 'agent', now() - interval '5 minutes'
+SELECT tr.team_id, tr.id, 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', 'succeeded', 'agent', now() - interval '5 minutes'
 FROM team_repositories tr
 JOIN teams t ON t.id = tr.team_id
 WHERE t.name = :'team' AND tr.repo_slug = 'ls1intum/Artemis';
@@ -76,7 +76,7 @@ JOIN (VALUES
   B --> C["Check consistency"]
   C --> D["Save FAQ"]$mm$)
 ) AS w(name, trigger_summary, sort_order, diagram) ON true
-WHERE a.commit_sha = 'workflowexample0001';
+WHERE a.commit_sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 
 -- One row per LLM call. workflow NULL = the agent found the call but placed it in no workflow, so
 -- the call has no step and no tag.
@@ -105,7 +105,7 @@ SELECT w.id, a.team_id, c.step, c.sort_order, c.tag, c.slo, c.confirmed
 FROM ai_workflow_analyses a
 JOIN ai_workflows w ON w.analysis_id = a.id
 JOIN example_calls c ON c.workflow = w.name
-WHERE a.commit_sha = 'workflowexample0001';
+WHERE a.commit_sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 
 INSERT INTO ai_llm_call_recommendations (
     analysis_id, workflow_id, step_id, team_id, file_path, start_line, end_line, code_url, detected_model,
@@ -131,6 +131,6 @@ FROM ai_workflow_analyses a
 JOIN example_calls c ON true
 LEFT JOIN ai_workflows w ON w.analysis_id = a.id AND w.name = c.workflow
 LEFT JOIN ai_workflow_steps st ON st.workflow_id = w.id AND st.name = c.step
-WHERE a.commit_sha = 'workflowexample0001';
+WHERE a.commit_sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 
 COMMIT;

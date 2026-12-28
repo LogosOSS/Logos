@@ -201,12 +201,12 @@
             <a class="repo-slug" [href]="repo.repo_url" target="_blank" rel="noopener noreferrer">
               {{ repo.repo_slug }}
             </a>
-            <span class="branch-badge">{{ repo.branch }}</span>
+            <span class="branch-badge" title="Branch the agent analyses">{{ repo.branch }}</span>
           </div>
           @if (repo.latest_analysis; as analysis) {
             <div class="analysis-meta">
               @if (analysis.commit_sha) {
-                <span class="meta-chip" title="Analyzed commit">{{ analysis.commit_sha | slice: 0:7 }}</span>
+                <span class="meta-chip" [title]="'Analysed commit ' + analysis.commit_sha">Analysed {{ analysis.commit_sha | slice: 0:7 }}</span>
               }
             </div>
           } @else {
