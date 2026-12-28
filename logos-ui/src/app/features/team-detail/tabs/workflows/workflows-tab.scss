@@ -1,14 +1,6 @@
 @use 'styles/glass' as *;
 
 .workflows-tab {
-  // Buttons and form controls keep the browser's own font unless told otherwise; this page uses one family.
-  button,
-  select,
-  option,
-  textarea {
-    font-family: inherit;
-  }
-
   padding-top: 4px;
   min-width: 0;
   max-width: 100%;
@@ -53,8 +45,7 @@
   max-width: 52rem;
 }
 
-.loading-state,
-.empty-state {
+.loading-state {
   display: flex;
   align-items: center;
   gap: 8px;

@@ -1,0 +1,42 @@
+:host {
+  display: block;
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 48px 24px;
+  border: 1px dashed rgb(var(--input-border) / var(--input-border-opacity));
+  border-radius: 16px;
+  text-align: center;
+  color: rgb(var(--color-typography-500));
+  font-size: var(--font-size-sm);
+}
+
+app-icon-tile {
+  margin-bottom: 8px;
+}
+
+.empty-state__title {
+  margin: 0;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  color: rgb(var(--color-typography-0));
+}
+
+.empty-state__message {
+  margin: 0;
+  max-width: 32rem;
+  line-height: 1.5;
+}
+
+// Nothing is projected when the view has no action; the gap would otherwise stay.
+.empty-state__action:empty {
+  display: none;
+}
+
+.empty-state__action {
+  margin-top: 12px;
+}

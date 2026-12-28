@@ -150,10 +150,12 @@
     </button>
   </div>
 
+  @if (data() && data()!.repositories.length > 0) {
   <p class="section-hint">
     The workflows and LLM calls the agent found in each linked repository. A step's confirmed SLO decides the queue
     tier of requests that send its tag; recommendations take effect only after you review them.
   </p>
+  }
 
   @if (loadError()) {
     <app-error-message variant="banner" [message]="loadError()" />
@@ -168,9 +170,18 @@
       <span>Loading workflows…</span>
     </div>
   } @else if (!data() || data()!.repositories.length === 0) {
-    <div class="empty-state">
-      No repositories linked yet. Link one under Repositories; the agent analyses it within a few minutes.
-    </div>
+    <app-empty-state
+      icon="sitemap"
+      title="No workflows yet"
+      message="Link a repository and the agent finds its workflows and LLM calls. A step's confirmed SLO then decides the queue tier of requests that send its tag."
+    >
+      @if (canEdit) {
+        <button type="button" class="btn-primary" (click)="openRepositories.emit()">
+          <i class="pi pi-github" aria-hidden="true"></i>
+          Link a repository
+        </button>
+      }
+    </app-empty-state>
   } @else {
     @for (repo of data()!.repositories; track repo.id) {
       <section class="repo-block">

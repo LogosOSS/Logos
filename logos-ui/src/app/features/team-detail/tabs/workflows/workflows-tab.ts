@@ -2,15 +2,18 @@ import {
   AfterViewChecked,
   ChangeDetectionStrategy,
   Component,
+  EventEmitter,
   HostListener,
   Input,
   OnChanges,
+  Output,
   effect,
   inject,
   signal,
 } from '@angular/core';
 import { NgTemplateOutlet, SlicePipe, TitleCasePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { EmptyStateComponent } from '../../../../shared/components/empty-state/empty-state';
 import { ErrorMessageComponent } from '../../../../shared/components/error-message/error-message';
 import { ModelProfileRadarComponent } from '../../../../shared/components/model-profile-radar/model-profile-radar';
 import { TeamManagementService } from '../../../../core/services/team-management.service';
@@ -80,6 +83,7 @@ const DEFAULT_SLO: KeySlo = 'ux-background';
     TitleCasePipe,
     ErrorMessageComponent,
     ModelProfileRadarComponent,
+    EmptyStateComponent,
   ],
   templateUrl: './workflows-tab.html',
   changeDetection: ChangeDetectionStrategy.Eager,
@@ -88,6 +92,8 @@ const DEFAULT_SLO: KeySlo = 'ux-background';
 export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
   @Input() teamId!: number;
   @Input() canEdit = false;
+  /** Asks the team page to show its Repositories tab, where a repository is linked. */
+  @Output() openRepositories = new EventEmitter<void>();
 
   private teamService = inject(TeamManagementService);
   private modelService = inject(ModelManagementService);

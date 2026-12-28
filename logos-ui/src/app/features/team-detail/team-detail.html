@@ -91,6 +91,7 @@
         <app-workflows-tab
           [teamId]="teamId()"
           [canEdit]="canEdit()"
+          (openRepositories)="setTab('repositories')"
         />
       }
 
