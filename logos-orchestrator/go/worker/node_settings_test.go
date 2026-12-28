@@ -144,7 +144,7 @@ func TestEngineSettingsAreImportedAndValidated(t *testing.T) {
 		{"sharded_checkpoint_min_tensor_parallel_size", "1", true}, {"sharded_checkpoint_min_tensor_parallel_size", "2", false},
 		{"sharded_checkpoint_max_file_size_bytes", "5368709120", false}, {"sharded_checkpoint_max_file_size_bytes", "0", true},
 		{"allowed_media_domains", `[]`, false}, {"allowed_media_domains", `["Media.Example.com"]`, false},
-		{"allowed_media_domains", `["https://x.example"]`, true}, {"allowed_media_domains", `["*.example.com"]`, true}, {"allowed_media_domains", `null`, true},
+		{"allowed_media_domains", `["https://x.example"]`, true}, {"allowed_media_domains", `["169.254.169.254"]`, true}, {"allowed_media_domains", `["localhost"]`, true}, {"allowed_media_domains", `["db.internal"]`, true}, {"allowed_media_domains", `["*.example.com"]`, true}, {"allowed_media_domains", `null`, true},
 		{"metrics_path", `"/x"`, true},
 	} {
 		problems := settingProblems(map[string]json.RawMessage{tc.key: json.RawMessage(tc.raw)})

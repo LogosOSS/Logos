@@ -301,11 +301,14 @@ func TestShareAddRefusesAModelWithoutAProvenCalibration(t *testing.T) {
 func TestShareRemoveExcludesTheNodeAndKeepsItsConfiguration(t *testing.T) {
 	r := NewRegistry(time.Minute)
 	ctx, _ := coldPeer(t, r)
-	f := &shareFixture{laneOpsFixture: &laneOpsFixture{}}
+	f := &shareFixture{laneOpsFixture: &laneOpsFixture{}, providers: []shareProvider{{ID: 7, Name: "n", Platform: "cuda"}}}
 	call := operatorRequest(ctx, Operations{Registry: r, Store: f, Secret: "ops"})
 
 	if w := call("node_config/share_remove", `{"provider_id":3,"model":"m","target":7}`); w.Code != 200 || f.set[7] != "excluded" {
 		t.Fatal(w.Code, w.Body, f.set)
+	}
+	if w := call("node_config/share_remove", `{"provider_id":3,"model":"m","target":99}`); w.Code != 404 || f.set[99] != "" {
+		t.Fatal("a target that is no worker node is refused", w.Code, w.Body, f.set)
 	}
 	if w := call("node_config/share_remove", `{"provider_id":3,"model":"m"}`); w.Code != 422 {
 		t.Fatal(w.Code, w.Body)
@@ -315,7 +318,7 @@ func TestShareRemoveExcludesTheNodeAndKeepsItsConfiguration(t *testing.T) {
 func TestShareRemoveWithDisconnectNeedsTheWorkerAndChangesNothingWithout(t *testing.T) {
 	r := NewRegistry(time.Minute)
 	ctx, _ := coldPeer(t, r)
-	f := &shareFixture{laneOpsFixture: &laneOpsFixture{}, states: map[int64]string{7: "shared"}}
+	f := &shareFixture{laneOpsFixture: &laneOpsFixture{}, states: map[int64]string{7: "shared"}, providers: []shareProvider{{ID: 7, Name: "n", Platform: "cuda"}}}
 	call := operatorRequest(ctx, Operations{Registry: r, Store: f, Secret: "ops"})
 
 	w := call("node_config/share_remove", `{"provider_id":3,"model":"m","target":7,"disconnect":true}`)
@@ -334,7 +337,7 @@ func TestShareRemoveWithDisconnectDeletesTheConfigurationOfTheModel(t *testing.T
 	r.mu.Lock()
 	r.sessions[7].actions = map[string]bool{"validate_node_config": true, "sync_node_config": true}
 	r.mu.Unlock()
-	f := &shareFixture{laneOpsFixture: &laneOpsFixture{}, states: map[int64]string{7: "shared"},
+	f := &shareFixture{laneOpsFixture: &laneOpsFixture{}, states: map[int64]string{7: "shared"}, providers: []shareProvider{{ID: 7, Name: "n", Platform: "cuda"}},
 		targetCfg: `[{"model_name":"m","capability":{"tensor_parallel_size":1},"overrides":{}}]`}
 	call := operatorRequest(ctx, Operations{Registry: r, Store: f, Secret: "ops"})
 	done := make(chan string, 1)
@@ -425,5 +428,19 @@ func TestASaveRecordsTheModelsItDeletedFromANode(t *testing.T) {
 	}
 	if !slices.Equal(f.lifted, []string{"7/new"}) {
 		t.Fatal("a model that the save connected again is no longer deleted", f.lifted)
+	}
+}
+
+func TestShareAddRefusesTooManyTargets(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	ctx, _ := coldPeer(t, r)
+	f := &shareFixture{laneOpsFixture: &laneOpsFixture{}, source: shareSource{Platform: "cuda", Profile: shareProfile(t, calibratedTP2)}}
+	call := operatorRequest(ctx, Operations{Registry: r, Store: f, Secret: "ops"})
+	targets := make([]string, maxShareTargets+1)
+	for i := range targets {
+		targets[i] = fmt.Sprint(100 + i)
+	}
+	if w := call("node_config/share_add", `{"provider_id":3,"model":"m","targets":[`+strings.Join(targets, ",")+`]}`); w.Code != 422 {
+		t.Fatal(w.Code, w.Body)
 	}
 }

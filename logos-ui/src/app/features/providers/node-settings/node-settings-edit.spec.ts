@@ -119,6 +119,9 @@ describe('the engine-wide settings of a node', () => {
     for (const bad of ['https://x.example', '*.example.com', 'x.example:8080', 'x.example/path']) {
       expect(draftErrors(draft({ allowed_media_domains: bad }))['allowed_media_domains']).toBeDefined();
     }
+    for (const internal of ['169.254.169.254', 'localhost', 'db.internal', 'printer.local']) {
+      expect(draftErrors(draft({ allowed_media_domains: internal }))['allowed_media_domains']).toContain('public host names');
+    }
     expect(draftErrors(draft({ allowed_media_domains: Array(201).fill('a.example.com').join('\n') }))['allowed_media_domains']).toBeDefined();
   });
 

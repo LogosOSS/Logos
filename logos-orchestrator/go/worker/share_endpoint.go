@@ -293,6 +293,9 @@ func (o Operations) shares(w http.ResponseWriter, q *http.Request) {
 		"proof": map[string]any{"platform": proof.Platform, "tensor_parallel_size": proof.TP, "kv_cache_mb": proof.KVMB}, "nodes": nodes})
 }
 
+// maxShareTargets is the most nodes that one request adds.
+const maxShareTargets = 50
+
 // shareAdd gives the configuration of a model to the target nodes. A node with too few GPUs is added too, with a warning in the list.
 func (o Operations) shareAdd(w http.ResponseWriter, q *http.Request) {
 	in, ok := o.readShare(w, q)
@@ -306,6 +309,10 @@ func (o Operations) shareAdd(w http.ResponseWriter, q *http.Request) {
 	}
 	if reason != "" {
 		opError(w, 409, reason)
+		return
+	}
+	if len(in.Targets) > maxShareTargets {
+		opError(w, 422, fmt.Sprintf("At most %d nodes at a time.", maxShareTargets))
 		return
 	}
 	providers, err := o.Store.shareProviders(ctx, id, in.Model)
@@ -357,6 +364,15 @@ func (o Operations) shareRemove(w http.ResponseWriter, q *http.Request) {
 		return
 	}
 	ctx, source, target := q.Context(), *in.Provider, *in.Target
+	providers, err := o.Store.shareProviders(ctx, source, in.Model)
+	if err != nil {
+		opError(w, 503, "Provider database unavailable")
+		return
+	}
+	if !slices.ContainsFunc(providers, func(p shareProvider) bool { return p.ID == target }) {
+		opError(w, 404, "This node does not exist.")
+		return
+	}
 	previous := ""
 	if in.Disconnect {
 		states, err := o.Store.shareStates(ctx, source, in.Model)

@@ -129,6 +129,17 @@ func knownSetting(k string) bool {
 	return whole || slices.Contains(flagSettings, k) || slices.Contains(metalSettings, k) || slices.Contains([]string{"global_extra_args", "gpu_devices", "nccl_debug", "nccl_debug_subsys", "allowed_media_domains"}, k)
 }
 
+// internalHost says whether a host name points into the network of the worker: an IP address written in digits, or a local name.
+func internalHost(name string) bool {
+	name = strings.ToLower(name)
+	labels := strings.Split(name, ".")
+	last := labels[len(labels)-1]
+	if _, err := strconv.Atoi(last); err == nil {
+		return true
+	}
+	return last == "localhost" || last == "local" || last == "internal" || last == "lan"
+}
+
 func mediaDomainsProblem(raw json.RawMessage) string {
 	var names []string
 	if json.Unmarshal(raw, &names) != nil || names == nil || len(names) > 200 {
@@ -137,6 +148,9 @@ func mediaDomainsProblem(raw json.RawMessage) string {
 	for _, name := range names {
 		if len(name) > 253 || slices.ContainsFunc(strings.Split(name, "."), func(label string) bool { return !mediaLabel.MatchString(label) }) {
 			return "host names only, without scheme, port, path or wildcard"
+		}
+		if internalHost(name) {
+			return "a public host name, not an IP address or a local name"
 		}
 	}
 	return ""

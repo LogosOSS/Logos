@@ -210,7 +210,7 @@ func (o Operations) AutoShare(ctx context.Context, scope shareScope) {
 				continue
 			}
 			if o.Registry != nil && o.Registry.shareFailed.note(key, err.Error()) {
-				log.Printf("automatic sharing: configuration of %q from provider %d to provider %d: %v", ref.Model, ref.Provider, p.ID, err)
+				log.Printf("automatic sharing: configuration of %q from provider %d to provider %d: %q", ref.Model, ref.Provider, p.ID, err.Error())
 			}
 			// A node that refuses the settings is removed, so that the passes do not repeat the same refusal. An admin adds it later.
 			var refused shareRefused

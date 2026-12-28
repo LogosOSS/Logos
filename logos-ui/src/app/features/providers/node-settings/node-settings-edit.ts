@@ -174,9 +174,16 @@ function engineProblem(field: EngineField, text: string): string | null {
   if (field.kind === 'domains') {
     const hosts = lines(text);
     const ok = hosts.length <= MAX_DOMAINS && hosts.every((host) => host.length <= 253 && host.split('.').every((label) => HOST_LABEL.test(label)));
-    return ok ? null : 'Use host names only, without scheme, port, path or wildcard.';
+    if (!ok) return 'Use host names only, without scheme, port, path or wildcard.';
+    return hosts.some(isInternalHost) ? 'Use public host names, not IP addresses or local names.' : null;
   }
   return null;
+}
+
+/** A host name that points into the network of the worker: an IP address written in digits, or a local name. */
+function isInternalHost(host: string): boolean {
+  const last = host.toLowerCase().split('.').pop() ?? '';
+  return /^\d+$/.test(last) || ['localhost', 'local', 'internal', 'lan'].includes(last);
 }
 
 /** The document to store; a field left empty is not stored. */
