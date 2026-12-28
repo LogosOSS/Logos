@@ -68,7 +68,7 @@ func newRoutingFixture(t *testing.T) routingFixture {
 	}
 	team := insert("INSERT INTO teams(name) VALUES($1) RETURNING id", name)
 	t.Cleanup(func() { db.Exec("DELETE FROM teams WHERE id=$1", team) })
-	key := identity.Caller{Team: &team, LogLevel: "BILLING", ID: insert("INSERT INTO api_keys(name,key_value,team_id,use_custom_permissions) VALUES($1,$1,$2,true) RETURNING id", name, team)}
+	key := identity.Caller{Team: &team, PrivacyScope: "WORLDWIDE", LogLevel: "BILLING", ID: insert("INSERT INTO api_keys(name,key_value,team_id,use_custom_permissions) VALUES($1,$1,$2,true) RETURNING id", name, team)}
 	t.Cleanup(func() { db.Exec("DELETE FROM api_keys WHERE id=$1", key.ID) })
 	model := insert("INSERT INTO models(name) VALUES($1) RETURNING id", name)
 	t.Cleanup(func() { db.Exec("DELETE FROM models WHERE id=$1", model) })
