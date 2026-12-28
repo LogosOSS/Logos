@@ -155,7 +155,7 @@ func (a *API) socket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid or expired token", 403)
 		return
 	}
-	conn, err := websocket.Accept(w, r, nil)
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{laneCountsProtocol}})
 	if err != nil {
 		return
 	}

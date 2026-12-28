@@ -112,11 +112,15 @@ func (a *laneAge) observeReadiness(l *laneTelemetry, now time.Time) {
 // Report a newly idle serving lane only once per busy interval. A new lane
 // or a model substitution must not manufacture a capacity transition.
 func (s *residencyState) observe(owner *session, now time.Time) bool {
-	becameIdle := false
 	s.rows = nil
 	s.profiles = nil
 	_ = json.Unmarshal(owner.Runtime["lanes"], &s.rows)
 	_ = json.Unmarshal(owner.Runtime["model_profiles"], &s.profiles)
+	return s.observeActivity(owner, now)
+}
+
+func (s *residencyState) observeActivity(owner *session, now time.Time) bool {
+	becameIdle := false
 	if s.ages == nil {
 		s.ages = map[string]*laneAge{}
 	}

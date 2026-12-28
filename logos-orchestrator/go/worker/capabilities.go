@@ -80,6 +80,14 @@ func (r *Registry) persistCapabilities(s *session) {
 	if r.Capabilities == nil {
 		return
 	}
+	// Occupancy reports leave the catalog unchanged. Keep the stream reader
+	// out of other providers' database transactions on a shared lock stripe.
+	r.mu.Lock()
+	synced := s.catalogSynced || r.sessions[s.Provider] != s
+	r.mu.Unlock()
+	if synced {
+		return
+	}
 	r.modelUpdates.RLock()
 	defer r.modelUpdates.RUnlock()
 	gate := &r.syncLocks[uint64(s.Provider)%uint64(len(r.syncLocks))]

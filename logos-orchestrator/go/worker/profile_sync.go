@@ -93,9 +93,15 @@ func (r *Registry) pushUpdate(ctx context.Context, s *session, action string) er
 // The socket has one reader. When storage is busy a newer snapshot replaces
 // its queued predecessor, carrying forward a one-shot calibration key report.
 func (r *Registry) enqueueStatus(s *session, f Frame) {
+	// Hello carries the fields inline. Later changes arrive in key_report.
+	// Retain the latest change if an occupancy update overtakes the store.
+	if f.KeyReport != nil {
+		f.Report = *f.KeyReport
+		f.KeyReport = nil
+	}
 	select {
 	case old := <-s.profileStatus:
-		if len(f.Report.Keys) == 0 {
+		if f.Report.Keys == nil {
 			f.Report = old.Report
 		}
 	default:

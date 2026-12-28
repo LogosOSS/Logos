@@ -147,6 +147,7 @@ type Frame struct {
 	MetricsText       json.RawMessage `json:"metrics_text"`
 	ContentType       string          `json:"content_type"`
 	profiles.Report
+	KeyReport        *profiles.Report           `json:"key_report,omitempty"`
 	Replay           bool                       `json:"replay"`
 	CalibratingModel string                     `json:"calibrating_model"`
 	PendingSnapshots []string                   `json:"pending_snapshots"`
@@ -161,6 +162,7 @@ type Frame struct {
 	Capabilities     []string                   `json:"capabilities_models"`
 	Configured       []string                   `json:"configured_models"`
 	Runtime          map[string]json.RawMessage `json:"runtime"`
+	LaneCounts       map[string]*int            `json:"counts,omitempty"`
 	Event            json.RawMessage            `json:"event"`
 	Result           json.RawMessage            `json:"result"`
 	Success          bool                       `json:"success"`
@@ -325,6 +327,7 @@ func (r *Registry) Serve(ctx context.Context, conn *websocket.Conn, a Admission)
 	}
 	r.persistCapabilities(s)
 	conn.SetReadLimit(256 << 20)
+	updates := laneUpdates{enabled: conn.Subprotocol() == laneCountsProtocol}
 	for {
 		_, data, err := conn.Read(s.life)
 		if err != nil {
@@ -332,6 +335,9 @@ func (r *Registry) Serve(ctx context.Context, conn *websocket.Conn, a Admission)
 		}
 		var frame Frame
 		if err = json.Unmarshal(data, &frame); err != nil {
+			return err
+		}
+		if err := updates.expand(&frame); err != nil {
 			return err
 		}
 		if err := r.receive(s, frame); err != nil {
@@ -410,9 +416,8 @@ func (r *Registry) receive(s *session, f Frame) error {
 			}
 			s.HasStatus = true
 			s.statuses++
-			s.warm.observe(s.Runtime)
 			now := time.Now()
-			if s.residency.observe(s, now) {
+			if s.observeStatus(f.LaneCounts, now) {
 				r.hintIdleCapacity(s)
 			}
 			r.reconcileLoadFailures(s, now)

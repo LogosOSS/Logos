@@ -21,6 +21,8 @@ import (
 	"github.com/coder/websocket"
 )
 
+const laneCountsProtocol = "logos-counts-v1"
+
 const nodeAPI = "/logosdb/providers/logosnode/"
 
 type bridgeConfig struct {
@@ -156,6 +158,7 @@ type workerSession struct {
 	connectedAt          string
 	lastSent             atomic.Pointer[time.Time]
 	lastKeys, lastStatus []byte
+	lastMetadata         []byte
 	lastRuntime          map[string]any
 	b                    *bridge
 	id                   string
@@ -207,7 +210,7 @@ func (b *bridge) runSession(parent context.Context) error {
 		return err
 	}
 	dialCtx, cancelDial := context.WithTimeout(parent, 15*time.Second)
-	conn, _, err := websocket.Dial(dialCtx, raw, nil)
+	conn, _, err := websocket.Dial(dialCtx, raw, &websocket.DialOptions{Subprotocols: []string{laneCountsProtocol}})
 	cancelDial()
 	if err != nil {
 		return errors.New("could not connect to authenticated Logos WebSocket")
