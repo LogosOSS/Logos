@@ -18,6 +18,16 @@ type namedPolicy struct {
 // provider grants (team_privacy_providers), and a request cannot change the threshold.
 var defaultNamedPolicy = namedPolicy{privacy: "THIRD_PARTY_HARDWARE", cost: -1024}
 
+// Teamless keys have no team privacy scope to authorize the broadest provider
+// level. Keep their historical ceiling; team keys can reach third-party
+// hardware when their team is WORLDWIDE and the provider grant allows it.
+func namedPolicyForKey(k gatewayKey) namedPolicy {
+	if k.team == 0 {
+		return namedPolicy{privacy: "CLOUD_NOT_IN_EU_BY_US_PROVIDER", cost: -1024}
+	}
+	return defaultNamedPolicy
+}
+
 func privacyRank(value string, unknown int) int {
 	for i, level := range privacyLevels {
 		if level == value {
@@ -89,7 +99,7 @@ func (g *Gateway) namedDeployment(ctx context.Context, k gatewayKey, h http.Head
 	if err != nil {
 		return deployment{}, &admissionFailure{503, "Gateway database unavailable", err}
 	}
-	policy := defaultNamedPolicy
+	policy := namedPolicyForKey(k)
 	hints := h.Values("X-Logos-Provider")
 	if len(hints) > 1 {
 		return deployment{}, &admissionFailure{400, "Specify one provider", nil}
