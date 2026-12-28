@@ -850,7 +850,7 @@ const SHOTS = [
     full: true,
     go: async (p, ids) => {
       await p.goto(`${BASE}/providers/${ids.worker}/node-settings`);
-      await p.locator(".seg").waitFor();
+      await p.locator("#engine-media").waitFor();
       await p.addStyleTag({ content: ".savebar { position: static !important; }" });
     },
   },

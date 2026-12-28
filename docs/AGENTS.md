@@ -460,7 +460,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-node-model-edit-settings.png` | `tobias.wasner` | **Edit model settings** on the uncalibrated model page | `roles/logos-admin.md#calibrate-a-model` |
 | `logos-admin-node-model-unsupported.png` | `tobias.wasner` | **Calibration not supported** on the model page, with **Open the error report** and **Retry calibration**. The capture supplies an example failure in the node insights response. | `roles/logos-admin.md#calibrate-a-model` |
 | `logos-admin-node-connect-model.png` | `tobias.wasner` | the **Connect model** dialog, **Model** list open with the search `qwen4`; the capture adds example catalog models to the answer of `get_models` | `roles/logos-admin.md` |
-| `logos-admin-node-settings.png` | `tobias.wasner` | `/providers/:id/node-settings` — **GPU pool**, **Engine defaults**, **Node care** | `roles/logos-admin.md` |
+| `logos-admin-node-settings.png` | `tobias.wasner` | `/providers/:id/node-settings` — all cards of a CUDA worker, from **Placement** to **Node care**. A Metal worker also shows **Apple Silicon (Metal)** and hides the CUDA-only settings. | `roles/logos-admin.md` |
 | `logos-admin-billing.png` | `tobias.wasner` | `/billing` | `roles/logos-admin.md` |
 | `logos-admin-cloud-billing-notifications.png` | `tobias.wasner` | `/billing` — open **Notifications** after applying `seed/billing-notices.sql` and allowing the webservice to publish the notices | `roles/logos-admin.md#cloud-billing-notifications` |
 | `logos-admin-user-management.png` | `tobias.wasner` | `/user-management` | `roles/logos-admin.md` |
