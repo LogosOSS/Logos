@@ -718,7 +718,8 @@ must have room for the offloads and the new load together.
 Both admin sleep endpoints reject an unsafe sleep with HTTP 409 and leave the lane
 running. A drain or reclaim can unload a removable lane instead. Restoring a locked
 sleeper waits for sufficient RAM. The Linux worker serializes sleep transfers and
-requires a current host memory reading before each transfer and replica launch.
+requires a current host memory reading before each transfer and each additional
+lane launch, even when the new lane serves a different model.
 
 `_validate_vram_budget()` filters the background planner's action batch:
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 )
 
 const (
@@ -26,7 +27,14 @@ func (r *Registry) adminLaneCommand(ctx context.Context, s *session, action stri
 	beforeWrite := func() error {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if r.sessions[s.Provider] != s {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		current, err := r.active(s.Provider)
+		if err != nil {
+			return err
+		}
+		if current != s {
 			return ErrOffline
 		}
 		if !allow() {
@@ -47,19 +55,35 @@ func (r *Registry) adminLaneCommand(ctx context.Context, s *session, action stri
 		r.wakeScheduler()
 		return nil
 	}
-	reply, err := r.issueCommand(ctx, ctx, s.Provider, action, params, s, commandHooks{allow: allow, beforeWrite: beforeWrite})
-	if refusal.Reason != "" {
-		return refusal, nil
+	// The worker finishes an accepted sleep even if the HTTP caller leaves.
+	// Only the queued write belongs to the caller.
+	type outcome struct {
+		reply Frame
+		err   error
 	}
-	if held != nil {
-		if reply.Success {
-			go func() {
-				r.awaitLaneStatus(s, id, reply)
-				r.endDrain(s, held)
-			}()
-		} else {
+	done := make(chan outcome, 1)
+	go func() {
+		workerCtx, cancel := context.WithTimeout(s.life, 30*time.Minute)
+		defer cancel()
+		reply, err := r.issueCommand(ctx, workerCtx, s.Provider, action, params, s, commandHooks{allow: allow, beforeWrite: beforeWrite})
+		if refusal.Reason != "" {
+			reply, err = refusal, nil
+		}
+		if held != nil && reply.Success {
+			done <- outcome{reply, err}
+			r.awaitLaneStatus(s.life, s, id, reply)
+			r.endDrain(s, held)
+			return
+		}
+		if held != nil {
 			r.endDrain(s, held)
 		}
+		done <- outcome{reply, err}
+	}()
+	select {
+	case result := <-done:
+		return result.reply, result.err
+	case <-ctx.Done():
+		return Frame{}, ctx.Err()
 	}
-	return reply, err
 }

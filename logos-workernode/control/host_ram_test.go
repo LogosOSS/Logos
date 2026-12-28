@@ -82,21 +82,26 @@ func TestReplicaHostBudgetCountsEachStartOnce(t *testing.T) {
 	// The target needs 9000 and its peer still needs 7000.
 	mem := map[string]any{"source": "proc-meminfo", "available_mb": 20096}
 	e.hostMemory = func() map[string]any { return mem }
-	if err := e.checkReplicaLocked(target); err != nil {
+	if err := e.checkAdditionalLoadLocked(target); err != nil {
 		t.Fatal(err)
 	}
 	mem["available_mb"] = 20095
-	if _, ok := e.checkReplicaLocked(target).(hostPressure); !ok {
+	if _, ok := e.checkAdditionalLoadLocked(target).(hostPressure); !ok {
 		t.Fatal("ignored pending replica")
 	}
 	delete(e.lanes, "m")
 	mem["available_mb"] = 0
-	if err := e.checkReplicaLocked(target); err != nil {
+	if err := e.checkAdditionalLoadLocked(target); err != nil {
 		t.Fatal("applied replica guard without a resident", err)
 	}
 	e.lanes["peer"].process = &exec.Cmd{}
-	if _, ok := e.checkReplicaLocked(target).(hostPressure); !ok {
+	if _, ok := e.checkAdditionalLoadLocked(target).(hostPressure); !ok {
 		t.Fatal("launched a concurrent replica without headroom")
+	}
+	e.lanes["peer"] = &managedLane{config: lane.Config{Model: "other"}, state: "loaded", sleeping: "sleeping"}
+	mem["available_mb"] = 80000 + hostMarginMB - 1
+	if _, ok := e.checkAdditionalLoadLocked(target).(hostPressure); !ok {
+		t.Fatal("ignored a different model's offload before launch")
 	}
 }
 

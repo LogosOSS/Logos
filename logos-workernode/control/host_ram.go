@@ -41,7 +41,7 @@ func (e *laneEngine) loadHostMBLocked(l *managedLane) (float64, bool) {
 	resident := false
 	var awake, beforeSleep float64
 	for _, other := range e.lanes {
-		if other == l || other.config.Model != name || other.exitCode != nil {
+		if other == l || other.exitCode != nil {
 			continue
 		}
 		// A parallel launch can already be consuming RAM before readiness.
@@ -50,7 +50,7 @@ func (e *laneEngine) loadHostMBLocked(l *managedLane) (float64, bool) {
 			continue
 		}
 		resident = true
-		if other.sleeping == "sleeping" {
+		if other.config.Model != name || other.sleeping == "sleeping" {
 			continue
 		}
 		obs := other.observation
@@ -78,7 +78,8 @@ func (e *laneEngine) startingHostMBLocked(except *managedLane) float64 {
 	return pending
 }
 
-func (e *laneEngine) checkReplicaLocked(l *managedLane) error {
+// A sleep on any GPU can spend memory promised to a different model.
+func (e *laneEngine) checkAdditionalLoadLocked(l *managedLane) error {
 	mb, resident := e.loadHostMBLocked(l)
 	if !resident {
 		return nil

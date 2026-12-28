@@ -264,6 +264,9 @@ func (d *drainStep) dispatch(ctx context.Context, o Operations, s *session, hold
 		// A worker can detect pressure after waiting for idle. This specific
 		// refusal guarantees that it never sent the engine a sleep request.
 		if err == nil && !result.Success && result.Reason == hostRAMPressure {
+			// Status may still show this sleep draining. Wait for the
+			// refusal's revision before rechecking the lane for unload.
+			r.awaitLaneStatus(ctx, s, d.id, result)
 			d.reason = escalatedSleepReason
 		} else if !errors.Is(err, errColdSuperseded) || d.reason == "" {
 			return result, err

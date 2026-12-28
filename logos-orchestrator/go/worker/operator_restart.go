@@ -120,7 +120,7 @@ func (o Operations) runRestart(s *session, lane string, idleBudget time.Duration
 	}
 	if reply.ID != "" {
 		result <- outcome
-		r.awaitLaneStatus(s, lane, reply)
+		r.awaitLaneStatus(s.life, s, lane, reply)
 	}
 	r.mu.Lock()
 	delete(s.residency.restarting, lane)
@@ -170,8 +170,8 @@ func (o Operations) dispatchRestart(s *session, lane string) (Frame, restartResu
 }
 
 // A status sampled before a lifecycle change can arrive after its reply.
-func (r *Registry) awaitLaneStatus(s *session, lane string, reply Frame) {
-	ctx, cancel := context.WithTimeout(s.life, 30*time.Second)
+func (r *Registry) awaitLaneStatus(parent context.Context, s *session, lane string, reply Frame) {
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	for {
 		r.mu.Lock()
@@ -188,6 +188,8 @@ func (r *Registry) awaitLaneStatus(s *session, lane string, reply Frame) {
 		}
 		select {
 		case <-ctx.Done():
+			return
+		case <-s.life.Done():
 			return
 		case <-changed:
 		}

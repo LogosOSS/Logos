@@ -277,7 +277,7 @@ func (e *laneEngine) spawn(ctx context.Context, c laneStart, static bool, budget
 	e.mu.Lock()
 	// A sleep may have moved weights to RAM while the cache was prepared.
 	if err = e.waitForSleepLocked(ctx); err == nil {
-		err = e.checkReplicaLocked(l)
+		err = e.checkAdditionalLoadLocked(l)
 	}
 	// A pending launch may outlive its approval while preparing the cache.
 	if err == nil {

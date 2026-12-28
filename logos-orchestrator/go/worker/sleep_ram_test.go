@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -97,12 +98,55 @@ func TestDrainUnloadsAfterWorkerDeclinesBeforeOffload(t *testing.T) {
 		p := newDrainProbe(t)
 		p.start()
 		cmd := p.command("sleep_lane")
-		if err := p.r.receive(p.s, Frame{Type: "command_result", ID: cmd.ID, Reason: hostRAMPressure, Error: "not enough host RAM"}); err != nil {
+		p.lane()["transition"] = "draining"
+		p.data["lifecycle_revision"] = 4
+		p.report()
+		if err := p.r.receive(p.s, Frame{Type: "command_result", ID: cmd.ID, Reason: hostRAMPressure, Error: "not enough host RAM", LifecycleRevision: new(int64(5))}); err != nil {
 			t.Fatal(err)
 		}
+		synctest.Wait()
+		if !p.blocked() || len(p.store.events) > 0 {
+			t.Fatal("drain did not wait for the worker to finish refusing sleep")
+		}
+		delete(p.lane(), "transition")
+		p.data["lifecycle_revision"] = 5
+		p.report()
 		p.ack(p.command("delete_lane"))
 		p.data["lanes"] = []any{}
 		p.report()
 		p.check(200, "unloaded", "headroom")
+	})
+}
+
+func TestAdminSleepKeepsReservationAfterCallerCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newDrainProbe(t)
+		p.report()
+		ctx, cancel := context.WithCancel(p.ctx)
+		defer cancel()
+		call := operatorRequest(ctx, Operations{Registry: p.r, Store: p.store, Secret: "ops"})
+		go func() { p.done <- call("lanes/sleep", `{"provider_id":7,"lane_id":"main"}`) }()
+		cmd := p.command("sleep_lane")
+		cancel()
+		synctest.Wait()
+		if len(p.done) == 0 || !p.blocked() {
+			t.Fatal("the caller should return while the worker still holds the lane")
+		}
+		if err := p.r.receive(p.s, Frame{Type: "command_result", ID: cmd.ID, Success: true, LifecycleRevision: new(int64(9))}); err != nil {
+			t.Fatal(err)
+		}
+		p.data["lifecycle_revision"] = 8
+		p.report()
+		synctest.Wait()
+		if !p.blocked() {
+			t.Fatal("released the reservation on a stale status")
+		}
+		p.lane()["sleep_state"] = "sleeping"
+		p.data["lifecycle_revision"] = 9
+		p.report()
+		synctest.Wait()
+		if p.blocked() {
+			t.Fatal("did not release the reservation on the confirmed sleep")
+		}
 	})
 }
