@@ -20,7 +20,7 @@ export interface SettingsDraft {
   engine: Record<string, string>;
 }
 
-export type EngineGroup = 'engine' | 'diagnostics' | 'media';
+export type EngineGroup = 'engine' | 'diagnostics' | 'media' | 'metal';
 
 interface EngineBase {
   key: string;
@@ -33,6 +33,7 @@ interface EngineBase {
 export type EngineField = EngineBase &
   (
     | { kind: 'flag'; on: boolean }
+    | { kind: 'fraction' }
     | { kind: 'int'; min: number; max: number }
     | { kind: 'choice'; options: readonly string[] }
     | { kind: 'subsystems' }
@@ -50,6 +51,9 @@ export const ENGINE_FIELDS = [
   { key: 'flashinfer_loglevel', group: 'diagnostics', kind: 'int', min: 0, max: 10, label: 'FlashInfer log level', hint: '0 is off. Use 1, 3, 5 or 10 for more detail. Applies to the next lane start.' },
   { key: 'nccl_debug', group: 'diagnostics', kind: 'choice', options: ['', 'VERSION', 'WARN', 'INFO', 'TRACE'], label: 'NCCL log level', hint: 'Debug output of the GPU communication. Empty is off. Applies to the next lane start.' },
   { key: 'nccl_debug_subsys', group: 'diagnostics', kind: 'subsystems', label: 'NCCL subsystems', hint: 'A comma-separated list of INIT, COLL, P2P, SHM, NET, GRAPH, TUNING, ENV and ALLOC.' },
+  { key: 'memory_fraction', group: 'metal', kind: 'fraction', remeasures: true, label: 'Memory share', hint: 'The share of the Metal working set that a lane may use, above 0 and up to 1. Empty lets vllm-metal choose. A change makes Logos measure every model of the node again. Applies to the next lane start.' },
+  { key: 'use_paged_attention', group: 'metal', kind: 'flag', on: true, remeasures: true, label: 'Paged attention', hint: 'The paged KV cache path of vllm-metal. Models with mixed attention layers need it. A change makes Logos measure every model of the node again. Applies to the next lane start.' },
+  { key: 'multimodal_mode', group: 'metal', kind: 'choice', options: ['', 'auto', 'text-only-compat', 'multimodal-native'], remeasures: true, label: 'Multimodal mode', hint: 'How vllm-metal treats models that advertise image input. Empty leaves the plugin default. A change makes Logos measure every model of the node again. Applies to the next lane start.' },
   { key: 'allowed_media_domains', group: 'media', kind: 'domains', label: 'Allowed media hosts', hint: 'One host name in each line. Requests can load images from these hosts. Empty allows embedded media only. Applies after the next worker start.' },
 ] as const satisfies readonly EngineField[];
 
@@ -157,6 +161,10 @@ function engineProblem(field: EngineField, text: string): string | null {
     const ok = /^\d+$/.test(text) && Number(text) >= field.min && Number(text) <= field.max;
     return ok ? null : `Use a whole number from ${field.min} to ${field.max}.`;
   }
+  if (field.kind === 'fraction') {
+    const n = Number(text);
+    return Number.isFinite(n) && n > 0 && n <= 1 && /^(\d+\.?\d*|\.\d+)$/.test(text) ? null : 'Use a number above 0 and up to 1.';
+  }
   if (field.kind === 'subsystems') {
     const names = text.split(',').map((name) => name.trim().toUpperCase());
     return names.every((name) => NCCL_SUBSYSTEMS.includes(name)) ? null : `Use ${NCCL_SUBSYSTEMS.join(', ')}.`;
@@ -205,7 +213,7 @@ export function toSettings(draft: SettingsDraft): NodeSettingsValues {
       continue;
     }
     out[field.key] =
-      field.kind === 'flag' ? text === 'true' : field.kind === 'int' ? Number(text) : field.kind === 'domains' ? lines(text) : text;
+      field.kind === 'flag' ? text === 'true' : field.kind === 'int' || field.kind === 'fraction' ? Number(text) : field.kind === 'domains' ? lines(text) : text;
   }
   return settings;
 }

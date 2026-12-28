@@ -305,6 +305,28 @@ describe('NodeSettingsPage', () => {
     expect(page().remeasuring()).toBe(false);
   });
 
+  it('shows the Metal settings only for a Metal worker', async () => {
+    const heading = (root: HTMLElement): boolean => !!root.querySelector('#engine-metal');
+    expect(heading(await create())).toBe(false);
+    expect(page().deviceMode()).toBeNull();
+
+    TestBed.resetTestingModule();
+    service['getNodeInsights'].mockResolvedValue({
+      provider_id: 4,
+      worker: { online: true, calibrating: false, supports_actions: {}, config_revision: 1, device_mode: 'metal' },
+      gpus: [],
+      models: [],
+    });
+    const root = await create();
+
+    expect(heading(root)).toBe(true);
+    expect(root.querySelector('#memory_fraction')).not.toBeNull();
+    page().setEngine('memory_fraction', '0.8');
+    fixture.detectChanges();
+    expect(page().changes()).toEqual(['Memory share: default → 0.8']);
+    expect(page().remeasuring()).toBe(true);
+  });
+
   it('offers a reload after a conflict', async () => {
     const root = await create();
     page().setPoll('9');

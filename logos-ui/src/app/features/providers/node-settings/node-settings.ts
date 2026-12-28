@@ -48,6 +48,7 @@ export class NodeSettingsPage implements OnInit {
     { id: 'engine', title: 'Engine behaviour', sub: 'How lanes on this node start and load their models.', rows: ENGINE_FIELDS.filter((f) => f.group === 'engine') },
     { id: 'diagnostics', title: 'Diagnostics', sub: 'Extra log output of the lanes. Use it to find a problem.', rows: ENGINE_FIELDS.filter((f) => f.group === 'diagnostics') },
     { id: 'media', title: 'Media', sub: 'Where requests may load media from.', rows: ENGINE_FIELDS.filter((f) => f.group === 'media') },
+    { id: 'metal', title: 'Apple Silicon (Metal)', sub: 'Settings of vllm-metal. Only a Metal worker uses them.', rows: ENGINE_FIELDS.filter((f) => f.group === 'metal') },
   ];
   readonly providerId = signal<number | null>(null);
   readonly providerName = signal('');
@@ -56,6 +57,8 @@ export class NodeSettingsPage implements OnInit {
   readonly stored = signal<NodeSettings | null>(null);
   readonly gpus = signal<NodeGpuInsight[]>([]);
   readonly workerOnline = signal(false);
+  /** The platform the worker reports while it is online; the Metal settings show for a Metal worker only. */
+  readonly deviceMode = signal<string | null>(null);
   readonly draft = signal<SettingsDraft | null>(null);
   readonly saving = signal(false);
   readonly failure = signal<SaveFailure | null>(null);
@@ -102,6 +105,7 @@ export class NodeSettingsPage implements OnInit {
     }
     this.loading.set(true);
     this.error.set(null);
+    this.deviceMode.set(null);
     try {
       const [settings, insights, providers] = await Promise.all([
         this.service.getNodeSettings(id),
@@ -114,6 +118,7 @@ export class NodeSettingsPage implements OnInit {
       this.stored.set(settings);
       this.gpus.set(insights.gpus);
       this.workerOnline.set(insights.worker.online);
+      this.deviceMode.set(insights.worker.device_mode ?? null);
       this.providerName.set(providers.find((p) => p.id === id)?.name ?? `Node ${id}`);
       this.draft.set(initialDraft(settings.settings));
     } catch (e) {

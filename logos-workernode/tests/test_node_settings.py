@@ -113,6 +113,18 @@ def test_the_yaml_settings_are_taken_as_written(tmp_path):
         ("allowed_media_domains", ["*.example.com"], False),
         ("allowed_media_domains", "media.example.com", False),
         ("allowed_media_domains", [1], False),
+        ("memory_fraction", 0.8, True),
+        ("memory_fraction", 1, True),
+        ("memory_fraction", 0, False),
+        ("memory_fraction", 1.1, False),
+        ("memory_fraction", True, False),
+        ("memory_fraction", "0.8", False),
+        ("use_paged_attention", False, True),
+        ("use_paged_attention", 1, False),
+        ("multimodal_mode", "auto", True),
+        ("multimodal_mode", "multimodal-native", True),
+        ("multimodal_mode", "", False),
+        ("multimodal_mode", ["auto"], False),
         ("metrics_path", "/x", False),
         ("colour", "red", False),
     ],
@@ -190,6 +202,23 @@ def test_the_engine_settings_apply_normalized_and_return_to_the_yaml_values():
 
     apply_node_settings(cfg, {}, 3)
     assert vllm == start
+
+
+def test_the_metal_settings_apply_to_the_metal_engine_and_return_to_unset():
+    cfg = _cfg()
+    metal = cfg.engines.metal
+    assert (metal.memory_fraction, metal.use_paged_attention, metal.multimodal_mode) == (None, None, "")
+
+    changed = apply_node_settings(cfg, {"memory_fraction": 0.8, "use_paged_attention": False, "multimodal_mode": "auto"}, 1)
+
+    assert sorted(changed) == ["memory_fraction", "multimodal_mode", "use_paged_attention"]
+    assert (metal.memory_fraction, metal.use_paged_attention, metal.multimodal_mode) == (0.8, False, "auto")
+    assert not {"memory_fraction", "use_paged_attention", "multimodal_mode"} & RESTART_KEYS
+
+    apply_node_settings(cfg, {}, 2)
+    assert (metal.memory_fraction, metal.use_paged_attention, metal.multimodal_mode) == (None, None, "")
+    raw = {"engines": {"metal": {"memory_fraction": 0.5, "vllm_binary": "/x", "env_overrides": {"A": "1"}}}}
+    assert settings_from_yaml(raw) == {"memory_fraction": 0.5}
 
 
 def test_the_yaml_reads_the_engine_settings_and_leaves_the_metrics_on_the_host():

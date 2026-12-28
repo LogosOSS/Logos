@@ -23,7 +23,8 @@ logger = logging.getLogger(__name__)
 
 SYNC_NODE_SETTINGS_ACTION = "sync_node_settings"
 # Node settings by key: (config section, kind, limits, needs a restart).
-# Kinds: "int" (lowest, highest), "bool", "nccl_level", "nccl_subsystems", "domains".
+# Kinds: "int" (lowest, highest), "bool", "fraction", "multimodal", "nccl_level",
+# "nccl_subsystems", "domains". The "metal" section exists on a Metal worker only.
 _SPEC: dict[str, tuple[str, str, Any, bool]] = {
     "gpu_poll_interval": ("worker", "int", (1, 300), True),
     "gpu_performance_score": ("worker", "int", (1, 10000), False),
@@ -43,6 +44,9 @@ _SPEC: dict[str, tuple[str, str, Any, bool]] = {
     "nccl_debug": ("vllm", "nccl_level", None, False),
     "nccl_debug_subsys": ("vllm", "nccl_subsystems", None, False),
     "allowed_media_domains": ("vllm", "domains", None, True),
+    "memory_fraction": ("metal", "fraction", None, False),
+    "use_paged_attention": ("metal", "bool", None, False),
+    "multimodal_mode": ("metal", "multimodal", None, False),
 }
 SETTING_KEYS = ("global_extra_args", "gpu_devices", *_SPEC)
 # Settings that only the next worker start puts into effect: the GPU collector, the
@@ -50,6 +54,7 @@ SETTING_KEYS = ("global_extra_args", "gpu_devices", *_SPEC)
 RESTART_KEYS = frozenset(key for key, spec in _SPEC.items() if spec[3])
 
 _GPU_POOL = re.compile(r"^(all|none|\d+(,\d+)*)$")
+_MULTIMODAL_MODES = frozenset({"auto", "text-only-compat", "multimodal-native"})
 _NCCL_LEVELS = frozenset({"", "VERSION", "WARN", "INFO", "TRACE"})
 _NCCL_SUBSYSTEMS = frozenset({"INIT", "COLL", "P2P", "SHM", "NET", "GRAPH", "TUNING", "ENV", "ALLOC"})
 _HOST_LABEL = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
@@ -77,7 +82,8 @@ def settings_from_yaml(raw: dict[str, Any]) -> dict[str, Any]:
     logos = raw.get("logos") if isinstance(raw.get("logos"), dict) else {}
     if "gpu_devices" in worker:
         settings["gpu_devices"] = worker["gpu_devices"]
-    sources = {"worker": worker, "logos": logos, "vllm": vllm}
+    metal = engines.get("metal") if isinstance(engines.get("metal"), dict) else {}
+    sources = {"worker": worker, "logos": logos, "vllm": vllm, "metal": metal}
     for key, (section, _kind, _limits, _restart) in _SPEC.items():
         if key in sources[section]:
             settings[key] = sources[section][key]
@@ -116,6 +122,10 @@ def usable(key: str, value: Any) -> bool:
         return isinstance(value, bool)
     if kind == "int":
         return isinstance(value, int) and not isinstance(value, bool) and limits[0] <= value <= limits[1]
+    if kind == "fraction":
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= 1
+    if kind == "multimodal":
+        return isinstance(value, str) and value in _MULTIMODAL_MODES
     if not isinstance(value, (str, list)) or (kind == "domains") != isinstance(value, list):
         return False
     if kind == "nccl_level":
@@ -140,7 +150,7 @@ def apply_node_settings(cfg: AppConfig, settings: dict[str, Any], revision: int)
     changed = []
     for key in SETTING_KEYS:
         section = "vllm" if key == "global_extra_args" else _SPEC.get(key, ("worker",))[0]
-        target = {"worker": cfg.worker, "logos": cfg.logos, "vllm": cfg.engines.vllm}[section]
+        target = {"worker": cfg.worker, "logos": cfg.logos, "vllm": cfg.engines.vllm, "metal": cfg.engines.metal}[section]
         if key not in settings:
             if key in baseline:
                 original = baseline.pop(key)

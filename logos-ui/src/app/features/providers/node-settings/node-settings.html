@@ -190,6 +190,7 @@
       </section>
 
       @for (group of engineGroups; track group.id) {
+        @if (group.id !== 'metal' || deviceMode() === 'metal') {
         <section class="card" [attr.aria-labelledby]="'engine-' + group.id">
           <h2 [id]="'engine-' + group.id">{{ group.title }}</h2>
           <p class="sub">{{ group.sub }}</p>
@@ -220,7 +221,7 @@
                   @case ('choice') {
                     <select [id]="row.key" class="num" [value]="d.engine[row.key]" (change)="setEngine(row.key, $any($event.target).value)">
                       @for (option of row.options; track option) {
-                        <option [value]="option" [selected]="option === d.engine[row.key]">{{ option || 'Default (off)' }}</option>
+                        <option [value]="option" [selected]="option === d.engine[row.key]">{{ option || 'Default' }}</option>
                       }
                     </select>
                   }
@@ -259,6 +260,7 @@
             </div>
           }
         </section>
+        }
       }
 
       <section class="card" aria-labelledby="link-title">

@@ -221,6 +221,18 @@ func (p insightProfile) view() map[string]any {
 	}
 	return map[string]any{"status": status, "reason": reason, "calibrated_at": p.at, "stale": status == "outdated", "context_limit": v["max_context_length"], "results": results}
 }
+
+// deviceModeOf is the platform the worker reports: nvidia, metal, derived or none.
+func deviceModeOf(rt map[string]json.RawMessage) any {
+	var devices struct {
+		Mode string `json:"mode"`
+	}
+	if json.Unmarshal(rt["devices"], &devices) != nil || devices.Mode == "" {
+		return nil
+	}
+	return devices.Mode
+}
+
 func gpuInsights(rt map[string]json.RawMessage) []map[string]any {
 	var devices struct {
 		Devices []map[string]any `json:"devices"`
@@ -388,5 +400,5 @@ func (o Operations) nodeInsights(w http.ResponseWriter, q *http.Request) {
 		}
 		models = append(models, out)
 	}
-	writeJSON(w, 200, map[string]any{"provider_id": id, "worker": map[string]any{"online": online, "supports_actions": supports, "config_revision": cfg.Revision}, "gpus": gpuInsights(rt), "models": models})
+	writeJSON(w, 200, map[string]any{"provider_id": id, "worker": map[string]any{"online": online, "supports_actions": supports, "config_revision": cfg.Revision, "device_mode": deviceModeOf(rt)}, "gpus": gpuInsights(rt), "models": models})
 }

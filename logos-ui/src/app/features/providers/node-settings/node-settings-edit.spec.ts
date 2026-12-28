@@ -122,7 +122,21 @@ describe('the engine-wide settings of a node', () => {
     expect(draftErrors(draft({ allowed_media_domains: Array(201).fill('a.example.com').join('\n') }))['allowed_media_domains']).toBeDefined();
   });
 
-  it('measure the node again only when sleep mode or peer-to-peer change', () => {
+  it('read and check the Metal settings', () => {
+    const metal = { memory_fraction: 0.8, use_paged_attention: false, multimodal_mode: 'auto' };
+
+    expect(toSettings(initialDraft(metal))).toEqual(metal);
+    for (const ok of ['0.5', '1', '.5', '0.05']) {
+      expect(draftErrors(draft({ memory_fraction: ok }))).toEqual({});
+    }
+    for (const bad of ['0', '1.1', '-0.2', 'x', '1e-1', '0.5.5']) {
+      expect(draftErrors(draft({ memory_fraction: bad }))['memory_fraction']).toBeDefined();
+    }
+    expect(remeasures({}, { use_paged_attention: true })).toBe(true);
+    expect(remeasures({ multimodal_mode: 'auto' }, {})).toBe(true);
+  });
+
+  it('measure the node again only when a setting of the calibration key changes', () => {
     expect(remeasures({}, { nccl_p2p_available: true })).toBe(true);
     expect(remeasures({ disable_sleep_mode: true }, {})).toBe(true);
     expect(remeasures({}, { flashinfer_loglevel: 3, nccl_debug: 'WARN', allowed_media_domains: ['a.example.com'] })).toBe(false);

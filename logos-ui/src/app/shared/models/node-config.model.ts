@@ -147,6 +147,8 @@ export interface NodeInsights {
     calibrating: boolean;
     supports_actions: Record<string, boolean>;
     config_revision: number;
+    /** The platform the worker reports while it is online: nvidia, metal, derived or none. */
+    device_mode?: string | null;
   };
   gpus: NodeGpuInsight[];
   models: NodeModelInsight[];
@@ -174,6 +176,9 @@ export interface NodeSettingsValues {
   sharded_checkpoint_convert_on_spawn?: boolean;
   sharded_checkpoint_min_tensor_parallel_size?: number;
   sharded_checkpoint_max_file_size_bytes?: number;
+  memory_fraction?: number;
+  use_paged_attention?: boolean;
+  multimodal_mode?: string;
 }
 
 export interface NodeSettings {

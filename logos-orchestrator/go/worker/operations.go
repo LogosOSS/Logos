@@ -80,6 +80,21 @@ func (o Operations) opSession(id int64) (*session, bool) {
 	s, err := o.Registry.active(id)
 	return s, err == nil
 }
+
+// deviceMode is the platform the connected worker reports, empty if it is offline.
+func (o Operations) deviceMode(s *session) string {
+	if s == nil {
+		return ""
+	}
+	o.Registry.mu.Lock()
+	defer o.Registry.mu.Unlock()
+	var devices struct {
+		Mode string `json:"mode"`
+	}
+	_ = json.Unmarshal(s.Runtime["devices"], &devices)
+	return devices.Mode
+}
+
 func (o Operations) supports(s *session, action string) bool {
 	o.Registry.mu.Lock()
 	defer o.Registry.mu.Unlock()
@@ -236,6 +251,18 @@ func (o Operations) saveNodeSettings(w http.ResponseWriter, ctx context.Context,
 		}
 		writeJSON(w, 400, map[string]any{"error": strings.Join(problems, "; "), "errors": items})
 		return
+	}
+	if mode := o.deviceMode(s); mode != "" && mode != "metal" {
+		var wrong []string
+		for _, k := range metalSettings {
+			if _, set := changed[k]; set {
+				wrong = append(wrong, k+": only a Metal worker uses this setting")
+			}
+		}
+		if len(wrong) > 0 {
+			writeJSON(w, 400, map[string]any{"error": strings.Join(wrong, "; ")})
+			return
+		}
 	}
 	rev, saved, err := o.Store.ReplaceSettings(ctx, id, *in.Revision, in.User, in.Settings)
 	if err != nil {

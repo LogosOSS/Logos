@@ -118,10 +118,15 @@ var (
 	mediaLabel     = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 )
 
+// metalSettings only a Metal worker can use.
+var metalSettings = []string{"memory_fraction", "use_paged_attention", "multimodal_mode"}
+
+var multimodalModes = []string{"auto", "text-only-compat", "multimodal-native"}
+
 // knownSetting reports whether a node setting key exists at all.
 func knownSetting(k string) bool {
 	_, whole := wholeSettings[k]
-	return whole || slices.Contains(flagSettings, k) || slices.Contains([]string{"global_extra_args", "gpu_devices", "nccl_debug", "nccl_debug_subsys", "allowed_media_domains"}, k)
+	return whole || slices.Contains(flagSettings, k) || slices.Contains(metalSettings, k) || slices.Contains([]string{"global_extra_args", "gpu_devices", "nccl_debug", "nccl_debug_subsys", "allowed_media_domains"}, k)
 }
 
 func mediaDomainsProblem(raw json.RawMessage) string {
@@ -161,6 +166,20 @@ func settingProblems(values map[string]json.RawMessage) []string {
 			}
 		case "allowed_media_domains":
 			reason = mediaDomainsProblem(raw)
+		case "memory_fraction":
+			var fraction float64
+			if json.Unmarshal(raw, &fraction) != nil || fraction <= 0 || fraction > 1 {
+				reason = "a number above 0 and up to 1"
+			}
+		case "use_paged_attention":
+			if string(raw) != "true" && string(raw) != "false" {
+				reason = "must be true or false"
+			}
+		case "multimodal_mode":
+			var mode string
+			if json.Unmarshal(raw, &mode) != nil || !slices.Contains(multimodalModes, mode) {
+				reason = "use " + strings.Join(multimodalModes, ", ")
+			}
 		default:
 			if slices.Contains(flagSettings, k) {
 				if string(raw) != "true" && string(raw) != "false" {

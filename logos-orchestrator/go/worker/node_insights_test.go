@@ -132,3 +132,15 @@ func TestOperatorLoadAdmitsOneRequestAndReportsConfirmedResult(t *testing.T) {
 	}
 	t.Fatal(status())
 }
+
+func TestInsightsReportThePlatformOfTheWorker(t *testing.T) {
+	for devices, want := range map[string]any{`{"mode":"metal"}`: "metal", `{"mode":"nvidia","devices":[]}`: "nvidia", `{}`: nil, ``: nil, `{"mode":""}`: nil} {
+		rt := map[string]json.RawMessage{}
+		if devices != "" {
+			rt["devices"] = json.RawMessage(devices)
+		}
+		if got := deviceModeOf(rt); got != want {
+			t.Fatal(devices, got, want)
+		}
+	}
+}

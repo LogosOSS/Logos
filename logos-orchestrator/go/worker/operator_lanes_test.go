@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -444,5 +445,36 @@ func TestWorkerValidationPrecedesConfigurationSync(t *testing.T) {
 	}
 	if w = <-done; w.Code != 200 || !strings.Contains(w.Body.String(), `"applied":true`) || !strings.Contains(w.Body.String(), `"restart_needed":["gpu_poll_interval"]`) {
 		t.Fatal(w.Code, w.Body)
+	}
+}
+
+func TestMetalSettingsAreRefusedForAConnectedCUDAWorker(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	ctx, peer := coldPeer(t, r)
+	announceResident(t, ctx, peer, r)
+	call := operatorRequest(ctx, Operations{Registry: r, Store: &laneOpsFixture{}, Secret: "ops"})
+	r.mu.Lock()
+	r.sessions[7].Runtime["devices"] = json.RawMessage(`{"mode":"nvidia"}`)
+	r.mu.Unlock()
+	w := call("node_settings/replace", `{"provider_id":7,"settings":{"memory_fraction":0.8},"expected_revision":0}`)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "only a Metal worker") {
+		t.Fatal(w.Code, w.Body)
+	}
+	if w = call("node_settings/replace", `{"provider_id":7,"settings":{"memory_fraction":1.5},"expected_revision":0}`); w.Code != 400 || !strings.Contains(w.Body.String(), "above 0") {
+		t.Fatal("an invalid value is refused first", w.Code, w.Body)
+	}
+}
+
+func TestMetalSettingValuesAreChecked(t *testing.T) {
+	for key, cases := range map[string]map[string]bool{
+		"memory_fraction":     {"0.5": false, "1": false, "0": true, "1.01": true, `"0.5"`: true},
+		"use_paged_attention": {"true": false, "false": false, `"yes"`: true},
+		"multimodal_mode":     {`"auto"`: false, `"text-only-compat"`: false, `"multimodal-native"`: false, `""`: true, `"x"`: true, "1": true},
+	} {
+		for raw, bad := range cases {
+			if problems := settingProblems(map[string]json.RawMessage{key: json.RawMessage(raw)}); (len(problems) > 0) != bad {
+				t.Fatal(key, raw, problems)
+			}
+		}
 	}
 }
