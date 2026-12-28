@@ -63,13 +63,29 @@
   font-size: var(--font-size-xs);
   font-weight: var(--font-weight-bold);
 
+  // Looks like a button, not a label: a visible edge, a search icon and a lift on hover.
   &--link {
-    border: 0;
+    gap: 6px;
+    height: 24px;
+    padding: 0 10px;
+    border: 1px solid rgb(var(--color-text-accent) / var(--opacity-strong));
+    border-radius: 12px;
     cursor: pointer;
-    transition: background 0.15s;
+    font-family: inherit;
+    transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+
+    .pi {
+      font-size: var(--font-size-xs);
+    }
 
     &:hover {
       background: rgb(var(--color-primary-400) / var(--opacity-border));
+      border-color: rgb(var(--color-text-accent));
+      box-shadow: 0 2px 6px rgb(var(--color-text-accent) / var(--opacity-soft));
+    }
+
+    &:active {
+      box-shadow: none;
     }
 
     &:focus-visible {

@@ -101,6 +101,7 @@
       Workflows
       @if (pendingRecs().length > 0) {
         <button type="button" class="section-count section-count--link" title="Find the pending calls" (click)="openPendingNav()">
+          <i class="pi pi-search" aria-hidden="true"></i>
           {{ pendingRecs().length }} pending
         </button>
         @if (pendingNavOpen()) {
