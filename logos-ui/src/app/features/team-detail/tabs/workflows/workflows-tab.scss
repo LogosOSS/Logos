@@ -433,7 +433,7 @@
 
   // Nobody has decided this call yet: a soft yellow row with an edge.
   &--pending {
-    background: rgb(var(--color-warning) / 0.1);
+    background: rgb(var(--color-warning) / var(--opacity-soft));
     box-shadow: inset 3px 0 0 rgb(var(--color-warning));
   }
 }
@@ -558,7 +558,7 @@
   height: 24px;
   border-radius: 50%;
   background: rgb(var(--color-text-accent));
-  color: #fff;
+  color: rgb(var(--color-white));
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-bold, 700);
   line-height: 1;
@@ -570,11 +570,11 @@
   transition: background 0.12s;
 
   &.step-hover {
-    background: rgb(var(--color-text-accent) / 0.07);
+    background: rgb(var(--color-text-accent) / var(--opacity-faint));
     box-shadow: inset 3px 0 0 rgb(var(--color-text-accent));
 
     .step-num {
-      box-shadow: 0 0 0 4px rgb(var(--color-text-accent) / 0.18);
+      box-shadow: 0 0 0 4px rgb(var(--color-text-accent) / var(--opacity-soft));
     }
   }
 }
@@ -592,14 +592,14 @@
 
   .step-badge circle {
     fill: rgb(var(--color-text-accent)) !important;
-    stroke: #fff !important;
+    stroke: rgb(var(--color-white)) !important;
     stroke-width: 2px !important;
     filter: none !important;
     transition: stroke-width 0.12s;
   }
 
   .step-badge text {
-    fill: #fff !important;
+    fill: rgb(var(--color-white)) !important;
     stroke: none !important;
     font-family: var(--font-family-base) !important;
     font-size: var(--font-size-sm) !important;
@@ -619,7 +619,7 @@
   }
 
   g.node {
-    filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.08));
+    filter: drop-shadow(0 1px 2px rgb(var(--shadow-color) / var(--opacity-faint)));
     transition: filter 0.15s;
   }
 
@@ -627,14 +627,14 @@
     cursor: default;
 
     &.step-hover {
-      filter: drop-shadow(0 4px 12px rgb(var(--color-text-accent) / 0.35));
+      filter: drop-shadow(0 4px 12px rgb(var(--color-text-accent) / var(--opacity-strong)));
 
       // An accent tint and a solid accent edge: clearly different from the resting lavender, text stays readable.
       rect,
       polygon,
       path,
       ellipse {
-        fill: rgb(var(--color-text-accent) / 0.28) !important;
+        fill: rgb(var(--color-text-accent) / var(--opacity-border)) !important;
         stroke: rgb(var(--color-text-accent)) !important;
         stroke-width: 2px !important;
       }
