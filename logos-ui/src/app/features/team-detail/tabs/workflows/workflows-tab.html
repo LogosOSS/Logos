@@ -164,7 +164,8 @@
     <app-error-message variant="banner" [message]="actionError()" />
   }
 
-  @if (loading() && !data()) {
+  <!-- Nothing to keep on screen yet (first load, or a refresh of an empty list): show the placeholders, not "No workflows". -->
+  @if (loading() && (!data() || data()!.repositories.length === 0)) {
     <div class="workflow-skeleton" role="status" aria-label="Loading workflows">
       @for (card of [1, 2]; track card) {
         <div class="workflow-skeleton__card">
