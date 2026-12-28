@@ -825,9 +825,11 @@ SELECT a.id,
        $mm$flowchart TD
   A[Session succeeds] --> B{no_push?}
   B -->|yes| C[Skip remote push]
-  C --> D[Write analysis.json]
-  D --> E[Ingest recommendations (pending review)]
-  B -->|no| F[Finalize + open PR]$mm$,
+  B -->|no| F[Finalize + open PR]
+  C --> D[Agent helper work]
+  F --> D
+  D --> E[Team detail load]
+  E --> G[Seed documentation]$mm$,
        0
 FROM ai_workflow_analyses a
 WHERE a.commit_sha = 'abc123docsrolescreenshots'
@@ -917,15 +919,15 @@ UPDATE ai_llm_call_recommendations cur
 -- One step per LLM call of the current analysis, linked to its recommendation. The step of the
 -- carried-over review keeps the confirmed SLO, so the Workflows tab shows one confirmed step (its
 -- tag resolves requests to a queue tier) and two pending ones. The steps go away with their workflow.
-INSERT INTO ai_workflow_steps (workflow_id, team_id, name, sort_order, tag, recommended_slo)
-SELECT w.id, a.team_id, s.name, s.sort_order, s.tag, s.slo
+INSERT INTO ai_workflow_steps (workflow_id, team_id, name, sort_order, tag, recommended_slo, node_id)
+SELECT w.id, a.team_id, s.name, s.sort_order, s.tag, s.slo, s.node_id
 FROM ai_workflow_analyses a
 JOIN ai_workflows w ON w.analysis_id = a.id
 JOIN (VALUES
-    ('Agent helper work', 0, 'docs-agent-helper-work', 'ux-high-prio'),
-    ('Team detail load', 1, 'docs-team-detail-load', 'ux-critical'),
-    ('Seed documentation', 2, 'docs-seed-documentation', 'ux-background')
-) AS s(name, sort_order, tag, slo) ON true
+    ('Agent helper work', 0, 'docs-agent-helper-work', 'ux-high-prio', 'D'),
+    ('Team detail load', 1, 'docs-team-detail-load', 'ux-critical', 'E'),
+    ('Seed documentation', 2, 'docs-seed-documentation', 'ux-background', 'G')
+) AS s(name, sort_order, tag, slo, node_id) ON true
 WHERE a.commit_sha = 'abc123docsrolescreenshots'
   AND NOT EXISTS (
       SELECT 1 FROM ai_workflow_steps x WHERE x.workflow_id = w.id AND x.name = s.name

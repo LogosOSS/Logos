@@ -54,10 +54,11 @@ Logos Admins see all the tabs that follow. Other members see only
 ### Overview
 
 This tab shows the number of members, the active keys, the permitted models
-and the monthly cloud costs of the members. **Monthly Member Budget** shows the
+and the privacy of the team. **Privacy** shows where the requests of the team can run.
+The tab also shows the monthly cloud costs of the members. **Monthly Member Budget** shows the
 shared limit. **Key Budget / Month** shows the default for keys without an individual limit.
 
-In this example, the team reduced the shared limit to $0 after members spent $0.40.
+In this example, the team reduced the shared limit to $0 after members spent $0.48.
 **Unlimited** applies only to the default for each key. The shared limit still blocks
 cloud requests from personal keys, except for providers with a separate budget.
 
@@ -254,24 +255,25 @@ hosts, and **Comments during sessions: Allowed** if the agent can comment.
 ### Workflows
 
 This tab shows the latest AI-workflow analyses for the linked repositories of
-the team. It shows Mermaid diagrams of the flows that the analysis found. It
-also shows recommendations for each call: the **SLO** and the **objective
-priority** (the order of latency, quality and price). Owners and Logos Admins
+the team. It shows Mermaid diagrams of the flows that the analysis found, and
+the LLM calls of each flow. Owners and Logos Admins
 can **edit** the Mermaid diagram of a workflow. Later analyses keep that edit.
 If the agent draws a different diagram, the tab shows an **Agent update** next
 to the edit. Then you can select **Accept** for the proposal or **Keep mine**.
+
+Each step has a number. The same number is on the diagram node of the step
+and on the call in the list. Move the pointer over a node to mark its call,
+or over a call to mark its node. The **pending** chip above the list opens a
+find bar. Use the arrows, **Enter** and **Shift+Enter** to go from one
+undecided call to the next. Press **Escape** to close the bar.
+
 Each call has one **SLO** field. It shows the SLO that runs. A call that
 nobody has decided yet is marked yellow and shows `ux-background – default`.
 The agent's suggestion is marked in the list as `– suggested`, and the link
 **Use suggested SLO** takes it. Picking an SLO saves it at once: the suggested
 one is an accept, any other one an override. A reviewed call can be changed in
-the same way.
-
-The **Application key** picker above the recommendations applies to every
-change on the tab. The default is the key of the team with the
-highest priority (usually the production key). Logos stores the key with the
-review. The key does not change the queue order: the confirmed SLO of the step
-decides the tier.
+the same way. The SLO of a step decides the queue tier, but the environment
+type of the key does not change it.
 
 A workflow has many **steps**, and every LLM call of a workflow is its own
 step. The analysis agent names the step of every LLM call (a second call with
