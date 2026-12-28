@@ -9,10 +9,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
-	"logos.local/worker/device"
 	"logos.local/worker/lane"
 )
 
@@ -50,7 +48,29 @@ func snapshotArgTargets(args []string, snapshot string) (missing []string) {
 }
 
 func expandModelPath(ctx context.Context, c lane.Config, command *lane.Launch) error {
-	if !slices.ContainsFunc(command.Args, func(s string) bool { return strings.Contains(s, "{model_path}") }) {
+	source := parseModelSource(command.Args)
+	placeholders := slices.ContainsFunc(command.Args, func(s string) bool { return strings.Contains(s, "{model_path}") })
+	if source.subfolder != "" || source.invalidSubfolder {
+		if err := source.validate(); err != nil {
+			return err
+		}
+		command.Args = withoutSubfolder(command.Args)
+		// A converted checkpoint already has a local path and served name.
+		converted := command.Args[2] != c.Model
+		if converted && !placeholders {
+			return nil
+		}
+		folder, err := ensureSubfolder(ctx, c.Model, source, command.Env)
+		if err != nil {
+			return err
+		}
+		if !converted {
+			command.Args[2] = folder
+			command.Args = slices.Insert(command.Args, 3, "--served-model-name", c.Model)
+		}
+		return substituteModelPath(command, folder)
+	}
+	if !placeholders {
 		return nil
 	}
 	snap := ""
@@ -60,25 +80,14 @@ func expandModelPath(ctx context.Context, c lane.Config, command *lane.Launch) e
 		if _, err := modelHubPath(c.Model); err != nil {
 			return err
 		}
-		rev := cmp.Or(parseModelSource(command.Args).revision, "main")
-		if !filepath.IsLocal(rev) || filepath.Clean(rev) != rev || rev == "." {
+		rev := cmp.Or(source.revision, "main")
+		if !validRevision(rev) {
 			return errors.New("invalid snapshot revision")
 		}
 		hub := cmp.Or(command.Env["HF_HUB_CACHE"], filepath.Join(command.Env["HF_HOME"], "hub"))
-		dir := cacheModelDir(hub, c.Model)
-		hash := rev
-		if !objectHash.MatchString(hash) {
-			b, _ := os.ReadFile(filepath.Join(dir, "refs", rev))
-			hash = strings.TrimSpace(string(b))
-		}
-		if objectHash.MatchString(hash) {
-			snap = filepath.Join(dir, "snapshots", hash)
-			if st, err := os.Stat(snap); err != nil || !st.IsDir() {
-				snap = ""
-			}
-		}
+		snap = cachedRevision(hub, c.Model, rev)
 		if snap == "" || len(snapshotArgTargets(command.Args, snap)) > 0 {
-			if offline, _ := strconv.ParseBool(command.Env["HF_HUB_OFFLINE"]); offline {
+			if hubOffline(command.Env["HF_HUB_OFFLINE"]) {
 				return errors.New("required files are absent while the model hub is offline")
 			}
 			endpoint := cmp.Or(command.Env["HF_ENDPOINT"], "https://huggingface.co")
@@ -87,7 +96,7 @@ func expandModelPath(ctx context.Context, c lane.Config, command *lane.Launch) e
 			if err != nil {
 				return err
 			}
-			snap = filepath.Join(dir, "snapshots", inv.hash)
+			snap = filepath.Join(cacheModelDir(hub, c.Model), "snapshots", inv.hash)
 			// Existing partial snapshots need only the adapter files referenced by this launch.
 			if missing := snapshotArgTargets(command.Args, snap); len(missing) > 0 {
 				var selected []modelFile
@@ -102,17 +111,17 @@ func expandModelPath(ctx context.Context, c lane.Config, command *lane.Launch) e
 					inv.files, inv.size = selected, n
 				}
 			}
-			usage := device.Disk(hub)
-			if float64(inv.size)/mib > number(usage["free_mb"])-max(1024, number(usage["total_mb"])*.05) {
-				return errors.New("model snapshot exceeds the disk budget")
-			}
-			if err = persistRevision(ctx, endpoint, hub, c.Model, rev, token, inv); err != nil {
+			if err = downloadSnapshot(ctx, endpoint, hub, c.Model, rev, token, inv); err != nil {
 				return err
 			}
 		}
-		if missing := snapshotArgTargets(command.Args, snap); len(missing) > 0 {
-			return fmt.Errorf("required model snapshot paths are incomplete: %s", strings.Join(missing, ", "))
-		}
+	}
+	return substituteModelPath(command, snap)
+}
+
+func substituteModelPath(command *lane.Launch, snap string) error {
+	if missing := snapshotArgTargets(command.Args, snap); len(missing) > 0 {
+		return fmt.Errorf("required model snapshot paths are incomplete: %s", strings.Join(missing, ", "))
 	}
 	for i, arg := range command.Args {
 		command.Args[i] = strings.ReplaceAll(arg, "{model_path}", snap)

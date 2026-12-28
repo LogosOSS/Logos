@@ -30,13 +30,18 @@ func feasibleTP(weights int, available float64, hardware, configured int, kv flo
 
 func (e *laneEngine) compatibilityPrecheck(ctx context.Context, name string, plan map[string]any) map[string]any {
 	args, _ := textList(plan["extra_args"])
-	m := e.hfMetadata.get(ctx, name, parseModelSource(args).revision)
+	source := parseModelSource(args)
+	if source.invalidSubfolder {
+		return map[string]any{"model": name, "hf_source": "error:invalid-hf-subfolder", "unsupported_reason": "invalid-hf-subfolder"}
+	}
+	m := e.hfMetadata.get(ctx, name, source, hubEnvironment(plan["env_overrides"]))
 	arches, _ := textList(m["architectures"])
 	out := map[string]any{"model": name, "hf_source": m["source"], "model_kind": classifyModel(stringField(m, "pipeline_tag"), arches, stringField(m, "model_type"))}
 	for _, k := range []string{"weight_bytes", "host_resident_bytes", "kv_per_token_bytes", "max_context_length", "quantization_method", "per_gpu_total_mb", "per_gpu_free_mb", "hardware_max_tp", "fit_tp_idle", "fit_tp_current", "unsupported_reason"} {
 		out[k] = m[k]
 	}
-	if src := stringField(m, "source"); src == "error:model-not-found-or-unauthorized" || src == "error:model-gated" {
+	switch src := stringField(m, "source"); src {
+	case "error:model-not-found-or-unauthorized", "error:model-gated", "error:model-config-not-found":
 		out["unsupported_reason"] = strings.TrimPrefix(src, "error:")
 		return out
 	}

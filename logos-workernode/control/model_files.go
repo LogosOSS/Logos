@@ -41,6 +41,10 @@ func hubInventory(ctx context.Context, endpoint, model string) (modelSnapshot, e
 	return hubRevision(ctx, endpoint, model, "main", os.Getenv("HF_TOKEN"))
 }
 func hubRevision(ctx context.Context, endpoint, model, revision, token string) (modelSnapshot, error) {
+	return hubRevisionFiles(ctx, endpoint, model, revision, token, "")
+}
+
+func hubRevisionFiles(ctx context.Context, endpoint, model, revision, token, folder string) (modelSnapshot, error) {
 	var out modelSnapshot
 	path, err := modelHubPath(model)
 	if err != nil {
@@ -58,6 +62,9 @@ func hubRevision(ctx context.Context, endpoint, model, revision, token string) (
 	if !objectHash.MatchString(out.hash) {
 		return out, errors.New("invalid model revision")
 	}
+	if objectHash.MatchString(revision) && revision != out.hash {
+		return out, errors.New("model hub returned a different commit than the pinned revision")
+	}
 	rows, ok := body["siblings"].([]any)
 	if !ok {
 		return out, errors.New("missing file inventory")
@@ -65,7 +72,9 @@ func hubRevision(ctx context.Context, endpoint, model, revision, token string) (
 	for _, raw := range rows {
 		r := object(raw)
 		name := stringField(r, "rfilename")
-		if strings.HasPrefix(name, "original/") {
+		// Only account for files in the requested checkpoint. The default
+		// prefetch skips the redundant original weights of converted repos.
+		if folder != "" && !strings.HasPrefix(name, folder+"/") || folder == "" && strings.HasPrefix(name, "original/") {
 			continue
 		}
 		if name == "" || !filepath.IsLocal(name) || filepath.Clean(name) != name || strings.ContainsAny(name, "\\\x00") {
@@ -91,6 +100,9 @@ func hubRevision(ctx context.Context, endpoint, model, revision, token string) (
 		out.size += n
 	}
 	if len(out.files) == 0 {
+		if folder != "" {
+			return out, fmt.Errorf("no checkpoint files found in %q at revision %q", folder, revision)
+		}
 		return out, errors.New("empty snapshot")
 	}
 	return out, nil
@@ -101,12 +113,22 @@ func cacheModelDir(hub, model string) string {
 }
 
 func existingSnapshot(hub, model string) string {
-	if _, err := modelHubPath(model); err != nil {
+	return cachedRevision(hub, model, "main")
+}
+
+func validRevision(revision string) bool {
+	return filepath.IsLocal(revision) && filepath.Clean(revision) == revision && revision != "."
+}
+
+func cachedRevision(hub, model, rev string) string {
+	if _, err := modelHubPath(model); err != nil || !validRevision(rev) {
 		return ""
 	}
 	dir := cacheModelDir(hub, model)
-	b, _ := os.ReadFile(filepath.Join(dir, "refs", "main"))
-	rev := strings.TrimSpace(string(b))
+	if !objectHash.MatchString(rev) {
+		b, _ := os.ReadFile(filepath.Join(dir, "refs", rev))
+		rev = strings.TrimSpace(string(b))
+	}
 	if !objectHash.MatchString(rev) {
 		return ""
 	}
@@ -181,7 +203,7 @@ func persistModel(ctx context.Context, endpoint, hub, model string, inventory mo
 	return persistRevision(ctx, endpoint, hub, model, "main", os.Getenv("HF_TOKEN"), inventory)
 }
 func persistRevision(ctx context.Context, endpoint, hub, model, revision, token string, inventory modelSnapshot) error {
-	if !filepath.IsLocal(revision) || filepath.Clean(revision) != revision || revision == "." {
+	if !validRevision(revision) {
 		return errors.New("invalid model revision")
 	}
 	if _, err := modelHubPath(model); err != nil {
@@ -222,23 +244,26 @@ func persistRevision(ctx context.Context, endpoint, hub, model, revision, token 
 			return errors.New("snapshot contains conflicting file")
 		}
 	}
-	f, err := os.CreateTemp(filepath.Join(dir, "refs"), ".ref-")
+	return writeSnapshotFile(filepath.Join(dir, "refs", revision), []byte(inventory.hash))
+}
+
+func writeSnapshotFile(path string, contents []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".pending-")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	if _, err = f.WriteString(inventory.hash); err != nil {
+	if _, err = f.Write(contents); err != nil {
 		return err
 	}
 	if err = f.Close(); err != nil {
 		return err
 	}
-	ref := filepath.Join(dir, "refs", revision)
-	if err := os.MkdirAll(filepath.Dir(ref), 0755); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), ref)
+	return os.Rename(f.Name(), path)
 }
 
 func (e *laneEngine) enqueueModelsLocked(models []string) {
@@ -246,7 +271,7 @@ func (e *laneEngine) enqueueModelsLocked(models []string) {
 		return
 	}
 	for _, m := range models {
-		if !slices.Contains(e.modelQueue, m) && e.fetchingModel != m {
+		if !slices.Contains(e.modelQueue, m) {
 			e.modelQueue = append(e.modelQueue, m)
 		}
 	}
@@ -255,8 +280,13 @@ func (e *laneEngine) enqueueModelsLocked(models []string) {
 	default:
 	}
 }
+func hubOffline(value string) bool {
+	b, _ := strconv.ParseBool(value)
+	return b || strings.EqualFold(value, "yes") || strings.EqualFold(value, "on")
+}
+
 func (e *laneEngine) prefetch(ctx context.Context) {
-	if b, _ := strconv.ParseBool(os.Getenv("HF_HUB_OFFLINE")); b {
+	if hubOffline(os.Getenv("HF_HUB_OFFLINE")) {
 		return
 	}
 	for ctx.Err() == nil {
@@ -273,27 +303,81 @@ func (e *laneEngine) prefetch(ctx context.Context) {
 		model := e.modelQueue[0]
 		e.modelQueue = e.modelQueue[1:]
 		e.fetchingModel = model
-		root := cmp.Or(os.Getenv("LOGOS_WORKER_CACHE_ROOT"), e.cfg.Worker.Cache, e.cfg.Worker.Models)
-		hub := filepath.Join(cmp.Or(os.Getenv("HF_HOME"), filepath.Join(root, ".hf_cache")), "hub")
+		plan := e.planLocked(model)
+		env := e.snapshotEnvLocked(plan["env_overrides"])
+		args, ok := textList(plan["extra_args"])
+		source, err := e.modelSourceLocked(model, args)
+		if !ok && plan["extra_args"] != nil {
+			err = errors.New("extra_args must be a list of strings")
+		}
 		e.mu.Unlock()
-		if existingSnapshot(hub, model) == "" {
-			endpoint := cmp.Or(os.Getenv("HF_ENDPOINT"), "https://huggingface.co")
-			s, err := hubInventory(ctx, endpoint, model)
-			if err == nil {
-				usage := device.Disk(hub)
-				total, free := number(usage["total_mb"]), number(usage["free_mb"])
-				if float64(s.size)/(1024*1024) > free-max(1024, total*.05) {
-					err = errors.New("insufficient free disk for model and operational reserve")
-				} else {
-					err = persistModel(ctx, endpoint, hub, model, s)
-				}
-			}
-			if err != nil && ctx.Err() == nil {
-				log.Printf("Model %q prefetch skipped: %v", model, err)
-			}
+		if err == nil {
+			err = prefetchModel(ctx, model, source, env)
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Printf("Model %q prefetch skipped: %v", model, err)
 		}
 		e.mu.Lock()
 		e.fetchingModel = ""
 		e.mu.Unlock()
 	}
+}
+
+func prefetchModel(ctx context.Context, model string, source modelSource, env map[string]string) error {
+	if hubOffline(env["HF_HUB_OFFLINE"]) {
+		return nil
+	}
+	if source.subfolder != "" {
+		_, err := ensureSubfolder(ctx, model, source, env)
+		return err
+	}
+	hub := cmp.Or(env["HF_HUB_CACHE"], filepath.Join(env["HF_HOME"], "hub"))
+	revision := cmp.Or(source.revision, "main")
+	if !validRevision(revision) {
+		return errors.New("invalid model revision")
+	}
+	if cachedRevision(hub, model, revision) != "" {
+		return nil
+	}
+	endpoint := cmp.Or(env["HF_ENDPOINT"], "https://huggingface.co")
+	inv, err := hubRevision(ctx, endpoint, model, revision, env["HF_TOKEN"])
+	if err != nil {
+		return err
+	}
+	// A multi-format repository can hold several complete copies. Wait
+	// for an operator to choose one before downloading the weights.
+	root, nested := false, false
+	for _, f := range inv.files {
+		root = root || f.name == "config.json"
+		nested = nested || strings.HasSuffix(f.name, "/config.json")
+	}
+	if !root && nested {
+		return errors.New("no root config.json; select a checkpoint directory with --hf-subfolder")
+	}
+	return downloadSnapshot(ctx, endpoint, hub, model, revision, env["HF_TOKEN"], inv)
+}
+
+var snapshotDisk = device.Disk
+
+func downloadSnapshot(ctx context.Context, endpoint, hub, model, revision, token string, inv modelSnapshot) error {
+	// Partial Hub snapshots share content-addressed blobs across revisions.
+	// Only reserve space for files that still have to be downloaded.
+	var needed int64
+	blobs := filepath.Join(cacheModelDir(hub, model), "blobs")
+	seen := map[string]bool{}
+	for _, f := range inv.files {
+		if seen[f.hash] {
+			continue
+		}
+		seen[f.hash] = true
+		st, err := os.Stat(filepath.Join(blobs, f.hash))
+		if err != nil || !st.Mode().IsRegular() || st.Size() != f.bytes {
+			needed += f.bytes
+		}
+	}
+	usage := snapshotDisk(hub)
+	if needed > 0 && float64(needed)/mib > number(usage["free_mb"])-max(1024, number(usage["total_mb"])*.05) {
+		return errors.New("insufficient free disk for model and operational reserve")
+	}
+	return persistRevision(ctx, endpoint, hub, model, revision, token, inv)
 }

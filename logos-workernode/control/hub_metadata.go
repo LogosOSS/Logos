@@ -33,9 +33,6 @@ func modelHubPath(name string) (string, error) {
 	return strings.Join(parts, "/"), nil
 }
 
-func hubJSON(ctx context.Context, endpoint, path string) (map[string]any, int, string, error) {
-	return hubJSONToken(ctx, endpoint, path, os.Getenv("HF_TOKEN"))
-}
 func hubJSONToken(ctx context.Context, endpoint, path, token string) (map[string]any, int, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(endpoint, "/")+path, nil)
 	if err != nil {
@@ -196,35 +193,48 @@ func hostTableBytes(config, index map[string]any, sizes map[string]int) int {
 	return total
 }
 
-func fetchModelMetadata(ctx context.Context, name, revision string) map[string]any {
-	if _, err := modelHubPath(name); err != nil {
+func fetchModelMetadata(ctx context.Context, name string, source modelSource, env map[string]string) map[string]any {
+	revision, subfolder := source.revision, source.subfolder
+	if _, err := modelHubPath(name); err != nil || subfolder != "" && !validSubfolder(subfolder) {
 		return map[string]any{"source": "error:no-data"}
 	}
-	if strings.EqualFold(os.Getenv("HF_HUB_OFFLINE"), "1") || strings.EqualFold(os.Getenv("HF_HUB_OFFLINE"), "true") {
+	if hubOffline(env["HF_HUB_OFFLINE"]) {
 		return map[string]any{"source": "error:no-data"}
 	}
-	endpoint := cmp.Or(os.Getenv("HF_ENDPOINT"), "https://huggingface.co")
+	endpoint := cmp.Or(env["HF_ENDPOINT"], "https://huggingface.co")
 	path := "/api/models/" + name
 	if revision != "" {
 		path += "/revision/" + url.PathEscape(revision)
 	}
-	info, code, hint, _ := hubJSON(ctx, endpoint, path+"?blobs=true")
+	info, code, hint, _ := hubJSONToken(ctx, endpoint, path+"?blobs=true", env["HF_TOKEN"])
 	if source := repositoryError(code, hint); source != "" {
 		return map[string]any{"source": source}
 	}
-	prefix := "/" + name + "/resolve/" + url.PathEscape(cmp.Or(revision, "main")) + "/"
+	dir := ""
+	if subfolder != "" {
+		dir = subfolder + "/"
+	}
+	prefix := "/" + name + "/resolve/" + url.PathEscape(cmp.Or(revision, "main")) + "/" + dir
 	files, _ := info["siblings"].([]any)
 	sizes := map[string]int{}
 	var tensors, index []string
 	for _, f := range files {
 		m, _ := f.(map[string]any)
-		file := stringField(m, "rfilename")
+		file, inside := strings.CutPrefix(stringField(m, "rfilename"), dir)
+		if !inside {
+			continue
+		}
 		size, _ := nodeInt(m["size"])
 		if size > 0 {
 			sizes[file] = size
-			if strings.HasSuffix(file, ".safetensors") {
-				tensors = append(tensors, file)
-			}
+		}
+		// The index can reference nested shards by relative path. Only
+		// direct children are candidates for the index or unsharded model.
+		if strings.Contains(file, "/") {
+			continue
+		}
+		if size > 0 && strings.HasSuffix(file, ".safetensors") {
+			tensors = append(tensors, file)
 		}
 		if strings.HasSuffix(file, ".safetensors.index.json") {
 			index = append(index, file)
@@ -233,7 +243,7 @@ func fetchModelMetadata(ctx context.Context, name, revision string) map[string]a
 	weights := 0
 	var idx map[string]any
 	if len(index) == 1 {
-		idx, _, _, _ = hubJSON(ctx, endpoint, prefix+url.PathEscape(index[0]))
+		idx, _, _, _ = hubJSONToken(ctx, endpoint, prefix+url.PathEscape(index[0]), env["HF_TOKEN"])
 		if idx != nil {
 			metadata, _ := idx["metadata"].(map[string]any)
 			weights, _ = nodeInt(metadata["total_size"])
@@ -260,7 +270,10 @@ func fetchModelMetadata(ctx context.Context, name, revision string) map[string]a
 	} else if len(tensors) == 1 {
 		weights = sizes[tensors[0]]
 	}
-	config, code, hint, _ := hubJSON(ctx, endpoint, prefix+"config.json")
+	config, code, hint, _ := hubJSONToken(ctx, endpoint, prefix+"config.json", env["HF_TOKEN"])
+	if code == http.StatusNotFound && (hint == "EntryNotFound" || hint == "" && subfolder != "") {
+		return map[string]any{"source": "error:model-config-not-found"}
+	}
 	if source := repositoryError(code, hint); source != "" {
 		if code != 404 || hint != "" {
 			return map[string]any{"source": source}
@@ -288,10 +301,17 @@ type metadataCache struct {
 	rows map[string]map[string]any
 }
 
-func (c *metadataCache) get(ctx context.Context, name, rev string) map[string]any {
+func (c *metadataCache) get(ctx context.Context, name string, source modelSource, env map[string]string) map[string]any {
+	rev, subfolder := source.revision, source.subfolder
 	key := name
+	if subfolder != "" {
+		key += "#" + subfolder
+	}
 	if rev != "" {
 		key += "@" + rev
+	}
+	if env["HF_ENDPOINT"] != os.Getenv("HF_ENDPOINT") || env["HF_TOKEN"] != os.Getenv("HF_TOKEN") {
+		key += ":" + digest([]string{env["HF_ENDPOINT"], env["HF_TOKEN"]})
 	}
 	state := cmp.Or(os.Getenv("LOGOS_STATE_DIR"), "/app/data")
 	path := filepath.Join(state, "hf_model_info_cache.json")
@@ -319,7 +339,7 @@ func (c *metadataCache) get(ctx context.Context, name, rev string) map[string]an
 		return r
 	}
 	c.mu.Unlock()
-	m := fetchModelMetadata(ctx, name, rev)
+	m := fetchModelMetadata(ctx, name, source, env)
 	if ctx.Err() != nil {
 		return m
 	}

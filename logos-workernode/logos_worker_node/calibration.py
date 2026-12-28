@@ -1135,6 +1135,7 @@ def _build_vllm_cmd(
     if host != "127.0.0.1":
         raise ValueError("Model servers must bind to 127.0.0.1")
     model = plan["model"]
+    model_path = plan.get("_model_path")
     tp = int(plan.get("tensor_parallel_size", 1))
     dtype = str(plan.get("dtype", "auto"))
     quant = str(plan.get("quantization") or "")
@@ -1172,7 +1173,7 @@ def _build_vllm_cmd(
     cmd = [
         vllm_binary,
         "serve",
-        model,
+        model_path or model,
         "--host",
         host,
         "--port",
@@ -1184,6 +1185,9 @@ def _build_vllm_cmd(
         "--kv-cache-memory-bytes",
         kv_bytes,
     ]
+    if model_path:
+        # The worker resolved a snapshot subfolder. Warmup requests still use the repository ID.
+        cmd.extend(["--served-model-name", model])
     if enable_sleep_mode:
         cmd.append("--enable-sleep-mode")
     cmd.append("--enable-prefix-caching" if enable_prefix_caching else "--no-enable-prefix-caching")
@@ -1281,6 +1285,8 @@ def spawn_vllm(
     # Per-model env_overrides (e.g. a gated-repo HF_TOKEN) win over the worker
     # process env, matching the serving lane's _build_env order.
     overrides = plan.get("env_overrides") if isinstance(plan.get("env_overrides"), dict) else {}
+    if "HF_ENDPOINT" in overrides and overrides["HF_ENDPOINT"] != env.get("HF_ENDPOINT", ""):
+        env.pop("HF_TOKEN", None)
     for key, value in overrides.items():
         env[str(key)] = str(value)
 
@@ -1290,7 +1296,8 @@ def spawn_vllm(
     from logos_worker_node.vllm_launch import MODEL_PATH_PLACEHOLDER, expand_model_path
 
     if any(MODEL_PATH_PLACEHOLDER in arg for arg in cmd):
-        cmd = expand_model_path(cmd, str(plan["model"]), env.get("HF_HOME"), token=env.get("HF_TOKEN"))
+        source = str(plan.get("_model_path") or plan["model"])
+        cmd = expand_model_path(cmd, source, env.get("HF_HOME"), token=env.get("HF_TOKEN"))
 
     # NCCL P2P: disabled by default (PCIe-only assumed).
     # Set nccl_p2p_available=True for NVLink setups.

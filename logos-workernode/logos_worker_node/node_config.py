@@ -95,7 +95,11 @@ def plans_from_entries(entries: list[dict[str, Any]], global_args: list[str]) ->
         # Older node configurations may still carry Nightly flags outside the serving plan.
         plan = {"model": entry["model_name"]}
         plan.update(
-            {key: value for key, value in entry["capability"].items() if key not in LEGACY_NIGHTLY_CAPABILITIES}
+            {
+                key: value
+                for key, value in entry["capability"].items()
+                if key != "model" and key not in LEGACY_NIGHTLY_CAPABILITIES and not key.startswith("_")
+            }
         )
         # All overrides count: the plan must describe the lane that is served.
         for key, value in entry["overrides"].items():
