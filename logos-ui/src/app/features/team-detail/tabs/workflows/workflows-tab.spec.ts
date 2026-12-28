@@ -328,21 +328,31 @@ describe('WorkflowsTabComponent review actions', () => {
     });
   });
 
-  it('initializes Mermaid with the dark theme when Logos is dark', async () => {
-    isDark.set(true);
+  it('paints the diagrams with the colors of the current theme, not a built-in Mermaid theme', async () => {
     const component = setup();
     await component.load();
+    document.body.style.setProperty('--color-background-200', '237 233 254');
+    document.body.style.setProperty('--color-outline-300', '196 181 253');
+    document.body.style.setProperty('--color-typography-0', '36 28 59');
+    document.body.style.setProperty('--color-typography-500', '95 86 136');
+    document.body.style.setProperty('--color-background-100', '245 243 255');
     component['diagramsDirty'] = true;
     await component['renderDiagrams']();
-    expect(mermaid.initialize).toHaveBeenCalledWith(
-      expect.objectContaining({ theme: 'dark' }),
+    expect(mermaid.initialize).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        theme: 'base',
+        themeVariables: expect.objectContaining({ primaryColor: 'rgb(237, 233, 254)', textColor: 'rgb(36, 28, 59)' }),
+      }),
     );
 
-    isDark.set(false);
+    // A theme switch changes the tokens; the next paint picks the new colors up.
+    document.body.style.setProperty('--color-background-200', '76 29 149');
+    component['diagramsDirty'] = true;
     await component['renderDiagrams']();
-    expect(mermaid.initialize).toHaveBeenCalledWith(
-      expect.objectContaining({ theme: 'neutral' }),
+    expect(mermaid.initialize).toHaveBeenLastCalledWith(
+      expect.objectContaining({ themeVariables: expect.objectContaining({ primaryColor: 'rgb(76, 29, 149)' }) }),
     );
+    document.body.removeAttribute('style');
   });
 
   describe('workflow steps', () => {

@@ -553,14 +553,24 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
       }
       const mermaid = mod.default;
       // No "Syntax error" bomb in place of a diagram that does not parse.
-      // `dark` keeps node text/fills readable on the app's dark theme; `neutral`
-      // matches light. Re-initialize whenever we paint so a theme toggle sticks.
+      // The diagrams take their colors and font from the app's design tokens (which switch with the theme),
+      // not from one of Mermaid's built-in grey themes. Re-initialize on every paint so a theme toggle sticks.
+      const style = getComputedStyle(document.body);
+      const token = (name: string): string => `rgb(${style.getPropertyValue(name).trim().split(/\s+/).join(', ')})`;
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: 'strict',
-        theme: this.theme.isDark() ? 'dark' : 'neutral',
-        // The diagrams use the app's font and the size of its body text, not Mermaid's Arial at 16px.
-        themeVariables: { fontFamily: getComputedStyle(document.body).fontFamily, fontSize: '14px' },
+        theme: 'base',
+        themeVariables: {
+          fontFamily: style.fontFamily,
+          fontSize: '14px',
+          primaryColor: token('--color-background-200'),
+          primaryBorderColor: token('--color-outline-300'),
+          primaryTextColor: token('--color-typography-0'),
+          lineColor: token('--color-typography-500'),
+          textColor: token('--color-typography-0'),
+          edgeLabelBackground: token('--color-background-100'),
+        },
         suppressErrorRendering: true,
       });
       // One at a time: a diagram that still fails to parse keeps its source
