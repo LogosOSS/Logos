@@ -29,6 +29,8 @@ interface EngineBase {
   hint: string;
   /** Whether a new value reaches the calibration key, so the node is measured again. */
   remeasures?: boolean;
+  /** A Metal worker does not use this setting, so the page hides it for one. */
+  cudaOnly?: boolean;
 }
 export type EngineField = EngineBase &
   (
@@ -42,15 +44,15 @@ export type EngineField = EngineBase &
 
 /** The engine-wide settings of a node, in the order the page shows them. */
 export const ENGINE_FIELDS = [
-  { key: 'disable_sleep_mode', group: 'engine', kind: 'flag', on: false, remeasures: true, label: 'Disable sleep mode', hint: 'Force every lane on this node to stay awake. Logos then frees VRAM by stopping and starting lanes. Applies to the next lane start.' },
-  { key: 'nccl_p2p_available', group: 'engine', kind: 'flag', on: false, remeasures: true, label: 'GPU peer-to-peer (NVLink)', hint: 'Turn this on only when the GPUs are linked by NVLink. Off keeps peer-to-peer off for lanes on more than one GPU. Applies to the next lane start.' },
-  { key: 'sharded_checkpoint_enabled', group: 'engine', kind: 'flag', on: true, label: 'Sharded checkpoints', hint: 'Convert a model for lanes on more than one GPU, so each GPU reads only its own part. Applies to the next lane start.' },
-  { key: 'sharded_checkpoint_convert_on_spawn', group: 'engine', kind: 'flag', on: true, label: 'Convert when a lane starts', hint: 'Allow the conversion to run at lane start when none exists. Off uses only checkpoints that the calibration made.' },
-  { key: 'sharded_checkpoint_min_tensor_parallel_size', group: 'engine', kind: 'int', min: 2, max: 64, label: 'Smallest GPU count to convert', hint: 'Lanes on fewer GPUs load the full checkpoint. 2 to 64.' },
-  { key: 'sharded_checkpoint_max_file_size_bytes', group: 'engine', kind: 'int', min: 1, max: 2 ** 40, label: 'Largest shard file (bytes)', hint: 'The size limit of each file that the conversion writes. 1 to 1099511627776.' },
-  { key: 'flashinfer_loglevel', group: 'diagnostics', kind: 'int', min: 0, max: 10, label: 'FlashInfer log level', hint: '0 is off. Use 1, 3, 5 or 10 for more detail. Applies to the next lane start.' },
-  { key: 'nccl_debug', group: 'diagnostics', kind: 'choice', options: ['', 'VERSION', 'WARN', 'INFO', 'TRACE'], label: 'NCCL log level', hint: 'Debug output of the GPU communication. Empty is off. Applies to the next lane start.' },
-  { key: 'nccl_debug_subsys', group: 'diagnostics', kind: 'subsystems', label: 'NCCL subsystems', hint: 'A comma-separated list of INIT, COLL, P2P, SHM, NET, GRAPH, TUNING, ENV and ALLOC.' },
+  { key: 'disable_sleep_mode', group: 'engine', cudaOnly: true, kind: 'flag', on: false, remeasures: true, label: 'Disable sleep mode', hint: 'Force every lane on this node to stay awake. Logos then frees VRAM by stopping and starting lanes. Applies to the next lane start.' },
+  { key: 'nccl_p2p_available', group: 'engine', cudaOnly: true, kind: 'flag', on: false, remeasures: true, label: 'GPU peer-to-peer (NVLink)', hint: 'Turn this on only when the GPUs are linked by NVLink. Off keeps peer-to-peer off for lanes on more than one GPU. Applies to the next lane start.' },
+  { key: 'sharded_checkpoint_enabled', group: 'engine', cudaOnly: true, kind: 'flag', on: true, label: 'Sharded checkpoints', hint: 'Convert a model for lanes on more than one GPU, so each GPU reads only its own part. Applies to the next lane start.' },
+  { key: 'sharded_checkpoint_convert_on_spawn', group: 'engine', cudaOnly: true, kind: 'flag', on: true, label: 'Convert when a lane starts', hint: 'Allow the conversion to run at lane start when none exists. Off uses only checkpoints that the calibration made.' },
+  { key: 'sharded_checkpoint_min_tensor_parallel_size', group: 'engine', cudaOnly: true, kind: 'int', min: 2, max: 64, label: 'Smallest GPU count to convert', hint: 'Lanes on fewer GPUs load the full checkpoint. 2 to 64.' },
+  { key: 'sharded_checkpoint_max_file_size_bytes', group: 'engine', cudaOnly: true, kind: 'int', min: 1, max: 2 ** 40, label: 'Largest shard file (bytes)', hint: 'The size limit of each file that the conversion writes. 1 to 1099511627776.' },
+  { key: 'flashinfer_loglevel', group: 'diagnostics', cudaOnly: true, kind: 'int', min: 0, max: 10, label: 'FlashInfer log level', hint: '0 is off. Use 1, 3, 5 or 10 for more detail. Applies to the next lane start.' },
+  { key: 'nccl_debug', group: 'diagnostics', cudaOnly: true, kind: 'choice', options: ['', 'VERSION', 'WARN', 'INFO', 'TRACE'], label: 'NCCL log level', hint: 'Debug output of the GPU communication. Empty is off. Applies to the next lane start.' },
+  { key: 'nccl_debug_subsys', group: 'diagnostics', cudaOnly: true, kind: 'subsystems', label: 'NCCL subsystems', hint: 'A comma-separated list of INIT, COLL, P2P, SHM, NET, GRAPH, TUNING, ENV and ALLOC.' },
   { key: 'memory_fraction', group: 'metal', kind: 'fraction', remeasures: true, label: 'Memory share', hint: 'The share of the Metal working set that a lane may use, above 0 and up to 1. Empty lets vllm-metal choose. A change makes Logos measure every model of the node again. Applies to the next lane start.' },
   { key: 'use_paged_attention', group: 'metal', kind: 'flag', on: true, remeasures: true, label: 'Paged attention', hint: 'The paged KV cache path of vllm-metal. Models with mixed attention layers need it. A change makes Logos measure every model of the node again. Applies to the next lane start.' },
   { key: 'multimodal_mode', group: 'metal', kind: 'choice', options: ['', 'auto', 'text-only-compat', 'multimodal-native'], remeasures: true, label: 'Multimodal mode', hint: 'How vllm-metal treats models that advertise image input. Empty leaves the plugin default. A change makes Logos measure every model of the node again. Applies to the next lane start.' },

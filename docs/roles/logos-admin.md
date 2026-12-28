@@ -892,6 +892,8 @@ expanded worker node.
 | **Connection to Logos** | `status_refresh_interval_seconds` | The longest time in seconds between two full status reports (1 to 300). The worker uses a new value after the next start. |
 | **Connection to Logos** | `vllm_metrics_interval_seconds` | The time in seconds between two sends of the lane metrics (1 to 300). The worker uses a new value after the next start. |
 
+If a Metal worker is online, then the page hides the settings that a Metal worker does not use. These are `gpu_devices`, `auto_reboot_on_stuck_gpu`, and the cards **Engine behaviour** and **Diagnostics**. Logos keeps their stored values.
+
 An empty field keeps the value of the `config.yml` file of the worker.
 If you change the global arguments, then every model of the node is measured again
 in the next calibration window. The worker uses a new GPU poll interval after the next start.

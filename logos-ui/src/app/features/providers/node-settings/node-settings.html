@@ -102,6 +102,7 @@
     }
 
     <fieldset class="settings" [disabled]="saving()">
+      @if (!isMetal()) {
       <section class="card" aria-labelledby="pool-title">
         <h2 id="pool-title">Placement</h2>
         <div class="pool-head">
@@ -132,6 +133,7 @@
           <p class="ferr" role="alert"><i class="pi pi-exclamation-circle" aria-hidden="true"></i>{{ e }}</p>
         }
       </section>
+      }
 
       <section class="card" aria-labelledby="engine-title">
         <h2 id="engine-title">Engine defaults</h2>
@@ -190,7 +192,7 @@
       </section>
 
       @for (group of engineGroups; track group.id) {
-        @if (group.id !== 'metal' || deviceMode() === 'metal') {
+        @if (visibleRows(group).length) {
         <section class="card" [attr.aria-labelledby]="'engine-' + group.id">
           <h2 [id]="'engine-' + group.id">{{ group.title }}</h2>
           <p class="sub">{{ group.sub }}</p>
@@ -200,7 +202,7 @@
               Sleep mode and peer-to-peer change how a model is measured, so every calibration of this node is measured again.
             </p>
           }
-          @for (row of group.rows; track row.key) {
+          @for (row of visibleRows(group); track row.key) {
             <div class="row">
               <div class="row-text">
                 @if (row.kind === 'flag') {
@@ -323,6 +325,7 @@
             }
           </div>
         </div>
+        @if (!isMetal()) {
         <div class="row">
           <div class="row-text">
             <span class="label" id="reboot-label">Reboot on stuck GPU <code class="key">auto_reboot_on_stuck_gpu</code></span>
@@ -335,6 +338,7 @@
             </div>
           </div>
         </div>
+        }
         <div class="row">
           <div class="row-text">
             <span class="label" id="prefetch-label">Download missing models <code class="key">prefetch_missing_models</code></span>

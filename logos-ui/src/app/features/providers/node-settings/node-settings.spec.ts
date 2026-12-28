@@ -307,7 +307,9 @@ describe('NodeSettingsPage', () => {
 
   it('shows the Metal settings only for a Metal worker', async () => {
     const heading = (root: HTMLElement): boolean => !!root.querySelector('#engine-metal');
-    expect(heading(await create())).toBe(false);
+    const cuda = await create();
+    expect(heading(cuda)).toBe(false);
+    for (const shown of ['#engine-diagnostics', '#reboot-label', '#pool-title']) expect(cuda.querySelector(shown)).not.toBeNull();
     expect(page().deviceMode()).toBeNull();
 
     TestBed.resetTestingModule();
@@ -321,6 +323,14 @@ describe('NodeSettingsPage', () => {
 
     expect(heading(root)).toBe(true);
     expect(root.querySelector('#memory_fraction')).not.toBeNull();
+    for (const hidden of ['#engine-diagnostics', '#reboot-label', '#pool-title']) expect(root.querySelector(hidden)).toBeNull();
+    const text = root.textContent ?? '';
+    for (const key of ['nccl_p2p_available', 'disable_sleep_mode', 'sharded_checkpoint_enabled', 'auto_reboot_on_stuck_gpu', 'gpu_devices']) {
+      expect(text).not.toContain(key);
+    }
+    for (const key of ['global_extra_args', 'gpu_poll_interval', 'allowed_media_domains', 'gpu_performance_score']) {
+      expect(text).toContain(key);
+    }
     page().setEngine('memory_fraction', '0.8');
     fixture.detectChanges();
     expect(page().changes()).toEqual(['Memory share: default → 0.8']);

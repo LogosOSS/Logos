@@ -50,6 +50,11 @@ export class NodeSettingsPage implements OnInit {
     { id: 'media', title: 'Media', sub: 'Where requests may load media from.', rows: ENGINE_FIELDS.filter((f) => f.group === 'media') },
     { id: 'metal', title: 'Apple Silicon (Metal)', sub: 'Settings of vllm-metal. Only a Metal worker uses them.', rows: ENGINE_FIELDS.filter((f) => f.group === 'metal') },
   ];
+  /** The rows of a card that suit the platform of the worker. */
+  visibleRows(group: { id: EngineGroup; rows: readonly EngineField[] }): readonly EngineField[] {
+    if (group.id === 'metal') return this.isMetal() ? group.rows : [];
+    return this.isMetal() ? group.rows.filter((row) => !row.cudaOnly) : group.rows;
+  }
   readonly providerId = signal<number | null>(null);
   readonly providerName = signal('');
   readonly loading = signal(true);
@@ -59,6 +64,8 @@ export class NodeSettingsPage implements OnInit {
   readonly workerOnline = signal(false);
   /** The platform the worker reports while it is online; the Metal settings show for a Metal worker only. */
   readonly deviceMode = signal<string | null>(null);
+  /** A Metal worker ignores the CUDA-only settings, so the page hides them. */
+  readonly isMetal = computed(() => this.deviceMode() === 'metal');
   readonly draft = signal<SettingsDraft | null>(null);
   readonly saving = signal(false);
   readonly failure = signal<SaveFailure | null>(null);
