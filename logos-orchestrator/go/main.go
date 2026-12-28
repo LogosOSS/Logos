@@ -134,6 +134,7 @@ func run(ctx context.Context) error {
 	api.Registry.Settings = pg
 	api.Registry.ShareProfiles = api.ShareProfiles
 	api.Registry.Capabilities = pg
+	api.Registry.Platforms = pg
 	api.Registry.MLXWorkerKey = pg.MLXWorkerKey
 	api.Registry.ColdGuards = pg
 	api.Registry.CalibrationDB = db

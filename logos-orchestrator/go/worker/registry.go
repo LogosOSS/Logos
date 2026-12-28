@@ -85,6 +85,7 @@ type Registry struct {
 	ShareProfiles                bool
 	profileLocks                 [32]sync.Mutex
 	Capabilities                 CapabilityStore
+	Platforms                    PlatformStore
 	ProbeLogs                    ProbeWriter
 	StreamLimits                 StreamLimits
 	StreamTimeout                time.Duration
@@ -125,6 +126,7 @@ type session struct {
 	profileDigest        [32]byte
 	calibration          calibrationProgress
 	catalogSynced        bool
+	platform             string // the platform this session stored last
 	connected            time.Time
 	calibrating          bool
 	Snapshot
@@ -348,6 +350,7 @@ func (r *Registry) Serve(ctx context.Context, conn *websocket.Conn, a Admission)
 		}
 		if frame.Type == "hello" || frame.Type == "status" {
 			r.persistCapabilities(s)
+			r.persistPlatform(s)
 			if frame.Type == "status" && r.Profiles != nil {
 				r.enqueueStatus(s, frame)
 			} else if err := r.syncReported(s, frame); err != nil && s.life.Err() == nil {

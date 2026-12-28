@@ -885,14 +885,14 @@ expanded worker node.
 | **Engine behaviour** | `sharded_checkpoint_enabled`, `sharded_checkpoint_convert_on_spawn`, `sharded_checkpoint_min_tensor_parallel_size`, `sharded_checkpoint_max_file_size_bytes` | Control the conversion of a model into one file part for each GPU. The worker uses a new value for the next lane start. |
 | **Diagnostics** | `flashinfer_loglevel`, `nccl_debug`, `nccl_debug_subsys` | Extra log output of the lanes. The worker uses a new value for the next lane start. |
 | **Media** | `allowed_media_domains` | The host names from which a request can load media. An empty list allows embedded media only. The worker uses a new value after the next start. |
-| **Apple Silicon (Metal)** | `memory_fraction`, `use_paged_attention`, `multimodal_mode` | Settings of vllm-metal. Logos shows them only if a Metal worker is online. Logos refuses them for a CUDA worker that is online. A change makes Logos measure every model of the node again. The worker uses a new value for the next lane start. |
+| **Apple Silicon (Metal)** | `memory_fraction`, `use_paged_attention`, `multimodal_mode` | Settings of vllm-metal. Logos shows them for a Metal node. Logos refuses them for a CUDA node. A change makes Logos measure every model of the node again. The worker uses a new value for the next lane start. |
 | **Request routing** | `gpu_performance_score` | A weight from 1 to 10000. If two workers are equally ready for a model, then Logos splits the requests in proportion to this weight. The worker uses a new value at once. |
 | **Connection to Logos** | `heartbeat_interval_seconds` | The time in seconds between two heartbeats of the worker (1 to 15). A longer time can make Logos treat the worker as stale. The worker uses a new value after the next start. |
 | **Connection to Logos** | `reconnect_backoff_seconds` | The time in seconds that the worker waits before it connects again (1 to 300). The worker uses a new value after the next start. |
 | **Connection to Logos** | `status_refresh_interval_seconds` | The longest time in seconds between two full status reports (1 to 300). The worker uses a new value after the next start. |
 | **Connection to Logos** | `vllm_metrics_interval_seconds` | The time in seconds between two sends of the lane metrics (1 to 300). The worker uses a new value after the next start. |
 
-If a Metal worker is online, then the page hides the settings that a Metal worker does not use. These are `gpu_devices`, `auto_reboot_on_stuck_gpu`, and the cards **Engine behaviour** and **Diagnostics**. Logos keeps their stored values.
+Logos stores the platform that a worker reports, CUDA or Metal. If the node is a Metal node, then the page hides the settings that a Metal node does not use. The page does this also while the worker is offline. These are `gpu_devices`, `auto_reboot_on_stuck_gpu`, and the cards **Engine behaviour** and **Diagnostics**. Logos keeps their stored values.
 
 An empty field keeps the value of the `config.yml` file of the worker.
 If you change the global arguments, then every model of the node is measured again

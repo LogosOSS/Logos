@@ -62,10 +62,10 @@ export class NodeSettingsPage implements OnInit {
   readonly stored = signal<NodeSettings | null>(null);
   readonly gpus = signal<NodeGpuInsight[]>([]);
   readonly workerOnline = signal(false);
-  /** The platform the worker reports while it is online; the Metal settings show for a Metal worker only. */
-  readonly deviceMode = signal<string | null>(null);
-  /** A Metal worker ignores the CUDA-only settings, so the page hides them. */
-  readonly isMetal = computed(() => this.deviceMode() === 'metal');
+  /** The platform of the node, also while it is offline; the Metal settings show for a Metal node only. */
+  readonly platform = signal<string | null>(null);
+  /** A Metal node ignores the CUDA-only settings, so the page hides them. */
+  readonly isMetal = computed(() => this.platform() === 'metal');
   readonly draft = signal<SettingsDraft | null>(null);
   readonly saving = signal(false);
   readonly failure = signal<SaveFailure | null>(null);
@@ -112,7 +112,7 @@ export class NodeSettingsPage implements OnInit {
     }
     this.loading.set(true);
     this.error.set(null);
-    this.deviceMode.set(null);
+    this.platform.set(null);
     try {
       const [settings, insights, providers] = await Promise.all([
         this.service.getNodeSettings(id),
@@ -125,7 +125,7 @@ export class NodeSettingsPage implements OnInit {
       this.stored.set(settings);
       this.gpus.set(insights.gpus);
       this.workerOnline.set(insights.worker.online);
-      this.deviceMode.set(insights.worker.device_mode ?? null);
+      this.platform.set(insights.worker.platform ?? null);
       this.providerName.set(providers.find((p) => p.id === id)?.name ?? `Node ${id}`);
       this.draft.set(initialDraft(settings.settings));
     } catch (e) {

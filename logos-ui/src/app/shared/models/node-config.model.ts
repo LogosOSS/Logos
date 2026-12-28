@@ -147,8 +147,10 @@ export interface NodeInsights {
     calibrating: boolean;
     supports_actions: Record<string, boolean>;
     config_revision: number;
-    /** The platform the worker reports while it is online: nvidia, metal, derived or none. */
+    /** The device mode the worker reports while it is online: nvidia, metal, derived or none. */
     device_mode?: string | null;
+    /** The platform of the node: the live report, else the last one Logos stored. Null until a worker reported one. */
+    platform?: 'cuda' | 'metal' | null;
   };
   gpus: NodeGpuInsight[];
   models: NodeModelInsight[];

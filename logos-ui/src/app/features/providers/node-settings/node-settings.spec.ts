@@ -310,12 +310,12 @@ describe('NodeSettingsPage', () => {
     const cuda = await create();
     expect(heading(cuda)).toBe(false);
     for (const shown of ['#engine-diagnostics', '#reboot-label', '#pool-title']) expect(cuda.querySelector(shown)).not.toBeNull();
-    expect(page().deviceMode()).toBeNull();
+    expect(page().platform()).toBeNull();
 
     TestBed.resetTestingModule();
     service['getNodeInsights'].mockResolvedValue({
       provider_id: 4,
-      worker: { online: true, calibrating: false, supports_actions: {}, config_revision: 1, device_mode: 'metal' },
+      worker: { online: true, calibrating: false, supports_actions: {}, config_revision: 1, platform: 'metal' },
       gpus: [],
       models: [],
     });
@@ -335,6 +335,20 @@ describe('NodeSettingsPage', () => {
     fixture.detectChanges();
     expect(page().changes()).toEqual(['Memory share: default → 0.8']);
     expect(page().remeasuring()).toBe(true);
+  });
+
+  it('keeps showing the Metal settings of a Metal node that is offline', async () => {
+    service['getNodeInsights'].mockResolvedValue({
+      provider_id: 4,
+      worker: { online: false, calibrating: false, supports_actions: {}, config_revision: 1, platform: 'metal' },
+      gpus: [],
+      models: [],
+    });
+    const root = await create();
+
+    expect(root.textContent).toContain('Worker offline');
+    expect(root.querySelector('#engine-metal')).not.toBeNull();
+    expect(root.querySelector('#engine-diagnostics')).toBeNull();
   });
 
   it('offers a reload after a conflict', async () => {

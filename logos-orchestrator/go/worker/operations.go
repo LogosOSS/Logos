@@ -28,6 +28,7 @@ type operatorStore interface {
 	ForgetDeletedModel(context.Context, string) ([]int64, []int64, error)
 	ReplaceSettings(context.Context, int64, int64, *int64, map[string]json.RawMessage) (int64, bool, error)
 	LaneHolds(context.Context, int64) ([]LaneHold, error)
+	Platform(context.Context, int64) (string, error)
 }
 type Operations struct {
 	BenchmarkInsights func(context.Context, int64, map[string]map[string]any) (map[string]map[string]any, error)
@@ -93,6 +94,20 @@ func (o Operations) deviceMode(s *session) string {
 	}
 	_ = json.Unmarshal(s.Runtime["devices"], &devices)
 	return devices.Mode
+}
+
+// nodePlatform is the platform of a node: the live report of a connected worker, else the stored value.
+func (o Operations) nodePlatform(ctx context.Context, id int64, s *session) string {
+	switch o.deviceMode(s) {
+	case "metal":
+		return "metal"
+	case "nvidia":
+		return "cuda"
+	}
+	if platform, err := o.Store.Platform(ctx, id); err == nil {
+		return platform
+	}
+	return ""
 }
 
 func (o Operations) supports(s *session, action string) bool {
@@ -252,7 +267,7 @@ func (o Operations) saveNodeSettings(w http.ResponseWriter, ctx context.Context,
 		writeJSON(w, 400, map[string]any{"error": strings.Join(problems, "; "), "errors": items})
 		return
 	}
-	if mode := o.deviceMode(s); mode != "" && mode != "metal" {
+	if platform := o.nodePlatform(ctx, id, s); platform == "cuda" {
 		var wrong []string
 		for _, k := range metalSettings {
 			if _, set := changed[k]; set {

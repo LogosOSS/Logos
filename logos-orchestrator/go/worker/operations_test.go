@@ -36,6 +36,7 @@ func (*operatorFixture) PrepareConfig(_ context.Context, _ int64, stored NodeCon
 func (s *operatorFixture) SaveConfig(context.Context, int64, int64, *int64, ConfigPlan) (int64, bool, ConfigEffects, error) {
 	return 3, true, ConfigEffects{}, nil
 }
+func (s *operatorFixture) Platform(context.Context, int64) (string, error) { return "", nil }
 func (s *operatorFixture) ReplaceSettings(_ context.Context, id, expected int64, u *int64, v map[string]json.RawMessage) (int64, bool, error) {
 	if expected != s.rev {
 		return s.rev, false, nil
