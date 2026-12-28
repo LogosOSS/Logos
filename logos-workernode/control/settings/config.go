@@ -199,8 +199,13 @@ func Decode(raw []byte) (Config, error) {
 		if err := doc.Decode(&legacy); err != nil {
 			return Config{}, err
 		}
-		for _, key := range []string{"gpu_devices", "auto_reboot_on_stuck_gpu", "gpu_poll_interval", "gpu_performance_score"} {
+		for _, key := range []string{"gpu_devices", "auto_reboot_on_stuck_gpu", "prefetch_missing_models", "gpu_poll_interval", "gpu_performance_score"} {
 			if v, ok := legacy.Worker[key]; ok {
+				c.NodeSettings[key] = v
+			}
+		}
+		for _, key := range []string{"disable_sleep_mode", "nccl_p2p_available", "nccl_debug", "nccl_debug_subsys", "flashinfer_loglevel", "allowed_media_domains", "sharded_checkpoint_enabled", "sharded_checkpoint_convert_on_spawn", "sharded_checkpoint_min_tensor_parallel_size", "sharded_checkpoint_max_file_size_bytes"} {
+			if v, ok := legacy.Engines.VLLM[key]; ok {
 				c.NodeSettings[key] = v
 			}
 		}

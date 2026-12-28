@@ -157,12 +157,23 @@ export interface NodeSettingsValues {
   global_extra_args?: string[];
   gpu_devices?: string;
   auto_reboot_on_stuck_gpu?: boolean;
+  prefetch_missing_models?: boolean;
   gpu_poll_interval?: number;
   gpu_performance_score?: number;
   heartbeat_interval_seconds?: number;
   reconnect_backoff_seconds?: number;
   status_refresh_interval_seconds?: number;
   vllm_metrics_interval_seconds?: number;
+  disable_sleep_mode?: boolean;
+  nccl_p2p_available?: boolean;
+  nccl_debug?: string;
+  nccl_debug_subsys?: string;
+  flashinfer_loglevel?: number;
+  allowed_media_domains?: string[];
+  sharded_checkpoint_enabled?: boolean;
+  sharded_checkpoint_convert_on_spawn?: boolean;
+  sharded_checkpoint_min_tensor_parallel_size?: number;
+  sharded_checkpoint_max_file_size_bytes?: number;
 }
 
 export interface NodeSettings {

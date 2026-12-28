@@ -8,7 +8,6 @@ import (
 	"errors"
 	"math"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -163,8 +162,7 @@ func (a *API) nodeSettings(w http.ResponseWriter, r *http.Request, importing boo
 	}
 	known := map[string]json.RawMessage{}
 	for k, v := range input.Settings {
-		_, whole := wholeSettings[k]
-		if (whole || slices.Contains([]string{"global_extra_args", "gpu_devices", "auto_reboot_on_stuck_gpu"}, k)) && pythonJSONSize(v) <= 64*1024 {
+		if knownSetting(k) && pythonJSONSize(v) <= 64*1024 {
 			known[k] = v
 		}
 	}

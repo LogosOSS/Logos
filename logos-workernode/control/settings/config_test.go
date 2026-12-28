@@ -112,3 +112,28 @@ func TestDecodeKeepsLogosIntervalsForTheNodeSettingsImport(t *testing.T) {
 		t.Fatal(c.NodeSettings)
 	}
 }
+
+func TestDecodeKeepsPrefetchForTheNodeSettingsImport(t *testing.T) {
+	c, err := Decode([]byte("worker:\n  prefetch_missing_models: false\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.NodeSettings["prefetch_missing_models"] != false || len(c.NodeSettings) != 1 {
+		t.Fatal(c.NodeSettings)
+	}
+}
+
+func TestDecodeKeepsEngineValuesForTheNodeSettingsImport(t *testing.T) {
+	c, err := Decode([]byte("engines:\n  vllm:\n    disable_sleep_mode: true\n    nccl_debug: warn\n    flashinfer_loglevel: 3\n    allowed_media_domains: [media.example.com]\n    metrics_path: /metrics\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"disable_sleep_mode", "nccl_debug", "flashinfer_loglevel", "allowed_media_domains"} {
+		if _, present := c.NodeSettings[key]; !present {
+			t.Fatal(key, c.NodeSettings)
+		}
+	}
+	if _, present := c.NodeSettings["metrics_path"]; present || len(c.NodeSettings) != 4 {
+		t.Fatal("metrics settings stay on the host", c.NodeSettings)
+	}
+}

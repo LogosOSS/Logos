@@ -8,6 +8,9 @@ import { NodeGpuInsight, NodeSettings, NodeSettingsSaved, NodeSettingsValues } f
 import { loadFailure, saveFailure, SaveFailure } from '../node-model/node-model-edit';
 import {
   draftErrors,
+  ENGINE_FIELDS,
+  EngineField,
+  EngineGroup,
   GpuMode,
   initialDraft,
   INTERVALS,
@@ -40,6 +43,11 @@ export class NodeSettingsPage implements OnInit {
     { ...INTERVALS[1], label: 'Reconnect delay', hint: 'How long the worker waits before it connects again after a break.' },
     { ...INTERVALS[2], label: 'Status refresh', hint: 'The longest time between two full status reports.' },
     { ...INTERVALS[3], label: 'vLLM metrics', hint: 'How often the worker sends the metrics of its lanes.' },
+  ];
+  readonly engineGroups: { id: EngineGroup; title: string; sub: string; rows: readonly EngineField[] }[] = [
+    { id: 'engine', title: 'Engine behaviour', sub: 'How lanes on this node start and load their models.', rows: ENGINE_FIELDS.filter((f) => f.group === 'engine') },
+    { id: 'diagnostics', title: 'Diagnostics', sub: 'Extra log output of the lanes. Use it to find a problem.', rows: ENGINE_FIELDS.filter((f) => f.group === 'diagnostics') },
+    { id: 'media', title: 'Media', sub: 'Where requests may load media from.', rows: ENGINE_FIELDS.filter((f) => f.group === 'media') },
   ];
   readonly providerId = signal<number | null>(null);
   readonly providerName = signal('');
@@ -171,6 +179,27 @@ export class NodeSettingsPage implements OnInit {
   setReboot(value: 'true' | 'false'): void {
     const unset = this.stored()?.settings.auto_reboot_on_stuck_gpu === undefined;
     this.patch({ reboot: value === 'true' && unset ? '' : value });
+  }
+
+  /** On is the value of a node without one, as for the reboot setting. */
+  setPrefetch(value: 'true' | 'false'): void {
+    const unset = this.stored()?.settings.prefetch_missing_models === undefined;
+    this.patch({ prefetch: value === 'true' && unset ? '' : value });
+  }
+
+  setEngine(key: string, value: string): void {
+    this.patch({ engine: { ...this.draft()!.engine, [key]: value } });
+  }
+
+  /** The value of a node without one is the default, so choosing it again after another value leaves nothing changed. */
+  setEngineFlag(field: EngineField & { kind: 'flag' }, on: boolean): void {
+    const unset = (this.stored()?.settings as Record<string, unknown> | undefined)?.[field.key] === undefined;
+    this.setEngine(field.key, on === field.on && unset ? '' : String(on));
+  }
+
+  engineFlagOn(field: EngineField & { kind: 'flag' }): boolean {
+    const text = this.draft()?.engine[field.key] ?? '';
+    return text === '' ? field.on : text === 'true';
   }
 
   setPoll(value: string): void {

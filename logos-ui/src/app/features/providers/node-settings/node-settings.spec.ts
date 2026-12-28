@@ -191,7 +191,8 @@ describe('NodeSettingsPage', () => {
     expect(on()).toBe('On');
     expect(page().dirty()).toBe(false);
 
-    const off = Array.from(root.querySelectorAll<HTMLButtonElement>('.seg button')).find((b) => b.textContent?.trim() === 'Off')!;
+    const row = root.querySelector('#reboot-label')!.closest('.row')!;
+    const off = Array.from(row.querySelectorAll<HTMLButtonElement>('.seg button')).find((b) => b.textContent?.trim() === 'Off')!;
     off.click();
     fixture.detectChanges();
 
@@ -199,7 +200,7 @@ describe('NodeSettingsPage', () => {
     expect(page().draft()!.reboot).toBe('false');
     expect(page().dirty()).toBe(true);
 
-    const onButton = Array.from(root.querySelectorAll<HTMLButtonElement>('.seg button')).find((b) => b.textContent?.trim() === 'On')!;
+    const onButton = Array.from(row.querySelectorAll<HTMLButtonElement>('.seg button')).find((b) => b.textContent?.trim() === 'On')!;
     onButton.click();
     fixture.detectChanges();
 
@@ -279,6 +280,29 @@ describe('NodeSettingsPage', () => {
     expect(root.textContent).toContain('Settings rejected');
     expect(root.textContent).toContain('nope');
     expect(page().fieldError('gpu_poll_interval')).toBe('nope');
+  });
+
+  it('shows an engine flag at its default and stores it only when it differs', async () => {
+    const root = await create();
+    const row = (key: string): Element => root.querySelector(`#${key}-label`)!.closest('.row')!;
+    const click = (key: string, text: string): void => {
+      Array.from(row(key).querySelectorAll<HTMLButtonElement>('.seg button')).find((b) => b.textContent?.trim() === text)!.click();
+      fixture.detectChanges();
+    };
+    const on = (key: string): string => row(key).querySelector('.seg--on')?.textContent?.trim() ?? '';
+
+    expect(on('sharded_checkpoint_enabled')).toBe('On');
+    expect(on('disable_sleep_mode')).toBe('Off');
+    click('disable_sleep_mode', 'On');
+    expect(on('disable_sleep_mode')).toBe('On');
+    expect(page().draft()!.engine['disable_sleep_mode']).toBe('true');
+    expect(page().remeasuring()).toBe(true);
+    click('disable_sleep_mode', 'Off');
+    expect(page().draft()!.engine['disable_sleep_mode']).toBe('');
+    expect(page().dirty()).toBe(false);
+    click('sharded_checkpoint_enabled', 'Off');
+    expect(page().draft()!.engine['sharded_checkpoint_enabled']).toBe('false');
+    expect(page().remeasuring()).toBe(false);
   });
 
   it('offers a reload after a conflict', async () => {

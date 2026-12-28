@@ -183,6 +183,71 @@ func TestLogosIntervalsNeedARestartAndReturnToYAML(t *testing.T) {
 	}
 }
 
+func TestPrefetchFlagAppliesAtOnceAndReturnsToYAML(t *testing.T) {
+	e := newLaneEngine(settings.Defaults())
+	push := func(rev int, values map[string]any) map[string]any {
+		t.Helper()
+		r, ok, err := e.syncCommand(t.Context(), "sync_node_settings", map[string]any{"revision": rev, "settings": values})
+		if !ok || err != nil {
+			t.Fatal(r, ok, err)
+		}
+		return r.(map[string]any)
+	}
+	r := push(1, map[string]any{"prefetch_missing_models": false})
+	if e.cfg.Worker.Prefetch || r["restart_needed"] != nil && len(r["restart_needed"].([]string)) != 0 {
+		t.Fatal(e.cfg.Worker.Prefetch, r)
+	}
+	push(2, map[string]any{"prefetch_missing_models": "no"})
+	if e.cfg.Worker.Prefetch {
+		t.Fatal("a value that is not a boolean must leave the setting as it is")
+	}
+	push(3, map[string]any{})
+	if !e.cfg.Worker.Prefetch {
+		t.Fatal("removing the setting must bring back the YAML value")
+	}
+}
+
+func TestEngineSettingsApplyNormalizeAndReturnToYAML(t *testing.T) {
+	e := newLaneEngine(settings.Defaults())
+	push := func(rev int, values map[string]any) map[string]any {
+		t.Helper()
+		r, ok, err := e.syncCommand(t.Context(), "sync_node_settings", map[string]any{"revision": rev, "settings": values})
+		if !ok || err != nil {
+			t.Fatal(r, ok, err)
+		}
+		return r.(map[string]any)
+	}
+	v := &e.cfg.Engines.VLLM
+	r := push(1, map[string]any{
+		"disable_sleep_mode": true, "nccl_p2p_available": true, "sharded_checkpoint_enabled": false,
+		"sharded_checkpoint_convert_on_spawn": false, "flashinfer_loglevel": 5,
+		"sharded_checkpoint_min_tensor_parallel_size": 4, "sharded_checkpoint_max_file_size_bytes": float64(1 << 30),
+		"nccl_debug": " info ", "nccl_debug_subsys": "init, coll", "allowed_media_domains": []any{"Media.Example.com", "media.example.com"},
+	})
+	if !v.DisableSleep || !v.NCCLP2P || v.Shard || v.ConvertOnSpawn || v.FlashinferLogLevel != 5 || v.ShardMinTP != 4 || v.ShardBytes != 1<<30 {
+		t.Fatal(*v)
+	}
+	if v.NCCLDebug != "INFO" || v.NCCLSubsystem != "INIT,COLL" || !reflect.DeepEqual(v.Domains, []string{"media.example.com"}) {
+		t.Fatal(v.NCCLDebug, v.NCCLSubsystem, v.Domains)
+	}
+	if !reflect.DeepEqual(r["restart_needed"], []string{"allowed_media_domains"}) {
+		t.Fatal(r["restart_needed"])
+	}
+	push(2, map[string]any{
+		"disable_sleep_mode": true, "nccl_p2p_available": true, "sharded_checkpoint_enabled": false,
+		"sharded_checkpoint_convert_on_spawn": false, "flashinfer_loglevel": 11, "sharded_checkpoint_min_tensor_parallel_size": 1,
+		"nccl_debug": "LOUD", "nccl_debug_subsys": "INIT,NOPE", "allowed_media_domains": []any{"https://bad.example/x"},
+	})
+	if v.FlashinferLogLevel != 5 || v.ShardMinTP != 4 || v.NCCLDebug != "INFO" || v.NCCLSubsystem != "INIT,COLL" || !reflect.DeepEqual(v.Domains, []string{"media.example.com"}) {
+		t.Fatal("an unusable value must leave the current setting", *v)
+	}
+	push(3, map[string]any{})
+	d := settings.Defaults().Engines.VLLM
+	if v.DisableSleep != d.DisableSleep || v.NCCLP2P != d.NCCLP2P || v.Shard != d.Shard || v.FlashinferLogLevel != d.FlashinferLogLevel || v.ShardBytes != d.ShardBytes || v.NCCLDebug != d.NCCLDebug || len(v.Domains) != 0 {
+		t.Fatal("removed settings must bring back the YAML values", *v)
+	}
+}
+
 func TestProfileSyncRefreshesFlagsKeepsNewerLocalMeasurement(t *testing.T) {
 	e := newLaneEngine(settings.Defaults())
 	e.cfg.Logos.Configured = []string{"m"}

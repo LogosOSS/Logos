@@ -98,12 +98,43 @@ func validateOperatorEntries(entries []ConfigEntry) []string {
 
 // wholeSettings maps each whole-number node setting to its allowed range.
 var wholeSettings = map[string][2]int{
-	"gpu_poll_interval":               {1, 300},
-	"gpu_performance_score":           {1, 10000},
-	"heartbeat_interval_seconds":      {1, 15},
-	"reconnect_backoff_seconds":       {1, 300},
-	"status_refresh_interval_seconds": {1, 300},
-	"vllm_metrics_interval_seconds":   {1, 300},
+	"gpu_poll_interval":                           {1, 300},
+	"gpu_performance_score":                       {1, 10000},
+	"heartbeat_interval_seconds":                  {1, 15},
+	"reconnect_backoff_seconds":                   {1, 300},
+	"status_refresh_interval_seconds":             {1, 300},
+	"vllm_metrics_interval_seconds":               {1, 300},
+	"flashinfer_loglevel":                         {0, 10},
+	"sharded_checkpoint_min_tensor_parallel_size": {2, 64},
+	"sharded_checkpoint_max_file_size_bytes":      {1, 1 << 40},
+}
+
+// flagSettings are the true-or-false node settings.
+var flagSettings = []string{"auto_reboot_on_stuck_gpu", "prefetch_missing_models", "disable_sleep_mode", "nccl_p2p_available", "sharded_checkpoint_enabled", "sharded_checkpoint_convert_on_spawn"}
+
+var (
+	ncclLevel      = regexp.MustCompile(`^(?i)(|version|warn|info|trace)$`)
+	ncclSubsystems = regexp.MustCompile(`^(?i)\s*(init|coll|p2p|shm|net|graph|tuning|env|alloc)(\s*,\s*(init|coll|p2p|shm|net|graph|tuning|env|alloc))*\s*$|^\s*$`)
+	mediaLabel     = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+)
+
+// knownSetting reports whether a node setting key exists at all.
+func knownSetting(k string) bool {
+	_, whole := wholeSettings[k]
+	return whole || slices.Contains(flagSettings, k) || slices.Contains([]string{"global_extra_args", "gpu_devices", "nccl_debug", "nccl_debug_subsys", "allowed_media_domains"}, k)
+}
+
+func mediaDomainsProblem(raw json.RawMessage) string {
+	var names []string
+	if json.Unmarshal(raw, &names) != nil || names == nil || len(names) > 200 {
+		return "must be a list of at most 200 host names"
+	}
+	for _, name := range names {
+		if len(name) > 253 || slices.ContainsFunc(strings.Split(name, "."), func(label string) bool { return !mediaLabel.MatchString(label) }) {
+			return "host names only, without scheme, port, path or wildcard"
+		}
+	}
+	return ""
 }
 
 func settingProblems(values map[string]json.RawMessage) []string {
@@ -119,11 +150,24 @@ func settingProblems(values map[string]json.RawMessage) []string {
 			if json.Unmarshal(raw, &str) != nil || !operatorGPU.MatchString(strings.TrimSpace(str)) {
 				reason = `use "all", "none" or GPU numbers like "0,1"`
 			}
-		case "auto_reboot_on_stuck_gpu":
-			if string(raw) != "true" && string(raw) != "false" {
-				reason = "must be true or false"
+		case "nccl_debug", "nccl_debug_subsys":
+			var str string
+			pattern := ncclLevel
+			if k == "nccl_debug_subsys" {
+				pattern = ncclSubsystems
 			}
+			if json.Unmarshal(raw, &str) != nil || !pattern.MatchString(str) {
+				reason = "not a value NCCL accepts"
+			}
+		case "allowed_media_domains":
+			reason = mediaDomainsProblem(raw)
 		default:
+			if slices.Contains(flagSettings, k) {
+				if string(raw) != "true" && string(raw) != "false" {
+					reason = "must be true or false"
+				}
+				break
+			}
 			bounds, whole := wholeSettings[k]
 			if !whole {
 				reason = "unknown setting"

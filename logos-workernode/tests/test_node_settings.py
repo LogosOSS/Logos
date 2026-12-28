@@ -67,6 +67,8 @@ def test_the_yaml_settings_are_taken_as_written(tmp_path):
         ("gpu_devices", "x", False),
         ("auto_reboot_on_stuck_gpu", True, True),
         ("auto_reboot_on_stuck_gpu", 1, False),
+        ("prefetch_missing_models", False, True),
+        ("prefetch_missing_models", "no", False),
         ("gpu_poll_interval", 5, True),
         ("gpu_poll_interval", 0, False),
         ("gpu_poll_interval", True, False),
@@ -85,6 +87,33 @@ def test_the_yaml_settings_are_taken_as_written(tmp_path):
         ("status_refresh_interval_seconds", 301, False),
         ("vllm_metrics_interval_seconds", 15, True),
         ("vllm_metrics_interval_seconds", True, False),
+        ("disable_sleep_mode", True, True),
+        ("disable_sleep_mode", "true", False),
+        ("nccl_p2p_available", False, True),
+        ("sharded_checkpoint_enabled", 1, False),
+        ("sharded_checkpoint_convert_on_spawn", False, True),
+        ("flashinfer_loglevel", 0, True),
+        ("flashinfer_loglevel", 10, True),
+        ("flashinfer_loglevel", 11, False),
+        ("sharded_checkpoint_min_tensor_parallel_size", 1, False),
+        ("sharded_checkpoint_min_tensor_parallel_size", 2, True),
+        ("sharded_checkpoint_max_file_size_bytes", 5 * 1024**3, True),
+        ("sharded_checkpoint_max_file_size_bytes", 0, False),
+        ("nccl_debug", "", True),
+        ("nccl_debug", " info ", True),
+        ("nccl_debug", "LOUD", False),
+        ("nccl_debug", 1, False),
+        ("nccl_debug_subsys", "", True),
+        ("nccl_debug_subsys", "init, coll", True),
+        ("nccl_debug_subsys", "INIT,NOPE", False),
+        ("nccl_debug_subsys", ["INIT"], False),
+        ("allowed_media_domains", [], True),
+        ("allowed_media_domains", ["Media.Example.com"], True),
+        ("allowed_media_domains", ["https://x.example"], False),
+        ("allowed_media_domains", ["*.example.com"], False),
+        ("allowed_media_domains", "media.example.com", False),
+        ("allowed_media_domains", [1], False),
+        ("metrics_path", "/x", False),
         ("colour", "red", False),
     ],
 )
@@ -116,6 +145,57 @@ def test_the_performance_score_applies_at_once_and_returns_to_the_yaml_value():
     assert "gpu_performance_score" not in RESTART_KEYS
     assert apply_node_settings(cfg, {}, 2) == ["gpu_performance_score"]
     assert cfg.worker.gpu_performance_score == 100
+
+
+def test_the_prefetch_flag_applies_at_once_and_returns_to_the_yaml_value():
+    cfg = _cfg()
+    assert cfg.worker.prefetch_missing_models is True
+
+    assert apply_node_settings(cfg, {"prefetch_missing_models": False}, 1) == ["prefetch_missing_models"]
+    assert cfg.worker.prefetch_missing_models is False
+    assert "prefetch_missing_models" not in RESTART_KEYS
+    assert apply_node_settings(cfg, {}, 2) == ["prefetch_missing_models"]
+    assert cfg.worker.prefetch_missing_models is True
+    assert settings_from_yaml({"worker": {"prefetch_missing_models": False}}) == {"prefetch_missing_models": False}
+
+
+def test_the_engine_settings_apply_normalized_and_return_to_the_yaml_values():
+    cfg = _cfg()
+    vllm = cfg.engines.vllm
+    start = vllm.model_copy(deep=True)
+    values = {
+        "disable_sleep_mode": True,
+        "nccl_p2p_available": True,
+        "sharded_checkpoint_enabled": False,
+        "sharded_checkpoint_convert_on_spawn": False,
+        "flashinfer_loglevel": 5,
+        "sharded_checkpoint_min_tensor_parallel_size": 4,
+        "sharded_checkpoint_max_file_size_bytes": 1 << 30,
+        "nccl_debug": " info ",
+        "nccl_debug_subsys": "init, coll",
+        "allowed_media_domains": ["Media.Example.com", "media.example.com"],
+    }
+
+    changed = apply_node_settings(cfg, values, 1)
+
+    assert sorted(changed) == sorted(values)
+    assert (vllm.nccl_debug, vllm.nccl_debug_subsys) == ("INFO", "INIT,COLL")
+    assert vllm.allowed_media_domains == ["media.example.com"]
+    assert vllm.disable_sleep_mode is True and vllm.sharded_checkpoint_min_tensor_parallel_size == 4
+    assert RESTART_KEYS >= {"allowed_media_domains"} and "disable_sleep_mode" not in RESTART_KEYS
+
+    apply_node_settings(cfg, {"nccl_debug": "LOUD", "flashinfer_loglevel": 11}, 2)
+    assert vllm.flashinfer_loglevel == 5 and vllm.nccl_debug == "INFO"
+    assert vllm.disable_sleep_mode is False
+
+    apply_node_settings(cfg, {}, 3)
+    assert vllm == start
+
+
+def test_the_yaml_reads_the_engine_settings_and_leaves_the_metrics_on_the_host():
+    raw = {"engines": {"vllm": {"disable_sleep_mode": True, "nccl_debug": "WARN", "metrics_path": "/m", "flashinfer_logdest": "/x"}}}
+
+    assert settings_from_yaml(raw) == {"disable_sleep_mode": True, "nccl_debug": "WARN"}
 
 
 def test_the_logos_intervals_apply_to_the_logos_section_and_need_a_restart():

@@ -104,3 +104,52 @@ func TestIntervalSettingsAreImportedAndBounded(t *testing.T) {
 		}
 	}
 }
+
+func TestPrefetchFlagIsImportedAndMustBeBoolean(t *testing.T) {
+	f := &fakeNodeSettings{}
+	a := API{NodeSettings: f, Identities: repository{}, AllowInsecure: true}
+	m := http.NewServeMux()
+	a.Routes(m)
+	w := httptest.NewRecorder()
+	m.ServeHTTP(w, httptest.NewRequest(http.MethodPost, nodePath+"node-settings/import", strings.NewReader(`{"shared_key":"worker-key","settings":{"prefetch_missing_models":false}}`)))
+	if w.Code != 200 || string(f.settings["prefetch_missing_models"]) != "false" {
+		t.Fatal(w.Code, f.settings)
+	}
+	for raw, bad := range map[string]bool{"true": false, "false": false, `"yes"`: true, "1": true} {
+		if problems := settingProblems(map[string]json.RawMessage{"prefetch_missing_models": json.RawMessage(raw)}); (len(problems) > 0) != bad {
+			t.Fatal(raw, problems)
+		}
+	}
+}
+
+func TestEngineSettingsAreImportedAndValidated(t *testing.T) {
+	f := &fakeNodeSettings{}
+	a := API{NodeSettings: f, Identities: repository{}, AllowInsecure: true}
+	m := http.NewServeMux()
+	a.Routes(m)
+	body := `{"shared_key":"worker-key","settings":{"disable_sleep_mode":true,"nccl_p2p_available":false,"nccl_debug":"WARN","nccl_debug_subsys":"INIT,COLL","flashinfer_loglevel":3,"allowed_media_domains":["media.example.com"],"sharded_checkpoint_enabled":true,"sharded_checkpoint_convert_on_spawn":false,"sharded_checkpoint_min_tensor_parallel_size":2,"sharded_checkpoint_max_file_size_bytes":5368709120,"metrics_path":"/x","flashinfer_logdest":"/etc/x"}}`
+	w := httptest.NewRecorder()
+	m.ServeHTTP(w, httptest.NewRequest(http.MethodPost, nodePath+"node-settings/import", strings.NewReader(body)))
+	if w.Code != 200 || len(f.settings) != 10 {
+		t.Fatal(w.Code, len(f.settings), f.settings)
+	}
+	for _, tc := range []struct {
+		key, raw string
+		bad      bool
+	}{
+		{"disable_sleep_mode", "true", false}, {"disable_sleep_mode", `"yes"`, true},
+		{"nccl_debug", `""`, false}, {"nccl_debug", `"info"`, false}, {"nccl_debug", `"LOUD"`, true}, {"nccl_debug", "1", true},
+		{"nccl_debug_subsys", `"INIT, COLL"`, false}, {"nccl_debug_subsys", `""`, false}, {"nccl_debug_subsys", `"INIT,NOPE"`, true},
+		{"flashinfer_loglevel", "0", false}, {"flashinfer_loglevel", "10", false}, {"flashinfer_loglevel", "11", true},
+		{"sharded_checkpoint_min_tensor_parallel_size", "1", true}, {"sharded_checkpoint_min_tensor_parallel_size", "2", false},
+		{"sharded_checkpoint_max_file_size_bytes", "5368709120", false}, {"sharded_checkpoint_max_file_size_bytes", "0", true},
+		{"allowed_media_domains", `[]`, false}, {"allowed_media_domains", `["Media.Example.com"]`, false},
+		{"allowed_media_domains", `["https://x.example"]`, true}, {"allowed_media_domains", `["*.example.com"]`, true}, {"allowed_media_domains", `null`, true},
+		{"metrics_path", `"/x"`, true},
+	} {
+		problems := settingProblems(map[string]json.RawMessage{tc.key: json.RawMessage(tc.raw)})
+		if (len(problems) > 0) != tc.bad {
+			t.Fatal(tc.key, tc.raw, problems)
+		}
+	}
+}

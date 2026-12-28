@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { draftErrors, initialDraft, remeasures, settingsChanges, toSettings } from './node-settings-edit';
+import { draftErrors, ENGINE_FIELDS, initialDraft, remeasures, settingsChanges, toSettings } from './node-settings-edit';
+
+const engine = (over: Record<string, string> = {}) => ({
+  ...Object.fromEntries(ENGINE_FIELDS.map((field) => [field.key, ''])),
+  ...over,
+});
 
 describe('reading the settings of a node', () => {
   it('shows each stored value and leaves the rest on default', () => {
@@ -8,12 +13,13 @@ describe('reading the settings of a node', () => {
       global_extra_args: ['--a=1', '--b'],
       gpu_devices: '0,2',
       auto_reboot_on_stuck_gpu: false,
+      prefetch_missing_models: false,
       gpu_poll_interval: 7,
       gpu_performance_score: 40,
     });
 
-    expect(draft).toEqual({ gpuMode: 'pick', gpus: [0, 2], args: '--a=1\n--b', reboot: 'false', poll: '7', score: '40', heartbeat: '', reconnect: '', refresh: '', metrics: '' });
-    expect(initialDraft({})).toEqual({ gpuMode: 'default', gpus: [], args: '', reboot: '', poll: '', score: '', heartbeat: '', reconnect: '', refresh: '', metrics: '' });
+    expect(draft).toEqual({ gpuMode: 'pick', gpus: [0, 2], args: '--a=1\n--b', reboot: 'false', prefetch: 'false', poll: '7', score: '40', heartbeat: '', reconnect: '', refresh: '', metrics: '', engine: engine() });
+    expect(initialDraft({})).toEqual({ gpuMode: 'default', gpus: [], args: '', reboot: '', prefetch: '', poll: '', score: '', heartbeat: '', reconnect: '', refresh: '', metrics: '', engine: engine() });
     expect(initialDraft({ gpu_devices: 'all' }).gpuMode).toBe('all');
     expect(initialDraft({ gpu_devices: 'none' }).gpuMode).toBe('none');
   });
@@ -23,23 +29,24 @@ describe('writing the settings of a node', () => {
   it('stores only what is set', () => {
     expect(toSettings(initialDraft({}))).toEqual({});
     expect(
-      toSettings({ gpuMode: 'pick', gpus: [2, 0], args: ' --a \n\n--b ', reboot: 'true', poll: '9', score: '20', heartbeat: '', reconnect: '', refresh: '', metrics: '' }),
+      toSettings({ gpuMode: 'pick', gpus: [2, 0], args: ' --a \n\n--b ', reboot: 'true', prefetch: 'false', poll: '9', score: '20', heartbeat: '', reconnect: '', refresh: '', metrics: '', engine: engine() }),
     ).toEqual({
       global_extra_args: ['--a', '--b'],
       gpu_devices: '0,2',
       auto_reboot_on_stuck_gpu: true,
+      prefetch_missing_models: false,
       gpu_poll_interval: 9,
       gpu_performance_score: 20,
     });
-    expect(toSettings({ gpuMode: 'all', gpus: [], args: '', reboot: '', poll: '', score: '', heartbeat: '', reconnect: '', refresh: '', metrics: '' })).toEqual({ gpu_devices: 'all' });
-    expect(toSettings({ gpuMode: 'none', gpus: [], args: '', reboot: 'false', poll: '', score: '', heartbeat: '', reconnect: '', refresh: '', metrics: '' })).toEqual({
+    expect(toSettings({ gpuMode: 'all', gpus: [], args: '', reboot: '', prefetch: '', poll: '', score: '', heartbeat: '', reconnect: '', refresh: '', metrics: '', engine: engine() })).toEqual({ gpu_devices: 'all' });
+    expect(toSettings({ gpuMode: 'none', gpus: [], args: '', reboot: 'false', prefetch: '', poll: '', score: '', heartbeat: '', reconnect: '', refresh: '', metrics: '', engine: engine() })).toEqual({
       gpu_devices: 'none',
       auto_reboot_on_stuck_gpu: false,
     });
   });
 
   it('round-trips what it reads', () => {
-    const settings = { global_extra_args: ['--a', 'x'], gpu_devices: '1', auto_reboot_on_stuck_gpu: true, gpu_poll_interval: 3, gpu_performance_score: 40 };
+    const settings = { global_extra_args: ['--a', 'x'], gpu_devices: '1', auto_reboot_on_stuck_gpu: true, prefetch_missing_models: false, gpu_poll_interval: 3, gpu_performance_score: 40 };
 
     expect(toSettings(initialDraft(settings))).toEqual(settings);
   });
@@ -67,6 +74,59 @@ describe('the intervals of the connection to Logos', () => {
     expect(draftErrors(draft({ reconnect: '0' }))['reconnect_backoff_seconds']).toBeDefined();
     expect(draftErrors(draft({ refresh: '301' }))['status_refresh_interval_seconds']).toBeDefined();
     expect(draftErrors(draft({ metrics: '1.5' }))['vllm_metrics_interval_seconds']).toBeDefined();
+  });
+});
+
+describe('the engine-wide settings of a node', () => {
+  const stored = {
+    disable_sleep_mode: true,
+    nccl_p2p_available: true,
+    sharded_checkpoint_enabled: false,
+    sharded_checkpoint_convert_on_spawn: false,
+    flashinfer_loglevel: 5,
+    sharded_checkpoint_min_tensor_parallel_size: 4,
+    sharded_checkpoint_max_file_size_bytes: 1073741824,
+    nccl_debug: 'INFO',
+    nccl_debug_subsys: 'INIT,COLL',
+    allowed_media_domains: ['media.example.com', 'cdn.example.com'],
+  };
+  const draft = (over: Record<string, string>) => ({ ...initialDraft({}), engine: engine(over) });
+
+  it('are read into text and written back unchanged', () => {
+    const read = initialDraft(stored);
+
+    expect(read.engine['allowed_media_domains']).toBe('media.example.com\ncdn.example.com');
+    expect(read.engine['sharded_checkpoint_enabled']).toBe('false');
+    expect(toSettings(read)).toEqual(stored);
+    expect(toSettings(initialDraft({}))).toEqual({});
+  });
+
+  it('write host names one per line and trim the text', () => {
+    expect(toSettings(draft({ allowed_media_domains: ' a.example.com \n\n b.example.com ', nccl_debug_subsys: ' init ' }))).toEqual({
+      allowed_media_domains: ['a.example.com', 'b.example.com'],
+      nccl_debug_subsys: 'init',
+    });
+  });
+
+  it('name what is wrong with each field', () => {
+    expect(draftErrors(draft({ flashinfer_loglevel: '10', sharded_checkpoint_min_tensor_parallel_size: '2' }))).toEqual({});
+    expect(draftErrors(draft({ flashinfer_loglevel: '11' }))['flashinfer_loglevel']).toContain('10');
+    expect(draftErrors(draft({ sharded_checkpoint_min_tensor_parallel_size: '1' }))['sharded_checkpoint_min_tensor_parallel_size']).toBeDefined();
+    expect(draftErrors(draft({ sharded_checkpoint_max_file_size_bytes: '0' }))['sharded_checkpoint_max_file_size_bytes']).toBeDefined();
+    expect(draftErrors(draft({ nccl_debug_subsys: 'INIT, COLL' }))).toEqual({});
+    expect(draftErrors(draft({ nccl_debug_subsys: 'INIT,NOPE' }))['nccl_debug_subsys']).toBeDefined();
+    expect(draftErrors(draft({ allowed_media_domains: 'media.example.com' }))).toEqual({});
+    for (const bad of ['https://x.example', '*.example.com', 'x.example:8080', 'x.example/path']) {
+      expect(draftErrors(draft({ allowed_media_domains: bad }))['allowed_media_domains']).toBeDefined();
+    }
+    expect(draftErrors(draft({ allowed_media_domains: Array(201).fill('a.example.com').join('\n') }))['allowed_media_domains']).toBeDefined();
+  });
+
+  it('measure the node again only when sleep mode or peer-to-peer change', () => {
+    expect(remeasures({}, { nccl_p2p_available: true })).toBe(true);
+    expect(remeasures({ disable_sleep_mode: true }, {})).toBe(true);
+    expect(remeasures({}, { flashinfer_loglevel: 3, nccl_debug: 'WARN', allowed_media_domains: ['a.example.com'] })).toBe(false);
+    expect(settingsChanges({}, { disable_sleep_mode: true })).toEqual(['Disable sleep mode: default → true']);
   });
 });
 
