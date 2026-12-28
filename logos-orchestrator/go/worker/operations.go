@@ -29,6 +29,8 @@ type operatorStore interface {
 	ReplaceSettings(context.Context, int64, int64, *int64, map[string]json.RawMessage) (int64, bool, error)
 	LaneHolds(context.Context, int64) ([]LaneHold, error)
 	Platform(context.Context, int64) (string, error)
+	shareSource(context.Context, int64, string) (shareSource, error)
+	shareProviders(context.Context, int64) ([]shareProvider, error)
 }
 type Operations struct {
 	BenchmarkInsights func(context.Context, int64, map[string]map[string]any) (map[string]map[string]any, error)
@@ -43,6 +45,7 @@ func (o Operations) Routes(m *http.ServeMux) {
 	o.rootNodeRoutes(m)
 	m.HandleFunc("POST /internal/maintenance/calibration/release", o.releaseCalibrationClaim)
 	m.HandleFunc(operatorNode+"node_config/insights", o.nodeInsights)
+	m.HandleFunc(operatorNode+"node_config/share_check", o.shareCheck)
 	for path, check := range map[string]bool{"add": false, "load_status": true} {
 		m.HandleFunc(operatorNode+"lanes/"+path, func(w http.ResponseWriter, q *http.Request) { o.manual(w, q, check) })
 	}
