@@ -553,7 +553,7 @@ describe('NodeModel', () => {
 
   describe('sharing the configuration', () => {
     const node = (over: Record<string, unknown> = {}) => ({
-      provider_id: 8, name: 'Node 8', online: true, state: 'available', status: 'fits', reason: '', reserved: false, has_own_config: false, ...over,
+      provider_id: 8, name: 'Node 8', online: true, state: 'available', status: 'fits', reason: '', reserved: false, has_own_config: false, calibration: 'not_calibrated', ...over,
     });
     const shares = (nodes: unknown[], proven = true) => ({
       provider_id: 4, model: 'org/a', proven, reason: proven ? '' : 'The model has no successful calibration.',
@@ -598,6 +598,23 @@ describe('NodeModel', () => {
       Array.from(dialog(root).querySelectorAll<HTMLElement>('.share-row button')).find((b) => b.textContent!.includes('Add'))!.click();
       await settle();
       expect(service['addNodeShares']).toHaveBeenCalledWith(4, 'org/a', [8]);
+    });
+
+    it('shows the calibration of the model behind a node that took the configuration, and no offline label', async () => {
+      service['getNodeShares'].mockResolvedValue(
+        shares([
+          node({ provider_id: 8, name: 'Node 8', state: 'shared', calibration: 'calibrated' }),
+          node({ provider_id: 9, name: 'Node 9', state: 'shared', calibration: 'not_calibrated', online: false }),
+          node({ provider_id: 10, name: 'Node 10', state: 'pending', online: false }),
+        ]),
+      );
+      const root = await openShare();
+
+      const rows = Array.from(dialog(root).querySelectorAll('.share-row'));
+      expect(rows[0].querySelector('.share-calibration')!.textContent!.trim()).toBe('Calibrated');
+      expect(rows[1].querySelector('.share-calibration')!.textContent!.trim()).toBe('Not calibrated');
+      expect(rows[2].querySelector('.share-calibration')).toBeNull();
+      expect(dialog(root).textContent).not.toContain('Offline');
     });
 
     it('removes a node that shares the configuration', async () => {

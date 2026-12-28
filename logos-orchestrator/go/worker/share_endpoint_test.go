@@ -121,7 +121,7 @@ func TestSharesListNodesOfTheSamePlatformWithTheirState(t *testing.T) {
 			{ID: 10, Name: "silent"},
 			{ID: 11, Name: "reserved", Platform: "cuda", Reserved: true},
 			{ID: 12, Name: "own", Platform: "cuda", HasConfig: true},
-			{ID: 13, Name: "taken", Platform: "cuda"},
+			{ID: 13, Name: "taken", Platform: "cuda", Calibration: calibrationOutdated},
 			{ID: 14, Name: "removed", Platform: "cuda"},
 		},
 		states: map[int64]string{13: "shared", 14: "excluded"}}
@@ -138,6 +138,9 @@ func TestSharesListNodesOfTheSamePlatformWithTheirState(t *testing.T) {
 		if got[id] != state {
 			t.Fatal(id, got[id], state, got)
 		}
+	}
+	if !strings.Contains(w.Body.String(), `"calibration":"outdated"`) {
+		t.Fatal("the list carries the calibration state of each node", w.Body)
 	}
 	if _, listed := got[9]; listed {
 		t.Fatal("a node of another platform is not listed")
@@ -303,5 +306,18 @@ func TestShareApplyUpdatesOnlyTheNodesThatTookTheConfiguration(t *testing.T) {
 	}
 	if !answer.Results[0].OK || answer.Results[0].ID != 7 || answer.Results[1].OK || answer.Results[1].ID != 8 || !strings.Contains(answer.Results[1].Error, "not connected") {
 		t.Fatal(answer.Results)
+	}
+}
+
+func TestCalibrationOfAProfile(t *testing.T) {
+	for _, c := range []struct{ profile, want string }{
+		{`{}`, calibrationNone},
+		{`{"calibration_id":null}`, calibrationNone},
+		{`{"calibration_id":4,"calibration_stale":false}`, calibrationDone},
+		{`{"calibration_id":4,"calibration_stale":true}`, calibrationOutdated},
+	} {
+		if got := calibrationOf(shareProfile(t, c.profile)); got != c.want {
+			t.Fatal(c.profile, got, c.want)
+		}
 	}
 }

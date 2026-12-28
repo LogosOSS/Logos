@@ -858,7 +858,7 @@ The button is on a model that has a stored configuration.
 1. Open the model page on the source node.
 2. Select **Share config**.
 3. Read the list. Each row is one node.
-4. Select **Add** to give the settings to a node. Select **Remove** to keep a node out.
+4. Select **Add** to give the settings to a node. Select **Remove** to stop the sharing with a node.
 5. Select **Close**.
 
 ![Share config view with the nodes that share the settings of a model](/img/roles/logos-admin-node-model-share.png)
@@ -867,21 +867,21 @@ The list shows only nodes with the same platform, CUDA or Metal.
 A node of another platform does not appear.
 The list shows one of these states for each node:
 
-- **Shared**: the node took the settings.
+- **Shared**: the node took the settings. The row also shows the calibration of the model on that node: **Calibrated**, **Not calibrated** or **Calibration outdated**.
 - **Automatic**: the node takes the settings as soon as its worker is online.
 - **Not shared**: you can add the node.
 - **Removed**: you removed the node. Logos does not add it again.
-- **Reserved** and **Has its own configuration**: Logos does not add the node on its own. You can add it.
+- **Reserved** and **Has its own configuration**: Logos does not add the node automatically. You can add it.
 
-Logos shares on its own after a successful calibration of the model.
+Logos shares automatically after a successful calibration of the model.
 Each node of the same platform with enough GPUs takes the settings.
 This also applies to a node that connects later.
 Logos does not replace the configuration that a node already has for the model.
-Logos does not share with a reserved node. Add a reserved node yourself.
+Logos does not share with a reserved node automatically. Add a reserved node yourself.
 
 A node needs the worker online to take the settings.
 If the node has fewer GPUs than the calibration needed, the row shows a warning.
-The warning does not stop you. Select **Add** to share anyway.
+The warning does not stop you. Select **Add** to share with the node.
 
 The nodes never take the tensor parallel size, the KV cache or the context length.
 They also do not take the pipeline parallel size, the GPU choice or the approval of remote code.
@@ -892,7 +892,7 @@ Review remote code on each node.
 If you save a changed setting on the source node, Logos asks if the shared nodes follow.
 Select **Update nodes** to give them the new settings.
 Select **Keep them as they are** to leave them.
-A change of the tensor parallel size, the KV cache or the context length does not start this question.
+A change of the tensor parallel size, the KV cache or the context length does not cause this question.
 If you remove a node, it keeps the settings it has.
 
 ### Connect a model

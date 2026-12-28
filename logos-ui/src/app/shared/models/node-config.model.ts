@@ -145,6 +145,8 @@ export interface NodeShareNode {
   reason: string;
   reserved: boolean;
   has_own_config: boolean;
+  /** The state of the model on this node. */
+  calibration: 'calibrated' | 'outdated' | 'not_calibrated';
 }
 
 export interface NodeShares {

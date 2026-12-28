@@ -20,27 +20,39 @@
         <p class="form-hint">
           Matching nodes take the configuration on their own when the model is calibrated here. Remove a node to keep it out.
         </p>
-        <ul class="share-list" aria-label="Nodes">
+        <app-data-table [columns]="['Provider', 'Shared', 'Calibration', '']" gridCols="minmax(0, 1fr) 190px 190px 120px">
           @for (node of list.nodes; track node.provider_id) {
-            <li class="share-row" [attr.data-state]="node.state">
-              <div class="share-main">
+            <div class="table-row share-row" role="row" [attr.data-state]="node.state">
+              <div role="cell">
                 <span class="share-name">{{ node.name }}</span>
-                <span class="share-state" [class.is-shared]="node.state === 'shared'">{{ label(node) }}</span>
-                @if (!node.online) {
-                  <span class="share-offline">Offline</span>
+                @if (warning(node); as text) {
+                  <p class="share-warning"><i class="pi pi-exclamation-triangle" aria-hidden="true"></i><span>{{ text }}</span></p>
                 }
               </div>
-              @if (warning(node); as text) {
-                <p class="share-warning"><i class="pi pi-exclamation-triangle" aria-hidden="true"></i> {{ text }}</p>
-              }
-              <div class="share-action">
+              <div class="share-status">
+                <div role="cell">
+                  <span class="status share-state">
+                    <span [class]="'status-dot status-dot--' + tone(node)" aria-hidden="true"></span>{{ label(node) }}
+                  </span>
+                </div>
+                <div role="cell">
+                  @if (calibration(node); as status) {
+                    <span class="status share-calibration">
+                      <span [class]="'status-dot status-dot--' + calibrationTone(node)" aria-hidden="true"></span>{{ status }}
+                    </span>
+                  } @else {
+                    <span class="share-none" aria-label="Not shared">–</span>
+                  }
+                </div>
+              </div>
+              <div class="share-action" role="cell">
                 @if (canRemove(node)) {
-                  <button class="btn-secondary" type="button" [disabled]="busy() !== null" (click)="remove(node)">
+                  <button class="btn-secondary btn-sm" type="button" [disabled]="busy() !== null" (click)="remove(node)">
                     Remove<span class="sr-only"> {{ node.name }}</span>
                   </button>
                 } @else {
                   <button
-                    class="btn-primary"
+                    class="btn-secondary btn-sm"
                     type="button"
                     [disabled]="busy() !== null || !canAdd(node)"
                     [attr.title]="node.online ? null : 'The worker of this node must be online.'"
@@ -53,9 +65,9 @@
                   </button>
                 }
               </div>
-            </li>
+            </div>
           }
-        </ul>
+        </app-data-table>
       }
     }
   </div>

@@ -25,6 +25,8 @@ type shareProvider struct {
 	Reserved       bool
 	// HasConfig is set if the node already has a configuration for the model.
 	HasConfig bool
+	// Calibration is the state of the model on the node: calibrated, outdated or not_calibrated.
+	Calibration string
 }
 
 // shareSource reads the platform and the effective profile of a model on a node.
@@ -56,7 +58,17 @@ func (p Postgres) shareProviders(ctx context.Context, except int64, model string
 		}
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		loaded, err := (profiles.Store{DB: p.DB}).Load(ctx, out[i].ID, []string{model})
+		if err != nil {
+			return nil, err
+		}
+		out[i].Calibration = calibrationOf(loaded[model])
+	}
+	return out, nil
 }
 
 // shareStates reads what an admin decided for the target nodes of a model on a source node.
@@ -213,7 +225,7 @@ func (o Operations) shares(w http.ResponseWriter, q *http.Request) {
 				continue
 			}
 			nodes = append(nodes, map[string]any{"provider_id": p.ID, "name": p.Name, "online": target.Online, "state": shareNodeState(states[p.ID], finding, p),
-				"status": finding.Status, "reason": finding.Reason, "reserved": p.Reserved, "has_own_config": p.HasConfig})
+				"status": finding.Status, "reason": finding.Reason, "reserved": p.Reserved, "has_own_config": p.HasConfig, "calibration": p.Calibration})
 		}
 	}
 	writeJSON(w, 200, map[string]any{"provider_id": id, "model": in.Model, "proven": reason == "", "reason": reason,

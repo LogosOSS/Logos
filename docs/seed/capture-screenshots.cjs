@@ -747,7 +747,7 @@ const SHOTS = [
       // The screenshots stack has one worker node. The answer lists example nodes of the same platform.
       const node = (id, name, over) => ({
         provider_id: id, name, online: true, state: "available", status: "fits", reason: "",
-        reserved: false, has_own_config: false, ...over,
+        reserved: false, has_own_config: false, calibration: "not_calibrated", ...over,
       });
       await p.route("**/node_config/shares", (route) =>
         route.fulfill({
@@ -755,7 +755,8 @@ const SHOTS = [
             provider_id: ids.worker, model: "mistral-small-3.2-24b", proven: true, reason: "",
             proof: { platform: "cuda", tensor_parallel_size: 2, kv_cache_mb: 4096 },
             nodes: [
-              node(901, "Docs Secondary Worker", { state: "shared" }),
+              node(901, "Docs Secondary Worker", { state: "shared", calibration: "calibrated" }),
+              node(906, "Docs Second Edge Worker", { state: "shared" }),
               node(902, "Docs Edge Worker", { state: "pending" }),
               node(903, "Docs Small Worker", {
                 status: "too_few_gpus",
@@ -768,7 +769,7 @@ const SHOTS = [
         }),
       );
       await button(p, "Share config").click();
-      await p.getByRole("list", { name: "Nodes" }).waitFor();
+      await p.locator(".share-row").first().waitFor();
     },
     after: async (p) => {
       await p.keyboard.press("Escape");

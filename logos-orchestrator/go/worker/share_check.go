@@ -98,3 +98,23 @@ func checkShare(proof shareProof, target shareTarget) ShareFinding {
 	}
 	return finding(shareFits, "The node can take this configuration. Logos calibrates the model on the node before it serves requests.")
 }
+
+// Calibration states of a model on a node, as the list of shared nodes shows them.
+const (
+	calibrationDone     = "calibrated"
+	calibrationOutdated = "outdated"
+	calibrationNone     = "not_calibrated"
+)
+
+// calibrationOf says if the effective profile of a model on a node holds a current calibration.
+func calibrationOf(profile profiles.Profile) string {
+	if len(profile["calibration_id"]) == 0 || string(profile["calibration_id"]) == "null" {
+		return calibrationNone
+	}
+	var stale bool
+	_ = json.Unmarshal(profile["calibration_stale"], &stale)
+	if stale {
+		return calibrationOutdated
+	}
+	return calibrationDone
+}
