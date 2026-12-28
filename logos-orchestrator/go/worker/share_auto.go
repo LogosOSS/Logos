@@ -2,12 +2,57 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"log"
+	"sync"
 	"time"
 )
 
 // shareSettle is how long the automatic sharing waits after a trigger, so that a worker that just connected finishes its start.
 var shareSettle = 5 * time.Second
+
+// shareKey names one node that takes the configuration of one model from one source node.
+type shareKey struct {
+	Source int64
+	Model  string
+	Target int64
+}
+
+// shareFailures remembers why the automatic sharing could not give a configuration to a node, until it succeeds.
+type shareFailures struct {
+	mu   sync.Mutex
+	text map[shareKey]string
+}
+
+func (f *shareFailures) note(key shareKey, text string) (changed bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.text == nil {
+		f.text = map[shareKey]string{}
+	}
+	changed = f.text[key] != text
+	f.text[key] = text
+	return changed
+}
+
+// shareFailure is the reason of the last failed automatic attempt for a node, empty if there is none.
+func (r *Registry) shareFailure(key shareKey) string {
+	if r == nil {
+		return ""
+	}
+	r.shareFailed.mu.Lock()
+	defer r.shareFailed.mu.Unlock()
+	return r.shareFailed.text[key]
+}
+
+func (r *Registry) clearShareFailure(key shareKey) {
+	if r == nil {
+		return
+	}
+	r.shareFailed.mu.Lock()
+	defer r.shareFailed.mu.Unlock()
+	delete(r.shareFailed.text, key)
+}
 
 type shareSourceRef struct {
 	Provider int64
@@ -38,6 +83,9 @@ func (p Postgres) shareSources(ctx context.Context) ([]shareSourceRef, error) {
 
 // requestAutoShare asks for a pass of the automatic sharing. Triggers that come close together make one pass.
 func (r *Registry) requestAutoShare() {
+	if r == nil {
+		return
+	}
 	select {
 	case r.shareKick <- struct{}{}:
 	default:
@@ -62,9 +110,13 @@ func (r *Registry) RunAutoShare(ctx context.Context, run func(context.Context)) 
 }
 
 // AutoShare gives the configuration of each calibrated model to the nodes that fit. It takes a node only if the node has the
-// same platform and enough GPUs, is not reserved, has no configuration for the model, and no admin removed it. The worker of the
-// node must be connected, so a node that is offline waits for a later pass.
+// same platform and enough GPUs, is not reserved, has no settings for the model, and no admin removed it. The worker of the
+// node must be connected, so a node that is offline waits for a later pass. A node whose worker refuses the settings is removed and
+// keeps the reason for the list. Other failures, such as a lost connection, are tried again in a later pass.
 func (o Operations) AutoShare(ctx context.Context) {
+	if err := o.Store.pruneShares(ctx); err != nil {
+		log.Printf("automatic sharing: remove the decisions of models that a node no longer has: %v", err)
+	}
 	sources, err := o.Store.shareSources(ctx)
 	if err != nil {
 		log.Printf("automatic sharing: list the models: %v", err)
@@ -93,9 +145,29 @@ func (o Operations) AutoShare(ctx context.Context) {
 			if !target.Online || checkShare(proof, target).Status != shareFits {
 				continue
 			}
-			if err := o.applyShare(ctx, ref.Provider, ref.Model, p.ID, nil); err != nil && ctx.Err() == nil {
+			key := shareKey{ref.Provider, ref.Model, p.ID}
+			err := o.applyShare(ctx, ref.Provider, ref.Model, p.ID, nil)
+			if err == nil || ctx.Err() != nil {
+				continue
+			}
+			if o.Registry != nil && o.Registry.shareFailed.note(key, err.Error()) {
 				log.Printf("automatic sharing: configuration of %q from provider %d to provider %d: %v", ref.Model, ref.Provider, p.ID, err)
+			}
+			// A node that refuses the settings is removed, so that the passes do not repeat the same refusal. An admin adds it later.
+			var refused shareRefused
+			if errors.As(err, &refused) {
+				if err := o.Store.setShare(ctx, ref.Provider, ref.Model, p.ID, "excluded", nil); err != nil {
+					log.Printf("automatic sharing: remove provider %d for %q: %v", p.ID, ref.Model, err)
+				}
 			}
 		}
 	}
+}
+
+// pruneShares removes the decisions for a model that its source node no longer has a configuration for.
+func (p Postgres) pruneShares(ctx context.Context) error {
+	_, err := p.DB.ExecContext(ctx, `DELETE FROM node_model_shares s WHERE NOT EXISTS(
+	SELECT 1 FROM node_model_config c WHERE c.provider_id=s.source_provider_id AND c.model_name=s.model_name)
+	AND s.source_provider_id<>s.target_provider_id`)
+	return err
 }

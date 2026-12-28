@@ -23,7 +23,7 @@ type shareProvider struct {
 	ID             int64
 	Name, Platform string
 	Reserved       bool
-	// HasConfig is set if the node already has a configuration for the model.
+	// HasConfig is set if the node already has settings for the model. An entry without settings, as "Connect model" makes it, does not count.
 	HasConfig bool
 	// Calibration is the state of the model on the node: calibrated, outdated or not_calibrated.
 	Calibration string
@@ -44,7 +44,7 @@ func (p Postgres) shareSource(ctx context.Context, id int64, model string) (shar
 // shareProviders lists the other worker nodes with the platform stored for them.
 func (p Postgres) shareProviders(ctx context.Context, except int64, model string) ([]shareProvider, error) {
 	rows, err := p.DB.QueryContext(ctx, `SELECT p.id,coalesce(p.name,''),coalesce(p.node_platform,''),p.reserved,
-	EXISTS(SELECT 1 FROM node_model_config c WHERE c.provider_id=p.id AND c.model_name=$2)
+	EXISTS(SELECT 1 FROM node_model_config c WHERE c.provider_id=p.id AND c.model_name=$2 AND (c.capability<>'{}'::jsonb OR c.overrides<>'{}'::jsonb))
 	FROM providers p WHERE p.provider_type='logosnode' AND p.id<>$1 ORDER BY p.id`, except, model)
 	if err != nil {
 		return nil, err
@@ -71,9 +71,11 @@ func (p Postgres) shareProviders(ctx context.Context, except int64, model string
 	return out, nil
 }
 
-// shareStates reads what an admin decided for the target nodes of a model on a source node.
+// shareStates reads what an admin decided for the target nodes of a model on a source node. A node that an admin removed
+// from the model stays out for every source, until an admin adds it again.
 func (p Postgres) shareStates(ctx context.Context, source int64, model string) (map[int64]string, error) {
-	rows, err := p.DB.QueryContext(ctx, `SELECT target_provider_id,state FROM node_model_shares WHERE source_provider_id=$1 AND model_name=$2`, source, model)
+	rows, err := p.DB.QueryContext(ctx, `SELECT target_provider_id,state,source_provider_id=$1 FROM node_model_shares
+	WHERE model_name=$2 AND (source_provider_id=$1 OR state='excluded') ORDER BY source_provider_id=$1`, source, model)
 	if err != nil {
 		return nil, err
 	}
@@ -82,17 +84,31 @@ func (p Postgres) shareStates(ctx context.Context, source int64, model string) (
 	for rows.Next() {
 		var id int64
 		var state string
-		if err = rows.Scan(&id, &state); err != nil {
+		var own bool
+		if err = rows.Scan(&id, &state, &own); err != nil {
 			return nil, err
 		}
-		out[id] = state
+		out[id] = state // the rows of this source come last and win
 	}
 	return out, rows.Err()
+}
+
+// excludeModel records that an admin deleted a model from a node: the automatic sharing leaves the node out for every source,
+// and a node that took the configuration from a source is out of that sharing now. The row of the node itself holds the decision.
+func (p Postgres) excludeModel(ctx context.Context, node int64, model string, user *int64) error {
+	if _, err := p.DB.ExecContext(ctx, `UPDATE node_model_shares SET state='excluded',updated_by=$3,updated_at=CURRENT_TIMESTAMP
+	WHERE target_provider_id=$1 AND model_name=$2 AND state='shared'`, node, model, user); err != nil {
+		return err
+	}
+	return p.setShare(ctx, node, model, node, "excluded", user)
 }
 
 func (p Postgres) setShare(ctx context.Context, source int64, model string, target int64, state string, user *int64) error {
 	_, err := p.DB.ExecContext(ctx, `INSERT INTO node_model_shares(source_provider_id,model_name,target_provider_id,state,updated_by) VALUES($1,$2,$3,$4,$5)
 	ON CONFLICT(source_provider_id,model_name,target_provider_id) DO UPDATE SET state=EXCLUDED.state,updated_by=EXCLUDED.updated_by,updated_at=CURRENT_TIMESTAMP`, source, model, target, state, user)
+	if err == nil && state == "shared" && source != target {
+		_, err = p.DB.ExecContext(ctx, `DELETE FROM node_model_shares WHERE source_provider_id=$1 AND target_provider_id=$1 AND model_name=$2`, target, model)
+	}
 	return err
 }
 
@@ -225,7 +241,8 @@ func (o Operations) shares(w http.ResponseWriter, q *http.Request) {
 				continue
 			}
 			nodes = append(nodes, map[string]any{"provider_id": p.ID, "name": p.Name, "online": target.Online, "state": shareNodeState(states[p.ID], finding, p),
-				"status": finding.Status, "reason": finding.Reason, "reserved": p.Reserved, "has_own_config": p.HasConfig, "calibration": p.Calibration})
+				"status": finding.Status, "reason": finding.Reason, "reserved": p.Reserved, "has_own_config": p.HasConfig, "calibration": p.Calibration,
+				"last_error": o.Registry.shareFailure(shareKey{id, in.Model, p.ID})})
 		}
 	}
 	writeJSON(w, 200, map[string]any{"provider_id": id, "model": in.Model, "proven": reason == "", "reason": reason,

@@ -80,6 +80,12 @@ func sharedEntry(model string, source ConfigEntry, own *ConfigEntry) ConfigEntry
 	return entry
 }
 
+// shareRefused is a refusal of the configuration by the target node: the settings do not fit that node. Another try with the same
+// settings gives the same answer, unlike a lost connection or a change that raced.
+type shareRefused struct{ reason string }
+
+func (e shareRefused) Error() string { return e.reason }
+
 func configEntries(cfg NodeConfig) ([]ConfigEntry, error) {
 	var entries []ConfigEntry
 	if len(cfg.Entries) == 0 {
@@ -132,7 +138,7 @@ func (o Operations) applyShare(ctx context.Context, source int64, model string, 
 		return fmt.Errorf("prepare the configuration of the target node: %w", err)
 	}
 	if len(problems) > 0 {
-		return errors.New(strings.Join(problems, "; "))
+		return shareRefused{strings.Join(problems, "; ")}
 	}
 	reply, err := o.workerCommand(ctx, s, "validate_node_config", map[string]any{"entries": plan.validationEntries(plan.Entries)}, 30*time.Second)
 	if err != nil {
@@ -143,7 +149,7 @@ func (o Operations) applyShare(ctx context.Context, source int64, model string, 
 		if len(problems) == 0 {
 			problems = strings.Split(reply.Error, "; ")
 		}
-		return errors.New(strings.Join(problems, "; "))
+		return shareRefused{strings.Join(problems, "; ")}
 	}
 	revision, saved, effects, err := o.Store.SaveConfig(ctx, target, cfg.Revision, user, plan)
 	if err != nil {
@@ -154,5 +160,9 @@ func (o Operations) applyShare(ctx context.Context, source int64, model string, 
 	}
 	_, _ = o.workerCommand(ctx, s, "sync_node_config", map[string]any{"revision": revision, "yaml_imported": true, "entries": plan.Entries}, 20*time.Second)
 	o.applyConfigEffects(ctx, effects)
-	return o.Store.setShare(ctx, source, model, target, "shared", user)
+	if err := o.Store.setShare(ctx, source, model, target, "shared", user); err != nil {
+		return err
+	}
+	o.Registry.clearShareFailure(shareKey{source, model, target})
+	return nil
 }

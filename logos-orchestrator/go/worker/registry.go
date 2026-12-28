@@ -87,6 +87,7 @@ type Registry struct {
 	Capabilities                 CapabilityStore
 	Platforms                    PlatformStore
 	shareKick                    chan struct{}
+	shareFailed                  shareFailures
 	ProbeLogs                    ProbeWriter
 	StreamLimits                 StreamLimits
 	StreamTimeout                time.Duration

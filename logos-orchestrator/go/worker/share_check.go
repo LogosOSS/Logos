@@ -59,7 +59,7 @@ func shareProofFor(model, platform string, profile profiles.Profile) (shareProof
 	var stale bool
 	_ = json.Unmarshal(profile["calibration_stale"], &stale)
 	if stale {
-		return proof, "The calibration does not match the current settings of the node."
+		return proof, "The calibration does not match the current settings of the node. Calibrate the model again to share it."
 	}
 	proof.TP = int64(number(profile, "tensor_parallel_size"))
 	if proof.TP <= 0 {

@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelManagementService } from '../../../core/services/model-management.service';
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
 import { NodeInsights, NodeModelInsight } from '../../../shared/models/node-config.model';
-import { NodeModels } from './node-models';
+import { NodeModels, REMOVE_RECHECK_MS } from './node-models';
 
 const model = (overrides: Partial<NodeModelInsight> = {}): NodeModelInsight => ({
   model_name: 'org/a',
@@ -362,5 +362,117 @@ describe('NodeModels', () => {
     )!;
 
     expect(link.getAttribute('href')).toBe('/providers/4/node-settings');
+  });
+
+  describe('deleting a model from the node', () => {
+    const listed = { provider_id: 4, revision: 6, yaml_imported: true, entries: [{ model_name: 'org/a', capability: {}, overrides: {} }, { model_name: 'org/b', capability: {}, overrides: {} }] };
+    const trash = (name: string): HTMLButtonElement | null =>
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(`button[aria-label="Delete ${name} from this node"]`);
+
+    it('enables the button for a model that the node lists or its worker reports', async () => {
+      await create(insights([model(), model({ model_name: 'org/b', row: false, reported: true })]));
+
+      expect(trash('org/a')!.disabled).toBe(false);
+      expect(trash('org/b')!.disabled).toBe(false);
+    });
+
+    it('disables the button for a model that only an earlier calibration left, and says why', async () => {
+      await create(insights([model({ model_name: 'org/c', row: false, reported: false })]));
+
+      expect(trash('org/c')!.disabled).toBe(true);
+      expect(trash('org/c')!.getAttribute('title')).toContain('not connected');
+    });
+
+    it('sends the stored list without a model that only the worker reports, so that the worker drops it', async () => {
+      await create(insights([model({ model_name: 'org/b', row: false, reported: true })]));
+      service['getNodeConfig'].mockResolvedValue({ provider_id: 4, revision: 6, yaml_imported: true, entries: [{ model_name: 'org/a', capability: {}, overrides: {} }] });
+
+      component.removeAsk.set(component.models()[0]);
+      await component.confirmRemove();
+
+      expect(service['replaceNodeConfig']).toHaveBeenCalledWith(4, 6, [{ model_name: 'org/a', capability: {}, overrides: {} }]);
+    });
+
+    it('disables the button while the worker is offline', async () => {
+      await create(insights([model()], false));
+
+      expect(trash('org/a')!.disabled).toBe(true);
+    });
+
+    it('asks first, and the click does not open the model page', async () => {
+      await create(insights([model()]));
+
+      const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+      trash('org/a')!.dispatchEvent(click);
+      fixture.detectChanges();
+
+      expect(click.defaultPrevented).toBe(true);
+      expect(component.removeAsk()?.model_name).toBe('org/a');
+      expect(service['replaceNodeConfig']).not.toHaveBeenCalled();
+    });
+
+    it('deletes the entry of the model from the stored configuration and reloads the list', async () => {
+      await create(insights([model(), model({ model_name: 'org/b' })]));
+      service['getNodeConfig'].mockResolvedValue(listed);
+      getNodeInsights.mockClear();
+
+      component.removeAsk.set(component.models()[0]);
+      await component.confirmRemove();
+
+      expect(service['replaceNodeConfig']).toHaveBeenCalledWith(4, 6, [listed.entries[1]]);
+      expect(component.removeAsk()).toBeNull();
+      expect(getNodeInsights).toHaveBeenCalledTimes(1);
+    });
+
+    it('says so when the worker still reports the model after its configuration is deleted', async () => {
+      await create(insights([model()]));
+      service['getNodeConfig'].mockResolvedValue(listed);
+
+      component.removeAsk.set(component.models()[0]);
+      await component.confirmRemove();
+
+      expect(component.removeNotice()).toContain('still reports the model');
+    });
+
+    it('reads the list again after a moment and drops the notice once the worker stopped reporting the model', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        await create(insights([model()]));
+        service['getNodeConfig'].mockResolvedValue(listed);
+
+        component.removeAsk.set(component.models()[0]);
+        await component.confirmRemove();
+        expect(component.removeNotice()).toContain('still reports the model');
+
+        getNodeInsights.mockResolvedValue(insights([]));
+        await vi.advanceTimersByTimeAsync(REMOVE_RECHECK_MS + 10);
+        expect(component.removeNotice()).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('shows no notice when the model is gone from the list', async () => {
+      await create(insights([model()]));
+      service['getNodeConfig'].mockResolvedValue(listed);
+      getNodeInsights.mockResolvedValue(insights([]));
+
+      component.removeAsk.set(component.models()[0]);
+      await component.confirmRemove();
+
+      expect(component.removeNotice()).toBeNull();
+    });
+
+    it('keeps the question open and says why when the configuration could not be changed', async () => {
+      await create(insights([model()]));
+      service['getNodeConfig'].mockResolvedValue(listed);
+      service['replaceNodeConfig'].mockRejectedValue({ status: 503, error: { detail: 'Worker not connected' } });
+
+      component.removeAsk.set(component.models()[0]);
+      await component.confirmRemove();
+
+      expect(component.removeAsk()).not.toBeNull();
+      expect(component.removeError()).toBeTruthy();
+    });
   });
 });

@@ -99,3 +99,53 @@ func TestAutoShareRunsOnceForTriggersThatComeCloseTogether(t *testing.T) {
 	}
 	(&Registry{}).requestAutoShare() // a registry that nobody set up ignores the trigger
 }
+
+func TestAutoShareRemovesANodeThatRefusesTheSettingsAndKeepsWhy(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	ctx, peer := coldPeer(t, r)
+	announceResident(t, ctx, peer, r)
+	r.mu.Lock()
+	r.sessions[7].actions = map[string]bool{"validate_node_config": true, "sync_node_config": true}
+	r.sessions[7].Runtime["devices"] = json.RawMessage(`{"mode":"nvidia","devices":[{"memory_total_mb":24000,"extra":{"index":0}},{"memory_total_mb":24000,"extra":{"index":1}}]}`)
+	r.mu.Unlock()
+	f := &shareFixture{laneOpsFixture: &laneOpsFixture{}, source: shareSource{Platform: "cuda", Profile: shareProfile(t, calibratedTP2)},
+		providers: []shareProvider{{ID: 7, Name: "online", Platform: "cuda"}}, targetCfg: `[]`}
+	o := Operations{Registry: r, Store: f, Secret: "ops"}
+	key := shareKey{3, "m", 7}
+
+	answer := func(actions []string, success bool, reason string) {
+		for _, action := range actions {
+			var cmd operatorCommand
+			if err := wsjson.Read(ctx, peer, &cmd); err != nil || cmd.Action != action {
+				t.Fatal(cmd, err)
+			}
+			reply := map[string]any{"type": "command_result", "cmd_id": cmd.ID, "success": success}
+			if !success {
+				reply["errors"] = []string{reason}
+			}
+			if err := wsjson.Write(ctx, peer, reply); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	done := make(chan struct{})
+	go func() { o.AutoShare(ctx); close(done) }()
+	answer([]string{"validate_node_config"}, false, "the worker refused the settings")
+	<-done
+	if f.set[7] != "excluded" || r.shareFailure(key) != "the worker refused the settings" {
+		t.Fatal("a node that refuses the settings is removed and keeps the reason", f.set, r.shareFailure(key))
+	}
+
+	// An admin adds the node later: the same call as the automatic one, and it clears the reason when it succeeds.
+	errc := make(chan error, 1)
+	go func() { errc <- o.applyShare(ctx, 3, "m", 7, nil) }()
+	answer([]string{"validate_node_config", "sync_node_config"}, true, "")
+	if err := <-errc; err != nil || f.set[7] != "shared" || r.shareFailure(key) != "" {
+		t.Fatal("adding the node later takes the settings and clears the reason", err, f.set, r.shareFailure(key))
+	}
+
+	if !(&shareFailures{}).note(key, "a") || (func() bool { var s shareFailures; s.note(key, "a"); return s.note(key, "a") })() {
+		t.Fatal("a reason counts as new only when its text changes")
+	}
+}

@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, EventEmitter, Input, OnChanges, Out
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
 import { DataTableComponent } from '../../../shared/components/data-table/data-table';
 import { ErrorMessageComponent } from '../../../shared/components/error-message/error-message';
+import { ModalConfirmComponent } from '../../../shared/components/modal/modal-confirm/modal-confirm';
 import { ModalFormComponent } from '../../../shared/components/modal/modal-form/modal-form';
 import { NodeConfigEntry, NodeShareNode, NodeShares } from '../../../shared/models/node-config.model';
 
@@ -34,24 +35,16 @@ export function sharedSettingsChanged(before: NodeConfigEntry | undefined, after
   return left !== right;
 }
 
-/** The label of the state of a node in the list. */
+/** The label of the state of a node in the list. A node that refused the configuration shows Failed. */
 export function shareStateLabel(node: NodeShareNode): string {
-  switch (node.state) {
-    case 'shared':
-      return 'Shared';
-    case 'pending':
-      return node.online ? 'Automatic' : 'Automatic when online';
-    case 'excluded':
-      return 'Removed';
-    default:
-      return node.has_own_config ? 'Has its own configuration' : node.reserved ? 'Reserved' : 'Not shared';
-  }
+  if (node.state === 'shared') return 'Shared';
+  return node.state === 'excluded' && node.last_error ? 'Failed' : 'Not shared';
 }
 
 /** The colour of the status dot of a node in the list. */
-export function shareTone(node: NodeShareNode): 'ok' | 'gray' | 'warn' {
+export function shareTone(node: NodeShareNode): 'ok' | 'gray' | 'err' {
   if (node.state === 'shared') return 'ok';
-  return node.status === 'too_few_gpus' && node.state === 'available' ? 'warn' : 'gray';
+  return node.state === 'excluded' && node.last_error ? 'err' : 'gray';
 }
 
 /** The colour of the calibration status of a node that took the configuration. */
@@ -65,9 +58,20 @@ export function shareCalibrationLabel(node: NodeShareNode): string | null {
   return node.calibration === 'calibrated' ? 'Calibrated' : node.calibration === 'outdated' ? 'Calibration outdated' : 'Not calibrated';
 }
 
-/** The warning for a node that cannot hold the model the way the source node does, or null. */
+/** The note under the name of a node that is not shared, or null. It says why, or what Logos does next. */
 export function shareWarning(node: NodeShareNode): string | null {
-  return node.status === 'too_few_gpus' ? node.reason : null;
+  switch (node.state) {
+    case 'shared':
+      return null;
+    case 'excluded':
+      return node.last_error ? `The worker rejected the config. ${node.last_error}` : 'The node was removed from the sharing.';
+    case 'pending':
+      return node.online ? 'Logos shares the configuration with this node.' : 'Shared automatically when the node comes online.';
+    default:
+      if (node.has_own_config) return 'This node has its own configuration.';
+      if (node.reserved) return 'The worker is reserved.';
+      return node.status === 'too_few_gpus' ? node.reason : null;
+  }
 }
 
 /**
@@ -77,7 +81,7 @@ export function shareWarning(node: NodeShareNode): string | null {
 @Component({
   selector: 'app-node-share-dialog',
   standalone: true,
-  imports: [DataTableComponent, ModalFormComponent, ErrorMessageComponent],
+  imports: [DataTableComponent, ModalConfirmComponent, ModalFormComponent, ErrorMessageComponent],
   templateUrl: './node-share-dialog.html',
   styleUrl: './node-share-dialog.scss',
   changeDetection: ChangeDetectionStrategy.Eager,
@@ -93,6 +97,8 @@ export class NodeShareDialogComponent implements OnChanges {
   readonly shares = signal<NodeShares | null>(null);
   readonly loading = signal(false);
   readonly failure = signal<string | null>(null);
+  /** The node that the admin is about to remove, so that the model is disconnected from it. */
+  readonly removeAsk = signal<NodeShareNode | null>(null);
   /** The node whose change is on its way. */
   readonly busy = signal<number | null>(null);
   readonly label = shareStateLabel;
@@ -135,13 +141,46 @@ export class NodeShareDialogComponent implements OnChanges {
     await this.reload();
   }
 
+  /** A node that took the configuration has it stored, so removing it asks first. A node that waits has nothing to delete. */
+  askToRemove(node: NodeShareNode): void {
+    if (node.state === 'shared') {
+      this.removeAsk.set(node);
+    } else {
+      void this.remove(node);
+    }
+  }
+
+  confirmRemove(): Promise<void> {
+    const node = this.removeAsk();
+    return node ? this.remove(node) : Promise.resolve();
+  }
+
+  /**
+   * Takes a node out of the sharing and disconnects the model from it: the stored configuration of the model on the node is deleted.
+   * The node leaves the sharing first, so that the automatic sharing does not give it the configuration again.
+   */
   async remove(node: NodeShareNode): Promise<void> {
+    this.removeAsk.set(null);
     this.busy.set(node.provider_id);
     this.failure.set(null);
     try {
       await this.service.removeNodeShare(this.providerId, this.model, node.provider_id);
     } catch {
       this.failure.set('The node could not be removed.');
+      await this.reload();
+      return;
+    }
+    if (node.state === 'shared') {
+      try {
+        const cfg = await this.service.getNodeConfig(node.provider_id);
+        await this.service.replaceNodeConfig(
+          node.provider_id,
+          cfg.revision,
+          cfg.entries.filter((entry) => entry.model_name !== this.model),
+        );
+      } catch {
+        this.failure.set(`The model could not be disconnected from ${node.name}. The node is out of the sharing, and the model stays connected.`);
+      }
     }
     await this.reload();
   }
@@ -162,5 +201,10 @@ export class NodeShareDialogComponent implements OnChanges {
 
   canRemove(node: NodeShareNode): boolean {
     return node.state === 'shared' || node.state === 'pending';
+  }
+
+  /** Deleting the configuration of a node needs its worker. */
+  canRemoveNow(node: NodeShareNode): boolean {
+    return node.state !== 'shared' || node.online;
   }
 }

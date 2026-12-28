@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"reflect"
@@ -34,6 +35,8 @@ type operatorStore interface {
 	shareStates(context.Context, int64, string) (map[int64]string, error)
 	setShare(context.Context, int64, string, int64, string, *int64) error
 	shareSources(context.Context) ([]shareSourceRef, error)
+	pruneShares(context.Context) error
+	excludeModel(context.Context, int64, string, *int64) error
 }
 type Operations struct {
 	BenchmarkInsights func(context.Context, int64, map[string]map[string]any) (map[string]map[string]any, error)
@@ -254,6 +257,8 @@ func (o Operations) saveNodeConfig(w http.ResponseWriter, ctx context.Context, s
 		_, _ = o.workerCommand(ctx, s, "sync_node_config", map[string]any{"revision": rev, "yaml_imported": true, "entries": plan.Entries}, 20*time.Second)
 	}
 	o.applyConfigEffects(ctx, effects)
+	o.excludeDeletedModels(ctx, id, config, plan.Entries, o.reportedModels(s), in.User)
+	o.Registry.requestAutoShare()
 	writeJSON(w, 200, map[string]any{"provider_id": id, "config_revision": rev})
 }
 
@@ -342,4 +347,37 @@ func configError(w http.ResponseWriter, errors []string, entries []ConfigEntry) 
 		items = append(items, item)
 	}
 	writeJSON(w, 400, map[string]any{"error": strings.Join(errors, "; "), "errors": items})
+}
+
+// reportedModels are the models that the worker of a session announces. The worker replaces its model list with the stored
+// entries when it takes a configuration, so a model without an entry leaves the worker with the next save.
+func (o Operations) reportedModels(s *session) []string {
+	if o.Registry == nil || s == nil {
+		return nil
+	}
+	o.Registry.mu.Lock()
+	defer o.Registry.mu.Unlock()
+	return append(slices.Clone(s.Capabilities), s.Configured...)
+}
+
+// excludeDeletedModels records the models that a save removed from a node, so that the automatic sharing does not connect them
+// again: the models of the stored configuration and the models that the worker announced without an entry.
+func (o Operations) excludeDeletedModels(ctx context.Context, id int64, before NodeConfig, after []ConfigEntry, reported []string, user *int64) {
+	entries, err := configEntries(before)
+	if err != nil {
+		return
+	}
+	names := slices.Clone(reported)
+	for _, entry := range entries {
+		names = append(names, entry.Model)
+	}
+	slices.Sort(names)
+	for _, name := range slices.Compact(names) {
+		if strings.TrimSpace(name) == "" || slices.IndexFunc(after, func(e ConfigEntry) bool { return e.Model == name }) >= 0 {
+			continue
+		}
+		if err := o.Store.excludeModel(ctx, id, name, user); err != nil {
+			log.Printf("record the deleted model %q of provider %d: %v", name, id, err)
+		}
+	}
 }

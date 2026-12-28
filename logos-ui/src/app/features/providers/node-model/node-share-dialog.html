@@ -18,7 +18,7 @@
         <p class="form-hint">No other node with the same platform is registered.</p>
       } @else {
         <p class="form-hint">
-          Matching nodes take the configuration on their own when the model is calibrated here. Remove a node to keep it out.
+          Matching nodes take the configuration on their own when the model is calibrated here. Remove a node to stop the sharing and disconnect the model from it.
         </p>
         <app-data-table [columns]="['Provider', 'Shared', 'Calibration', '']" gridCols="minmax(0, 1fr) 190px 190px 120px">
           @for (node of list.nodes; track node.provider_id) {
@@ -47,7 +47,16 @@
               </div>
               <div class="share-action" role="cell">
                 @if (canRemove(node)) {
-                  <button class="btn-secondary btn-sm" type="button" [disabled]="busy() !== null" (click)="remove(node)">
+                  <button
+                    class="btn-secondary btn-sm"
+                    type="button"
+                    [disabled]="busy() !== null || !canRemoveNow(node)"
+                    [attr.title]="canRemoveNow(node) ? null : 'The worker of this node must be online.'"
+                    (click)="askToRemove(node)"
+                  >
+                    @if (busy() === node.provider_id) {
+                      <i class="pi pi-spin pi-spinner" aria-hidden="true"></i>
+                    }
                     Remove<span class="sr-only"> {{ node.name }}</span>
                   </button>
                 } @else {
@@ -75,3 +84,12 @@
     <button class="btn-secondary" type="button" (click)="visibleChange.emit(false)">Close</button>
   </div>
 </app-modal-form>
+
+<app-modal-confirm
+  [visible]="removeAsk() !== null"
+  (visibleChange)="$event || removeAsk.set(null)"
+  title="Remove {{ removeAsk()?.name }}?"
+  message="Logos stops sharing {{ model }} with this node and deletes its configuration of the model. The node stops serving the model. You can add the node again later."
+  confirmLabel="Remove"
+  (confirmed)="confirmRemove()"
+/>

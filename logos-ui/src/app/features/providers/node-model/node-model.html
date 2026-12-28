@@ -1012,7 +1012,7 @@
   [visible]="shareUpdateAsk()"
   (visibleChange)="shareUpdateAsk.set($event)"
   title="Update the shared nodes?"
-  message="You changed settings of {{ modelName() }} that other nodes took from this node. Nodes that share this configuration take the new settings. Each node keeps its own TP, KV cache and context length."
+  message="You changed settings of {{ modelName() }} that other nodes took from this node. Nodes that share this configuration take the new settings and replace their own values for them. Each node keeps its own TP, KV cache and context length."
   icon="pi-share-alt"
   confirmLabel="Update nodes"
   cancelLabel="Keep them as they are"

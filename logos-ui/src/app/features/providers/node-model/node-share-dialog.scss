@@ -48,6 +48,7 @@
 .share-action {
   display: flex;
   justify-content: flex-end;
+  gap: 8px;
 
   // Add and Remove have the same size, so the buttons line up in a column.
   button {

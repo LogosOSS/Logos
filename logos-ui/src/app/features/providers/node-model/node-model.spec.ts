@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
 import { NodeConfig, NodeInsights, NodeModelInsight } from '../../../shared/models/node-config.model';
 import { CALIBRATION_POLL_MS, NodeModel, SETTLE_REREAD_MS } from './node-model';
+import { NodeShareDialogComponent } from './node-share-dialog';
 
 const insight = (overrides: Partial<NodeModelInsight> = {}): NodeModelInsight => ({
   model_name: 'org/a',
@@ -617,16 +618,6 @@ describe('NodeModel', () => {
       expect(dialog(root).textContent).not.toContain('Offline');
     });
 
-    it('removes a node that shares the configuration', async () => {
-      service['getNodeShares'].mockResolvedValue(shares([node({ state: 'pending' })]));
-      const root = await openShare();
-
-      Array.from(dialog(root).querySelectorAll<HTMLElement>('.share-row button')).find((b) => b.textContent!.includes('Remove'))!.click();
-      await settle();
-
-      expect(service['removeNodeShare']).toHaveBeenCalledWith(4, 'org/a', 8);
-    });
-
     it('warns about a node with too few GPUs but still lets the admin add it', async () => {
       service['getNodeShares'].mockResolvedValue(
         shares([node({ status: 'too_few_gpus', reason: 'The calibration needed 2 GPUs and the node has 1.' })]),
@@ -635,6 +626,108 @@ describe('NodeModel', () => {
 
       expect(dialog(root).querySelector('.share-warning')!.textContent).toContain('needed 2 GPUs');
       expect(dialog(root).querySelector<HTMLButtonElement>('.share-row button')!.disabled).toBe(false);
+    });
+
+    it('shows why Logos removed a node that refused the configuration, and lets the admin add it again', async () => {
+      service['getNodeShares'].mockResolvedValue(shares([node({ state: 'excluded', last_error: 'The worker refused the settings.' })]));
+      const root = await openShare();
+
+      expect(dialog(root).querySelector('.share-warning')!.textContent).toContain('The worker rejected the config. The worker refused the settings.');
+      expect(dialog(root).querySelector('.share-state')!.textContent).toContain('Failed');
+      expect(dialog(root).querySelector<HTMLButtonElement>('.share-row button')!.disabled).toBe(false);
+    });
+
+    it('says in a note why a node is not shared', async () => {
+      service['getNodeShares'].mockResolvedValue(
+        shares([
+          node({ provider_id: 1, state: 'pending', online: false }),
+          node({ provider_id: 2, reserved: true }),
+          node({ provider_id: 3, has_own_config: true }),
+          node({ provider_id: 4, state: 'excluded' }),
+        ]),
+      );
+      const root = await openShare();
+
+      const rows = Array.from(dialog(root).querySelectorAll('.share-row'));
+      const text = (i: number) => rows[i].querySelector('.share-warning')!.textContent;
+      expect(text(0)).toContain('Shared automatically when the node comes online.');
+      expect(text(1)).toContain('The worker is reserved.');
+      expect(text(2)).toContain('This node has its own configuration.');
+      expect(text(3)).toContain('removed');
+      expect(rows.every((r) => r.querySelector('.share-state')!.textContent!.includes('Not shared'))).toBe(true);
+    });
+
+    describe('removing a node disconnects the model from it', () => {
+      const dialogOf = () => fixture.debugElement.query((d) => d.componentInstance instanceof NodeShareDialogComponent).componentInstance as NodeShareDialogComponent;
+      const removeButton = (root: HTMLElement, i = 0) =>
+        Array.from(dialog(root).querySelectorAll('.share-row'))[i].querySelector<HTMLButtonElement>('button')!;
+
+      it('asks before it removes a node that took the configuration', async () => {
+        service['getNodeShares'].mockResolvedValue(shares([node({ provider_id: 9, name: 'Node 9', state: 'shared' })]));
+        const root = await openShare();
+
+        removeButton(root).click();
+        fixture.detectChanges();
+
+        expect(dialogOf().removeAsk()?.provider_id).toBe(9);
+        expect(service['removeNodeShare']).not.toHaveBeenCalled();
+        expect(service['replaceNodeConfig']).not.toHaveBeenCalled();
+      });
+
+      it('leaves the sharing first and then deletes the configuration of the model on the node', async () => {
+        const calls: string[] = [];
+        service['removeNodeShare'].mockImplementation(async () => void calls.push('remove'));
+        service['getNodeConfig'].mockImplementation(async () => {
+          calls.push('read');
+          return { ...config, revision: 7, entries: [config.entries[0], { ...config.entries[0], model_name: 'org/b' }] };
+        });
+        service['replaceNodeConfig'].mockImplementation(async () => void calls.push('replace'));
+        service['getNodeShares'].mockResolvedValue(shares([node({ provider_id: 9, name: 'Node 9', state: 'shared' })]));
+        await openShare();
+        calls.length = 0;
+        const dlg = dialogOf();
+        dlg.model = config.entries[0].model_name;
+
+        dlg.removeAsk.set(dlg.shares()!.nodes[0]);
+        await dlg.confirmRemove();
+
+        expect(calls).toEqual(['remove', 'read', 'replace']);
+        expect(service['removeNodeShare']).toHaveBeenCalledWith(4, config.entries[0].model_name, 9);
+        expect(service['replaceNodeConfig']).toHaveBeenCalledWith(9, 7, [{ ...config.entries[0], model_name: 'org/b' }]);
+      });
+
+      it('removes a node that only waits without asking and without a configuration to delete', async () => {
+        service['getNodeShares'].mockResolvedValue(shares([node({ state: 'pending' })]));
+        const root = await openShare();
+        service['getNodeConfig'].mockClear();
+
+        removeButton(root).click();
+        await settle();
+
+        expect(service['removeNodeShare']).toHaveBeenCalledWith(4, 'org/a', 8);
+        expect(service['getNodeConfig']).not.toHaveBeenCalled();
+        expect(service['replaceNodeConfig']).not.toHaveBeenCalled();
+      });
+
+      it('says so when the configuration could not be deleted, and the node stays out of the sharing', async () => {
+        service['replaceNodeConfig'].mockRejectedValue(new Error('refused'));
+        service['getNodeShares'].mockResolvedValue(shares([node({ provider_id: 9, name: 'Node 9', state: 'shared' })]));
+        await openShare();
+        const dlg = dialogOf();
+
+        dlg.removeAsk.set(dlg.shares()!.nodes[0]);
+        await dlg.confirmRemove();
+
+        expect(service['removeNodeShare']).toHaveBeenCalled();
+        expect(dlg.failure()).toContain('the model stays connected');
+      });
+
+      it('does not remove a node that shares the configuration while its worker is offline', async () => {
+        service['getNodeShares'].mockResolvedValue(shares([node({ provider_id: 9, state: 'shared', online: false })]));
+        const root = await openShare();
+
+        expect(removeButton(root).disabled).toBe(true);
+      });
     });
 
     it('does not offer an offline node', async () => {

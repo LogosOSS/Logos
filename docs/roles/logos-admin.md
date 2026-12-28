@@ -858,7 +858,7 @@ The button is on a model that has a stored configuration.
 1. Open the model page on the source node.
 2. Select **Share config**.
 3. Read the list. Each row is one node.
-4. Select **Add** to give the settings to a node. Select **Remove** to stop the sharing with a node.
+4. Select **Add** to give the settings to a node. Select **Remove** to stop the sharing with a node and disconnect the model from it.
 5. Select **Close**.
 
 ![Share config view with the nodes that share the settings of a model](/img/roles/logos-admin-node-model-share.png)
@@ -868,20 +868,31 @@ A node of another platform does not appear.
 The list shows one of these states for each node:
 
 - **Shared**: the node took the settings. The row also shows the calibration of the model on that node: **Calibrated**, **Not calibrated** or **Calibration outdated**.
-- **Automatic**: the node takes the settings as soon as its worker is online.
-- **Not shared**: you can add the node.
-- **Removed**: you removed the node. Logos does not add it again.
-- **Reserved** and **Has its own configuration**: Logos does not add the node automatically. You can add it.
+- **Not shared**: the node does not have the settings. A note under the name tells you why:
+  - **Shared automatically when the node comes online**: the node takes the settings when its worker is online.
+  - **Logos shares the configuration with this node**: the worker is online, and the node takes the settings in the next pass.
+  - **The worker is reserved**: Logos does not share with a reserved node automatically. You can add it.
+  - **This node has its own configuration**: Logos does not replace it automatically. You can add the node and replace it.
+  - A warning about the GPUs: the node has fewer GPUs than the calibration needed. You can add it.
+  - **The node was removed from the sharing**: you removed the node and disconnected the model from it. Logos does not add it again.
+- **Failed**: the worker of the node rejected the settings. The note shows the reason if Logos knows it. Logos does not add the node again until you select **Add**.
 
 Logos shares automatically after a successful calibration of the model.
 Each node of the same platform with enough GPUs takes the settings.
 This also applies to a node that connects later.
-Logos does not replace the configuration that a node already has for the model.
+Logos does not replace settings that a node already has for the model.
+A node that only connected the model, without settings, takes the shared settings.
+Logos also starts the automatic sharing each time you save a configuration.
 Logos does not share with a reserved node automatically. Add a reserved node yourself.
 
 A node needs the worker online to take the settings.
 If the node has fewer GPUs than the calibration needed, the row shows a warning.
 The warning does not stop you. Select **Add** to share with the node.
+If the worker of a node rejects the settings, the state of the node is **Failed**.
+Select **Add** to try again after you correct the cause.
+If the connection to a worker fails, Logos tries again when a worker connects or when you save a configuration.
+If the calibration of the source node is outdated, Logos does not share the model automatically.
+In that case, calibrate the model on the source node again.
 
 The nodes never take the tensor parallel size, the KV cache or the context length.
 They also do not take the pipeline parallel size, the GPU choice or the approval of remote code.
@@ -891,9 +902,14 @@ Review remote code on each node.
 
 If you save a changed setting on the source node, Logos asks if the shared nodes follow.
 Select **Update nodes** to give them the new settings.
+The nodes replace their own values for these settings.
 Select **Keep them as they are** to leave them.
 A change of the tensor parallel size, the KV cache or the context length does not cause this question.
-If you remove a node, it keeps the settings it has.
+If you remove a node, Logos asks you to confirm.
+Then Logos deletes the configuration of the model on that node, and the node stops serving the model.
+The worker of the node must be online.
+Logos does not add the node again. Select **Add** to connect the model to the node again.
+If you remove the model from the source node, Logos forgets which nodes shared its settings.
 
 ### Connect a model
 
@@ -911,6 +927,19 @@ Uppercase and lowercase letters are equal.
 Thus `qwen4` finds `Qwen/Qwen4-35B-A3B`.
 The model is in the list as **Not calibrated** with the placement **Not loadable**.
 The dialog shows only models that the node does not list yet.
+
+### Delete a model from a node
+
+1. Expand the worker node.
+2. Find the model in **Node models**.
+3. Select the trash icon in the row of the model.
+4. Select **Delete**.
+
+The worker of the node must be online.
+Logos deletes the configuration of the model on the node, and the node stops serving the model.
+The same applies to a model that the worker only reports: Logos sends the list without that model, and the worker drops it.
+Logos does not share the model with this node again by itself.
+To connect the model again, use **Connect model** or select **Add** in **Share config**.
 
 ### Node settings
 

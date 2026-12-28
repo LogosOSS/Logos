@@ -28,6 +28,10 @@
     </div>
   </div>
 
+  @if (removeNotice()) {
+    <p class="notice" role="status"><i class="pi pi-info-circle" aria-hidden="true"></i> {{ removeNotice() }}</p>
+  }
+
   @if (error()) {
     <app-error-message variant="banner" [message]="error()!" />
     <button class="btn-secondary retry" type="button" (click)="load()">
@@ -37,7 +41,7 @@
   } @else {
     <app-data-table
       [columns]="['Model', 'Calibration', 'Placement', '']"
-      gridCols="minmax(0, 1fr) 230px minmax(200px, 340px) 44px"
+      gridCols="minmax(0, 1fr) 230px minmax(200px, 340px) 84px"
       [loading]="loading()"
       [empty]="models().length === 0"
       emptyMessage="No models yet. They appear here once the worker announces them or you configure them."
@@ -67,6 +71,16 @@
             </span>
           </div>
           <div class="col-actions" role="cell">
+            <button
+              class="btn-icon btn-icon--danger"
+              type="button"
+              [disabled]="!canRemove(model) || !workerOnline()"
+              [attr.title]="removeTitle(model)"
+              [attr.aria-label]="'Delete ' + model.model_name + ' from this node'"
+              (click)="askRemove(model, $event)"
+            >
+              <i class="pi pi-trash" aria-hidden="true"></i>
+            </button>
             <i class="pi pi-chevron-right chevron" aria-hidden="true"></i>
           </div>
         </a>
@@ -115,3 +129,17 @@
     </button>
   </div>
 </app-modal-form>
+
+<app-modal-confirm
+  [visible]="removeAsk() !== null"
+  (visibleChange)="$event || closeRemove()"
+  [title]="'Delete ' + (removeAsk()?.model_name ?? '') + ' from this node?'"
+  message=""
+  confirmLabel="Delete"
+  [loading]="removing()"
+  (confirmed)="confirmRemove()"
+>
+  @if (removeError()) {
+    <app-error-message modal-error [message]="removeError()!" />
+  }
+</app-modal-confirm>

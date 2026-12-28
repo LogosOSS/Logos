@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -50,6 +52,7 @@ type shareFixture struct {
 	providers []shareProvider
 	states    map[int64]string
 	set       map[int64]string
+	excluded  []string
 	targetCfg string
 }
 
@@ -64,6 +67,13 @@ func (f *shareFixture) shareProviders(context.Context, int64, string) ([]sharePr
 }
 func (f *shareFixture) shareSources(context.Context) ([]shareSourceRef, error) {
 	return []shareSourceRef{{Provider: 3, Model: "m"}}, nil
+}
+func (f *shareFixture) pruneShares(context.Context) error { return nil }
+func (f *shareFixture) excludeModel(_ context.Context, node int64, model string, _ *int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.excluded = append(f.excluded, fmt.Sprintf("%d/%s", node, model))
+	return nil
 }
 func (f *shareFixture) shareStates(context.Context, int64, string) (map[int64]string, error) {
 	return f.states, nil
@@ -319,5 +329,17 @@ func TestCalibrationOfAProfile(t *testing.T) {
 		if got := calibrationOf(shareProfile(t, c.profile)); got != c.want {
 			t.Fatal(c.profile, got, c.want)
 		}
+	}
+}
+
+func TestASaveRecordsTheModelsItDeletedFromANode(t *testing.T) {
+	f := &shareFixture{laneOpsFixture: &laneOpsFixture{}}
+	o := Operations{Store: f}
+	before := NodeConfig{Entries: json.RawMessage(`[{"model_name":"keep"},{"model_name":"gone"},{"model_name":"also-gone"}]`)}
+
+	o.excludeDeletedModels(context.Background(), 7, before, []ConfigEntry{{Model: "keep"}, {Model: "new"}}, []string{"announced", "keep", "new"}, nil)
+
+	if !slices.Equal(f.excluded, []string{"7/also-gone", "7/announced", "7/gone"}) {
+		t.Fatal("the models that the save deleted or that the worker announced without an entry are recorded", f.excluded)
 	}
 }

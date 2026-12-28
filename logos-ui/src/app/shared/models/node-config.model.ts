@@ -147,6 +147,8 @@ export interface NodeShareNode {
   has_own_config: boolean;
   /** The state of the model on this node. */
   calibration: 'calibrated' | 'outdated' | 'not_calibrated';
+  /** Why the last automatic attempt to give the configuration to this node failed. Empty if it did not fail. */
+  last_error?: string;
 }
 
 export interface NodeShares {
