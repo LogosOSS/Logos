@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"logos.local/worker/device"
 	"logos.local/worker/settings"
@@ -315,5 +316,31 @@ func TestRemovingProfileOverrideRestoresCurrentCoreMeasurement(t *testing.T) {
 	v, _ := nodeInt(e.profiles["m"]["base_residency_mb"])
 	if result.(map[string]any)["applied"] != true || v != 44 || e.profiles["m"]["residency_source"] != "calibrated" {
 		t.Fatal(e.profiles, result)
+	}
+}
+
+func TestTheBridgeTakesTheIntervalsAndMediaHostsThatLogosStores(t *testing.T) {
+	c, err := settings.Decode([]byte("logos:\n  enabled: true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newLaneEngine(c)
+	defer e.Close()
+	e.mu.Lock()
+	e.applySettingsLocked(map[string]any{
+		"heartbeat_interval_seconds":      7,
+		"reconnect_backoff_seconds":       11,
+		"status_refresh_interval_seconds": 13,
+		"vllm_metrics_interval_seconds":   17,
+		"allowed_media_domains":           []any{"media.example.com"},
+	}, 3)
+	e.mu.Unlock()
+
+	got := bridgeSettingsFrom(e, bridgeConfig{URL: "u", Key: "k", Heartbeat: time.Second})
+	if got.Heartbeat != 7*time.Second || got.Reconnect != 11*time.Second || got.Refresh != 13*time.Second || got.Metrics != 17*time.Second {
+		t.Fatal("the intervals come from the stored settings", got)
+	}
+	if !slices.Equal(got.AllowedMediaDomains, []string{"media.example.com"}) || got.URL != "u" || got.Key != "k" {
+		t.Fatal("the media hosts come from the stored settings and the rest stays", got)
 	}
 }

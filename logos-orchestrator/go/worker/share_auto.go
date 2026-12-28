@@ -199,7 +199,15 @@ func (o Operations) AutoShare(ctx context.Context, scope shareScope) {
 				continue
 			}
 			key := shareKey{ref.Provider, ref.Model, p.ID}
+			// An admin may have removed the node since the list was read: look again where nobody else decides.
+			unlock := o.lockShares()
+			current, readErr := o.Store.shareStates(ctx, ref.Provider, ref.Model)
+			if readErr != nil || current[p.ID] != "" {
+				unlock()
+				continue
+			}
 			err := o.applyShare(ctx, ref.Provider, ref.Model, p.ID, nil)
+			unlock()
 			if err == nil {
 				if err := o.Store.audit(ctx, "provider.config_shared", ref.Provider, nil, map[string]any{"model": ref.Model, "targets": []int64{p.ID}, "automatic": true}); err != nil {
 					log.Printf("automatic sharing: audit %q to provider %d: %v", ref.Model, p.ID, err)

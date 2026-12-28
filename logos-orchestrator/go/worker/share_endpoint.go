@@ -259,38 +259,55 @@ func (o Operations) shares(w http.ResponseWriter, q *http.Request) {
 		return
 	}
 	nodes := []map[string]any{}
-	if reason == "" {
-		providers, err := o.Store.shareProviders(ctx, id, in.Model)
-		states, err2 := o.Store.shareStates(ctx, id, in.Model)
-		if err != nil || err2 != nil {
-			opError(w, 503, "Provider database unavailable")
-			return
+	providers, err := o.Store.shareProviders(ctx, id, in.Model)
+	states, err2 := o.Store.shareStates(ctx, id, in.Model)
+	if err != nil || err2 != nil {
+		opError(w, 503, "Provider database unavailable")
+		return
+	}
+	// A source whose calibration is outdated cannot give the model to new nodes. The nodes that already took it stay in the
+	// list, so that the admin sees them and can update or remove them.
+	var listed []shareProvider
+	var taken []int64
+	for _, p := range providers {
+		if reason == "" || states[p.ID] == "shared" {
+			listed = append(listed, p)
 		}
-		var taken []int64
-		for _, p := range providers {
-			if states[p.ID] == "shared" {
-				taken = append(taken, p.ID)
-			}
+		if states[p.ID] == "shared" {
+			taken = append(taken, p.ID)
 		}
-		calibrations, err := o.Store.shareCalibrations(ctx, in.Model, taken)
-		if err != nil {
-			opError(w, 503, "Provider database unavailable")
-			return
-		}
-		for _, p := range providers {
-			target := o.shareTargetOf(ctx, p)
-			finding := checkShare(proof, target)
+	}
+	calibrations, err := o.Store.shareCalibrations(ctx, in.Model, taken)
+	if err != nil {
+		opError(w, 503, "Provider database unavailable")
+		return
+	}
+	for _, p := range listed {
+		target := o.shareTargetOf(ctx, p)
+		finding := ShareFinding{Provider: p.ID, Name: p.Name, Status: shareFits}
+		if reason == "" {
+			finding = checkShare(proof, target)
 			if finding.Status == shareOtherPlatform || finding.Status == shareUnknownPlatform {
 				continue
 			}
-			p.Calibration = calibrations[p.ID]
-			nodes = append(nodes, map[string]any{"provider_id": p.ID, "name": p.Name, "online": target.Online, "state": shareNodeState(states[p.ID], finding, p),
-				"status": finding.Status, "reason": finding.Reason, "reserved": p.Reserved, "has_own_config": p.HasConfig, "calibration": p.Calibration,
-				"last_error": o.Registry.shareFailure(shareKey{id, in.Model, p.ID})})
 		}
+		p.Calibration = calibrations[p.ID]
+		nodes = append(nodes, map[string]any{"provider_id": p.ID, "name": p.Name, "online": target.Online, "state": shareNodeState(states[p.ID], finding, p),
+			"status": finding.Status, "reason": finding.Reason, "reserved": p.Reserved, "has_own_config": p.HasConfig, "calibration": p.Calibration,
+			"last_error": o.Registry.shareFailure(shareKey{id, in.Model, p.ID})})
 	}
 	writeJSON(w, 200, map[string]any{"provider_id": id, "model": in.Model, "proven": reason == "", "reason": reason,
 		"proof": map[string]any{"platform": proof.Platform, "tensor_parallel_size": proof.TP, "kv_cache_mb": proof.KVMB}, "nodes": nodes})
+}
+
+// lockShares serializes the changes of who takes a configuration: the automatic sharing, an admin who adds, removes or updates
+// nodes. A decision that was read before the lock may be out of date after it, so each holder reads it again inside.
+func (o Operations) lockShares() (unlock func()) {
+	if o.Registry == nil {
+		return func() {}
+	}
+	o.Registry.shareApply.Lock()
+	return o.Registry.shareApply.Unlock
 }
 
 // maxShareTargets is the most nodes that one request adds.
@@ -336,7 +353,10 @@ func (o Operations) shareAdd(w http.ResponseWriter, q *http.Request) {
 		case node.Platform == "" || node.Platform != proof.Platform:
 			failure = "This node has another platform."
 		default:
-			if err := o.applyShare(ctx, id, in.Model, target, in.User); errors.Is(err, ErrOffline) {
+			unlock := o.lockShares()
+			err := o.applyShare(ctx, id, in.Model, target, in.User)
+			unlock()
+			if errors.Is(err, ErrOffline) {
 				failure = "The worker of this node is not connected."
 			} else if err != nil {
 				failure = err.Error()
@@ -373,6 +393,7 @@ func (o Operations) shareRemove(w http.ResponseWriter, q *http.Request) {
 		opError(w, 404, "This node does not exist.")
 		return
 	}
+	defer o.lockShares()()
 	previous := ""
 	if in.Disconnect {
 		states, err := o.Store.shareStates(ctx, source, in.Model)
@@ -461,6 +482,7 @@ func (o Operations) shareApply(w http.ResponseWriter, q *http.Request) {
 		return
 	}
 	id, ctx := *in.Provider, q.Context()
+	defer o.lockShares()()
 	states, err := o.Store.shareStates(ctx, id, in.Model)
 	if err != nil {
 		opError(w, 503, "Provider database unavailable")

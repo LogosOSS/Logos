@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { draftErrors, ENGINE_FIELDS, initialDraft, remeasures, settingsChanges, toSettings } from './node-settings-edit';
+import { NodeSettingsValues } from '../../../shared/models/node-config.model';
 
 const engine = (over: Record<string, string> = {}) => ({
   ...Object.fromEntries(ENGINE_FIELDS.map((field) => [field.key, ''])),
@@ -18,8 +19,8 @@ describe('reading the settings of a node', () => {
       gpu_performance_score: 40,
     });
 
-    expect(draft).toEqual({ gpuMode: 'pick', gpus: [0, 2], args: '--a=1\n--b', reboot: 'false', prefetch: 'false', poll: '7', score: '40', heartbeat: '', reconnect: '', refresh: '', metrics: '', engine: engine() });
-    expect(initialDraft({})).toEqual({ gpuMode: 'default', gpus: [], args: '', reboot: '', prefetch: '', poll: '', score: '', heartbeat: '', reconnect: '', refresh: '', metrics: '', engine: engine() });
+    expect(draft).toEqual({ gpuMode: 'pick', gpus: [0, 2], args: '--a=1\n--b', reboot: 'false', prefetch: 'false', poll: '7', score: '40', heartbeat: '', reconnect: '', refresh: '', metrics: '', engine: engine(), mediaListed: false });
+    expect(initialDraft({})).toEqual({ gpuMode: 'default', gpus: [], args: '', reboot: '', prefetch: '', poll: '', score: '', heartbeat: '', reconnect: '', refresh: '', metrics: '', engine: engine(), mediaListed: false });
     expect(initialDraft({ gpu_devices: 'all' }).gpuMode).toBe('all');
     expect(initialDraft({ gpu_devices: 'none' }).gpuMode).toBe('none');
   });
@@ -191,5 +192,18 @@ describe('listing the changes', () => {
     expect(remeasures({ global_extra_args: ['--a'] }, { global_extra_args: ['--a'] })).toBe(false);
     expect(remeasures({}, { global_extra_args: ['--a'] })).toBe(true);
     expect(remeasures({ global_extra_args: ['--a'] }, {})).toBe(true);
+  });
+
+  it('keeps an emptied list of media hosts as an empty list, and leaves an unset list out', () => {
+    const emptied = initialDraft({ allowed_media_domains: ['media.example.com'] } as NodeSettingsValues);
+    emptied.engine['allowed_media_domains'] = '';
+    expect(toSettings(emptied)).toEqual({ allowed_media_domains: [] });
+
+    expect(toSettings(initialDraft({ allowed_media_domains: [] } as NodeSettingsValues))).toEqual({ allowed_media_domains: [] });
+    expect(toSettings(initialDraft({}))).toEqual({});
+
+    const typed = initialDraft({});
+    typed.engine['allowed_media_domains'] = 'a.example.com';
+    expect(toSettings(typed)).toEqual({ allowed_media_domains: ['a.example.com'] });
   });
 });

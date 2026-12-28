@@ -58,6 +58,9 @@ type shareFixture struct {
 	targetCfg string
 	// sourceReads counts the reads of a calibration of a source node.
 	sourceReads int
+	// laterStates, if set, is what every read of the states after the first one answers: an admin decided meanwhile.
+	laterStates map[int64]string
+	stateReads  int
 }
 
 func (f *shareFixture) shareSource(_ context.Context, id int64, _ string) (shareSource, error) {
@@ -104,6 +107,12 @@ func (f *shareFixture) excludeModel(_ context.Context, node int64, model string,
 	return true, nil
 }
 func (f *shareFixture) shareStates(context.Context, int64, string) (map[int64]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stateReads++
+	if f.laterStates != nil && f.stateReads > 1 {
+		return f.laterStates, nil
+	}
 	return f.states, nil
 }
 func (f *shareFixture) setShare(_ context.Context, source int64, model string, target int64, state string, _ *int64) error {
@@ -192,10 +201,16 @@ func TestSharesListNodesOfTheSamePlatformWithTheirState(t *testing.T) {
 	var answer struct {
 		Proven bool
 		Reason string
-		Nodes  []any
+		Nodes  []struct {
+			ID    int64 `json:"provider_id"`
+			State string
+		}
 	}
-	if err := json.Unmarshal(call("node_config/shares", `{"provider_id":3,"model":"m"}`).Body.Bytes(), &answer); err != nil || answer.Proven || len(answer.Nodes) != 0 || !strings.Contains(answer.Reason, "no successful calibration") {
-		t.Fatal("a model without a calibration is shared with nobody", answer)
+	if err := json.Unmarshal(call("node_config/shares", `{"provider_id":3,"model":"m"}`).Body.Bytes(), &answer); err != nil || answer.Proven || !strings.Contains(answer.Reason, "no successful calibration") {
+		t.Fatal("a model without a calibration cannot be shared", answer)
+	}
+	if len(answer.Nodes) != 1 || answer.Nodes[0].State != "shared" {
+		t.Fatal("only the nodes that already took the configuration stay in the list, so that they can be updated or removed", answer)
 	}
 	if w = call("node_config/shares", `{"provider_id":4,"model":"m"}`); w.Code != 404 {
 		t.Fatal(w.Code, w.Body)

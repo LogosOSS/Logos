@@ -12,11 +12,12 @@
     } @else if (shares(); as list) {
       @if (!list.proven) {
         <p class="form-hint" role="status">
-          This model cannot be shared yet. {{ list.reason }}
+          This model cannot be shared with more nodes yet. {{ list.reason }}
         </p>
-      } @else if (list.nodes.length === 0) {
+      }
+      @if (list.proven && list.nodes.length === 0) {
         <p class="form-hint">No other node with the same platform is registered.</p>
-      } @else {
+      } @else if (list.nodes.length > 0) {
         <p class="form-hint">
           Matching nodes take the configuration on their own when the model is calibrated here. Remove a node to stop the sharing and disconnect the model from it.
         </p>

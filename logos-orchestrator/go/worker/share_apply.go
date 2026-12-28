@@ -15,41 +15,68 @@ import (
 // belong to the hardware of the source node.
 var notSharedKeys = []string{"tensor_parallel_size", "kv_cache_memory_bytes", "max_model_len", "pipeline_parallel_size", "gpu_devices"}
 
-// remoteCodeFlags approve code from a model repository. Every node reviews that code itself.
-var remoteCodeFlags = []string{"--trust-remote-code", "--code-revision"}
-
 func flagName(arg string) string {
 	name, _, _ := strings.Cut(arg, "=")
 	return strings.ReplaceAll(name, "_", "-")
 }
 
-// withoutRemoteCodeFlags drops the flags that approve remote code, and the value of one that stands apart.
-func withoutRemoteCodeFlags(args []any) []any {
-	kept := make([]any, 0, len(args))
-	for i := 0; i < len(args); i++ {
-		text := fmt.Sprint(args[i])
-		if !slices.Contains(remoteCodeFlags, flagName(text)) {
-			kept = append(kept, args[i])
-			continue
-		}
-		if flagName(text) == "--code-revision" && !strings.Contains(text, "=") && i+1 < len(args) && !strings.HasPrefix(fmt.Sprint(args[i+1]), "--") {
-			i++
-		}
-	}
-	return kept
+// placementFlags are the command-line forms of the placement settings that a node never takes. The launcher appends the extra
+// arguments after the options it builds from the stored placement, so a copied flag would override the value of the node.
+var placementFlags = []string{
+	"--tensor-parallel-size", "-tp", "--pipeline-parallel-size", "-pp", "--data-parallel-size", "-dp",
+	"--max-model-len", "--kv-cache-memory-bytes", "--kv-cache-memory",
 }
 
-// sharedSettings are the settings of a source entry that another node takes.
-func sharedSettings(values map[string]any) map[string]any {
+// splitArgs separates the arguments that pick accepts from the others. An accepted option that has its value as a separate
+// argument takes that value with it. The trust flag has no value.
+func splitArgs(args []any, pick func(name string) bool) (rest, picked []any) {
+	for i := 0; i < len(args); i++ {
+		text := fmt.Sprint(args[i])
+		name := flagName(text)
+		if !pick(name) {
+			rest = append(rest, args[i])
+			continue
+		}
+		picked = append(picked, args[i])
+		if name != trustFlag && !strings.Contains(text, "=") && i+1 < len(args) && !strings.HasPrefix(fmt.Sprint(args[i+1]), "-") {
+			i++
+			picked = append(picked, args[i])
+		}
+	}
+	return rest, picked
+}
+
+// ownArgFlags says which options of the extra arguments stay with a node. These are the placement options and the approval of
+// remote code. Each source of arguments stands on its own: if the node trusts remote code there, then its pinned revision
+// stays with that approval, because a changed pin would withdraw the approval on every node.
+func ownArgFlags(own []any) func(string) bool {
+	trusted := slices.ContainsFunc(own, func(arg any) bool { return flagName(fmt.Sprint(arg)) == trustFlag })
+	return func(name string) bool {
+		return name == trustFlag || name == codeRevisionFlag || trusted && name == revisionFlag || slices.Contains(placementFlags, name)
+	}
+}
+
+// sharedSettings are the settings of a source entry that another node takes. own are the settings of the node for the same
+// kind of source, nil if it has none: its extra arguments for placement and remote code stay as they are.
+func sharedSettings(values, own map[string]any) map[string]any {
 	out := map[string]any{}
 	for key, value := range values {
 		if slices.Contains(notSharedKeys, key) {
 			continue
 		}
-		if list, ok := value.([]any); ok && key == "extra_args" {
-			value = withoutRemoteCodeFlags(list)
-		}
 		out[key] = value
+	}
+	ownList, _ := own["extra_args"].([]any)
+	pick := ownArgFlags(ownList)
+	if list, ok := out["extra_args"].([]any); ok {
+		out["extra_args"], _ = splitArgs(list, pick)
+	}
+	if _, mine := splitArgs(ownList, pick); len(mine) > 0 {
+		kept, _ := out["extra_args"].([]any)
+		out["extra_args"] = append(slices.Clone(kept), mine...)
+	}
+	if list, ok := out["extra_args"].([]any); ok && len(list) == 0 {
+		delete(out, "extra_args")
 	}
 	return out
 }
@@ -68,7 +95,11 @@ func ownPlacement(values map[string]any) map[string]any {
 // sharedEntry is the entry that a node stores when it takes the configuration of a source entry.
 // own is the entry of the node for the model, nil if it has none.
 func sharedEntry(model string, source ConfigEntry, own *ConfigEntry) ConfigEntry {
-	entry := ConfigEntry{Model: model, Capability: sharedSettings(source.Capability), Overrides: sharedSettings(source.Overrides)}
+	var ownCapability, ownOverrides map[string]any
+	if own != nil {
+		ownCapability, ownOverrides = own.Capability, own.Overrides
+	}
+	entry := ConfigEntry{Model: model, Capability: sharedSettings(source.Capability, ownCapability), Overrides: sharedSettings(source.Overrides, ownOverrides)}
 	if own != nil {
 		for key, value := range ownPlacement(own.Capability) {
 			entry.Capability[key] = value

@@ -731,7 +731,15 @@ describe('NodeModel', () => {
       service['getNodeShares'].mockResolvedValue(shares([], false));
       const root = await openShare();
 
-      expect(dialog(root).textContent).toContain('cannot be shared yet');
+      expect(dialog(root).textContent).toContain('cannot be shared with more nodes yet');
+    });
+
+    it('still lists the nodes that took the configuration when the source cannot share with more nodes', async () => {
+      service['getNodeShares'].mockResolvedValue(shares([node({ provider_id: 9, name: 'Node 9', state: 'shared' })], false));
+      const root = await openShare();
+
+      expect(dialog(root).textContent).toContain('cannot be shared with more nodes yet');
+      expect(dialog(root).querySelectorAll('.share-row')).toHaveLength(1);
     });
 
     it('shows the error of a node that did not take the configuration', async () => {

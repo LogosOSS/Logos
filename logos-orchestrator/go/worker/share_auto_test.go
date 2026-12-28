@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"logos.local/orchestrator/profiles"
 	"strings"
 	"testing"
 	"time"
@@ -193,5 +194,51 @@ func TestAutoShareLeavesAModelAloneWhenNoNodeOfTheScopeIsInvolved(t *testing.T) 
 	o.AutoShare(ctx, shareScope{Nodes: map[int64]bool{3: true}})
 	if f.sourceReads != 2 {
 		t.Fatal("the node that gives is in the scope", f.sourceReads)
+	}
+}
+
+type changedProfiles struct{ retryProfiles }
+
+func (changedProfiles) Echo(context.Context, int64, map[string]profiles.Profile) (profiles.EchoResult, error) {
+	return profiles.EchoResult{Changed: []string{"m"}}, nil
+}
+
+func TestAStoredCalibrationRequestsTheAutomaticSharingOfItsNode(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	r.Profiles = changedProfiles{}
+	s := &session{Snapshot: Snapshot{Provider: 7}, life: t.Context()}
+	r.sessions[7] = s
+	f := Frame{Type: "status", Runtime: map[string]json.RawMessage{"model_profiles": json.RawMessage(`{"m":{"sync_revision":3}}`)}}
+
+	if err := r.syncReported(s, f); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.shareQueue.take(); got.All || !got.Nodes[7] {
+		t.Fatal("a stored calibration without a new key report asks for a pass for its node", got)
+	}
+}
+
+func TestAutoShareDoesNotGiveTheConfigurationToANodeThatAnAdminRemovedMeanwhile(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	ctx, peer := coldPeer(t, r)
+	announceResident(t, ctx, peer, r)
+	r.mu.Lock()
+	r.sessions[7].actions = map[string]bool{"validate_node_config": true, "sync_node_config": true}
+	r.sessions[7].Runtime["devices"] = json.RawMessage(`{"mode":"nvidia","devices":[{"memory_total_mb":24000,"extra":{"index":0}},{"memory_total_mb":24000,"extra":{"index":1}}]}`)
+	r.mu.Unlock()
+	f := &shareFixture{laneOpsFixture: &laneOpsFixture{}, source: shareSource{Platform: "cuda", Profile: shareProfile(t, calibratedTP2)},
+		providers:   []shareProvider{{ID: 7, Name: "online", Platform: "cuda"}},
+		laterStates: map[int64]string{7: "excluded"}, targetCfg: `[]`}
+	o := Operations{Registry: r, Store: f, Secret: "ops"}
+	done := make(chan struct{})
+	go func() { o.AutoShare(ctx, shareScope{All: true}); close(done) }()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the pass waited for a worker: it tried to give the configuration to a node that was removed")
+	}
+	if len(f.set) != 0 || len(f.audits) != 0 {
+		t.Fatal("a removal that came meanwhile stays", f.set, f.audits)
 	}
 }

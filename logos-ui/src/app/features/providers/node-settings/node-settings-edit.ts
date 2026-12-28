@@ -18,6 +18,8 @@ export interface SettingsDraft {
   metrics: string;
   /** The engine-wide settings by key: '' is unset, a flag is 'true' or 'false'. */
   engine: Record<string, string>;
+  /** The stored settings hold a list of allowed media hosts, which can be empty. An empty field then means "none", not "unset". */
+  mediaListed?: boolean;
 }
 
 export type EngineGroup = 'engine' | 'diagnostics' | 'media' | 'metal';
@@ -107,6 +109,7 @@ export function initialDraft(settings: NodeSettingsValues): SettingsDraft {
     refresh: intervalText(settings.status_refresh_interval_seconds),
     metrics: intervalText(settings.vllm_metrics_interval_seconds),
     engine: Object.fromEntries(ENGINE_FIELDS.map((field) => [field.key, engineText(settings, field)])),
+    mediaListed: Array.isArray((settings as Record<string, unknown>)['allowed_media_domains']),
   };
 }
 
@@ -219,6 +222,10 @@ export function toSettings(draft: SettingsDraft): NodeSettingsValues {
   for (const field of ENGINE_FIELDS) {
     const text = draft.engine[field.key].trim();
     if (text === '') {
+      // A list that was stored stays stored when it is emptied: no hosts allowed, not the hosts of config.yml.
+      if (field.kind === 'domains' && draft.mediaListed) {
+        out[field.key] = [];
+      }
       continue;
     }
     out[field.key] =

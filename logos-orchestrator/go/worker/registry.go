@@ -88,6 +88,7 @@ type Registry struct {
 	Platforms                    PlatformStore
 	shareKick                    chan struct{}
 	shareQueue                   shareQueue
+	shareApply                   sync.Mutex // one decision at a time about who takes a configuration: giving, removing, updating
 	shareFailed                  shareFailures
 	ProbeLogs                    ProbeWriter
 	StreamLimits                 StreamLimits
