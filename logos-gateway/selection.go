@@ -14,6 +14,10 @@ type namedPolicy struct {
 	cost    int
 }
 
+// defaultNamedPolicy leaves the privacy ceiling fully open: the privacy scope of the team is enforced by the
+// provider grants (team_privacy_providers), and a request cannot change the threshold.
+var defaultNamedPolicy = namedPolicy{privacy: "THIRD_PARTY_HARDWARE", cost: -1024}
+
 func privacyRank(value string, unknown int) int {
 	for i, level := range privacyLevels {
 		if level == value {
@@ -85,8 +89,7 @@ func (g *Gateway) namedDeployment(ctx context.Context, k gatewayKey, h http.Head
 	if err != nil {
 		return deployment{}, &admissionFailure{503, "Gateway database unavailable", err}
 	}
-	// Team privacy is enforced by the provider grants (team_privacy_providers); a request cannot change the threshold.
-	policy := namedPolicy{privacy: "CLOUD_NOT_IN_EU_BY_US_PROVIDER", cost: -1024}
+	policy := defaultNamedPolicy
 	hints := h.Values("X-Logos-Provider")
 	if len(hints) > 1 {
 		return deployment{}, &admissionFailure{400, "Specify one provider", nil}

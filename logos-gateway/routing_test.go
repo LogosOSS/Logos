@@ -319,3 +319,12 @@ func TestGatewayTransportKeepsProviderConnectionsWarm(t *testing.T) {
 		t.Errorf("unexpected idle connection pool per host %d, total %d", tr.MaxIdleConnsPerHost, tr.MaxIdleConns)
 	}
 }
+
+func TestDefaultNamedPolicyAllowsEveryProviderLevel(t *testing.T) {
+	for _, level := range privacyLevels {
+		d := deployment{model: 1, provider: 1, kind: "cloud", privacy: level}
+		if !eligibleNamed(d, defaultNamedPolicy, "chat/completions") {
+			t.Fatalf("a %s provider must stay selectable; the team scope limits it, not the gateway", level)
+		}
+	}
+}
