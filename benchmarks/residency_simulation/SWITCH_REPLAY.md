@@ -129,7 +129,9 @@ for capacity. The policy cannot guarantee a maximum wait.
 
 The reference runs Simple and Demand from `2035a47a7`. "Immediate deletes"
 is the earlier candidate that continued after release without the extra
-protection for full unloads. "Demand new" is the final implementation.
+protection for full unloads. "Demand new" here is `d55b08469`. See the
+[additional runs](#protecting-a-waiting-two-device-request) for the
+subsequent safety check on delayed memory telemetry.
 Use seeds 402–425 for the smaller two-model case (11,520 requests per arm),
 378–389 for balanced full reload (72,000), 366–377 for scarce full reload
 (61,200), and a separate 390–401 for the sleep-enabled check (72,000).
@@ -220,6 +222,92 @@ with 2,120 for reference Demand and 553 for Simple. The M1 maximum was
 2,868 s and reference Demand recorded 45 timeouts. **No hard starvation
 bound follows from zero timeouts in the final runs.**
 
+### Why did one request wait almost 54 minutes?
+
+On the scarce full-reload trace (seed 368, burst, job 250), M1 waited
+3,219.6 s for a lease. Its forecast was 57 s. Every lease already active
+at arrival ended within 561.3 s. Across both workers, 761 later arrivals
+for other models received a lease first, and 758 finished before M1
+started. This count includes useful work on other devices.
+
+A separate instrumented replay reproduced all 1,275 queue times in this
+profile. M1 needs both devices on a single worker. For 2,845.1 s of its
+wait, **both workers** had at least one device booked. The same
+single-device model, M5, was booked on both for 2,765.5 s. The second
+worker started another M5 copy 205.6 s into the wait. This was an ordinary
+queued cold start. The M1 demand signal peaked at 1.24 during the planner
+checks, below the busy-drain threshold of 3 despite a growing queue.
+Idle-device protections also delayed placement before the M5 load.
+Charging the whole delay to either cold startup or existing streams would
+miss the effect of repeatedly admitting new work.
+
+Across the first instrumented run of seeds 366–377, 458 M1 waits exceeded
+600 s (454 in the original run). Intersect the intervals from lease grant
+to release on each worker with each long wait, then divide summed overlap
+by summed waiting time. Overlapping waits count separately. Both workers
+held bookings for 85.1% of these waiting seconds. Bookings already active
+at arrival accounted for simultaneous occupancy for only 29.5%. M5 alone
+was active on both for 79.8%, with 76.1% covered by M5 streams reaching
+the context limit. These shares overlap. A booking can include time
+waiting for engine capacity. The archived results do not record worker
+assignments. Across three to five instrumented repeats per seed we matched
+377 of the 454 original windows on queue time and every overlapping lease
+interval. The corresponding four shares were 84.4%, 30.2%, 79.0% and
+75.4%. We left unmatched windows out of this cross-check.
+
+A sensitivity run capped all outputs at 4,096 tokens, treating the shorter
+streams as complete. That changed 483 of 61,200 requests, including all
+332 context failures. With the new scheduler, M1 waits over 600 s dropped
+to 49 and the maximum was 1,008 s. This changes the workload and is not
+a recommendation to truncate responses.
+
+We also tried relaxing the demand threshold after the two-round-trip wait
+for multi-device targets without sleep, keeping the live queue comparison
+and allowing active streams to finish. On the scarce trace, waits over
+600 s rose to 1,497 with 28 timeouts, p95 reached 199 s and only 53.24%
+succeeded within ten seconds. Restricting that exception to one worker
+still yielded 668 long waits and 157 s p95. The planner retains the
+existing busy-drain gate.
+
+### Protecting a waiting two-device request
+
+The primary full-reload tables above use `d55b08469`. A subsequent safety check lets
+a fitting target start after the second full stop but requires a normal
+planning pass for further releases. A regression test reproduces delayed
+memory telemetry with three resident lanes. The following fresh full-reload
+runs include that check. Seeds 426–437 use 61,200 scarce arrivals and
+438–449 use 72,000 balanced arrivals per policy.
+
+Two diagnostic policies postponed a younger single-device request's
+expansion when a ready copy existed and an older eligible two-device
+request had none. The immediate variant protected the older request as
+soon as it queued. The bounded variant waited one estimated cold round
+trip before intervening and stopped deferring expansion once the younger
+request had itself waited one round trip. Neither interrupted active work.
+
+| Workload | Variant | p95 / p99 s | ≤10 s | RPS | Adds | M1 waits >600 s | M1 max wait s | M5 p99 s | Timeouts |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Scarce | Simple | 152.2 / 335.9 | 55.19% | 0.2190 | 4,822 | 89 | 1,091 | 307 | 0 |
+| Scarce | Demand reference | 158.8 / 1477.6 | 69.39% | 0.2245 | 3,293 | 1,660 | 3,600 | 100 | 18 |
+| Scarce | Demand new | 134.1 / 495.7 | 63.65% | 0.2243 | 3,894 | 443 | 2,571 | 100 | 0 |
+| Scarce | Bounded protection | 135.9 / 461.9 | 64.30% | 0.2243 | 3,792 | 359 | 2,381 | 132 | 0 |
+| Scarce | Immediate protection | 140.4 / 425.4 | 64.27% | 0.2225 | 3,679 | 251 | 2,314 | 204 | 0 |
+| Balanced | Simple | 250.1 / 501.4 | 46.34% | 0.2601 | 5,117 | 425 | 1,468 | 224 | 0 |
+| Balanced | Demand reference | 379.7 / 948.9 | 49.41% | 0.2608 | 4,774 | 1,774 | 2,806 | 124 | 0 |
+| Balanced | Demand new | 245.7 / 468.8 | 45.84% | 0.2611 | 5,212 | 577 | 1,648 | 119 | 0 |
+| Balanced | Bounded protection | 235.5 / 407.6 | 45.72% | 0.2611 | 5,205 | 463 | 1,648 | 130 | 0 |
+| Balanced | Immediate protection | 231.6 / 381.7 | 46.16% | 0.2607 | 5,106 | 345 | 1,596 | 161 | 0 |
+
+Immediate protection improved the pooled p99 and reduced loads, but
+raised the frequent M5 model's p99 from 100 to 204 s on scarce traffic.
+It also lost throughput on nine of those twelve seeds. The bounded version
+improved aggregate p99 on ten of twelve scarce and nine of twelve
+balanced seeds. It still raised M5 p99 and reduced the ten-second share
+on nine balanced seeds. Neither guarantees a wait bound or checks that
+the older placement can actually be completed on the contested worker.
+Both remain experiments. These no-sleep data support tracking queue age
+per model and checking the output-length distribution before rollout.
+
 ### Prediction errors on each scheduler's own routes
 
 Bias is prediction minus observed time until first content. A pair
@@ -285,6 +373,8 @@ run_switches rare 366 377 --package "$PACKAGE" --unload 3 --rare
 run_switches warm 390 401 --package "$PACKAGE" --standby
 run_switches balance 378 389 --package "$PACKAGE" --standby
 run_switches standby 366 377 --package "$PACKAGE" --standby --rare
+run_switches rare_check 426 437 --package "$PACKAGE" --unload 3 --rare
+run_switches full_check 438 449 --package "$PACKAGE" --unload 3
 ```
 
 All policy arms within a scenario have matching hashes after removing
@@ -297,4 +387,5 @@ The JSON contains each model's queue, token and completion metrics,
 including the maximum wait and per-command rates per 1,000 submissions.
 The immediate-delete development variant is a separate diagnostic.
 It predates the checks that limit additional stops to overdue requests
-and previously selected copies. It is not a runtime option.
+and previously selected copies. The alternative protections and instrumented
+timelines are separate diagnostics. None are runtime options.

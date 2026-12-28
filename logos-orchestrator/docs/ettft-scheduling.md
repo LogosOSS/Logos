@@ -87,8 +87,10 @@ Use prior observed startup times, then calibration, then the existing
 alone no longer vetoes a full unload. The competitive ratio, queue,
 tenure, lock and capacity checks still apply. An immediate second full
 unload also requires that the original plan already needed that idle
-copy and that the wait still qualifies at dispatch. This is a scheduling
-heuristic. It does not impose a hard upper bound on waiting.
+copy and that the wait still qualifies at dispatch. After that second
+stop, a fitting request can start immediately. Any further release
+needs a normal planning pass because memory reports can lag behind
+the lane inventory. There is no hard upper bound on waiting.
 
 With cross-provider deduplication enabled, Demand can defer a second
 placement while fresh bookings have used up a fitting lane's allowance

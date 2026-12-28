@@ -164,3 +164,63 @@ func TestSleepWaitsForMemoryBeforeAnotherRelease(t *testing.T) {
 		})
 	}
 }
+
+func TestDemandStopsAfterOneFollowupDelete(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := residentFixture()
+		main := f["lanes"].([]any)[0].(map[string]any)
+		main["sleep_mode_enabled"], main["sleep_state"], main["effective_vram_mb"] = false, "unsupported", 7200
+		var lanes []any
+		for _, id := range []string{"a", "b", "c"} {
+			lane := maps.Clone(main)
+			lane["lane_id"] = id
+			lanes = append(lanes, lane)
+		}
+		f["lanes"] = lanes
+		devices := f["devices"].(map[string]any)
+		gpu := devices["devices"].([]any)[0].(map[string]any)
+		gpu["memory_total_mb"] = 25000
+		r, s, now := residentRegistry(t, f)
+		r.planner.mode, r.planner.eviction.v2, r.coldApply = "demand", true, false
+		r.warmQueue["org/model"][0].arrived = now.Add(-time.Hour)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		peer := placementPeer(t, ctx, s)
+		defer peer.CloseNow()
+		defer s.conn.CloseNow()
+		status := func(free int) {
+			t.Helper()
+			devices["free_memory_mb"], gpu["memory_free_mb"] = free, free
+			if err := r.receive(s, Frame{Type: "status", Runtime: coldRuntime(t, f)}); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+		}
+		r.mu.Lock()
+		r.residencyCycle(s, now)
+		r.mu.Unlock()
+		// The initial 3000 MiB plus two releases are enough. Inventory
+		// updates immediately, but the memory gauge lags by one release.
+		for i, free := range []int{3001, 10200} {
+			var msg placementCommand
+			if err := wsjson.Read(ctx, peer, &msg); err != nil || msg.Action != "delete_lane" || msg.Params["lane_id"] != lanes[i].(map[string]any)["lane_id"] {
+				t.Fatalf("step %d: %+v (%v)", i, msg, err)
+			}
+			if err := r.receive(s, Frame{Type: "command_result", ID: msg.ID, Success: true}); err != nil {
+				t.Fatal(err)
+			}
+			f["lanes"] = lanes[i+1:]
+			status(free)
+		}
+		status(17400)
+		r.mu.Lock()
+		r.dispatchWarm("org/model")
+		r.mu.Unlock()
+		var msg placementCommand
+		if err := wsjson.Read(ctx, peer, &msg); err != nil || msg.Action != "add_lane" || msg.Params["model"] != "org/model" {
+			t.Fatalf("expected target load, got %s %+v (%v)", msg.Action, msg.Params, err)
+		}
+		cancel()
+		synctest.Wait()
+	})
+}

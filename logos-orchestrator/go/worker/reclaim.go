@@ -321,6 +321,7 @@ func (r *Registry) runResidency(s *session, a *residencyAction) {
 		if s.residency.action != a {
 			return
 		}
+		wasFollowup := s.residency.followupDelete == a
 		s.residency.action = nil
 		s.residency.followupDelete = nil
 		s.residency.draining = false
@@ -337,7 +338,9 @@ func (r *Registry) runResidency(s *session, a *residencyAction) {
 				l, ok := s.residency.lane(a.lane)
 				freed = freed && ok && l.Model == a.model && l.Sleep == "sleeping" && l.VRAM > 0 && l.VRAM < victimMB
 			}
-			r.continuePlacement(s, a, freed)
+			// A lagging gauge can make each new plan appear to need one
+			// more victim. Admit a ready target, but never chain full stops.
+			r.continuePlacement(s, a, freed && !wasFollowup)
 		}
 		r.wakeScheduler()
 	}()
