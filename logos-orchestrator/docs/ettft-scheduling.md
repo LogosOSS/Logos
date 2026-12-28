@@ -188,7 +188,7 @@ Request → Classification Layer → ECCS Scheduler → Provider
 
 3. **Capacity Planner** (`capacity_planner.py`): Background loop managing VRAM ledger, sleep/wake lifecycle, demand-aware eviction. Receives `on_capacity_needed` signals from the scheduler to short-circuit the 30s planning cycle.
 
-4. **Queue Manager** (`priority_queue.py`): Per-(model_id, provider_id) priority queues ordered by SLO tier, then caller rank, then team priority, then FIFO. The queue has escalation methods, but no scheduler calls them, so entries never change tier while queued (see Queue Order below).
+4. **Queue Manager** (`go/worker/warm_queue.go`): Per-(model_id, provider_id) priority queues ordered by SLO tier, then caller rank, then team priority, then FIFO. The queue has escalation methods, but no scheduler calls them, so entries never change tier while queued (see Queue Order below).
 
 ### Queue Order
 
