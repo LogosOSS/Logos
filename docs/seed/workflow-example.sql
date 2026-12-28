@@ -63,17 +63,17 @@ JOIN (VALUES
   D --> E
   E --> F["Apply checklist action"]$mm$),
     ('Problem statement editing', 'Instructor edits the problem statement of a programming exercise', 2, $mm$flowchart LR
-  A["Instructor opens editor"] --> B["Generate"]
-  A --> C["Rewrite"]
-  A --> D["Refine"]
+  A["Instructor opens editor"] --> B["Generate problem statement"]
+  A --> C["Rewrite problem statement"]
+  A --> D["Refine problem statement"]
   D --> E["Refine selected part"]$mm$),
     ('Quiz question generation', 'Instructor asks for quiz questions', 3, $mm$flowchart LR
-  A["Instructor asks for questions"] --> B["Generate questions"]
+  A["Instructor asks for questions"] --> B["Generate quiz questions"]
   B --> C["Instructor reviews"]
-  C --> D["Refine one question"]$mm$),
+  C --> D["Refine quiz question"]$mm$),
     ('FAQ writing', 'Instructor writes or edits a course FAQ', 4, $mm$flowchart LR
   A["Instructor writes FAQ"] --> B["Rewrite FAQ"]
-  B --> C["Check consistency"]
+  B --> C["Check FAQ consistency"]
   C --> D["Save FAQ"]$mm$)
 ) AS w(name, trigger_summary, sort_order, diagram) ON true
 WHERE a.commit_sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
@@ -82,26 +82,26 @@ WHERE a.commit_sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 -- the call has no step and no tag.
 CREATE TEMP TABLE example_calls ON COMMIT DROP AS
 SELECT * FROM (VALUES
-    ('Consistency check', 'Structural check', 0, 'consistency-structural', 'HyperionConsistencyCheckService.java', 253, 'gpt-5-mini', 'ux-high-prio', 'pending', NULL, 'The instructor waits for the result in the exercise editor.'),
-    ('Consistency check', 'Semantic check', 1, 'consistency-semantic', 'HyperionConsistencyCheckService.java', 289, 'gpt-5-mini', 'ux-high-prio', 'pending', NULL, 'Runs in parallel with the structural check.'),
-    ('Consistency check', 'Verify issues', 2, 'consistency-verify', 'HyperionConsistencyCheckService.java', 329, 'gpt-5', 'ux-high-prio', 'accepted', 'ux-high-prio', 'Filters false alarms before the instructor sees them.'),
-    ('Exercise checklist', 'Infer competencies', 0, 'checklist-competencies', 'HyperionChecklistService.java', 574, 'gpt-5-mini', 'ux-background', 'pending', NULL, 'A suggestion the instructor can take later.'),
-    ('Exercise checklist', 'Analyse difficulty', 1, 'checklist-difficulty', 'HyperionChecklistService.java', 642, 'gpt-5-mini', 'ux-high-prio', 'pending', NULL, 'Shown when the checklist opens.'),
-    ('Exercise checklist', 'Analyse quality', 2, 'checklist-quality', 'HyperionChecklistService.java', 701, 'gpt-5-mini', 'ux-high-prio', 'pending', NULL, 'Shown when the checklist opens.'),
-    ('Exercise checklist', 'Apply checklist action', 3, 'checklist-apply-action', 'HyperionChecklistService.java', 358, 'gpt-5', 'ux-high-prio', 'overridden', 'ux-critical', 'The instructor clicked an action and waits for the change.'),
-    ('Problem statement editing', 'Generate problem statement', 0, 'problem-generate', 'HyperionProblemStatementGenerationService.java', 97, 'gpt-5', 'ux-high-prio', 'accepted', 'ux-high-prio', 'The instructor waits for the first draft.'),
-    ('Problem statement editing', 'Rewrite problem statement', 1, 'problem-rewrite', 'HyperionProblemStatementRewriteService.java', 92, 'gpt-5-mini', 'ux-high-prio', 'accepted', 'ux-high-prio', 'The instructor waits for the new text.'),
-    ('Problem statement editing', 'Refine problem statement', 2, 'problem-refine', 'HyperionProblemStatementRefinementService.java', 131, 'gpt-5', 'ux-high-prio', 'pending', NULL, 'The instructor waits in the editor.'),
-    ('Problem statement editing', 'Refine selected part', 3, 'problem-refine-targeted', 'HyperionProblemStatementRefinementService.java', 205, 'gpt-5-mini', 'ux-critical', 'overridden', 'ux-high-prio', 'Runs on every selection, so Critical would crowd out other requests; confirmed at High.'),
-    ('Quiz question generation', 'Generate quiz questions', 0, 'quiz-generate', 'HyperionQuizQuestionGenerationService.java', 124, 'gpt-5', 'ux-high-prio', 'pending', NULL, 'The instructor waits for the questions.'),
-    ('Quiz question generation', 'Refine quiz question', 1, 'quiz-refine', 'HyperionQuizQuestionGenerationService.java', 274, 'gpt-5-mini', 'ux-high-prio', 'pending', NULL, 'One question at a time, on request.'),
-    ('FAQ writing', 'Rewrite FAQ', 0, 'faq-rewrite', 'HyperionFaqRewriteService.java', 102, 'gpt-5-mini', 'ux-high-prio', 'accepted', 'ux-high-prio', 'The instructor waits for the text.'),
-    ('FAQ writing', 'Check FAQ consistency', 1, 'faq-consistency', 'HyperionFaqRewriteService.java', 152, 'gpt-5-mini', 'ux-background', 'accepted', 'ux-background', 'A check after saving; nobody waits.'),
-    (NULL, 'Generate assessment criteria', 0, NULL, 'HyperionAssessmentCriteriaGenerationService.java', 102, 'gpt-5-mini', 'ux-high-prio', 'pending', NULL, 'Found by the agent, but without a workflow.')
-) AS c(workflow, step, sort_order, tag, file, line, model, slo, status, confirmed, why);
+    ('Consistency check', 'Structural check', 0, 'consistency-structural', 'B', 'HyperionConsistencyCheckService.java', 253, 'gpt-5-mini', 'ux-high-prio', 'pending', NULL, 'The instructor waits for the result in the exercise editor.'),
+    ('Consistency check', 'Semantic check', 1, 'consistency-semantic', 'C', 'HyperionConsistencyCheckService.java', 289, 'gpt-5-mini', 'ux-high-prio', 'pending', NULL, 'Runs in parallel with the structural check.'),
+    ('Consistency check', 'Verify issues', 2, 'consistency-verify', 'D', 'HyperionConsistencyCheckService.java', 329, 'gpt-5', 'ux-high-prio', 'accepted', 'ux-high-prio', 'Filters false alarms before the instructor sees them.'),
+    ('Exercise checklist', 'Infer competencies', 0, 'checklist-competencies', 'B', 'HyperionChecklistService.java', 574, 'gpt-5-mini', 'ux-background', 'pending', NULL, 'A suggestion the instructor can take later.'),
+    ('Exercise checklist', 'Analyse difficulty', 1, 'checklist-difficulty', 'C', 'HyperionChecklistService.java', 642, 'gpt-5-mini', 'ux-high-prio', 'pending', NULL, 'Shown when the checklist opens.'),
+    ('Exercise checklist', 'Analyse quality', 2, 'checklist-quality', 'D', 'HyperionChecklistService.java', 701, 'gpt-5-mini', 'ux-high-prio', 'pending', NULL, 'Shown when the checklist opens.'),
+    ('Exercise checklist', 'Apply checklist action', 3, 'checklist-apply-action', 'F', 'HyperionChecklistService.java', 358, 'gpt-5', 'ux-high-prio', 'overridden', 'ux-critical', 'The instructor clicked an action and waits for the change.'),
+    ('Problem statement editing', 'Generate problem statement', 0, 'problem-generate', 'B', 'HyperionProblemStatementGenerationService.java', 97, 'gpt-5', 'ux-high-prio', 'accepted', 'ux-high-prio', 'The instructor waits for the first draft.'),
+    ('Problem statement editing', 'Rewrite problem statement', 1, 'problem-rewrite', 'C', 'HyperionProblemStatementRewriteService.java', 92, 'gpt-5-mini', 'ux-high-prio', 'accepted', 'ux-high-prio', 'The instructor waits for the new text.'),
+    ('Problem statement editing', 'Refine problem statement', 2, 'problem-refine', 'D', 'HyperionProblemStatementRefinementService.java', 131, 'gpt-5', 'ux-high-prio', 'pending', NULL, 'The instructor waits in the editor.'),
+    ('Problem statement editing', 'Refine selected part', 3, 'problem-refine-targeted', 'E', 'HyperionProblemStatementRefinementService.java', 205, 'gpt-5-mini', 'ux-critical', 'overridden', 'ux-high-prio', 'Runs on every selection, so Critical would crowd out other requests; confirmed at High.'),
+    ('Quiz question generation', 'Generate quiz questions', 0, 'quiz-generate', 'B', 'HyperionQuizQuestionGenerationService.java', 124, 'gpt-5', 'ux-high-prio', 'pending', NULL, 'The instructor waits for the questions.'),
+    ('Quiz question generation', 'Refine quiz question', 1, 'quiz-refine', 'D', 'HyperionQuizQuestionGenerationService.java', 274, 'gpt-5-mini', 'ux-high-prio', 'pending', NULL, 'One question at a time, on request.'),
+    ('FAQ writing', 'Rewrite FAQ', 0, 'faq-rewrite', 'B', 'HyperionFaqRewriteService.java', 102, 'gpt-5-mini', 'ux-high-prio', 'accepted', 'ux-high-prio', 'The instructor waits for the text.'),
+    ('FAQ writing', 'Check FAQ consistency', 1, 'faq-consistency', 'C', 'HyperionFaqRewriteService.java', 152, 'gpt-5-mini', 'ux-background', 'accepted', 'ux-background', 'A check after saving; nobody waits.'),
+    (NULL, 'Generate assessment criteria', 0, NULL, NULL, 'HyperionAssessmentCriteriaGenerationService.java', 102, 'gpt-5-mini', 'ux-high-prio', 'pending', NULL, 'Found by the agent, but without a workflow.')
+) AS c(workflow, step, sort_order, tag, node, file, line, model, slo, status, confirmed, why);
 
-INSERT INTO ai_workflow_steps (workflow_id, team_id, name, sort_order, tag, recommended_slo, confirmed_slo)
-SELECT w.id, a.team_id, c.step, c.sort_order, c.tag, c.slo, c.confirmed
+INSERT INTO ai_workflow_steps (workflow_id, team_id, name, sort_order, tag, node_id, recommended_slo, confirmed_slo)
+SELECT w.id, a.team_id, c.step, c.sort_order, c.tag, c.node, c.slo, c.confirmed
 FROM ai_workflow_analyses a
 JOIN ai_workflows w ON w.analysis_id = a.id
 JOIN example_calls c ON c.workflow = w.name
