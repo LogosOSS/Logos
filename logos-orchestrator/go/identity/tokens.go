@@ -19,7 +19,10 @@ type Store interface {
 	ActiveAgentID(context.Context) (int, error)
 	ActiveKey(context.Context, int) (bool, error)
 }
-type Postgres struct{ DB *sql.DB }
+type Postgres struct {
+	DB     *sql.DB
+	caller *sql.Stmt
+}
 
 func (p Postgres) ActiveAgentID(ctx context.Context) (int, error) {
 	var id int

@@ -16,10 +16,48 @@ import (
 	"logos.local/orchestrator/protocols"
 )
 
+const beginSQL = `INSERT INTO log_entry(timestamp_request,api_key_id,team_id,user_id,environment,privacy_level,client_ip,input_payload,headers,request_id,timeout_s,benchmark_job_id,orchestrator_owner,model_id,initial_priority,queue_depth_at_enqueue,provider_id)
+ VALUES($1,$2,$3,$4,nullif($5,''),$6::logging_enum,$7,CASE WHEN pg_input_is_valid($8::text,'jsonb') THEN $8::jsonb END,$9::jsonb,gen_random_uuid()::text,$10::double precision,$11,nullif($12::bigint,0),nullif($13::bigint,0),nullif($14,''),CASE WHEN $13<>0 THEN $15::int END,nullif($16::bigint,0))
+ RETURNING id,request_id`
+
+const routeSQL = `UPDATE log_entry SET model_id=$2,provider_id=$3,timestamp_forwarding=$9::timestamptz,timestamp_provider_call=CASE WHEN $4 THEN $9::timestamptz END,
+ queue_wait_ms=greatest(0,extract(epoch from ($9::timestamptz-timestamp_request))*1000),was_cold_start=$5,rate_limit_admitted=$4,requested_model=nullif($6,''),
+ priority_when_scheduled=initial_priority,queue_depth_at_schedule=$7,queue_depth_at_arrival=$7,
+ classification_statistics=CASE WHEN jsonb_typeof($8::jsonb)='array'
+ THEN coalesce(classification_statistics,'{}'::jsonb) || jsonb_build_object('routing_decision',jsonb_build_object('candidates',$8::jsonb))
+ ELSE classification_statistics END WHERE id=$1 AND result_status IS NULL`
+
+// LedgerQueries holds the two statements that must complete before dispatch.
+// Both writes stay synchronous so a failed log cannot start provider work.
+type LedgerQueries struct {
+	insert, route *sql.Stmt
+}
+
+func PrepareLedger(ctx context.Context, db *sql.DB) (LedgerQueries, error) {
+	insert, err := db.PrepareContext(ctx, beginSQL)
+	if err != nil {
+		return LedgerQueries{}, fmt.Errorf("insert request: %w", err)
+	}
+	route, err := db.PrepareContext(ctx, routeSQL)
+	if err != nil {
+		insert.Close()
+		return LedgerQueries{}, fmt.Errorf("record dispatch: %w", err)
+	}
+	return LedgerQueries{insert: insert, route: route}, nil
+}
+
+func (q LedgerQueries) Close() {
+	if q.insert != nil {
+		q.insert.Close()
+		q.route.Close()
+	}
+}
+
 type ledger struct {
-	db    *sql.DB
-	owner int64
-	route routingObservation
+	queries LedgerQueries
+	db      *sql.DB
+	owner   int64
+	route   routingObservation
 }
 type requestRecord struct {
 	requested, effort string
@@ -99,14 +137,14 @@ func auditJSON(raw json.RawMessage) any {
 }
 
 func (l ledger) begin(ctx context.Context, key identity.Caller, r *http.Request, payload json.RawMessage, ip string, at time.Time, clientTimeout time.Duration) (requestRecord, error) {
-	return beginRecord(ctx, l.db, l.owner, l.route, key, r, payload, ip, at, clientTimeout)
+	return beginRecord(ctx, l.db, l.queries.insert, l.owner, l.route, key, r, payload, ip, at, clientTimeout)
 }
 
 type rowReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func beginRecord(ctx context.Context, db rowReader, owner int64, route routingObservation, key identity.Caller, r *http.Request, payload json.RawMessage, ip string, at time.Time, clientTimeout time.Duration) (requestRecord, error) {
+func beginRecord(ctx context.Context, db rowReader, insert *sql.Stmt, owner int64, route routingObservation, key identity.Caller, r *http.Request, payload json.RawMessage, ip string, at time.Time, clientTimeout time.Duration) (requestRecord, error) {
 	rec := requestRecord{level: logLevel(r.Header, key.LogLevel), start: at}
 	var apiKey, benchmarkID any = key.ID, nil
 	if t, ok := ctx.Value(benchmarkKey{}).(BenchmarkTarget); ok {
@@ -140,9 +178,14 @@ func beginRecord(ctx context.Context, db rowReader, owner int64, route routingOb
 	if clientTimeout > 0 && clientTimeout.Seconds() <= 2147483647 {
 		timeoutSeconds = clientTimeout.Seconds()
 	}
-	err := db.QueryRowContext(ctx, `INSERT INTO log_entry(timestamp_request,api_key_id,team_id,user_id,environment,privacy_level,client_ip,input_payload,headers,request_id,timeout_s,benchmark_job_id,orchestrator_owner,model_id,initial_priority,queue_depth_at_enqueue,provider_id)
- VALUES($1,$2,$3,$4,nullif($5,''),$6::logging_enum,$7,CASE WHEN pg_input_is_valid($8::text,'jsonb') THEN $8::jsonb END,$9::jsonb,gen_random_uuid()::text,$10::double precision,$11,nullif($12::bigint,0),nullif($13::bigint,0),nullif($14,''),CASE WHEN $13<>0 THEN $15::int END,nullif($16::bigint,0))
- RETURNING id,request_id`, at, apiKey, key.Team, key.User, key.Environment, rec.level, addr, input, headers, timeoutSeconds, benchmarkID, owner, route.model, route.priority, route.enqueued, route.provider).Scan(&rec.id, &rec.request)
+	args := []any{at, apiKey, key.Team, key.User, key.Environment, rec.level, addr, input, headers, timeoutSeconds, benchmarkID, owner, route.model, route.priority, route.enqueued, route.provider}
+	var row *sql.Row
+	if insert != nil {
+		row = insert.QueryRowContext(ctx, args...)
+	} else {
+		row = db.QueryRowContext(ctx, beginSQL, args...)
+	}
+	err := row.Scan(&rec.id, &rec.request)
 	return rec, err
 }
 
@@ -154,12 +197,12 @@ func (l ledger) routed(ctx context.Context, rec requestRecord, model, provider i
 	if err != nil {
 		return err
 	}
-	_, err = l.db.ExecContext(ctx, `UPDATE log_entry SET model_id=$2,provider_id=$3,timestamp_forwarding=$9::timestamptz,timestamp_provider_call=CASE WHEN $4 THEN $9::timestamptz END,
- queue_wait_ms=greatest(0,extract(epoch from ($9::timestamptz-timestamp_request))*1000),was_cold_start=$5,rate_limit_admitted=$4,requested_model=nullif($6,''),
- priority_when_scheduled=initial_priority,queue_depth_at_schedule=$7,queue_depth_at_arrival=$7,
- classification_statistics=CASE WHEN jsonb_typeof($8::jsonb)='array'
- THEN coalesce(classification_statistics,'{}'::jsonb) || jsonb_build_object('routing_decision',jsonb_build_object('candidates',$8::jsonb))
- ELSE classification_statistics END WHERE id=$1 AND result_status IS NULL`, rec.id, model, provider, admitted, cold, strings.ReplaceAll(rec.requested, "\x00", ""), l.route.scheduled, string(candidates), time.Now())
+	args := []any{rec.id, model, provider, admitted, cold, strings.ReplaceAll(rec.requested, "\x00", ""), l.route.scheduled, string(candidates), time.Now()}
+	if l.queries.route != nil {
+		_, err = l.queries.route.ExecContext(ctx, args...)
+	} else {
+		_, err = l.db.ExecContext(ctx, routeSQL, args...)
+	}
 	return err
 }
 

@@ -3,13 +3,14 @@ package worker
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
 // All providers can serve the same authorized model at the same time.
-func peerFixture(t *testing.T, mode string) *Registry {
+func peerFixture(t testing.TB, mode string) *Registry {
 	t.Helper()
 	t.Setenv("LOGOS_RESIDENCY_POLICY", mode)
 	t.Setenv("LOGOS_SCHEDULER_ETTFT_ENABLED", "true")
@@ -26,6 +27,62 @@ func peerFixture(t *testing.T, mode string) *Registry {
 		r.sessions[id] = s
 	}
 	return r
+}
+
+func TestImmediateProvidersPreserveOrderWithoutCompetingFits(t *testing.T) {
+	r := peerFixture(t, "demand")
+	r.sessions[1].warm.lanes[0].window = 512
+	for _, waiting := range []float64{0, 1} {
+		r.sessions[2].warm.lanes[0].waiting = waiting
+		for _, order := range [][]int64{{1, 2}, {2, 1}} {
+			got := r.immediateProviders(slices.Clone(order), "m", 1024, 0, PeerRouting{}, nil)
+			if !slices.Equal(got, order) {
+				t.Fatalf("waiting=%v: got %v, want %v", waiting, got, order)
+			}
+			lease := r.acquireWarmLocked(got, "m", 1024, 0, nil)
+			if waiting > 0 {
+				if lease != nil {
+					t.Fatal("a short lane displaced a busy fitting lane")
+				}
+				continue
+			}
+			if lease == nil || lease.Provider != 2 {
+				t.Fatal("expected the fitting peer")
+			}
+			lease.Release()
+		}
+	}
+}
+
+func TestImmediateProvidersRankOnlyBestFits(t *testing.T) {
+	r := peerFixture(t, "demand")
+	s := &session{Snapshot: r.sessions[2].Snapshot}
+	s.Provider = 3
+	s.warm.observe(s.Runtime)
+	r.sessions[3] = s
+	r.sessions[1].warm.lanes[0].window = 512
+	r.latency[latencyKey{"m", 2, "ttft"}] = latencyValue{2, 1}
+	r.latency[latencyKey{"m", 3, "ttft"}] = latencyValue{1, 1}
+	for _, order := range [][]int64{{1, 2, 3}, {3, 1, 2}, {2, 3, 1}} {
+		got := r.immediateProviders(order, "m", 1024, 0, PeerRouting{}, nil)
+		if !slices.Equal(got, []int64{3}) {
+			t.Fatalf("order %v: got %v, want the faster fitting peer", order, got)
+		}
+	}
+}
+
+func BenchmarkImmediateProviders(b *testing.B) {
+	for _, ready := range []int{1, 2} {
+		b.Run(fmt.Sprintf("%d-ready", ready), func(b *testing.B) {
+			r := peerFixture(b, "demand")
+			r.sessions[2].calibrating = ready == 1
+			providers := []int64{1, 2}
+			b.ReportAllocs()
+			for b.Loop() {
+				r.immediateProviders(providers, "m", 1024, 0, PeerRouting{}, nil)
+			}
+		})
+	}
 }
 
 func TestSimplePrefixRespectsFairTurns(t *testing.T) {
