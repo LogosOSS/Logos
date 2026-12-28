@@ -120,13 +120,14 @@ versions = {
 for name, rev in versions.items():
     overlay = {}
     for file in ('eviction.go', 'wait_estimate.go', 'residency.go', 'warm.go',
-                 'reclaim.go', 'registry.go', 'queue_placement.go', 'cold.go', 'drain_ws_probe_test.go'):
+                 'reclaim.go', 'registry.go', 'queue_placement.go', 'cold.go', 'replication.go',
+                 'drain_ws_probe_test.go', 'queue_placement_test.go', 'eviction_test.go'):
         source = root / file
         target = out / (name + '-' + file)
         target.write_bytes(subprocess.check_output(['git', 'show', rev + ':' + str(source)]))
         overlay[str(source.resolve())] = str(target.resolve())
     for file in ('drain_stall_test.go', 'warm_histogram_test.go', 'placement_progress_test.go',
-                 'placement_sequence_test.go', 'fresh_status_test.go'):
+                 'placement_sequence_test.go', 'fresh_status_test.go', 'wide_demand_test.go'):
         if (root / file).exists():
             overlay[str((root / file).resolve())] = ''
     (out / (name + '.json')).write_text(json.dumps({'Replace': overlay}))

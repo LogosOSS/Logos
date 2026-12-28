@@ -337,7 +337,8 @@ the response. These samples include different queue states and routes.
 
 From the repository root, build `$out/final.test` with the overlay for
 `2035a47a7` as shown in the [scheduler replay](SCHEDULER_REPLAY.md#reproduce).
-The overlay changes application code only, keeping the new test harness.
+The overlay restores application code and compatible unit tests while
+keeping the same replay harness.
 Build `$out/new.test` from the current checkout. The smaller experiment needs
 no paper data, endpoints, GPU or model downloads. Use an empty results
 directory. Each scheduler invocation consumes one policy and one seed.

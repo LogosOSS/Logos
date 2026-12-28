@@ -110,6 +110,16 @@ age at arrival. A deadline also limits this delay to half the available
 time and reserves startup time plus a planning cycle. An explicit request
 for only the other worker can still place there.
 
+When a worker already serves a single-GPU model, Demand can wake a
+second copy sleeping on the same worker. With deduplication and recent
+demand for a calibrated multi-GPU model, that speculative wake needs
+the same pressure as a remote standby unless the single-GPU model has
+a registry waiter. Across eligible workers, sum the larger of bookings
+or reported running plus waiting requests on each lane of the model.
+A total of four qualifies. The first copy keeps its existing rules.
+This reduces [unused wakes](../../benchmarks/residency_simulation/STANDBY_REPLAY.md)
+but can delay a second copy during long streams.
+
 With the competitive eviction gate and the default wake ratio, a queued
 multi-GPU wake may use a smaller margin after four planning cycles or
 twice the cold waiter tenure, whichever is longer (40 seconds by default).

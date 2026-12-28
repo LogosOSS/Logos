@@ -148,3 +148,59 @@ func TestWideDemandAlsoDefersSpeculativeReplica(t *testing.T) {
 		t.Fatal("reservation outlived its long booking")
 	}
 }
+
+func TestLocalStandbyProtectsRecentWideDemand(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		running, waiting, booked int
+		wantWake                 bool
+	}{
+		{"idle", 0, 0, 0, false},
+		{"one stream", 1, 0, 1, false},
+		{"below threshold", 2, 1, 3, false},
+		{"concurrent streams", 4, 0, 0, true},
+		{"engine backlog", 3, 1, 0, true},
+		{"unreported bookings", 0, 0, 4, true},
+		{"queued", 0, 0, 0, true},
+		{"only sleeping", 0, 0, 0, true},
+		{"expired", 0, 0, 0, true},
+		{"dedup off", 0, 0, 0, true},
+		{"uncalibrated", 0, 0, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := simpleFixture()
+			profiles := f["model_profiles"].(map[string]any)
+			profiles["resident"].(map[string]any)["tensor_parallel_size"] = 1
+			profiles["org/model"].(map[string]any)["tensor_parallel_size"] = 2
+			if tc.name == "uncalibrated" {
+				delete(profiles["org/model"].(map[string]any), "residency_source")
+			}
+			rows := []any{map[string]any{"lane_id": "standby", "model": "resident", "sleep_state": "sleeping", "runtime_state": "loaded", "gpu_devices": "1"}}
+			if tc.name != "only sleeping" {
+				main := f["lanes"].([]any)[0].(map[string]any)
+				main["backend_metrics"] = map[string]int{"requests_running": tc.running, "queue_waiting": tc.waiting}
+				rows = append(rows, main)
+			}
+			f["lanes"] = rows
+			r, s, now := residentRegistry(t, f)
+			r.planner.mode, r.planner.dedup = "demand", tc.name != "dedup off"
+			s.warm.active = map[string]int{"main": tc.booked}
+			r.warmQueue = nil
+			if tc.name == "queued" {
+				r.warmQueue = map[string][]*warmWaiter{"resident": {{ctx: t.Context(), providers: []int64{s.Provider}, arrived: now}}}
+			}
+			recent := now
+			if tc.name == "expired" {
+				recent = recent.Add(-time.Hour)
+			}
+			r.demand = map[string]*modelDemand{
+				"resident":  {score: .7, updated: now},
+				"org/model": {recent: []time.Time{recent}, updated: recent},
+			}
+			plan := r.replicaPlan(s, "resident", now)
+			if (plan != nil) != tc.wantWake || plan != nil && (plan.action != "wake_lane" || plan.lane != "standby") {
+				t.Fatalf("want standby wake=%t, got %+v", tc.wantWake, plan)
+			}
+		})
+	}
+}

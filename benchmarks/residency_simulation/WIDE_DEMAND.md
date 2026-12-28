@@ -5,6 +5,9 @@ matter more than subsecond response and keeping single-GPU copies hot.
 There is no general throughput win. Watch per-model queue times, particularly
 for long streams on models with little spare KV capacity.
 
+For the subsequent analysis of standby wakes and queue contention see
+[the local standby experiment](STANDBY_REPLAY.md).
+
 ## Why the baselines cross
 
 The v3 replication package contains six hardware baselines. All percentages
@@ -85,9 +88,9 @@ outside the scheduler.
 ## Paired simulation
 
 The real Go registry uses two virtual workers with two devices each.
-Simple and Before are built from `09e88968e`. After uses the new Demand
-rules. All three builds see the same worker status timestamps on the
-virtual clock. Earlier versions of the driver omitted that timestamp,
+Simple and Before are built from `09e88968e`. After uses Demand at `f577a8def`.
+All three builds see the same worker status timestamps on the virtual
+clock. Earlier versions of the driver omitted that timestamp,
 which could suppress pressure-driven Simple replicas. The TPOT slowdown
 histogram remains unmodeled. Use these comparisons for the code change.
 
@@ -157,11 +160,12 @@ to 658 seconds (Simple 870). M5 p99 rose from 14.5 to 291.7 seconds
 All policies had the same 344 M5 context failures on each execution.
 The change redistributes waiting. It cannot guarantee fairness.
 
-### Prediction error on the actual choices
+### Prediction error with free scheduling
 
 The forecast and first content token share the same pre-admission time
-origin. Use positive forecasts with observed tokens. Missing pairs count
-against coverage. Values are seconds. Routing changes the states observed,
+origin. Use positive forecasts with observed tokens. The first table uses
+`estimate_s` for the predicted provider. Missing pairs count against
+coverage. Values are seconds. Routing changes the states observed,
 so these errors describe [free scheduling](SCHEDULER_REPLAY.md), separate
 from testing two estimators on fixed routes.
 
@@ -171,7 +175,19 @@ from testing two estimators on fixed routes.
 | Before | -8.05 | 0.005 | 13.95 | 34.94 | 136 |
 | After | -0.14 | 0.005 | 9.31 | 27.72 | 132 |
 
-Deterministic prefill makes the median error unrealistically small. With
+The lease can end up on a different worker. For the worker that
+actually served the stream, `served_s` uses that worker's forecast
+recorded before admission. It can be unavailable even when the predicted
+provider had a positive forecast. All 216,000 submissions remain in the
+coverage denominator for each arm.
+
+| Balanced | Bias | MAE | p95 absolute | Missing pairs |
+|---|---:|---:|---:|---:|
+| Simple | −2.54 | 14.18 | 53.02 | 2,781 |
+| Before | −5.12 | 15.37 | 37.41 | 2,925 |
+| After | +2.06 | 10.80 | 29.33 | 3,267 |
+
+For `estimate_s`, deterministic prefill makes the median error unrealistically small. With
 the alternative service model it was 0.305 / 0.297 / 0.311 seconds,
 and p95 absolute error was 57.42 / 35.36 / 27.06 seconds.
 
@@ -212,9 +228,8 @@ builds. Automatic placement on Metal remains unsupported.
 
 Use Bash from the repository root, the Go toolchain for the orchestrator
 and Python 3.13 or 3.14. Set `PACKAGE` to the extracted v3 artifact
-described in [the historical replay](PAPER_REPLAY.md). Run at the
-revision containing this comparison. The overlay supplies the earlier
-runtime and corresponding unit tests while retaining the same driver.
+described in [the historical replay](PAPER_REPLAY.md). The overlays supply
+each runtime and corresponding unit tests while retaining the same driver.
 Use fresh directories and keep raw files local.
 
 ```bash
@@ -225,21 +240,27 @@ python3 - <<'PY'
 import json, os, subprocess
 from pathlib import Path
 out = Path(os.environ["OUT"]).resolve()
-changes = {}
 folder = Path("logos-orchestrator/go/worker")
-for stem in ("cold", "eviction", "queue_placement", "replication", "residency",
-             "eviction_test", "queue_placement_test"):
-    src = folder / (stem + ".go")
-    dst = out / src.name
-    dst.write_bytes(subprocess.check_output(["git", "show", "09e88968e:" + str(src)]))
-    changes[str(src.resolve())] = str(dst)
-changes[str((folder / "wide_demand_test.go").resolve())] = ""
-(out / "original.json").write_text(json.dumps({"Replace": changes}))
+
+def build_inputs(name, revision, files, exclude=()):
+    changes = {str((folder / f).resolve()): "" for f in exclude}
+    for stem in files:
+        src = folder / (stem + ".go")
+        dst = out / (name + "-" + src.name)
+        dst.write_bytes(subprocess.check_output(["git", "show", revision + ":" + str(src)]))
+        changes[str(src.resolve())] = str(dst)
+    (out / (name + ".json")).write_text(json.dumps({"Replace": changes}))
+
+build_inputs("before", "09e88968e",
+             ["cold", "eviction", "queue_placement", "replication", "residency",
+              "eviction_test", "queue_placement_test"], ["wide_demand_test.go"])
+build_inputs("after", "f577a8def", ["replication", "wide_demand_test"])
 PY
 (
   cd logos-orchestrator/go
-  go test -mod=readonly -overlay="$OUT/original.json" -c -o "$OUT/before" ./worker
-  go test -mod=readonly -c -o "$OUT/after" ./worker
+  for arm in before after; do
+    go test -mod=readonly -overlay="$OUT/$arm.json" -c -o "$OUT/$arm" ./worker
+  done
 )
 compare_workload() {
   local scenario=$1 first=$2 last=$3
