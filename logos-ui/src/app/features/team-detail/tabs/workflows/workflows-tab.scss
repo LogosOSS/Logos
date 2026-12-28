@@ -627,16 +627,16 @@
     cursor: default;
 
     &.step-hover {
-      filter: drop-shadow(0 3px 10px rgb(var(--color-text-accent) / 0.18));
+      filter: drop-shadow(0 4px 12px rgb(var(--color-text-accent) / 0.35));
 
-      // A light tint and an accent edge: the node stays readable and the badge carries the strong color.
+      // An accent tint and a solid accent edge: clearly different from the resting lavender, text stays readable.
       rect,
       polygon,
       path,
       ellipse {
-        fill: rgb(var(--color-text-accent) / 0.08) !important;
-        stroke: rgb(var(--color-text-accent) / 0.55) !important;
-        stroke-width: 1.2px !important;
+        fill: rgb(var(--color-text-accent) / 0.28) !important;
+        stroke: rgb(var(--color-text-accent)) !important;
+        stroke-width: 2px !important;
       }
 
       .step-badge circle {
