@@ -9,18 +9,19 @@ import (
 )
 
 type evictionPolicy struct {
-	v2, replicasFirst    bool
-	loadRatio, wakeRatio float64
+	v2, replicasFirst, defaultWakeRatio bool
+	loadRatio, wakeRatio                float64
 }
 
 func newEvictionPolicy() evictionPolicy {
 	raw, set := os.LookupEnv("LOGOS_EVICTION_GATE_V2")
 	replicas := strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_REPLICA_FIRST_EVICTION")))
 	return evictionPolicy{
-		replicasFirst: !slices.Contains([]string{"0", "false", "no"}, replicas),
-		v2:            !set || slices.Contains([]string{"1", "true", "yes"}, strings.ToLower(strings.TrimSpace(raw))),
-		loadRatio:     numberSetting("LOGOS_LOAD_COMPETITIVE_RATIO", 2),
-		wakeRatio:     numberSetting("LOGOS_WAKE_COMPETITIVE_RATIO", 1.5),
+		replicasFirst:    !slices.Contains([]string{"0", "false", "no"}, replicas),
+		v2:               !set || slices.Contains([]string{"1", "true", "yes"}, strings.ToLower(strings.TrimSpace(raw))),
+		loadRatio:        numberSetting("LOGOS_LOAD_COMPETITIVE_RATIO", 2),
+		defaultWakeRatio: strings.TrimSpace(os.Getenv("LOGOS_WAKE_COMPETITIVE_RATIO")) == "",
+		wakeRatio:        numberSetting("LOGOS_WAKE_COMPETITIVE_RATIO", 1.5),
 	}
 }
 
@@ -175,8 +176,24 @@ func (r *Registry) selectReclaim(s *session, steps []reclaimStep, plan *coldProp
 		floor, ratio = .5, r.planner.eviction.wakeRatio
 	}
 	queued, _ := r.waitingOn(s.Provider, plan.model)
-	if queued > 0 && peak < floor || r.evictionScore(s, plan.model, queued, now) > sum*ratio {
+	score := r.evictionScore(s, plan.model, queued, now)
+	if queued > 0 && peak < floor || score > sum*ratio {
 		return next
+	}
+	// A multi-device wake can wait for several residents to go idle at
+	// once. After a sustained wait, require a strict win over the combined
+	// pressure, but no extra margin. Never relax a drain or a full unload.
+	if !r.planner.eviction.defaultWakeRatio || plan.action != "wake_lane" || p.profile.TP < 2 || score <= sum || slices.ContainsFunc(steps, func(step reclaimStep) bool {
+		return step.action.command != "sleep_lane" || !step.action.drainLoadedAt.IsZero()
+	}) {
+		return nil
+	}
+	budget := max(4*r.planner.cycle, 2*r.planner.coldTenure)
+	for _, w := range r.warmQueue[plan.model] {
+		if !w.arrived.IsZero() && now.Sub(w.arrived) >= budget && benchmarkPermit(w.ctx) == nil &&
+			r.benchmarkAllows(s, plan.model, plan.lane, nil) && r.needsReclaim(s, plan.model, w, now) {
+			return next
+		}
 	}
 	return nil
 }
@@ -211,16 +228,21 @@ func estimateReclaimCost(steps []reclaimStep) float64 {
 	return max(idleReclaimSeconds, total)
 }
 
+func (s *session) oldestBooking(lane, model string) time.Time {
+	var oldest time.Time
+	for lease, start := range s.warm.started[lane] {
+		if lease.model == model && !start.IsZero() && (oldest.IsZero() || start.Before(oldest)) {
+			oldest = start
+		}
+	}
+	return oldest
+}
+
 // A long-running lease can survive many median service intervals. Use its
 // age as a conservative residual estimate, limited by a full context at the
 // observed decode rate. The window is a proxy, not a known output length.
 func (r *Registry) drainStall(s *session, victim residencyAction, now time.Time) float64 {
-	var oldest time.Time
-	for lease, start := range s.warm.started[victim.lane] {
-		if lease.model == victim.model && (oldest.IsZero() || start.Before(oldest)) {
-			oldest = start
-		}
-	}
+	oldest := s.oldestBooking(victim.lane, victim.model)
 	if oldest.IsZero() {
 		return 0
 	}

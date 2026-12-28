@@ -53,6 +53,12 @@ func (r *Registry) replicaPlan(s *session, model string, now time.Time) *coldPro
 		}
 		for _, l := range session.warm.lanes {
 			if l.model == model {
+				if r.planner.mode == "demand" && r.planner.dedup && session != s && !r.servesModel(s, model) && r.canUseWarmLane(session, l, model, nil) {
+					start := session.oldestBooking(l.id, model)
+					if !start.IsZero() && now.Sub(start) > r.planner.cycle && r.hasWideDemand(s, model, now) {
+						return nil
+					}
+				}
 				loaded++
 				pressure += max(session.warm.active[l.id], int(l.waiting+l.running))
 			}

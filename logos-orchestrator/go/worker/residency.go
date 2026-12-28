@@ -274,6 +274,12 @@ func (r *Registry) residencyCycle(s *session, now time.Time) {
 		}) {
 			continue
 		}
+		// Do not let a deferred expansion hide a different queued model.
+		if r.planner.mode == "demand" && !slices.ContainsFunc(r.warmQueue[model], func(w *warmWaiter) bool {
+			return w.ctx.Err() == nil && slices.Contains(w.providers, s.Provider) && !r.awaitingAdmissionStatus(model, w) && !r.deferPeerExpansion(s, model, w, now)
+		}) {
+			continue
+		}
 		if s.requestPlan(model) != nil {
 			r.wakeScheduler()
 			return

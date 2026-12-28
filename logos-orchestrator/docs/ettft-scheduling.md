@@ -99,9 +99,29 @@ waiting work and the booking limit has room. A new status clears fresh
 bookings. After one planning cycle this check no longer defers placement.
 Benchmark reservations retain their normal placement rules.
 
+Demand also considers the cost of occupying another worker. A single-GPU
+stream already running for more than a planning cycle can prevent an
+additional copy on a worker that supports a calibrated multi-GPU model.
+This requires cross-provider deduplication and either a waiting request for
+the wider model or real demand within its cold-start interval. For queued
+work the original lane must be eligible for that request. The delay ends
+when the lease ends, eligibility changes, or the wait reaches the lease's
+age at arrival. A deadline also limits this delay to half the available
+time and reserves startup time plus a planning cycle. An explicit request
+for only the other worker can still place there.
+
+With the competitive eviction gate and the default wake ratio, a queued
+multi-GPU wake may use a smaller margin after four planning cycles or
+twice the cold waiter tenure, whichever is longer (40 seconds by default).
+Demand must still strictly exceed the combined scores of all necessary
+victims. Each release must be an idle sleep. An explicit
+`LOGOS_WAKE_COMPETITIVE_RATIO`, a busy drain or any full unload keeps
+the usual threshold.
+
 See the [paired estimator replay](../../benchmarks/residency_simulation/SCHEDULER_REPLAY.md),
-[placement experiments](../../benchmarks/residency_simulation/PLACEMENT_REPLAY.md)
-and [model changes without sleep](../../benchmarks/residency_simulation/SWITCH_REPLAY.md)
+[placement experiments](../../benchmarks/residency_simulation/PLACEMENT_REPLAY.md),
+[model changes without sleep](../../benchmarks/residency_simulation/SWITCH_REPLAY.md)
+and [multi-GPU contention results](../../benchmarks/residency_simulation/WIDE_DEMAND.md)
 for measurements and limitations.
 
 ## 4. Infrastructure Tiers

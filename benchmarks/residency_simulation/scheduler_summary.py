@@ -61,6 +61,10 @@ def _check(jobs, rows):
         job = pending.pop(row["index"], None)
         if job is None or any(row[k] != job[k] for k in JOB_FIELDS):
             raise ValueError("Unknown, repeated or changed replay job")
+        if "service_first_s" in job or "service_first_s" in row:
+            draw, observed = job.get("service_first_s"), row.get("service_first_s")
+            if any(type(t) not in (int, float) or not 0 < t < math.inf for t in (draw, observed)) or draw != observed:
+                raise ValueError("Invalid or changed first-token service time")
         for k in ("arrival_s", "ttlt_s", "ttft_s", "queue_s", "estimate_s", "served_s"):
             value = row.get(k)
             if value is None and (k in ("estimate_s", "served_s") or (k == "ttft_s" and not row["ok"])):
@@ -88,6 +92,7 @@ def _errors(rows, field):
         "paired": len(errors),
         "bias_s": statistics.fmean(errors) if errors else None,
         "mae_s": statistics.fmean(absolute) if errors else None,
+        "abs_p50_s": statistics.median(absolute) if absolute else None,
         "abs_p95_s": _percentiles(absolute)[94],
     }
 
@@ -111,7 +116,9 @@ def _metrics(rows, elapsed):
         "queue_p99_s": q[98],
         "queue_max_s": max(waits),
         "queue_over_600s": sum(wait > 600 for wait in waits),
+        "within_1s_pct": 100 * sum(t <= 1 for t in first) / len(rows),
         "within_10s_pct": 100 * sum(t <= 10 for t in first) / len(rows),
+        "within_600s_pct": 100 * sum(t <= 600 for t in first) / len(rows),
         "slow_or_failed_pct": 100 * (len(rows) - sum(t <= 100 for t in first)) / len(rows),
         "rps": len(first) / elapsed if elapsed else None,
         "estimate": _errors(rows, "estimate_s"),
@@ -212,8 +219,19 @@ def compare(variants):
             raise ValueError(f"Different replay inputs for {label}")
         else:
             wins[label] = {}
-            for key in ("p50", "p95", "p99", "within_10s_pct", "slow_or_failed_pct", "rps", "failures", "timeouts"):
-                higher = key in ("within_10s_pct", "rps")
+            for key in (
+                "p50",
+                "p95",
+                "p99",
+                "within_1s_pct",
+                "within_10s_pct",
+                "within_600s_pct",
+                "slow_or_failed_pct",
+                "rps",
+                "failures",
+                "timeouts",
+            ):
+                higher = key.startswith("within_") or key == "rps"
                 pairs = ((baseline[s][key], summary["by_seed"][s][key]) for s in reference)
                 wins[label][key] = sum((b > a if higher else b < a) for a, b in pairs if None not in (a, b))
         summaries[label] = summary

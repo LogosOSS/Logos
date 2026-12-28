@@ -9,6 +9,7 @@ import random
 from pathlib import Path
 
 from .current_replay import PATTERNS, POLICIES, _inputs
+from .service_sensitivity import calibrate_lru, sample_service
 
 
 def _profile(loaded, load, unload, prefill, decode):
@@ -108,11 +109,14 @@ def _thin_wide(data):
     return {**data, "patterns": patterns}
 
 
-def prepare(seeds, package, load, unload, rare=False, standby=False):
+def prepare(seeds, package, load, unload, rare=False, standby=False, lru_service=False):
     if package:
+        calibration = calibrate_lru(package / "results") if lru_service else None
         for data in _inputs(package / "results", "observed", "simple", seeds=seeds):
             if rare:
                 data = _thin_wide(data)
+            if calibration is not None:
+                sample_service(data, calibration)
             yield data if standby else _without_sleep(data, unload)
     else:
         for seed in seeds:
@@ -132,17 +136,18 @@ def main(argv=None):
         "--standby", action="store_true", help="Keep the paper's original sleep and wake service model"
     )
     parser.add_argument("--rare", action="store_true", help="Retain only a quarter of two-device requests")
+    parser.add_argument("--lru-service", action="store_true", help="Sample first-token times from Sleep-LRU seed 42")
     parser.add_argument("--seed", type=int, action="append", required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
-    if not args.package and (args.rare or args.standby):
-        parser.error("--rare and --standby require --package")
+    if not args.package and (args.rare or args.standby or args.lru_service):
+        parser.error("--rare, --standby and --lru-service require --package")
     if len(set(args.seed)) != len(args.seed) or any(
         not 0 < t < math.inf for t in (args.load, args.unload) if t is not None
     ):
         parser.error("Provide unique seeds and positive finite durations")
     args.out.mkdir(parents=True, exist_ok=True)
-    for data in prepare(args.seed, args.package, args.load, args.unload, args.rare, args.standby):
+    for data in prepare(args.seed, args.package, args.load, args.unload, args.rare, args.standby, args.lru_service):
         path = args.out / f"{data['seed']}-{data['policy']}.in.json"
         path.write_text(json.dumps(data, allow_nan=False) + "\n")
 

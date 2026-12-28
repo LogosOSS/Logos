@@ -37,6 +37,7 @@ type replayProfile struct {
 }
 
 type replayRequest struct {
+	ServiceFirst   float64  `json:"service_first_s,omitempty"`
 	FirstFix       *float64 `json:"first_s"`
 	Served         *float64 `json:"served_s"`
 	ServedFirst    *float64 `json:"served_first_s"`
@@ -166,7 +167,11 @@ func (n *replayNode) report() {
 	for model, p := range n.profiles {
 		profiles[model] = coldProfile{Engine: "vllm", Source: "calibrated", Base: p.Loaded, Loaded: p.Loaded, Residual: p.Residual, ColdSeconds: p.Cold, WakeSeconds: p.Wake, TP: p.TP, KV: p.Budget, GMU: p.Loaded / (n.gpuMemory * float64(p.TP)), MaxContext: p.Context, Pairs: []coldKV{{MB: p.Budget, Context: p.Context}}}
 	}
-	rt := coldRuntime(n.t, map[string]any{"lanes": rows, "devices": map[string]any{"mode": "nvidia", "devices": devices, "telemetry_available": true, "free_memory_mb": available}, "gpu_devices": "all", "model_profiles": profiles, "max_lanes": 8})
+	// Simple measures pressure only across distinct, fresh worker reports.
+	rt := coldRuntime(n.t, map[string]any{
+		"timestamp": time.Now(), "lanes": rows, "gpu_devices": "all", "model_profiles": profiles, "max_lanes": 8,
+		"devices": map[string]any{"mode": "nvidia", "devices": devices, "telemetry_available": true, "free_memory_mb": available},
+	})
 	if err := n.r.receive(n.s, Frame{Type: "status", Runtime: rt}); err != nil {
 		n.t.Error(err)
 	}
@@ -284,7 +289,7 @@ func (n *replayNode) commands(peer *websocket.Conn) {
 func replayTime(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
 func (n *replayNode) serve(ctx context.Context, lease *WarmLease, req *replayRequest, start time.Time) {
-	j := &replayJob{prompt: req.Prompt, output: req.Output, done: make(chan struct{})}
+	j := &replayJob{prompt: req.Prompt, output: req.Output, serviceFirst: req.ServiceFirst, done: make(chan struct{})}
 	n.mu.Lock()
 	l := n.lanes[lease.Lane]
 	if l == nil || !l.Awake || l.Model != req.Model {
@@ -556,4 +561,24 @@ func TestReplayCountsContentAndContextExhaustion(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReplayStatusUsesCurrentVirtualTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		r := NewRegistry(time.Minute)
+		s, err := r.attach(ctx, nil, Admission{Provider: 1, Worker: "sim"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := replayNode{t: t, r: r, s: s, gpus: 1, gpuMemory: replayGPU}
+		for range 2 {
+			n.report()
+			if !engineTime(s, time.Now()).Equal(time.Now()) {
+				t.Fatal("missing or stale measurement timestamp")
+			}
+			time.Sleep(time.Second)
+		}
+	})
 }

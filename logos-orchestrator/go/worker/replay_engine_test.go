@@ -11,6 +11,7 @@ import (
 
 type replayJob struct {
 	prompt, output int
+	serviceFirst   float64
 	first, ready   time.Time
 	remaining      float64
 	done           chan struct{}
@@ -91,21 +92,34 @@ func (e *replayEngine) add(j *replayJob) {
 		e.parked = append(e.parked, j)
 		return
 	}
-	j.first = e.prefill(float64(j.prompt))
+	j.first = e.initialPrefill(j)
 	j.ready = j.first
 	e.active = append(e.active, j)
 	e.schedule()
 }
 
+// The optional client-time draw applies only to initial admission. Rebuilding
+// a preempted prefix still uses the engine's token rate.
+func (e *replayEngine) initialPrefill(j *replayJob) time.Time {
+	if j.serviceFirst > 0 {
+		return e.prefillSeconds(j.serviceFirst)
+	}
+	return e.prefill(float64(j.prompt))
+}
+
+func (e *replayEngine) prefill(tokens float64) time.Time {
+	return e.prefillSeconds(tokens / e.profile.Prefill)
+}
+
 // A sensitivity run gives concurrent prompts a single FIFO prefill server.
 // The historical service model lets them prefill concurrently. An interrupted
 // prefill retains its reservation, so this is deliberately conservative.
-func (e *replayEngine) prefill(tokens float64) time.Time {
+func (e *replayEngine) prefillSeconds(seconds float64) time.Time {
 	start := e.last
 	if e.profile.Serial && e.prefillUntil.After(start) {
 		start = e.prefillUntil
 	}
-	e.prefillUntil = start.Add(replaySeconds(tokens / e.profile.Prefill))
+	e.prefillUntil = start.Add(replaySeconds(seconds))
 	return e.prefillUntil
 }
 
@@ -131,11 +145,11 @@ func (e *replayEngine) resume() {
 		}
 		// Preemption invalidates the KV cache. Rebuild the generated prefix
 		// before continuing, preserving any first token already delivered.
-		prefix := j.prefix()
 		if j.ready.IsZero() {
-			prefix = float64(j.prompt)
+			j.ready = e.initialPrefill(j)
+		} else {
+			j.ready = e.prefill(j.prefix())
 		}
-		j.ready = e.prefill(prefix)
 		if j.first.After(j.ready) {
 			j.first = j.ready
 		}
@@ -306,4 +320,23 @@ func TestReplayPrefillContention(t *testing.T) {
 			t.Fatal(serial, a, b)
 		}
 	}
+}
+
+func TestReplayServiceAfterWaitingForSequenceSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &replayProfile{KV: 100, Prefill: 10, MaxSequences: 1, Decode: [4]float64{1}}
+		var mu sync.Mutex
+		e := replayEngine{profile: p, lock: mu.Lock, unlock: mu.Unlock}
+		start := time.Now()
+		a := &replayJob{prompt: 10, output: 2, serviceFirst: .5, done: make(chan struct{})}
+		b := &replayJob{prompt: 10, output: 1, serviceFirst: .25, done: make(chan struct{})}
+		mu.Lock()
+		e.add(a)
+		e.add(b)
+		mu.Unlock()
+		<-b.done
+		if a.first.Sub(start) != 500*time.Millisecond || b.first.Sub(start) != 1750*time.Millisecond {
+			t.Fatal("first token must include the wait for the preceding stream")
+		}
+	})
 }

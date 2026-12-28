@@ -49,9 +49,12 @@ def test_pooled_scheduler_summary(tmp_path):
     stats = base["pooled"]
     assert stats["submitted"] == 16 and stats["failures"] == 4 and stats["timeouts"] == 2
     assert stats["within_10s_pct"] == 50 and stats["slow_or_failed_pct"] == 37.5
+    assert stats["within_1s_pct"] == 0 and stats["within_600s_pct"] == 75
     assert stats["p50"] == 10 and stats["p99"] == 101
     assert stats["rps"] == pytest.approx(6 / (3600 + 20 + 100 + 101))
-    assert stats["estimate"] == pytest.approx({"paired": 10, "bias_s": -0.4, "mae_s": 2.8, "abs_p95_s": 6})
+    assert stats["estimate"] == pytest.approx(
+        {"paired": 10, "bias_s": -0.4, "mae_s": 2.8, "abs_p50_s": 2, "abs_p95_s": 6}
+    )
     assert stats["served"]["paired"] == 8
     assert base["by_seed"]["42"]["estimate"]["abs_p95_s"] == pytest.approx(5.2)
     assert base["worst_model"]["within_10s_pct"] == 0

@@ -1,5 +1,9 @@
 # Model changes without sleep
 
+For the newer comparison with timestamped worker reports and bounded
+replica deferral see [multi-GPU contention](WIDE_DEMAND.md). The earlier
+experiments below used the replay driver at their respective revisions.
+
 ## Which results apply to Metal?
 
 In the checked worker build the [native Metal process](../../logos-workernode/logos_worker_node/metal_process.py)
