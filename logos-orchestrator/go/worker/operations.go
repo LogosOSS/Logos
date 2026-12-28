@@ -36,7 +36,9 @@ type operatorStore interface {
 	setShare(context.Context, int64, string, int64, string, *int64) error
 	shareSources(context.Context) ([]shareSourceRef, error)
 	pruneShares(context.Context) error
-	excludeModel(context.Context, int64, string, *int64) error
+	excludeModel(context.Context, int64, string, *int64) (bool, error)
+	liftExclusion(context.Context, int64, string) error
+	audit(ctx context.Context, action string, provider int64, user *int64, after map[string]any) error
 }
 type Operations struct {
 	BenchmarkInsights func(context.Context, int64, map[string]map[string]any) (map[string]map[string]any, error)
@@ -371,13 +373,29 @@ func (o Operations) excludeDeletedModels(ctx context.Context, id int64, before N
 	for _, entry := range entries {
 		names = append(names, entry.Model)
 	}
+	// A model that the save connected again is no longer deleted.
+	for _, entry := range after {
+		if slices.IndexFunc(entries, func(e ConfigEntry) bool { return e.Model == entry.Model }) < 0 {
+			if err := o.Store.liftExclusion(ctx, id, entry.Model); err != nil {
+				log.Printf("forget the deleted model %q of provider %d: %v", entry.Model, id, err)
+			}
+		}
+	}
 	slices.Sort(names)
 	for _, name := range slices.Compact(names) {
 		if strings.TrimSpace(name) == "" || slices.IndexFunc(after, func(e ConfigEntry) bool { return e.Model == name }) >= 0 {
 			continue
 		}
-		if err := o.Store.excludeModel(ctx, id, name, user); err != nil {
+		fresh, err := o.Store.excludeModel(ctx, id, name, user)
+		if err != nil {
 			log.Printf("record the deleted model %q of provider %d: %v", name, id, err)
+			continue
+		}
+		if !fresh {
+			continue
+		}
+		if err := o.Store.audit(ctx, "provider.model_deleted", id, user, map[string]any{"model": name}); err != nil {
+			log.Printf("audit the deleted model %q of provider %d: %v", name, id, err)
 		}
 	}
 }

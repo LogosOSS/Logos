@@ -53,6 +53,8 @@ type shareFixture struct {
 	states    map[int64]string
 	set       map[int64]string
 	excluded  []string
+	lifted    []string
+	audits    []string
 	targetCfg string
 }
 
@@ -69,11 +71,23 @@ func (f *shareFixture) shareSources(context.Context) ([]shareSourceRef, error) {
 	return []shareSourceRef{{Provider: 3, Model: "m"}}, nil
 }
 func (f *shareFixture) pruneShares(context.Context) error { return nil }
-func (f *shareFixture) excludeModel(_ context.Context, node int64, model string, _ *int64) error {
+func (f *shareFixture) audit(_ context.Context, action string, node int64, _ *int64, after map[string]any) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.audits = append(f.audits, fmt.Sprintf("%s/%d/%v", action, node, after["model"]))
+	return nil
+}
+func (f *shareFixture) liftExclusion(_ context.Context, node int64, model string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lifted = append(f.lifted, fmt.Sprintf("%d/%s", node, model))
+	return nil
+}
+func (f *shareFixture) excludeModel(_ context.Context, node int64, model string, _ *int64) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.excluded = append(f.excluded, fmt.Sprintf("%d/%s", node, model))
-	return nil
+	return true, nil
 }
 func (f *shareFixture) shareStates(context.Context, int64, string) (map[int64]string, error) {
 	return f.states, nil
@@ -341,5 +355,11 @@ func TestASaveRecordsTheModelsItDeletedFromANode(t *testing.T) {
 
 	if !slices.Equal(f.excluded, []string{"7/also-gone", "7/announced", "7/gone"}) {
 		t.Fatal("the models that the save deleted or that the worker announced without an entry are recorded", f.excluded)
+	}
+	if !slices.Equal(f.audits, []string{"provider.model_deleted/7/also-gone", "provider.model_deleted/7/announced", "provider.model_deleted/7/gone"}) {
+		t.Fatal("each deleted model is written to the audit log", f.audits)
+	}
+	if !slices.Equal(f.lifted, []string{"7/new"}) {
+		t.Fatal("a model that the save connected again is no longer deleted", f.lifted)
 	}
 }

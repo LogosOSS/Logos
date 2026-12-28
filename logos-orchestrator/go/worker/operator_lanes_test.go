@@ -23,8 +23,14 @@ type laneOpsFixture struct {
 	events chan unloadEvent
 }
 
-func (s *laneOpsFixture) LaneHolds(context.Context, int64) ([]LaneHold, error)      { return nil, nil }
-func (s *laneOpsFixture) excludeModel(context.Context, int64, string, *int64) error { return nil }
+func (s *laneOpsFixture) LaneHolds(context.Context, int64) ([]LaneHold, error) { return nil, nil }
+func (s *laneOpsFixture) excludeModel(context.Context, int64, string, *int64) (bool, error) {
+	return false, nil
+}
+func (s *laneOpsFixture) audit(context.Context, string, int64, *int64, map[string]any) error {
+	return nil
+}
+func (s *laneOpsFixture) liftExclusion(context.Context, int64, string) error { return nil }
 func (s *laneOpsFixture) MarkUnload(_ context.Context, _ int64, _ string, n float64, add bool) error {
 	s.events <- unloadEvent{n, add}
 	return nil

@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,6 +44,9 @@ func TestAutoShareTakesOnlyTheNodesThatFit(t *testing.T) {
 	<-done
 	if len(f.set) != 1 || f.set[7] != "shared" {
 		t.Fatal("only the connected node that fits takes the configuration", f.set)
+	}
+	if len(f.audits) != 1 || !strings.HasPrefix(f.audits[0], "provider.config_shared/") {
+		t.Fatal("an automatic share is written to the audit log", f.audits)
 	}
 }
 

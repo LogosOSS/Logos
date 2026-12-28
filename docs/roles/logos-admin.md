@@ -870,7 +870,7 @@ The list shows one of these states for each node:
 - **Shared**: the node took the settings. The row also shows the calibration of the model on that node: **Calibrated**, **Not calibrated** or **Calibration outdated**.
 - **Not shared**: the node does not have the settings. A note under the name tells you why:
   - **Shared automatically when the node comes online**: the node takes the settings when its worker is online.
-  - **Logos shares the configuration with this node**: the worker is online, and the node takes the settings in the next pass.
+  - **Logos shares the configuration with this node**: the worker is online. The node takes the settings soon.
   - **The worker is reserved**: Logos does not share with a reserved node automatically. You can add it.
   - **This node has its own configuration**: Logos does not replace it automatically. You can add the node and replace it.
   - A warning about the GPUs: the node has fewer GPUs than the calibration needed. You can add it.
@@ -937,7 +937,7 @@ The dialog shows only models that the node does not list yet.
 
 The worker of the node must be online.
 Logos deletes the configuration of the model on the node, and the node stops serving the model.
-The same applies to a model that the worker only reports: Logos sends the list without that model, and the worker drops it.
+The same applies to a model that only the worker reports. Logos sends the list without that model. The worker drops it.
 Logos does not share the model with this node again by itself.
 To connect the model again, use **Connect model** or select **Add** in **Share config**.
 

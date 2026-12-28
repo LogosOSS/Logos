@@ -47,14 +47,15 @@
       emptyMessage="No models yet. They appear here once the worker announces them or you configure them."
     >
       @for (model of models(); track model.model_name) {
-        <a
-          class="table-row table-row--clickable"
-          role="row"
-          [routerLink]="['/providers', providerId(), 'models']"
-          [queryParams]="{ model: model.model_name }"
-          [attr.aria-label]="'Open ' + model.model_name"
-        >
-          <div role="cell"><span class="provider-name">{{ model.model_name }}</span></div>
+        <div class="table-row table-row--clickable node-model-row" role="row">
+          <div role="cell">
+            <a
+              class="provider-name row-link"
+              [routerLink]="['/providers', providerId(), 'models']"
+              [queryParams]="{ model: model.model_name }"
+              >{{ model.model_name }}</a
+            >
+          </div>
           <div role="cell" data-label="Calibration">
             @let label = calibrationLabel(model);
             <span class="status" [attr.title]="label.title">
@@ -77,13 +78,13 @@
               [disabled]="!canRemove(model) || !workerOnline()"
               [attr.title]="removeTitle(model)"
               [attr.aria-label]="'Delete ' + model.model_name + ' from this node'"
-              (click)="askRemove(model, $event)"
+              (click)="askRemove(model)"
             >
               <i class="pi pi-trash" aria-hidden="true"></i>
             </button>
             <i class="pi pi-chevron-right chevron" aria-hidden="true"></i>
           </div>
-        </a>
+        </div>
       }
     </app-data-table>
   }

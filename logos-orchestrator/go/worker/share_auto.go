@@ -147,7 +147,13 @@ func (o Operations) AutoShare(ctx context.Context) {
 			}
 			key := shareKey{ref.Provider, ref.Model, p.ID}
 			err := o.applyShare(ctx, ref.Provider, ref.Model, p.ID, nil)
-			if err == nil || ctx.Err() != nil {
+			if err == nil {
+				if err := o.Store.audit(ctx, "provider.config_shared", ref.Provider, nil, map[string]any{"model": ref.Model, "targets": []int64{p.ID}, "automatic": true}); err != nil {
+					log.Printf("automatic sharing: audit %q to provider %d: %v", ref.Model, p.ID, err)
+				}
+				continue
+			}
+			if ctx.Err() != nil {
 				continue
 			}
 			if o.Registry != nil && o.Registry.shareFailed.note(key, err.Error()) {

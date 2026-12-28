@@ -154,9 +154,7 @@ export class NodeModels implements OnInit {
     return this.workerOnline() ? 'Delete the model from this node' : 'The worker must be online to change its models.';
   }
 
-  askRemove(model: NodeModelInsight, event: Event): void {
-    event.preventDefault();
-    event.stopPropagation();
+  askRemove(model: NodeModelInsight): void {
     this.removeError.set(null);
     this.removeNotice.set(null);
     this.removeAsk.set(model);

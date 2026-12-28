@@ -64,9 +64,36 @@
   margin-top: 12px;
 }
 
-:host ::ng-deep a.table-row {
+// The model name is the link of the row. Its pseudo-element covers the whole row, so that a click anywhere opens the model,
+// and the delete button stays a separate control above it.
+.node-model-row {
+  position: relative;
+}
+
+.row-link {
   color: inherit;
   text-decoration: none;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+
+  &:focus-visible {
+    outline: none;
+
+    &::after {
+      outline: 2px solid rgb(var(--color-primary-500));
+      outline-offset: -2px;
+      border-radius: 4px;
+    }
+  }
+}
+
+.col-actions button {
+  position: relative;
+  z-index: 1;
 }
 
 .head-actions {
@@ -91,7 +118,7 @@
   }
 
   // The rows are cards here; the table's rule for the last row would leave the last card without its bottom edge.
-  :host ::ng-deep a.table-row:last-child {
+  :host ::ng-deep .node-model-row:last-child {
     border-bottom: 1px solid rgb(var(--color-outline-200) / var(--opacity-border));
   }
 }

@@ -96,7 +96,10 @@ public class OrchestratorWorkerAdminClient {
         return post("/internal/logosnode/node_config/share_add", body);
     }
 
-    /** Removes a node from the sharing of a model. The node keeps the configuration it has. */
+    /**
+     * Removes a node from the sharing of a model, so that the automatic sharing leaves it out. This does not change the
+     * configuration of the node: the web application deletes it with a separate save.
+     */
     public ResponseEntity<Map> nodeConfigShareRemove(int providerId, Integer userId, String model, int target) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("provider_id", providerId);

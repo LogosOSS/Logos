@@ -93,21 +93,43 @@ func (p Postgres) shareStates(ctx context.Context, source int64, model string) (
 	return out, rows.Err()
 }
 
-// excludeModel records that an admin deleted a model from a node: the automatic sharing leaves the node out for every source,
-// and a node that took the configuration from a source is out of that sharing now. The row of the node itself holds the decision.
-func (p Postgres) excludeModel(ctx context.Context, node int64, model string, user *int64) error {
-	if _, err := p.DB.ExecContext(ctx, `UPDATE node_model_shares SET state='excluded',updated_by=$3,updated_at=CURRENT_TIMESTAMP
-	WHERE target_provider_id=$1 AND model_name=$2 AND state='shared'`, node, model, user); err != nil {
+// audit writes an entry of the audit log. The webservice owns the table and its format. A nil user marks an action of Logos itself.
+func (p Postgres) audit(ctx context.Context, action string, provider int64, user *int64, after map[string]any) error {
+	raw, err := json.Marshal(after)
+	if err != nil {
 		return err
 	}
-	return p.setShare(ctx, node, model, node, "excluded", user)
+	_, err = p.DB.ExecContext(ctx, `INSERT INTO audit_log(actor_user_id,actor_username,actor_role,action,target_type,target_id,before_state,after_state)
+	SELECT u.id,u.username,u.role,$2,'provider',$3::text,'{}'::jsonb,$4::jsonb FROM (SELECT 1) one LEFT JOIN users u ON u.id=$1`, user, action, provider, string(raw))
+	return err
+}
+
+// liftExclusion forgets that an admin deleted a model from a node, after the model was connected to the node again.
+func (p Postgres) liftExclusion(ctx context.Context, node int64, model string) error {
+	_, err := p.DB.ExecContext(ctx, `DELETE FROM node_model_shares WHERE source_provider_id=$1 AND target_provider_id=$1 AND model_name=$2`, node, model)
+	return err
+}
+
+// excludeModel records that an admin deleted a model from a node: the automatic sharing leaves the node out for every source,
+// and a node that took the configuration from a source is out of that sharing now. The row of the node itself holds the decision.
+// It reports whether the model was not deleted from the node before.
+func (p Postgres) excludeModel(ctx context.Context, node int64, model string, user *int64) (bool, error) {
+	var known bool
+	if err := p.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM node_model_shares WHERE source_provider_id=$1 AND target_provider_id=$1 AND model_name=$2)`, node, model).Scan(&known); err != nil {
+		return false, err
+	}
+	if _, err := p.DB.ExecContext(ctx, `UPDATE node_model_shares SET state='excluded',updated_by=$3,updated_at=CURRENT_TIMESTAMP
+	WHERE target_provider_id=$1 AND model_name=$2 AND state='shared'`, node, model, user); err != nil {
+		return false, err
+	}
+	return !known, p.setShare(ctx, node, model, node, "excluded", user)
 }
 
 func (p Postgres) setShare(ctx context.Context, source int64, model string, target int64, state string, user *int64) error {
 	_, err := p.DB.ExecContext(ctx, `INSERT INTO node_model_shares(source_provider_id,model_name,target_provider_id,state,updated_by) VALUES($1,$2,$3,$4,$5)
 	ON CONFLICT(source_provider_id,model_name,target_provider_id) DO UPDATE SET state=EXCLUDED.state,updated_by=EXCLUDED.updated_by,updated_at=CURRENT_TIMESTAMP`, source, model, target, state, user)
 	if err == nil && state == "shared" && source != target {
-		_, err = p.DB.ExecContext(ctx, `DELETE FROM node_model_shares WHERE source_provider_id=$1 AND target_provider_id=$1 AND model_name=$2`, target, model)
+		err = p.liftExclusion(ctx, target, model)
 	}
 	return err
 }
@@ -301,7 +323,8 @@ func (o Operations) shareAdd(w http.ResponseWriter, q *http.Request) {
 	writeJSON(w, 200, map[string]any{"provider_id": id, "model": in.Model, "results": results})
 }
 
-// shareRemove removes a node from the sharing. The node keeps the configuration it has, and the automatic sharing leaves it out.
+// shareRemove removes a node from the sharing, and the automatic sharing leaves it out. It does not touch the configuration of the node:
+// the web application deletes it afterwards with a save of the configuration.
 func (o Operations) shareRemove(w http.ResponseWriter, q *http.Request) {
 	in, ok := o.readShare(w, q)
 	if !ok {

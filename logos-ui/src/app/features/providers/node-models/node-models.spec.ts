@@ -72,9 +72,9 @@ describe('NodeModels', () => {
     await create(insights([model(), model({ model_name: 'org/b', configured: false, placement: null })]));
 
     expect(getNodeInsights).toHaveBeenCalledWith(4);
-    const rows = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('a.table-row'));
+    const rows = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('.node-model-row'));
     expect(rows.map((r) => r.querySelector('.provider-name')?.textContent)).toEqual(['org/a', 'org/b']);
-    expect(rows[0].getAttribute('href')).toBe('/providers/4/models?model=org%2Fa');
+    expect(rows[0].querySelector('a')!.getAttribute('href')).toBe('/providers/4/models?model=org%2Fa');
     expect(text()).toContain('Set');
     expect(text()).toContain('Automatic');
     expect(rows[0].textContent).toContain('TP 4');
@@ -399,14 +399,13 @@ describe('NodeModels', () => {
       expect(trash('org/a')!.disabled).toBe(true);
     });
 
-    it('asks first, and the click does not open the model page', async () => {
+    it('asks first, and the button is not inside the link of the row', async () => {
       await create(insights([model()]));
 
-      const click = new MouseEvent('click', { bubbles: true, cancelable: true });
-      trash('org/a')!.dispatchEvent(click);
+      expect(trash('org/a')!.closest('a')).toBeNull();
+      trash('org/a')!.click();
       fixture.detectChanges();
 
-      expect(click.defaultPrevented).toBe(true);
       expect(component.removeAsk()?.model_name).toBe('org/a');
       expect(service['replaceNodeConfig']).not.toHaveBeenCalled();
     });
