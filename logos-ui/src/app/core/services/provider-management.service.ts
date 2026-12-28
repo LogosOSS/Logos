@@ -16,6 +16,8 @@ import {
   NodeSettings,
   NodeSettingsSaved,
   NodeSettingsValues,
+  NodeShareResult,
+  NodeShares,
 } from '../../shared/models/node-config.model';
 
 @Injectable({ providedIn: 'root' })
@@ -158,6 +160,30 @@ export class ProviderManagementService {
   /** Measured and benchmarked values next to the models of a logosnode. */
   getNodeInsights(providerId: number): Promise<NodeInsights> {
     return firstValueFrom(this.http.post<NodeInsights>('/api/logosdb/node_config/insights', { provider_id: providerId }));
+  }
+
+  /** The nodes of the same platform that share the configuration of a model with this node, or could. */
+  getNodeShares(providerId: number, model: string): Promise<NodeShares> {
+    return firstValueFrom(this.http.post<NodeShares>('/api/logosdb/node_config/shares', { provider_id: providerId, model }));
+  }
+
+  /** Gives the configuration of a model to nodes. The answer has one result for each node. */
+  addNodeShares(providerId: number, model: string, targets: number[]): Promise<{ results: NodeShareResult[] }> {
+    return firstValueFrom(
+      this.http.post<{ results: NodeShareResult[] }>('/api/logosdb/node_config/share_add', { provider_id: providerId, model, targets }),
+    );
+  }
+
+  /** Removes a node from the sharing. The node keeps the configuration it has. */
+  removeNodeShare(providerId: number, model: string, target: number): Promise<unknown> {
+    return firstValueFrom(this.http.post('/api/logosdb/node_config/share_remove', { provider_id: providerId, model, target }));
+  }
+
+  /** Gives the current configuration of a model to every node that took it before. */
+  applyNodeShares(providerId: number, model: string): Promise<{ results: NodeShareResult[] }> {
+    return firstValueFrom(
+      this.http.post<{ results: NodeShareResult[] }>('/api/logosdb/node_config/share_apply', { provider_id: providerId, model }),
+    );
   }
 
   getNodeSettings(providerId: number): Promise<NodeSettings> {

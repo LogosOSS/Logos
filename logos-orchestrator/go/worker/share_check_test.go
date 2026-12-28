@@ -1,13 +1,10 @@
 package worker
 
 import (
-	"context"
-	"database/sql"
 	"encoding/json"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"logos.local/orchestrator/profiles"
 )
@@ -99,64 +96,5 @@ func TestPoolMemoryFollowsTheSelector(t *testing.T) {
 		if strings.Join(got, ",") != want {
 			t.Fatal(selector, got, want)
 		}
-	}
-}
-
-type shareFixture struct {
-	*laneOpsFixture
-	source shareSource
-}
-
-func (f shareFixture) shareSource(_ context.Context, id int64, _ string) (shareSource, error) {
-	if id != 3 {
-		return shareSource{}, sql.ErrNoRows
-	}
-	return f.source, nil
-}
-
-func (f shareFixture) shareProviders(context.Context, int64) ([]shareProvider, error) {
-	return []shareProvider{{ID: 7, Name: "online", Platform: "cuda"}, {ID: 8, Name: "offline", Platform: "cuda"}, {ID: 9, Name: "mac", Platform: "metal"}}, nil
-}
-
-func TestShareCheckEndpointListsAFindingForEachOtherNode(t *testing.T) {
-	r := NewRegistry(time.Minute)
-	ctx, peer := coldPeer(t, r)
-	announceResident(t, ctx, peer, r)
-	r.mu.Lock()
-	r.sessions[7].Runtime["devices"] = json.RawMessage(`{"mode":"nvidia","devices":[{"memory_total_mb":24000,"extra":{"index":0}},{"memory_total_mb":24000,"extra":{"index":1}}]}`)
-	r.mu.Unlock()
-	source := shareSource{Platform: "cuda", Profile: shareProfile(t, calibratedTP2)}
-	call := operatorRequest(ctx, Operations{Registry: r, Store: shareFixture{&laneOpsFixture{}, source}, Secret: "ops"})
-
-	w := call("node_config/share_check", `{"provider_id":3,"model":"m"}`)
-	var got struct {
-		Proven   bool
-		Reason   string
-		Proof    map[string]any
-		Findings []ShareFinding
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 || !got.Proven || got.Proof["tensor_parallel_size"] != 2.0 {
-		t.Fatal(w.Code, w.Body)
-	}
-	status := map[int64]string{}
-	for _, f := range got.Findings {
-		status[f.Provider] = f.Status
-	}
-	if len(status) != 3 || status[7] != shareFits || status[8] != shareUnknownHardware || status[9] != shareOtherPlatform {
-		t.Fatal(status)
-	}
-
-	source.Profile = shareProfile(t, `{"tensor_parallel_size":2}`)
-	call = operatorRequest(ctx, Operations{Registry: r, Store: shareFixture{&laneOpsFixture{}, source}, Secret: "ops"})
-	w = call("node_config/share_check", `{"provider_id":3,"model":"m"}`)
-	got.Findings = nil
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Proven || !strings.Contains(got.Reason, "no successful calibration") || len(got.Findings) != 0 {
-		t.Fatal("a model without a calibration is not shared", w.Body)
-	}
-	if w = call("node_config/share_check", `{"provider_id":4,"model":"m"}`); w.Code != 404 {
-		t.Fatal(w.Code, w.Body)
-	}
-	if w = call("node_config/share_check", `{"provider_id":3}`); w.Code != 422 {
-		t.Fatal(w.Code, w.Body)
 	}
 }

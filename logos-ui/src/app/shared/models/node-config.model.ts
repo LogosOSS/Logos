@@ -132,6 +132,37 @@ export interface NodeModelInsight {
   calibrating: boolean;
 }
 
+/** What a node does with the configuration of a model that another node shares. */
+export type NodeShareState = 'shared' | 'pending' | 'available' | 'excluded';
+
+export interface NodeShareNode {
+  provider_id: number;
+  name: string;
+  online: boolean;
+  state: NodeShareState;
+  /** fits, too_few_gpus or unknown_hardware. A node of another platform is not listed. */
+  status: string;
+  reason: string;
+  reserved: boolean;
+  has_own_config: boolean;
+}
+
+export interface NodeShares {
+  provider_id: number;
+  model: string;
+  /** The calibration of the model is current, so other nodes can rely on it. */
+  proven: boolean;
+  reason: string;
+  proof: { platform: 'cuda' | 'metal' | ''; tensor_parallel_size: number; kv_cache_mb: number };
+  nodes: NodeShareNode[];
+}
+
+export interface NodeShareResult {
+  provider_id: number;
+  ok: boolean;
+  error?: string;
+}
+
 export interface NodeGpuInsight {
   index: number;
   name: string | null;

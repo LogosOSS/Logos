@@ -30,7 +30,10 @@ type operatorStore interface {
 	LaneHolds(context.Context, int64) ([]LaneHold, error)
 	Platform(context.Context, int64) (string, error)
 	shareSource(context.Context, int64, string) (shareSource, error)
-	shareProviders(context.Context, int64) ([]shareProvider, error)
+	shareProviders(context.Context, int64, string) ([]shareProvider, error)
+	shareStates(context.Context, int64, string) (map[int64]string, error)
+	setShare(context.Context, int64, string, int64, string, *int64) error
+	shareSources(context.Context) ([]shareSourceRef, error)
 }
 type Operations struct {
 	BenchmarkInsights func(context.Context, int64, map[string]map[string]any) (map[string]map[string]any, error)
@@ -45,7 +48,10 @@ func (o Operations) Routes(m *http.ServeMux) {
 	o.rootNodeRoutes(m)
 	m.HandleFunc("POST /internal/maintenance/calibration/release", o.releaseCalibrationClaim)
 	m.HandleFunc(operatorNode+"node_config/insights", o.nodeInsights)
-	m.HandleFunc(operatorNode+"node_config/share_check", o.shareCheck)
+	m.HandleFunc(operatorNode+"node_config/shares", o.shares)
+	m.HandleFunc(operatorNode+"node_config/share_add", o.shareAdd)
+	m.HandleFunc(operatorNode+"node_config/share_remove", o.shareRemove)
+	m.HandleFunc(operatorNode+"node_config/share_apply", o.shareApply)
 	for path, check := range map[string]bool{"add": false, "load_status": true} {
 		m.HandleFunc(operatorNode+"lanes/"+path, func(w http.ResponseWriter, q *http.Request) { o.manual(w, q, check) })
 	}

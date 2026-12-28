@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,6 +22,9 @@ type shareSource struct {
 type shareProvider struct {
 	ID             int64
 	Name, Platform string
+	Reserved       bool
+	// HasConfig is set if the node already has a configuration for the model.
+	HasConfig bool
 }
 
 // shareSource reads the platform and the effective profile of a model on a node.
@@ -36,8 +40,10 @@ func (p Postgres) shareSource(ctx context.Context, id int64, model string) (shar
 }
 
 // shareProviders lists the other worker nodes with the platform stored for them.
-func (p Postgres) shareProviders(ctx context.Context, except int64) ([]shareProvider, error) {
-	rows, err := p.DB.QueryContext(ctx, `SELECT id,coalesce(name,''),coalesce(node_platform,'') FROM providers WHERE provider_type='logosnode' AND id<>$1 ORDER BY id`, except)
+func (p Postgres) shareProviders(ctx context.Context, except int64, model string) ([]shareProvider, error) {
+	rows, err := p.DB.QueryContext(ctx, `SELECT p.id,coalesce(p.name,''),coalesce(p.node_platform,''),p.reserved,
+	EXISTS(SELECT 1 FROM node_model_config c WHERE c.provider_id=p.id AND c.model_name=$2)
+	FROM providers p WHERE p.provider_type='logosnode' AND p.id<>$1 ORDER BY p.id`, except, model)
 	if err != nil {
 		return nil, err
 	}
@@ -45,12 +51,37 @@ func (p Postgres) shareProviders(ctx context.Context, except int64) ([]shareProv
 	var out []shareProvider
 	for rows.Next() {
 		var v shareProvider
-		if err = rows.Scan(&v.ID, &v.Name, &v.Platform); err != nil {
+		if err = rows.Scan(&v.ID, &v.Name, &v.Platform, &v.Reserved, &v.HasConfig); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
 	}
 	return out, rows.Err()
+}
+
+// shareStates reads what an admin decided for the target nodes of a model on a source node.
+func (p Postgres) shareStates(ctx context.Context, source int64, model string) (map[int64]string, error) {
+	rows, err := p.DB.QueryContext(ctx, `SELECT target_provider_id,state FROM node_model_shares WHERE source_provider_id=$1 AND model_name=$2`, source, model)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var state string
+		if err = rows.Scan(&id, &state); err != nil {
+			return nil, err
+		}
+		out[id] = state
+	}
+	return out, rows.Err()
+}
+
+func (p Postgres) setShare(ctx context.Context, source int64, model string, target int64, state string, user *int64) error {
+	_, err := p.DB.ExecContext(ctx, `INSERT INTO node_model_shares(source_provider_id,model_name,target_provider_id,state,updated_by) VALUES($1,$2,$3,$4,$5)
+	ON CONFLICT(source_provider_id,model_name,target_provider_id) DO UPDATE SET state=EXCLUDED.state,updated_by=EXCLUDED.updated_by,updated_at=CURRENT_TIMESTAMP`, source, model, target, state, user)
+	return err
 }
 
 // poolMemory is the memory of the GPUs that a node pool selector allows: "" and "all" allow every GPU, "none" no GPU.
@@ -82,53 +113,210 @@ func poolMemory(gpus []map[string]any, selector string) []float64 {
 	return out
 }
 
-// shareCheck tells, for a model that is calibrated on one node, which other nodes could run the same configuration.
-func (o Operations) shareCheck(w http.ResponseWriter, q *http.Request) {
-	var in struct {
-		Provider *int64 `json:"provider_id"`
-		Model    string `json:"model"`
+// Share states of a node in the list of a model. A node of another platform is not in the list.
+const (
+	shareStateShared    = "shared"    // the node took the configuration
+	shareStatePending   = "pending"   // the automatic sharing takes the node when its worker can check it
+	shareStateAvailable = "available" // an admin can add the node
+	shareStateExcluded  = "excluded"  // an admin removed the node
+)
+
+func shareNodeState(row string, finding ShareFinding, p shareProvider) string {
+	switch {
+	case row == "shared":
+		return shareStateShared
+	case row == "excluded":
+		return shareStateExcluded
+	case (finding.Status == shareFits || finding.Status == shareUnknownHardware) && !p.Reserved && !p.HasConfig:
+		return shareStatePending
 	}
+	return shareStateAvailable
+}
+
+// shareTargetOf is a node as the share check sees it: with the GPUs of its pool while its worker is connected.
+func (o Operations) shareTargetOf(ctx context.Context, p shareProvider) shareTarget {
+	target := shareTarget{Provider: p.ID, Name: p.Name, Platform: p.Platform}
+	s, ok := o.opSession(p.ID)
+	if !ok {
+		return target
+	}
+	target.Online = true
+	o.Registry.mu.Lock()
+	gpus := gpuInsights(s.Runtime)
+	o.Registry.mu.Unlock()
+	selector := ""
+	if settings, err := o.Store.Settings(ctx, p.ID); err == nil {
+		_ = json.Unmarshal(settings.Settings["gpu_devices"], &selector)
+	}
+	target.GPUMB = poolMemory(gpus, selector)
+	return target
+}
+
+type shareRequest struct {
+	Provider *int64  `json:"provider_id"`
+	Model    string  `json:"model"`
+	Targets  []int64 `json:"targets"`
+	Target   *int64  `json:"target"`
+	User     *int64  `json:"user_id"`
+}
+
+func (o Operations) readShare(w http.ResponseWriter, q *http.Request) (shareRequest, bool) {
+	var in shareRequest
 	if !o.read(w, q, &in) {
-		return
+		return in, false
 	}
-	if in.Provider == nil || strings.TrimSpace(in.Model) == "" {
+	in.Model = strings.TrimSpace(in.Model)
+	if in.Provider == nil || in.Model == "" {
 		writeJSON(w, 422, map[string]string{"detail": "Invalid provider ID or model"})
-		return
+		return in, false
 	}
-	id, ctx := *in.Provider, q.Context()
-	src, err := o.Store.shareSource(ctx, id, in.Model)
+	return in, true
+}
+
+func (o Operations) sourceProof(w http.ResponseWriter, ctx context.Context, id int64, model string) (shareProof, string, bool) {
+	src, err := o.Store.shareSource(ctx, id, model)
 	if errors.Is(err, sql.ErrNoRows) {
 		opError(w, 404, fmt.Sprintf("Provider %d not found", id))
-		return
+		return shareProof{}, "", false
 	}
 	if err != nil {
 		opError(w, 503, "Provider database unavailable")
+		return shareProof{}, "", false
+	}
+	proof, reason := shareProofFor(model, src.Platform, src.Profile)
+	return proof, reason, true
+}
+
+// shares lists the nodes that share the configuration of a model with the source node, or could.
+func (o Operations) shares(w http.ResponseWriter, q *http.Request) {
+	in, ok := o.readShare(w, q)
+	if !ok {
 		return
 	}
-	proof, reason := shareProofFor(in.Model, src.Platform, src.Profile)
-	findings := []ShareFinding{}
+	id, ctx := *in.Provider, q.Context()
+	proof, reason, ok := o.sourceProof(w, ctx, id, in.Model)
+	if !ok {
+		return
+	}
+	nodes := []map[string]any{}
 	if reason == "" {
-		providers, err := o.Store.shareProviders(ctx, id)
-		if err != nil {
+		providers, err := o.Store.shareProviders(ctx, id, in.Model)
+		states, err2 := o.Store.shareStates(ctx, id, in.Model)
+		if err != nil || err2 != nil {
 			opError(w, 503, "Provider database unavailable")
 			return
 		}
 		for _, p := range providers {
-			target := shareTarget{Provider: p.ID, Name: p.Name, Platform: p.Platform}
-			if s, ok := o.opSession(p.ID); ok {
-				target.Online = true
-				o.Registry.mu.Lock()
-				gpus := gpuInsights(s.Runtime)
-				o.Registry.mu.Unlock()
-				selector := ""
-				if settings, err := o.Store.Settings(ctx, p.ID); err == nil {
-					_ = json.Unmarshal(settings.Settings["gpu_devices"], &selector)
-				}
-				target.GPUMB = poolMemory(gpus, selector)
+			target := o.shareTargetOf(ctx, p)
+			finding := checkShare(proof, target)
+			if finding.Status == shareOtherPlatform || finding.Status == shareUnknownPlatform {
+				continue
 			}
-			findings = append(findings, checkShare(proof, target))
+			nodes = append(nodes, map[string]any{"provider_id": p.ID, "name": p.Name, "online": target.Online, "state": shareNodeState(states[p.ID], finding, p),
+				"status": finding.Status, "reason": finding.Reason, "reserved": p.Reserved, "has_own_config": p.HasConfig})
 		}
 	}
 	writeJSON(w, 200, map[string]any{"provider_id": id, "model": in.Model, "proven": reason == "", "reason": reason,
-		"proof": map[string]any{"platform": proof.Platform, "tensor_parallel_size": proof.TP, "kv_cache_mb": proof.KVMB}, "findings": findings})
+		"proof": map[string]any{"platform": proof.Platform, "tensor_parallel_size": proof.TP, "kv_cache_mb": proof.KVMB}, "nodes": nodes})
+}
+
+// shareAdd gives the configuration of a model to the target nodes. A node with too few GPUs is added too, with a warning in the list.
+func (o Operations) shareAdd(w http.ResponseWriter, q *http.Request) {
+	in, ok := o.readShare(w, q)
+	if !ok {
+		return
+	}
+	id, ctx := *in.Provider, q.Context()
+	proof, reason, ok := o.sourceProof(w, ctx, id, in.Model)
+	if !ok {
+		return
+	}
+	if reason != "" {
+		opError(w, 409, reason)
+		return
+	}
+	providers, err := o.Store.shareProviders(ctx, id, in.Model)
+	if err != nil {
+		opError(w, 503, "Provider database unavailable")
+		return
+	}
+	results := []map[string]any{}
+	for _, target := range in.Targets {
+		result := map[string]any{"provider_id": target, "ok": false}
+		var node *shareProvider
+		for i := range providers {
+			if providers[i].ID == target {
+				node = &providers[i]
+			}
+		}
+		var failure string
+		switch {
+		case node == nil:
+			failure = "This node does not exist."
+		case node.Platform == "" || node.Platform != proof.Platform:
+			failure = "This node has another platform."
+		default:
+			if err := o.applyShare(ctx, id, in.Model, target, in.User); errors.Is(err, ErrOffline) {
+				failure = "The worker of this node is not connected."
+			} else if err != nil {
+				failure = err.Error()
+			}
+		}
+		if failure == "" {
+			result["ok"] = true
+		} else {
+			result["error"] = failure
+		}
+		results = append(results, result)
+	}
+	writeJSON(w, 200, map[string]any{"provider_id": id, "model": in.Model, "results": results})
+}
+
+// shareRemove removes a node from the sharing. The node keeps the configuration it has, and the automatic sharing leaves it out.
+func (o Operations) shareRemove(w http.ResponseWriter, q *http.Request) {
+	in, ok := o.readShare(w, q)
+	if !ok {
+		return
+	}
+	if in.Target == nil {
+		writeJSON(w, 422, map[string]string{"detail": "Invalid target ID"})
+		return
+	}
+	if err := o.Store.setShare(q.Context(), *in.Provider, in.Model, *in.Target, "excluded", in.User); err != nil {
+		opError(w, 503, "Provider database unavailable")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"provider_id": *in.Provider, "model": in.Model, "target": *in.Target})
+}
+
+// shareApply gives the current configuration of a model to every node that took it before. The admin confirmed the update.
+func (o Operations) shareApply(w http.ResponseWriter, q *http.Request) {
+	in, ok := o.readShare(w, q)
+	if !ok {
+		return
+	}
+	id, ctx := *in.Provider, q.Context()
+	states, err := o.Store.shareStates(ctx, id, in.Model)
+	if err != nil {
+		opError(w, 503, "Provider database unavailable")
+		return
+	}
+	targets := []int64{}
+	for target, state := range states {
+		if state == "shared" {
+			targets = append(targets, target)
+		}
+	}
+	slices.Sort(targets)
+	results := []map[string]any{}
+	for _, target := range targets {
+		result := map[string]any{"provider_id": target, "ok": true}
+		if err := o.applyShare(ctx, id, in.Model, target, in.User); errors.Is(err, ErrOffline) {
+			result["ok"], result["error"] = false, "The worker of this node is not connected."
+		} else if err != nil {
+			result["ok"], result["error"] = false, err.Error()
+		}
+		results = append(results, result)
+	}
+	writeJSON(w, 200, map[string]any{"provider_id": id, "model": in.Model, "results": results})
 }

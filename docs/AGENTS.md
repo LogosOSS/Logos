@@ -453,6 +453,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-worker-key-created.png` | `tobias.wasner` | **Worker key rotated** with a disposable example key | `roles/logos-admin.md#provision-a-worker-key` |
 | `logos-admin-node-models.png` | `tobias.wasner` | `/providers` — the documentation worker expanded: **Node models** list, **Node settings** and **Connect model** | `roles/logos-admin.md` |
 | `logos-admin-node-model-view.png` | `tobias.wasner` | `/providers/:id/models?model=llama-3.1-8b-instruct` — the model page in view mode | `roles/logos-admin.md` |
+| `logos-admin-node-model-share.png` | `tobias.wasner` | **Share config** on the page of `mistral-small-3.2-24b`: shared, automatic, too-few-GPUs, reserved and removed nodes. The capture supplies example nodes in the answer of `node_config/shares`. | `roles/logos-admin.md#share-a-configuration-with-other-nodes` |
 | `logos-admin-node-model-edit.png` | `tobias.wasner` | the same page after **Edit model settings**: TP tiles, KV cache, context, **Advanced settings** | `roles/logos-admin.md` |
 | `logos-admin-node-model-calibrate.png` | `tobias.wasner` | the page of `mistral-small-3.2-24b`: **Calibration settings** with **Calibrate model** | `roles/logos-admin.md` |
 | `logos-admin-node-model-lane-report.png` | `tobias.wasner` | Configured model with a row expanded under **Running lanes** | `roles/logos-admin.md` |

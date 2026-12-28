@@ -144,4 +144,5 @@
     <include file="liquibase/changelog/149_orchestrator_request_owner.xml"/>
     <include file="liquibase/changelog/150_local_inference_jobs.xml"/>
     <include file="liquibase/changelog/151_node_platform.xml"/>
+    <include file="liquibase/changelog/152_node_model_shares.xml"/>
 </databaseChangeLog>

@@ -551,6 +551,144 @@ describe('NodeModel', () => {
     expect(root.textContent).toContain('Node 4');
   });
 
+  describe('sharing the configuration', () => {
+    const node = (over: Record<string, unknown> = {}) => ({
+      provider_id: 8, name: 'Node 8', online: true, state: 'available', status: 'fits', reason: '', reserved: false, has_own_config: false, ...over,
+    });
+    const shares = (nodes: unknown[], proven = true) => ({
+      provider_id: 4, model: 'org/a', proven, reason: proven ? '' : 'The model has no successful calibration.',
+      proof: { platform: 'cuda', tensor_parallel_size: 2, kv_cache_mb: 4096 }, nodes,
+    });
+    const buttons = (root: HTMLElement) => Array.from(root.querySelectorAll('.head button')).map((b) => b.textContent!.trim());
+
+    beforeEach(() => {
+      service['getNodeShares'] = vi.fn().mockResolvedValue(shares([node()]));
+      service['addNodeShares'] = vi.fn().mockResolvedValue({ results: [{ provider_id: 8, ok: true }] });
+      service['removeNodeShare'] = vi.fn().mockResolvedValue({});
+      service['applyNodeShares'] = vi.fn().mockResolvedValue({ results: [{ provider_id: 9, ok: true }] });
+    });
+
+    const dialog = (root: HTMLElement) => root.ownerDocument.body.querySelector('.share-dialog') as HTMLElement;
+    const openShare = async (): Promise<HTMLElement> => {
+      const root = await create();
+      Array.from(root.querySelectorAll<HTMLElement>('.head button')).find((b) => b.textContent!.includes('Share config'))!.click();
+      fixture.detectChanges();
+      await settle();
+      fixture.detectChanges();
+      return root;
+    };
+
+    it('offers Share config instead of copying and pasting', async () => {
+      const root = await create();
+
+      expect(buttons(root)).toContain('Share config');
+      expect(buttons(root).join(' ')).not.toMatch(/Copy config|Paste config/);
+    });
+
+    it('lists the nodes with their state and adds one', async () => {
+      service['getNodeShares'].mockResolvedValueOnce(shares([node(), node({ provider_id: 9, name: 'Node 9', state: 'shared' })]));
+      const root = await openShare();
+
+      expect(service['getNodeShares']).toHaveBeenCalledWith(4, 'org/a');
+      const text = dialog(root).textContent!;
+      expect(text).toContain('Node 8');
+      expect(text).toContain('Node 9');
+      expect(text).toContain('Shared');
+
+      Array.from(dialog(root).querySelectorAll<HTMLElement>('.share-row button')).find((b) => b.textContent!.includes('Add'))!.click();
+      await settle();
+      expect(service['addNodeShares']).toHaveBeenCalledWith(4, 'org/a', [8]);
+    });
+
+    it('removes a node that shares the configuration', async () => {
+      service['getNodeShares'].mockResolvedValue(shares([node({ state: 'pending' })]));
+      const root = await openShare();
+
+      Array.from(dialog(root).querySelectorAll<HTMLElement>('.share-row button')).find((b) => b.textContent!.includes('Remove'))!.click();
+      await settle();
+
+      expect(service['removeNodeShare']).toHaveBeenCalledWith(4, 'org/a', 8);
+    });
+
+    it('warns about a node with too few GPUs but still lets the admin add it', async () => {
+      service['getNodeShares'].mockResolvedValue(
+        shares([node({ status: 'too_few_gpus', reason: 'The calibration needed 2 GPUs and the node has 1.' })]),
+      );
+      const root = await openShare();
+
+      expect(dialog(root).querySelector('.share-warning')!.textContent).toContain('needed 2 GPUs');
+      expect(dialog(root).querySelector<HTMLButtonElement>('.share-row button')!.disabled).toBe(false);
+    });
+
+    it('does not offer an offline node', async () => {
+      service['getNodeShares'].mockResolvedValue(shares([node({ online: false })]));
+      const root = await openShare();
+
+      expect(dialog(root).querySelector<HTMLButtonElement>('.share-row button')!.disabled).toBe(true);
+    });
+
+    it('says why a model cannot be shared yet', async () => {
+      service['getNodeShares'].mockResolvedValue(shares([], false));
+      const root = await openShare();
+
+      expect(dialog(root).textContent).toContain('cannot be shared yet');
+    });
+
+    it('shows the error of a node that did not take the configuration', async () => {
+      service['addNodeShares'].mockResolvedValue({ results: [{ provider_id: 8, ok: false, error: 'The worker of this node is not connected.' }] });
+      const root = await openShare();
+
+      Array.from(dialog(root).querySelectorAll<HTMLElement>('.share-row button')).find((b) => b.textContent!.includes('Add'))!.click();
+      await settle();
+
+      expect(dialog(root).textContent).toContain('not connected');
+    });
+
+    describe('after a save', () => {
+      const saveWith = async (settings: Record<string, unknown>): Promise<void> => {
+        await create();
+        const page = fixture.componentInstance;
+        const entry = config.entries[0];
+        const next = { ...entry, overrides: { ...entry.overrides, ...settings } };
+        await page['askToUpdateShares'](4, entry, next);
+      };
+
+      it('asks whether the shared nodes follow when a shared setting changed', async () => {
+        service['getNodeShares'].mockResolvedValue(shares([node({ provider_id: 9, state: 'shared' })]));
+        await saveWith({ quantization: 'fp8' });
+
+        expect(fixture.componentInstance.shareUpdateAsk()).toBe(true);
+        await fixture.componentInstance.updateShares();
+        expect(service['applyNodeShares']).toHaveBeenCalledWith(4, 'org/a');
+        expect(fixture.componentInstance.notice()?.title).toBe('Shared nodes updated');
+      });
+
+      it('never asks for a change of TP, KV cache or context length', async () => {
+        service['getNodeShares'].mockResolvedValue(shares([node({ provider_id: 9, state: 'shared' })]));
+        await saveWith({ max_model_len: 4096 });
+
+        expect(fixture.componentInstance.shareUpdateAsk()).toBe(false);
+        expect(service['getNodeShares']).not.toHaveBeenCalled();
+      });
+
+      it('does not ask if no node took the configuration', async () => {
+        service['getNodeShares'].mockResolvedValue(shares([node(), node({ provider_id: 9, state: 'excluded' })]));
+        await saveWith({ quantization: 'fp8' });
+
+        expect(fixture.componentInstance.shareUpdateAsk()).toBe(false);
+      });
+
+      it('reports the nodes that did not follow', async () => {
+        service['applyNodeShares'].mockResolvedValue({ results: [{ provider_id: 9, ok: false, error: 'The worker of this node is not connected.' }] });
+        await create();
+
+        await fixture.componentInstance.updateShares();
+
+        expect(fixture.componentInstance.notice()?.title).toBe('Some nodes were not updated');
+      });
+    });
+  });
+
   describe('editing', () => {
     const click = (root: HTMLElement, selector: string): void => root.querySelector<HTMLElement>(selector)!.click();
     const edit = async (): Promise<HTMLElement> => {
@@ -711,7 +849,9 @@ describe('NodeModel', () => {
 
     it('offers no editing while the worker is offline', async () => {
       service['getNodeInsights'].mockResolvedValue(insights([insight()], false));
-      expect((await create()).querySelector('.head button')).toBeNull();
+      const labels = Array.from((await create()).querySelectorAll('.head button')).map((b) => b.textContent!.trim());
+
+      expect(labels).toEqual(['Share config']);
     });
 
     it('offers only the settings, not the placement, of a model that is not calibrated', async () => {
@@ -721,7 +861,7 @@ describe('NodeModel', () => {
       const root = await create();
       const labels = Array.from(root.querySelectorAll('.head button')).map((b) => b.textContent!.trim());
 
-      expect(labels).toEqual(['Edit model settings', 'Calibrate model']);
+      expect(labels).toEqual(['Edit model settings', 'Share config', 'Calibrate model']);
       expect(root.textContent).not.toContain('Set placement');
     });
 

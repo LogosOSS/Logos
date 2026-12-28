@@ -86,6 +86,7 @@ type Registry struct {
 	profileLocks                 [32]sync.Mutex
 	Capabilities                 CapabilityStore
 	Platforms                    PlatformStore
+	shareKick                    chan struct{}
 	ProbeLogs                    ProbeWriter
 	StreamLimits                 StreamLimits
 	StreamTimeout                time.Duration
@@ -173,6 +174,7 @@ type Frame struct {
 
 func NewRegistry(stale time.Duration) *Registry {
 	r := &Registry{StreamTimeout: 120 * time.Second, StreamLimits: DefaultStreamLimits(), tickets: make(map[string]ticket), sessions: make(map[int64]*session), stale: stale}
+	r.shareKick = make(chan struct{}, 1)
 	r.configureCold()
 	r.planner = newResidencyPolicy()
 	now := time.Now()
@@ -351,6 +353,9 @@ func (r *Registry) Serve(ctx context.Context, conn *websocket.Conn, a Admission)
 		if frame.Type == "hello" || frame.Type == "status" {
 			r.persistCapabilities(s)
 			r.persistPlatform(s)
+			if frame.Type == "hello" || len(frame.Report.Keys) > 0 {
+				r.requestAutoShare()
+			}
 			if frame.Type == "status" && r.Profiles != nil {
 				r.enqueueStatus(s, frame)
 			} else if err := r.syncReported(s, frame); err != nil && s.life.Err() == nil {

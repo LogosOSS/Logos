@@ -1,0 +1,158 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+// notSharedKeys are the settings that a node never takes from another node. The node finds the tensor parallel
+// size, the KV cache and the context length in its own calibration. The pipeline size and the GPU choice
+// belong to the hardware of the source node.
+var notSharedKeys = []string{"tensor_parallel_size", "kv_cache_memory_bytes", "max_model_len", "pipeline_parallel_size", "gpu_devices"}
+
+// remoteCodeFlags approve code from a model repository. Every node reviews that code itself.
+var remoteCodeFlags = []string{"--trust-remote-code", "--code-revision"}
+
+func flagName(arg string) string {
+	name, _, _ := strings.Cut(arg, "=")
+	return strings.ReplaceAll(name, "_", "-")
+}
+
+// withoutRemoteCodeFlags drops the flags that approve remote code, and the value of one that stands apart.
+func withoutRemoteCodeFlags(args []any) []any {
+	kept := make([]any, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		text := fmt.Sprint(args[i])
+		if !slices.Contains(remoteCodeFlags, flagName(text)) {
+			kept = append(kept, args[i])
+			continue
+		}
+		if flagName(text) == "--code-revision" && !strings.Contains(text, "=") && i+1 < len(args) && !strings.HasPrefix(fmt.Sprint(args[i+1]), "--") {
+			i++
+		}
+	}
+	return kept
+}
+
+// sharedSettings are the settings of a source entry that another node takes.
+func sharedSettings(values map[string]any) map[string]any {
+	out := map[string]any{}
+	for key, value := range values {
+		if slices.Contains(notSharedKeys, key) {
+			continue
+		}
+		if list, ok := value.([]any); ok && key == "extra_args" {
+			value = withoutRemoteCodeFlags(list)
+		}
+		out[key] = value
+	}
+	return out
+}
+
+// ownPlacement are the settings that a node keeps when it takes a shared configuration.
+func ownPlacement(values map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, key := range notSharedKeys {
+		if value, ok := values[key]; ok {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+// sharedEntry is the entry that a node stores when it takes the configuration of a source entry.
+// own is the entry of the node for the model, nil if it has none.
+func sharedEntry(model string, source ConfigEntry, own *ConfigEntry) ConfigEntry {
+	entry := ConfigEntry{Model: model, Capability: sharedSettings(source.Capability), Overrides: sharedSettings(source.Overrides)}
+	if own != nil {
+		for key, value := range ownPlacement(own.Capability) {
+			entry.Capability[key] = value
+		}
+		for key, value := range ownPlacement(own.Overrides) {
+			entry.Overrides[key] = value
+		}
+	}
+	return entry
+}
+
+func configEntries(cfg NodeConfig) ([]ConfigEntry, error) {
+	var entries []ConfigEntry
+	if len(cfg.Entries) == 0 {
+		return entries, nil
+	}
+	return entries, json.Unmarshal(cfg.Entries, &entries)
+}
+
+// applyShare stores the configuration of a model on a target node, from the stored entry of the source node.
+// The worker of the target validates it, so the worker must be connected. The node calibrates the model itself later.
+func (o Operations) applyShare(ctx context.Context, source int64, model string, target int64, user *int64) error {
+	sourceCfg, err := o.Store.Config(ctx, source)
+	if err != nil {
+		return fmt.Errorf("read the configuration of the source node: %w", err)
+	}
+	sourceEntries, err := configEntries(sourceCfg)
+	if err != nil {
+		return fmt.Errorf("read the configuration of the source node: %w", err)
+	}
+	i := slices.IndexFunc(sourceEntries, func(e ConfigEntry) bool { return e.Model == model })
+	if i < 0 {
+		return errors.New("the source node has no configuration for this model")
+	}
+	s, ok := o.opSession(target)
+	if !ok || !o.supports(s, "validate_node_config") || !o.supports(s, "sync_node_config") {
+		return ErrOffline
+	}
+	cfg, err := o.Store.Config(ctx, target)
+	if err != nil {
+		return fmt.Errorf("read the configuration of the target node: %w", err)
+	}
+	entries, err := configEntries(cfg)
+	if err != nil {
+		return fmt.Errorf("read the configuration of the target node: %w", err)
+	}
+	var own *ConfigEntry
+	next := slices.Clone(entries)
+	at := slices.IndexFunc(next, func(e ConfigEntry) bool { return e.Model == model })
+	if at >= 0 {
+		own = &next[at]
+	}
+	taken := sharedEntry(model, sourceEntries[i], own)
+	if at >= 0 {
+		next[at] = taken
+	} else {
+		next = append(next, taken)
+	}
+	plan, problems, err := o.Store.PrepareConfig(ctx, target, cfg, next)
+	if err != nil {
+		return fmt.Errorf("prepare the configuration of the target node: %w", err)
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	reply, err := o.workerCommand(ctx, s, "validate_node_config", map[string]any{"entries": plan.validationEntries(plan.Entries)}, 30*time.Second)
+	if err != nil {
+		return fmt.Errorf("the worker could not validate the configuration: %w", err)
+	}
+	if !reply.Success {
+		problems := reply.Errors
+		if len(problems) == 0 {
+			problems = strings.Split(reply.Error, "; ")
+		}
+		return errors.New(strings.Join(problems, "; "))
+	}
+	revision, saved, effects, err := o.Store.SaveConfig(ctx, target, cfg.Revision, user, plan)
+	if err != nil {
+		return fmt.Errorf("store the configuration of the target node: %w", err)
+	}
+	if !saved {
+		return fmt.Errorf("the configuration of the target node changed meanwhile (revision %d)", revision)
+	}
+	_, _ = o.workerCommand(ctx, s, "sync_node_config", map[string]any{"revision": revision, "yaml_imported": true, "entries": plan.Entries}, 20*time.Second)
+	o.applyConfigEffects(ctx, effects)
+	return o.Store.setShare(ctx, source, model, target, "shared", user)
+}

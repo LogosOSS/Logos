@@ -79,6 +79,46 @@ public class OrchestratorWorkerAdminClient {
         return post("/internal/logosnode/node_config/insights", Map.of("provider_id", providerId, "lane_model", laneModel));
     }
 
+    /** The nodes of the same platform that share the configuration of a model with this node, or could. */
+    public ResponseEntity<Map> nodeConfigShares(int providerId, String model) {
+        return post("/internal/logosnode/node_config/shares", Map.of("provider_id", providerId, "model", model));
+    }
+
+    /** Gives the configuration of a model to nodes. userId is the administrator; null stores no author. */
+    public ResponseEntity<Map> nodeConfigShareAdd(int providerId, Integer userId, String model, List<Integer> targets) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("provider_id", providerId);
+        if (userId != null) {
+            body.put("user_id", userId);
+        }
+        body.put("model", model);
+        body.put("targets", targets);
+        return post("/internal/logosnode/node_config/share_add", body);
+    }
+
+    /** Removes a node from the sharing of a model. The node keeps the configuration it has. */
+    public ResponseEntity<Map> nodeConfigShareRemove(int providerId, Integer userId, String model, int target) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("provider_id", providerId);
+        if (userId != null) {
+            body.put("user_id", userId);
+        }
+        body.put("model", model);
+        body.put("target", target);
+        return post("/internal/logosnode/node_config/share_remove", body);
+    }
+
+    /** Gives the current configuration of a model to every node that took it before. */
+    public ResponseEntity<Map> nodeConfigShareApply(int providerId, Integer userId, String model) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("provider_id", providerId);
+        if (userId != null) {
+            body.put("user_id", userId);
+        }
+        body.put("model", model);
+        return post("/internal/logosnode/node_config/share_apply", body);
+    }
+
     /** The node-wide settings of a node and the revision of that document. */
     public ResponseEntity<Map> getNodeSettings(int providerId) {
         return post("/internal/logosnode/node_settings/get", Map.of("provider_id", providerId));

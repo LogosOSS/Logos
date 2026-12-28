@@ -1202,6 +1202,84 @@ class ProviderControllerTest {
                 "overrides", Map.of()))));
     }
 
+    @Test
+    void nodeConfigShares_bindsTheProviderAndTheModel() throws Exception {
+        when(workerAdminClient.nodeConfigShares(6001, "org/a"))
+            .thenReturn(ResponseEntity.ok(Map.of("proven", true, "nodes", java.util.List.of())));
+
+        mvc.perform(post("/logosdb/node_config/shares")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"model\":\"org/a\"}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.proven").value(true));
+    }
+
+    @Test
+    void nodeConfigShareAdd_sendsTheTargetsAndTheTokensUser() throws Exception {
+        Integer adminId = jdbc.queryForObject("SELECT id FROM users WHERE username = 'logosadmin'", Integer.class);
+        when(workerAdminClient.nodeConfigShareAdd(anyInt(), any(), any(), any()))
+            .thenReturn(ResponseEntity.ok(Map.of("results", java.util.List.of())));
+
+        mvc.perform(post("/logosdb/node_config/share_add")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"model\":\"org/a\",\"targets\":[6002,6003]}"))
+           .andExpect(status().isOk());
+
+        verify(workerAdminClient).nodeConfigShareAdd(eq(6001), eq(adminId), eq("org/a"), eq(java.util.List.of(6002, 6003)));
+    }
+
+    @Test
+    void nodeConfigShareRemove_sendsTheTarget() throws Exception {
+        Integer adminId = jdbc.queryForObject("SELECT id FROM users WHERE username = 'logosadmin'", Integer.class);
+        when(workerAdminClient.nodeConfigShareRemove(anyInt(), any(), any(), anyInt()))
+            .thenReturn(ResponseEntity.ok(Map.of("target", 6002)));
+
+        mvc.perform(post("/logosdb/node_config/share_remove")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"model\":\"org/a\",\"target\":6002}"))
+           .andExpect(status().isOk());
+
+        verify(workerAdminClient).nodeConfigShareRemove(eq(6001), eq(adminId), eq("org/a"), eq(6002));
+    }
+
+    @Test
+    void nodeConfigShareApply_sendsTheModelAndTheTokensUser() throws Exception {
+        Integer adminId = jdbc.queryForObject("SELECT id FROM users WHERE username = 'logosadmin'", Integer.class);
+        when(workerAdminClient.nodeConfigShareApply(anyInt(), any(), any()))
+            .thenReturn(ResponseEntity.ok(Map.of("results", java.util.List.of())));
+
+        mvc.perform(post("/logosdb/node_config/share_apply")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"model\":\"org/a\"}"))
+           .andExpect(status().isOk());
+
+        verify(workerAdminClient).nodeConfigShareApply(eq(6001), eq(adminId), eq("org/a"));
+    }
+
+    @Test
+    void nodeConfigShare_refusesARequestWithoutItsFieldsAndForANonAdmin() throws Exception {
+        mvc.perform(post("/logosdb/node_config/shares").with(TestJwt.logosAdmin())
+                .contentType("application/json").content("{\"provider_id\":6001}"))
+           .andExpect(status().isBadRequest());
+        mvc.perform(post("/logosdb/node_config/share_add").with(TestJwt.logosAdmin())
+                .contentType("application/json").content("{\"provider_id\":6001,\"model\":\"org/a\",\"targets\":[]}"))
+           .andExpect(status().isBadRequest());
+        mvc.perform(post("/logosdb/node_config/share_remove").with(TestJwt.logosAdmin())
+                .contentType("application/json").content("{\"provider_id\":6001,\"model\":\"org/a\"}"))
+           .andExpect(status().isBadRequest());
+        mvc.perform(post("/logosdb/node_config/share_add").with(TestJwt.testUser())
+                .contentType("application/json").content("{\"provider_id\":6001,\"model\":\"org/a\",\"targets\":[6002]}"))
+           .andExpect(status().isForbidden());
+
+        verify(workerAdminClient, never()).nodeConfigShares(anyInt(), any());
+        verify(workerAdminClient, never()).nodeConfigShareAdd(anyInt(), any(), any(), any());
+        verify(workerAdminClient, never()).nodeConfigShareRemove(anyInt(), any(), any(), anyInt());
+    }
+
     // ------------------------------------------------------------ node settings
 
     @Test
