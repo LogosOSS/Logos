@@ -133,9 +133,8 @@ def usable(key: str, value: Any) -> bool:
     if kind == "nccl_subsystems":
         names = value.replace(" ", "").upper()
         return names == "" or all(name in _NCCL_SUBSYSTEMS for name in names.split(","))
-    return (
-        len(value) <= 200
-        and all(isinstance(n, str) and len(n) <= 253 and all(_HOST_LABEL.fullmatch(p) for p in n.split(".")) for n in value)
+    return len(value) <= 200 and all(
+        isinstance(n, str) and len(n) <= 253 and all(_HOST_LABEL.fullmatch(p) for p in n.split(".")) for n in value
     )
 
 
@@ -150,7 +149,9 @@ def apply_node_settings(cfg: AppConfig, settings: dict[str, Any], revision: int)
     changed = []
     for key in SETTING_KEYS:
         section = "vllm" if key == "global_extra_args" else _SPEC.get(key, ("worker",))[0]
-        target = {"worker": cfg.worker, "logos": cfg.logos, "vllm": cfg.engines.vllm, "metal": cfg.engines.metal}[section]
+        target = {"worker": cfg.worker, "logos": cfg.logos, "vllm": cfg.engines.vllm, "metal": cfg.engines.metal}[
+            section
+        ]
         if key not in settings:
             if key in baseline:
                 original = baseline.pop(key)

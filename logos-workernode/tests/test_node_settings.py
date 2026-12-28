@@ -37,7 +37,13 @@ def test_an_unusable_answer_raises(body):
 def test_the_yaml_settings_are_taken_as_written(tmp_path):
     raw = {
         "engines": {"vllm": {"global_extra_args": ["--a=1", 2]}},
-        "worker": {"gpu_devices": "0,1", "auto_reboot_on_stuck_gpu": False, "gpu_poll_interval": 7, "gpu_performance_score": 40, "port": 80},
+        "worker": {
+            "gpu_devices": "0,1",
+            "auto_reboot_on_stuck_gpu": False,
+            "gpu_poll_interval": 7,
+            "gpu_performance_score": 40,
+            "port": 80,
+        },
     }
 
     assert settings_from_yaml(raw) == {
@@ -209,7 +215,9 @@ def test_the_metal_settings_apply_to_the_metal_engine_and_return_to_unset():
     metal = cfg.engines.metal
     assert (metal.memory_fraction, metal.use_paged_attention, metal.multimodal_mode) == (None, None, "")
 
-    changed = apply_node_settings(cfg, {"memory_fraction": 0.8, "use_paged_attention": False, "multimodal_mode": "auto"}, 1)
+    changed = apply_node_settings(
+        cfg, {"memory_fraction": 0.8, "use_paged_attention": False, "multimodal_mode": "auto"}, 1
+    )
 
     assert sorted(changed) == ["memory_fraction", "multimodal_mode", "use_paged_attention"]
     assert (metal.memory_fraction, metal.use_paged_attention, metal.multimodal_mode) == (0.8, False, "auto")
@@ -222,7 +230,11 @@ def test_the_metal_settings_apply_to_the_metal_engine_and_return_to_unset():
 
 
 def test_the_yaml_reads_the_engine_settings_and_leaves_the_metrics_on_the_host():
-    raw = {"engines": {"vllm": {"disable_sleep_mode": True, "nccl_debug": "WARN", "metrics_path": "/m", "flashinfer_logdest": "/x"}}}
+    raw = {
+        "engines": {
+            "vllm": {"disable_sleep_mode": True, "nccl_debug": "WARN", "metrics_path": "/m", "flashinfer_logdest": "/x"}
+        }
+    }
 
     assert settings_from_yaml(raw) == {"disable_sleep_mode": True, "nccl_debug": "WARN"}
 
