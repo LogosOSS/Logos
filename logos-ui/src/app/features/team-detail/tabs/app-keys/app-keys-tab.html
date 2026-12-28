@@ -164,7 +164,7 @@
       <div class="form-field">
         <label class="field-label" for="c-env-type"> Environment type <span class="required">*</span> </label>
         <app-select
-          id="c-env-type"
+          [id]="'c-env-type'"
           [options]="environmentOptions"
           [value]="cEnvType()"
           [disabled]="createLoading()"

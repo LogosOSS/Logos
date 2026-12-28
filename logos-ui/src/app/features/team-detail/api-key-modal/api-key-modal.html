@@ -130,7 +130,7 @@
             <div class="form-field">
               <label class="field-label" for="km-env-type">Environment type</label>
               <app-select
-                id="km-env-type"
+                [id]="'km-env-type'"
                 [options]="environmentOptions"
                 [value]="fEnvType()"
                 [disabled]="saveLoading()"

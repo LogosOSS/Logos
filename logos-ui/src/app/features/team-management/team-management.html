@@ -167,7 +167,7 @@
     <div class="form-field">
       <label class="field-label" for="team-privacy">Team privacy <span class="required">*</span></label>
       <app-select
-        id="team-privacy"
+        [id]="'team-privacy'"
         [options]="privacySelectOptions"
         [value]="createPrivacy()"
         [disabled]="createLoading()"
