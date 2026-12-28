@@ -151,13 +151,8 @@
   </div>
 
   <p class="section-hint">
-    Activity diagrams plus SLO and objective-priority recommendations from the
-    latest succeeded analysis of each linked repository. Owners can edit a
-    diagram's Mermaid; later analyses keep that edit and propose a newer
-    diagram beside it when the agent finds a change. Objective priority is an
-    ordered list of latency, quality, and price (most important first).
-    A step's confirmed SLO decides the queue tier of requests that send its tag;
-    recommendations never take effect until you review them.
+    The workflows and LLM calls the agent found in each linked repository. A step's confirmed SLO decides the queue
+    tier of requests that send its tag; recommendations take effect only after you review them.
   </p>
 
   @if (loadError()) {
