@@ -43,16 +43,9 @@ func TestSubfolderIsOneRelativePerModelArgument(t *testing.T) {
 	}
 }
 
-func TestProbeConversionAndServingShareSelectedCheckpoint(t *testing.T) {
-	e, c := newTestLaneEngine(t)
-	root := t.TempDir()
-	t.Setenv("LOGOS_WORKER_CACHE_ROOT", root)
-	t.Setenv("HF_HUB_CACHE", filepath.Join(root, "hub"))
-	t.Setenv("HF_HUB_OFFLINE", "1")
-	t.Setenv("LOGOS_STATE_DIR", root)
-	dir := cacheModelDir(os.Getenv("HF_HUB_CACHE"), c.Model)
-	pin := strings.Repeat("a", 40)
-	const folder = "formats/bf16"
+func installTestCheckpoint(t *testing.T, hub, model, pin, folder string) string {
+	t.Helper()
+	dir := cacheModelDir(hub, model)
 	path := filepath.Join(dir, "snapshots", pin, folder)
 	if err := os.MkdirAll(path, 0755); err != nil {
 		t.Fatal(err)
@@ -67,6 +60,19 @@ func TestProbeConversionAndServingShareSelectedCheckpoint(t *testing.T) {
 	if err := writeSubfolderManifest(dir, pin, folder, files); err != nil {
 		t.Fatal(err)
 	}
+	return path
+}
+
+func TestProbeConversionAndServingShareSelectedCheckpoint(t *testing.T) {
+	e, c := newTestLaneEngine(t)
+	root := t.TempDir()
+	t.Setenv("LOGOS_WORKER_CACHE_ROOT", root)
+	t.Setenv("HF_HUB_CACHE", filepath.Join(root, "hub"))
+	t.Setenv("HF_HUB_OFFLINE", "1")
+	t.Setenv("LOGOS_STATE_DIR", root)
+	pin := strings.Repeat("a", 40)
+	const folder = "formats/bf16"
+	path := installTestCheckpoint(t, os.Getenv("HF_HUB_CACHE"), c.Model, pin, folder)
 
 	pinned := []string{"--revision=" + pin, "--code-revision=" + pin, "--trust-remote-code"}
 	c.Engine.Args = append(slices.Clone(pinned), "--hf-subfolder", folder)
@@ -115,7 +121,9 @@ func TestProbeConversionAndServingShareSelectedCheckpoint(t *testing.T) {
 	e.cfg.Engines.VLLM.ShardMinTP = 2
 	c.Engine.TP = 2
 	t.Setenv("EXPECTED_PATH", path)
-	converter := "#!/bin/sh\nset -eu\ntest \"$3\" = \"$EXPECTED_PATH\"\nprintf fixture > \"$7/model.safetensors\"\n"
+	t.Setenv("HF_TOKEN", "worker-token")
+	c.Engine.Env = map[string]string{"HF_ENDPOINT": "https://alternate.example.com"}
+	converter := "#!/bin/sh\nset -eu\ntest -z \"$HF_TOKEN\"\ntest \"$3\" = \"$EXPECTED_PATH\"\nprintf fixture > \"$7/model.safetensors\"\n"
 	if err := os.WriteFile(filepath.Join(filepath.Dir(c.Engine.Binary), "python"), []byte(converter), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -137,6 +145,12 @@ func TestProbeConversionAndServingShareSelectedCheckpoint(t *testing.T) {
 	e.cfg.Engines.VLLM.ConvertOnSpawn = false
 	if got, err := e.prepareShards(t.Context(), c, false); err != nil || got != "" {
 		t.Fatal("reused converted weights across variants", got, err)
+	}
+	if _, err := e.prepareShards(t.Context(), c, true); err == nil || !strings.Contains(err.Error(), "offline") {
+		t.Fatalf("conversion accepted a missing variant: %v", err)
+	}
+	if _, err := run(t.Context(), plan, 0, false, root); err == nil || !strings.Contains(err.Error(), "not approved") {
+		t.Fatalf("calibration used a superseded approval: %v", err)
 	}
 }
 
@@ -173,6 +187,78 @@ func TestModelEndpointUsesOnlyItsOwnHubToken(t *testing.T) {
 		}
 		if cmd.Env["HF_TOKEN"] != token || hubEnvironment(c.Engine.Env)["HF_TOKEN"] != token {
 			t.Fatal("Hub token selection differs between launch and metadata")
+		}
+	}
+}
+
+func TestProbeAndLaneUseRAMOnlyForTheSelectedSubfolder(t *testing.T) {
+	for _, folder := range []string{"bf16", "fp8"} {
+		t.Run(folder, func(t *testing.T) {
+			e, c := newTestLaneEngine(t)
+			disk, ram := t.TempDir(), t.TempDir()
+			hub := filepath.Join(disk, "hub")
+			t.Setenv("HF_HOME", disk)
+			t.Setenv("HF_HUB_CACHE", hub)
+			t.Setenv("HF_HUB_OFFLINE", "1")
+			pin := strings.Repeat("a", 40)
+			c.Engine.Args = []string{"--revision=" + pin, "--hf-subfolder=bf16"}
+			expected := installTestCheckpoint(t, hub, c.Model, pin, "bf16")
+			cached := installTestCheckpoint(t, filepath.Join(ram, "hub"), c.Model, pin, folder)
+			e.ram = &workerRAMCache{home: ram, source: hub, entries: map[string]cacheEntry{c.Model: {revision: pin}}}
+			probeHome := ""
+			if folder == "bf16" {
+				expected, probeHome, hub = cached, ram, filepath.Join(ram, "hub")
+			}
+			measure := func(_ context.Context, p map[string]any, _ int, _ bool, _ string) (probeMeasurement, error) {
+				if p["_model_path"] != expected || p["_probe_hf_home"] != probeHome {
+					t.Fatal(p)
+				}
+				return probeMeasurement{Result: map[string]any{"success": true}}, nil
+			}
+			run := e.budgetedProbe(measure, nil, func() map[string]any { return nil }, nil)
+			plan := map[string]any{"model": c.Model, "extra_args": c.Engine.Args}
+			if m, err := run(t.Context(), plan, 0, false, disk); err != nil || m.Result["success"] != true {
+				t.Fatal(m, err)
+			}
+			if _, err := e.add(t.Context(), c, false); err != nil {
+				t.Fatal(err)
+			}
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			cmd := e.lanes[c.LaneID()].process
+			if cmd.Args[2] != expected || !slices.Contains(cmd.Env, "HF_HUB_CACHE="+hub) {
+				t.Fatalf("lane used a different checkpoint or cache: %v", cmd.Args)
+			}
+		})
+	}
+}
+
+func TestOfflineMissingSubfolderDefersProbeAndAllowsConvertedLaunch(t *testing.T) {
+	e, c := newTestLaneEngine(t)
+	t.Setenv("HF_HUB_CACHE", t.TempDir())
+	t.Setenv("HF_HUB_OFFLINE", "1")
+	c.Engine.Args = []string{"--hf-subfolder=bf16"}
+	run := e.budgetedProbe(func(context.Context, map[string]any, int, bool, string) (probeMeasurement, error) {
+		t.Fatal("spawned a probe without weights")
+		return probeMeasurement{}, nil
+	}, nil, nil, nil)
+	plan := map[string]any{"model": c.Model, "extra_args": c.Engine.Args, "tensor_parallel_size": 2}
+	m, err := run(t.Context(), plan, 0, false, t.TempDir())
+	if err != nil || m.Result["retryable_fatal_reason"] != "model-download" || m.Result["tensor_parallel_size"] != 2 {
+		t.Fatal(m, err)
+	}
+	for _, sharded := range []string{"", t.TempDir()} {
+		cmd, err := c.Launch(e.cfg, 18080, nil, 0, "", sharded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = expandModelPath(t.Context(), c, &cmd)
+		if sharded == "" {
+			if err == nil || !strings.Contains(err.Error(), "offline") {
+				t.Fatalf("missing checkpoint: %v", err)
+			}
+		} else if err != nil || cmd.Args[2] != sharded || slices.Contains(cmd.Args, c.Engine.Args[0]) {
+			t.Fatal(cmd.Args, err)
 		}
 	}
 }

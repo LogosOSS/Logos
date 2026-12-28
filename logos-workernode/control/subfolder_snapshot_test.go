@@ -71,7 +71,12 @@ func TestSubfolderPrefetchUsesModelPlanAndRepairsIncompleteCache(t *testing.T) {
 	env, downloads := variantHub(t, revision)
 	args := []string{"--revision=" + revision, "--hf-subfolder", "formats/bf16"}
 	cfg := settings.Defaults()
-	cfg.Entries = []settings.ModelEntry{{Name: fixtureRepo, Overrides: map[string]any{"extra_args": args, "env_overrides": env}}}
+	// Central configuration arrives as JSON objects, unlike a decoded lane's string map.
+	overrides := map[string]any{}
+	for k, v := range env {
+		overrides[k] = v
+	}
+	cfg.Entries = []settings.ModelEntry{{Name: fixtureRepo, Overrides: map[string]any{"extra_args": args, "env_overrides": overrides}}}
 	e := newLaneEngine(cfg)
 	e.enqueueModelsLocked([]string{fixtureRepo})
 	ctx, cancel := context.WithCancel(t.Context())
@@ -139,5 +144,111 @@ func TestSubfolderRejectsUnselectedVariantsUnreviewedRevisionsAndLowDisk(t *test
 	}
 	if downloads.Load() != 0 {
 		t.Fatal("downloaded before checking checkpoint and disk")
+	}
+}
+
+func TestSubfolderRequiresValidSourceEvenWhenCached(t *testing.T) {
+	pin := strings.Repeat("a", 40)
+	env, downloads := variantHub(t, pin)
+	const folder = "formats/bf16"
+	if _, err := ensureSubfolder(t.Context(), fixtureRepo, modelSource{subfolder: folder}, env); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		model  string
+		source modelSource
+	}{
+		{fixtureRepo, modelSource{subfolder: folder, revision: pin, trust: true}},
+		{fixtureRepo, modelSource{subfolder: folder, revision: "../main"}},
+		{fixtureRepo, parseModelSource([]string{"--hf-subfolder=" + folder, "--hf-subfolder=" + folder})},
+		{"owner/repo/other", modelSource{subfolder: folder}},
+	} {
+		if cachedSubfolder(env["HF_HUB_CACHE"], tc.model, tc.source) != "" {
+			t.Errorf("returned cached path for invalid source %q %+v", tc.model, tc.source)
+		}
+		if _, err := ensureSubfolder(t.Context(), tc.model, tc.source, env); err == nil {
+			t.Errorf("accepted invalid source %q %+v", tc.model, tc.source)
+		}
+	}
+	if downloads.Load() != 4 {
+		t.Fatal("invalid source triggered a download")
+	}
+}
+
+func TestSubfolderRejectsCorruptInventoryAndExternalLinks(t *testing.T) {
+	pin := strings.Repeat("a", 40)
+	env, _ := variantHub(t, pin)
+	source := modelSource{subfolder: "formats/bf16"}
+	path, err := ensureSubfolder(t.Context(), fixtureRepo, source, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := env["HF_HUB_CACHE"]
+	manifest := subfolderManifest(cacheModelDir(hub, fixtureRepo), pin, source.subfolder)
+	for _, data := range []string{
+		`{"config.json":`,
+		`{"config.json":2,"shards/one.safetensors":0}`,
+		`{"config.json":2,"shards/one.safetensors":6,"shards/../tokenizer.json":3}`,
+		`{"config.json":2,"shards/one.safetensors":7}`,
+	} {
+		if err := os.WriteFile(manifest, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if cachedSubfolder(hub, fixtureRepo, source) != "" {
+			t.Errorf("accepted corrupt inventory %s", data)
+		}
+	}
+	// A file of the right size is insufficient when the link leaves the repo.
+	outside := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(outside, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(path, "config.json")
+	if err := os.Remove(config); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, config); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensureSubfolder(t.Context(), fixtureRepo, source, env); err == nil {
+		t.Fatal("returned a checkpoint with an external config link after repairing the inventory")
+	}
+}
+
+func TestSubfolderRetriesIncompleteManifestWithoutDownloadingAgain(t *testing.T) {
+	env, downloads := variantHub(t, strings.Repeat("a", 40))
+	source := modelSource{subfolder: "formats/bf16"}
+	dir := cacheModelDir(env["HF_HUB_CACHE"], fixtureRepo)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(dir, ".logos-subfolders")
+	if err := os.WriteFile(blocker, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensureSubfolder(t.Context(), fixtureRepo, source, env); err == nil || downloads.Load() != 4 {
+		t.Fatal("failed manifest write did not prevent launch", err, downloads.Load())
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensureSubfolder(t.Context(), fixtureRepo, source, env); err != nil || downloads.Load() != 4 {
+		t.Fatal("retry should reuse the downloaded files", err, downloads.Load())
+	}
+}
+
+func TestSubfolderWaiterCancellationKeepsPrefetchOwnership(t *testing.T) {
+	env, downloads := variantHub(t, strings.Repeat("a", 40))
+	dir := cacheModelDir(env["HF_HUB_CACHE"], fixtureRepo)
+	pending := make(chan struct{})
+	snapshotDownloads.Store(dir, pending)
+	defer snapshotDownloads.Delete(dir)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := ensureSubfolder(ctx, fixtureRepo, modelSource{subfolder: "formats/bf16"}, env); err != context.Canceled {
+		t.Fatal(err)
+	}
+	if owner, ok := snapshotDownloads.Load(dir); !ok || owner != pending || downloads.Load() > 0 {
+		t.Fatal("cancelled lane interrupted prefetch")
 	}
 }
