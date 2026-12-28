@@ -61,7 +61,7 @@ JOIN (VALUES
   B --> E["Show checklist"]
   C --> E
   D --> E
-  E --> F["Apply action"]$mm$),
+  E --> F["Apply checklist action"]$mm$),
     ('Problem statement editing', 'Instructor edits the problem statement of a programming exercise', 2, $mm$flowchart LR
   A["Instructor opens editor"] --> B["Generate"]
   A --> C["Rewrite"]
