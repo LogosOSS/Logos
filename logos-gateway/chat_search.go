@@ -138,7 +138,10 @@ func (g *Gateway) serveSearchChat(w http.ResponseWriter, r *http.Request, k gate
 	result := document{"role": "tool", "tool_call_id": search["id"], "content": content}
 	m["messages"] = append(messages, msg, result)
 	if len(tools) == 0 {
-		delete(m, "tool_choice")
+		// Native Messages needs a tool definition for the completed exchange.
+		// Keep the schema but prevent another lookup on the answer turn.
+		m["tools"] = first["tools"]
+		m["tool_choice"] = "none"
 		delete(m, "parallel_tool_calls")
 	}
 	raw, _ = json.Marshal(m)

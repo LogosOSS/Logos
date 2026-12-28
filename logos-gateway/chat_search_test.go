@@ -202,6 +202,37 @@ func TestSearchChatStreamsDirectAnswerWithUsage(t *testing.T) {
 	}
 }
 
+func TestSearchChatNativeMessagesFollowUpWithoutClientTools(t *testing.T) {
+	var f searchChatFixture
+	body := `{` + testSearchChatInput + `,"parallel_tool_calls":false}`
+	w := f.request(t, "POST", testSearchChatPath, "caller", body, searchChatToolReply(testSearchCall), testChatAnswer)
+	if w.Code != 200 || len(f.turns) != 2 || f.lookups != 1 {
+		t.Fatalf("unexpected model turns: %v %d %s", f.turns, w.Code, w.Body)
+	}
+	d := deployment{cloudKind: "anthropic", base: "https://provider.test"}
+	if err := d.prepare("chat/completions", ""); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(f.turns[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	native, err := cloudRequest(r, "chat/completions", parseObject(raw), raw, &d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := decodeDoc(native)
+	tools := arr(m["tools"])
+	if len(tools) != 1 || obj(tools[0])["name"] != chatSearchName || compactValue(m["tool_choice"]) != `{"type":"none"}` {
+		t.Fatalf("expected a declared but disabled search tool: %s", native)
+	}
+	history := compactValue(m["messages"])
+	if !strings.Contains(history, `"type":"tool_use"`) || !strings.Contains(history, `"tool_use_id":"call_search"`) {
+		t.Fatalf("missing native search exchange: %s", history)
+	}
+}
+
 func TestSearchChatAcceptsDirectAnswerWithoutLookup(t *testing.T) {
 	var f searchChatFixture
 	w := f.request(t, "POST", testSearchChatPath, "caller", `{`+testSearchChatInput+`}`, testChatAnswer)
