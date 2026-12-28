@@ -94,9 +94,9 @@ Use the PR checkout with its Git history, Python 3.13.18 and Go 1.26.11 with
 the project's pinned modules. Run in a clean shell without scheduler overrides.
 Use a fresh output directory. No live services are required.
 
-The Go overlays restore the application files for each reference
-build. They omit unit tests for APIs absent from those builds. The
-replay harness and simulated worker are identical. Each run sets the policy
+The Go overlays restore the complete worker package for each reference
+build. The worker code and unit tests share one revision. The
+replay driver is fixed at `38021168d`. Each run sets the policy
 explicitly, independent of the deployment defaults.
 
 ```bash
@@ -104,34 +104,7 @@ set -euo pipefail
 export PYTHONHASHSEED=0 GOMAXPROCS=1
 out="$PWD/benchmarks/residency_simulation/reports/comparison"
 mkdir -p "$out"
-python3 - "$out" <<'PY'
-import json
-import pathlib
-import subprocess
-import sys
-
-out = pathlib.Path(sys.argv[1])
-root = pathlib.Path('logos-orchestrator/go/worker')
-versions = {
-    'base': '78cb38ef16ff8511774a9512931a911b0d41dc5a',
-    'first': 'dac42eed5586885ae372f642abc564bb2b43f30a',
-    'final': '2035a47a7fd26716c6c076d9439ffe88b95fec75',
-}
-for name, rev in versions.items():
-    overlay = {}
-    for file in ('eviction.go', 'wait_estimate.go', 'residency.go', 'warm.go',
-                 'reclaim.go', 'registry.go', 'queue_placement.go', 'cold.go', 'replication.go',
-                 'drain_ws_probe_test.go', 'queue_placement_test.go', 'eviction_test.go'):
-        source = root / file
-        target = out / (name + '-' + file)
-        target.write_bytes(subprocess.check_output(['git', 'show', rev + ':' + str(source)]))
-        overlay[str(source.resolve())] = str(target.resolve())
-    for file in ('drain_stall_test.go', 'warm_histogram_test.go', 'placement_progress_test.go',
-                 'placement_sequence_test.go', 'fresh_status_test.go', 'wide_demand_test.go'):
-        if (root / file).exists():
-            overlay[str((root / file).resolve())] = ''
-    (out / (name + '.json')).write_text(json.dumps({'Replace': overlay}))
-PY
+python3 -m benchmarks.residency_simulation.replay_overlay "$out" base first final
 (
   cd logos-orchestrator/go
   for build in base first final; do

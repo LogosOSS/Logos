@@ -37,6 +37,13 @@ type replayProfile struct {
 }
 
 type replayRequest struct {
+	WorkerFeedback bool `json:"worker_feedback,omitempty"`
+	// Potential service times never enter the scheduler. Only the engine
+	// chooses a value, at the instant a new prefix can actually start.
+	Potential     []float64 `json:"potential,omitempty"`
+	Group         int       `json:"group,omitempty"`
+	ServiceActual float64   `json:"service_actual,omitempty"`
+
 	ServiceFirst   float64  `json:"service_first_s,omitempty"`
 	FirstFix       *float64 `json:"first_s"`
 	Served         *float64 `json:"served_s"`
@@ -66,6 +73,8 @@ type replayPlacement struct {
 }
 
 type replayInput struct {
+	WorkerFeedback bool `json:"worker_feedback,omitempty"`
+
 	Policy    string
 	NoSleep   bool    `json:"no_sleep"`
 	GPUs      int     `json:"gpus_per_worker"`
@@ -81,6 +90,8 @@ type replayLane struct {
 }
 
 type replayNode struct {
+	feedback  bool
+	updates   laneUpdates
 	mu        sync.Mutex
 	t         *testing.T
 	r         *Registry
@@ -172,21 +183,33 @@ func (n *replayNode) report() {
 		"timestamp": time.Now(), "lanes": rows, "gpu_devices": "all", "model_profiles": profiles, "max_lanes": 8,
 		"devices": map[string]any{"mode": "nvidia", "devices": devices, "telemetry_available": true, "free_memory_mb": available},
 	})
+	if n.feedback {
+		n.updates = laneUpdates{enabled: true, base: rt}
+	}
 	if err := n.r.receive(n.s, Frame{Type: "status", Runtime: rt}); err != nil {
 		n.t.Error(err)
 	}
 }
 
-func (n *replayNode) changed() {
+func (n *replayNode) changed(req *replayRequest) {
 	if n.pending {
 		return
 	}
 	n.pending = true
-	time.AfterFunc(100*time.Millisecond, func() {
+	delay := 100 * time.Millisecond
+	if n.feedback {
+		delay = replayFeedback(req.Index)
+	}
+	time.AfterFunc(delay, func() {
 		n.mu.Lock()
 		defer n.mu.Unlock()
 		n.pending = false
-		if n.s.life.Err() == nil {
+		if n.s.life.Err() != nil {
+			return
+		}
+		if n.feedback {
+			n.reportCounts()
+		} else {
 			n.report()
 		}
 	})
@@ -289,14 +312,14 @@ func (n *replayNode) commands(peer *websocket.Conn) {
 func replayTime(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
 func (n *replayNode) serve(ctx context.Context, lease *WarmLease, req *replayRequest, start time.Time) {
-	j := &replayJob{prompt: req.Prompt, output: req.Output, serviceFirst: req.ServiceFirst, done: make(chan struct{})}
+	j := &replayJob{request: req, prompt: req.Prompt, output: req.Output, serviceFirst: req.ServiceFirst, done: make(chan struct{})}
 	n.mu.Lock()
 	l := n.lanes[lease.Lane]
 	if l == nil || !l.Awake || l.Model != req.Model {
 		panic("lease has no serving lane")
 	}
 	l.add(j)
-	n.changed()
+	n.changed(req)
 	n.mu.Unlock()
 	select {
 	case <-ctx.Done():
@@ -327,7 +350,7 @@ func (n *replayNode) serve(ctx context.Context, lease *WarmLease, req *replayReq
 	default:
 		l.remove(j)
 	}
-	n.changed()
+	n.changed(req)
 }
 
 // Both alternatives see the same pre-admission state and never route work.
@@ -479,7 +502,11 @@ func replayRun(t *testing.T, input *replayInput) map[string]int {
 			n.install(fmt.Sprintf("warm-%d", k), p)
 		}
 		nodes[id] = n
+		n.feedback = input.WorkerFeedback
 		n.report()
+		if n.feedback {
+			go n.periodicReport(ctx)
+		}
 		go n.commands(peer)
 		go r.residencyLoop(s)
 	}
@@ -492,6 +519,7 @@ func replayRun(t *testing.T, input *replayInput) map[string]int {
 		var wg sync.WaitGroup
 		for j := range pattern {
 			req := &pattern[j]
+			req.WorkerFeedback = input.WorkerFeedback
 			time.Sleep(time.Until(start.Add(replayTime(req.Arrival))))
 			wg.Go(func() { replayOne(ctx, r, nodes, providers, req) })
 			synctest.Wait()
@@ -531,7 +559,18 @@ func TestPaperReplay(t *testing.T) {
 	}
 	t.Setenv("LOGOS_RESIDENCY_POLICY", input.Policy)
 	t.Setenv("LOGOS_SCHEDULER_ETTFT_ENABLED", "true")
-	t.Setenv("LOGOS_IDLE_SLEEP_L1_S", "60")
+	if input.WorkerFeedback {
+		t.Setenv("LOGOS_IDLE_SLEEP_L1_S", "1800")
+	} else {
+		t.Setenv("LOGOS_IDLE_SLEEP_L1_S", "60")
+	}
+	for _, batch := range input.Patterns {
+		for _, req := range batch {
+			if len(req.Potential) != 0 && (len(req.Potential) != 4 || slices.ContainsFunc(req.Potential, func(v float64) bool { return v <= 0 })) {
+				t.Fatal("expected four positive service times per request")
+			}
+		}
+	}
 	synctest.Test(t, func(t *testing.T) { replayRun(t, &input) })
 	data, err = json.Marshal(input.Patterns)
 	if err != nil {

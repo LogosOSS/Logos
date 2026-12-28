@@ -51,7 +51,27 @@ def _actions(path, workers, models):
     return counts, by_model
 
 
-def _check(jobs, rows):
+def _check_potential(job, row):
+    draws = job.get("potential")
+    for values in (draws, row.get("potential")):
+        if (
+            not isinstance(values, list)
+            or len(values) != 4
+            or any(type(v) not in (int, float) or not 0 < v < math.inf for v in values)
+            or values != draws
+        ):
+            raise ValueError("Invalid or changed potential service times")
+    # A timeout before admission has no draw. A timeout during prefill does.
+    if row["ttft_s"] is None and "service_actual" not in row and "group" not in row:
+        return
+    group, actual = row.get("group", 0), row.get("service_actual")
+    if type(group) is not int or not 0 <= group < len(draws):
+        raise ValueError("Invalid service group")
+    if type(actual) not in (int, float) or actual != draws[group]:
+        raise ValueError("Invalid service group or selected service time")
+
+
+def _check(jobs, rows, worker_feedback=False):
     pending = {j["index"]: j for j in jobs}
     if not pending or len(pending) != len(jobs) or any(type(i) is not int for i in pending):
         raise ValueError("Empty profile or invalid input IDs")
@@ -61,6 +81,10 @@ def _check(jobs, rows):
         job = pending.pop(row["index"], None)
         if job is None or any(row[k] != job[k] for k in JOB_FIELDS):
             raise ValueError("Unknown, repeated or changed replay job")
+        if type(worker_feedback) is not bool or row.get("worker_feedback", False) is not worker_feedback:
+            raise ValueError("Worker feedback mode mismatch")
+        if "potential" in job or "potential" in row or "service_actual" in row or "group" in row:
+            _check_potential(job, row)
         if "service_first_s" in job or "service_first_s" in row:
             draw, observed = job.get("service_first_s"), row.get("service_first_s")
             if any(type(t) not in (int, float) or not 0 < t < math.inf for t in (draw, observed)) or draw != observed:
@@ -167,7 +191,7 @@ def _variant(policy, directory):
                 model_actions[model].update(counters)
         elapsed, jobs = 0.0, []
         for name, expected, rows in zip(PATTERNS, data["patterns"], results, strict=True):
-            _check(expected, rows)
+            _check(expected, rows, data.get("worker_feedback", False))
             span = max(r["arrival_s"] + r["ttlt_s"] for r in rows) - min(r["arrival_s"] for r in rows)
             durations[name] += span
             elapsed += span

@@ -229,33 +229,14 @@ builds. Automatic placement on Metal remains unsupported.
 Use Bash from the repository root, the Go toolchain for the orchestrator
 and Python 3.13 or 3.14. Set `PACKAGE` to the extracted v3 artifact
 described in [the historical replay](PAPER_REPLAY.md). The overlays supply
-each runtime and corresponding unit tests while retaining the same driver.
+each worker package and its unit tests with the same driver from `38021168d`.
 Use fresh directories and keep raw files local.
 
 ```bash
 set -eu
 export GOMAXPROCS=1
 export OUT="$(mktemp -d)"
-python3 - <<'PY'
-import json, os, subprocess
-from pathlib import Path
-out = Path(os.environ["OUT"]).resolve()
-folder = Path("logos-orchestrator/go/worker")
-
-def build_inputs(name, revision, files, exclude=()):
-    changes = {str((folder / f).resolve()): "" for f in exclude}
-    for stem in files:
-        src = folder / (stem + ".go")
-        dst = out / (name + "-" + src.name)
-        dst.write_bytes(subprocess.check_output(["git", "show", revision + ":" + str(src)]))
-        changes[str(src.resolve())] = str(dst)
-    (out / (name + ".json")).write_text(json.dumps({"Replace": changes}))
-
-build_inputs("before", "09e88968e",
-             ["cold", "eviction", "queue_placement", "replication", "residency",
-              "eviction_test", "queue_placement_test"], ["wide_demand_test.go"])
-build_inputs("after", "f577a8def", ["replication", "wide_demand_test"])
-PY
+python3 -m benchmarks.residency_simulation.replay_overlay "$OUT" before after
 (
   cd logos-orchestrator/go
   for arm in before after; do

@@ -10,6 +10,7 @@ import (
 )
 
 type replayJob struct {
+	request        *replayRequest
 	prompt, output int
 	serviceFirst   float64
 	first, ready   time.Time
@@ -101,6 +102,14 @@ func (e *replayEngine) add(j *replayJob) {
 // The optional client-time draw applies only to initial admission. Rebuilding
 // a preempted prefix still uses the engine's token rate.
 func (e *replayEngine) initialPrefill(j *replayJob) time.Time {
+	if req := j.request; req != nil && len(req.Potential) == 4 {
+		req.Group = min(2, len(e.active))
+		if slices.ContainsFunc(e.active, func(a *replayJob) bool { return a.first.After(e.last) }) {
+			req.Group = 3
+		}
+		req.ServiceActual = req.Potential[req.Group]
+		return e.prefillSeconds(req.ServiceActual)
+	}
 	if j.serviceFirst > 0 {
 		return e.prefillSeconds(j.serviceFirst)
 	}

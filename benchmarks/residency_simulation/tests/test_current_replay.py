@@ -41,6 +41,18 @@ def _job(index, **changes):
 
 
 class CurrentReplayTest(unittest.TestCase):
+    def test_worker_feedback_requires_a_matching_replay_binary(self):
+        flags = ["--package", "example", "--out", "reports", "--prepare"]
+        self.assertFalse(_parse_args(flags).worker_feedback)
+        self.assertTrue(_parse_args([*flags, "--worker-feedback"]).worker_feedback)
+        jobs = [[_job(i)] for i, _ in enumerate(PATTERNS)]
+        measured = [[_job(i, worker_feedback=True)] for i, _ in enumerate(PATTERNS)]
+        _validate_results(jobs, measured, worker_feedback=True)
+        with self.assertRaisesRegex(ValueError, "feedback mode"):
+            _validate_results(jobs, jobs, worker_feedback=True)
+        with self.assertRaisesRegex(ValueError, "feedback mode"):
+            _validate_results(jobs, measured)
+
     def test_new_seeds_rotate_known_placements_only_for_resampled_workloads(self):
         base = ["--package", "example", "--out", "reports", "--prepare"]
         self.assertEqual(list(_parse_args(base).seed), [42, 43, 44])

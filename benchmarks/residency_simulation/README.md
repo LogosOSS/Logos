@@ -19,6 +19,8 @@ For the 1,500-request profiles and the historical comparison, see
 the same input generator in the AISim runner. The CI smoke workload stays small.
 The [Go scheduler replay](SCHEDULER_REPLAY.md) compares both estimator
 versions on identical decisions and runs both scheduling policies freely.
+The [worker feedback experiment](WORKER_FEEDBACK.md) separates fast
+occupancy signals from periodic engine telemetry and measures the transport.
 The [placement comparison](PLACEMENT_REPLAY.md) checks queue delays, model
 activations and performance by workload and model, with separate hardware runs.
 The [model-switch replay](SWITCH_REPLAY.md) compares full unload and reload

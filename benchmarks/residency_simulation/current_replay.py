@@ -79,7 +79,7 @@ def _inputs(root, workload, start, historical=None, seeds=SEEDS):
             }
 
 
-def _validate_results(expected, results):
+def _validate_results(expected, results, worker_feedback=False):
     """Match jobs by identity, independent of the order in which streams finished."""
     if not isinstance(results, list) or len(results) != len(PATTERNS):
         raise ValueError("Expected one result list per pattern")
@@ -90,6 +90,8 @@ def _validate_results(expected, results):
             fields = ("model", "prompt_tokens", "output_tokens", "context_limit")
             if job is None or any(row[key] != job[key] for key in fields):
                 raise ValueError("Unexpected, repeated or changed replay job")
+            if row.get("worker_feedback", False) is not worker_feedback:
+                raise ValueError("Worker feedback mode mismatch")
             if not math.isclose(row["arrival_s"], job["arrival_s"], rel_tol=0, abs_tol=1e-8):
                 raise ValueError("Arrival time mismatch")
             if type(row["ok"]) is not bool or type(row["rerouted"]) is not bool or not isinstance(row["tier"], str):
@@ -177,7 +179,7 @@ def write_report(folder: Path, workload, start, inputs):
             raise ValueError(f"Replay input mismatch for {stem}")
         raw = (folder / f"{stem}.out.json").read_bytes()
         results = json.loads(raw)
-        _validate_results(data["patterns"], results)
+        _validate_results(data["patterns"], results, data.get("worker_feedback", False))
         digests[stem] = {
             "input_sha256": hashlib.sha256(supplied).hexdigest(),
             "output_sha256": hashlib.sha256(raw).hexdigest(),
@@ -234,6 +236,11 @@ def _parse_args(argv=None):
     parser.add_argument("--package", type=Path, required=True, help="Extracted v3 replication package")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--serial-prefill", action="store_true", help="Serialize prompt processing on each lane")
+    parser.add_argument(
+        "--worker-feedback",
+        action="store_true",
+        help="Separate occupancy updates from 15 s telemetry and use the 30-minute idle policy",
+    )
     parser.add_argument("--workload", choices=("control", "observed", "long"), default="control")
     parser.add_argument("--start", choices=(*POLICIES, "observed"), default="simple")
     parser.add_argument(
@@ -261,6 +268,9 @@ def main():
     args = _parse_args()
     historical = json.loads(args.historical.read_text()) if args.historical else None
     inputs = list(_inputs(args.package / "results", args.workload, args.start, historical, args.seed))
+    if args.worker_feedback:
+        for data in inputs:
+            data["worker_feedback"] = True
     if args.serial_prefill:
         for data in inputs:
             for model in data["models"].values():

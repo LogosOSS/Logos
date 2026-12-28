@@ -3,7 +3,7 @@ from shutil import copytree
 
 import pytest
 
-from benchmarks.residency_simulation.scheduler_summary import compare, main
+from benchmarks.residency_simulation.scheduler_summary import _check, compare, main
 
 
 def _write(root, policy, seed, fast=10):
@@ -83,6 +83,51 @@ def test_model_counts_must_match_node_totals(tmp_path):
     log.write_text(log.read_text().replace("M2 map[wake_lane:1]", "M2 map[wake_lane:2]"))
     with pytest.raises(ValueError, match="inconsistent"):
         compare(variant)
+
+
+def test_summary_requires_requested_feedback_mode(tmp_path):
+    inputs, outputs, _ = _write(tmp_path, "demand", 42)
+    variant = {"test": ("demand", tmp_path)}
+    data = json.loads(inputs.read_text())
+    inputs.write_text(json.dumps(dict(data, worker_feedback=True)))
+    with pytest.raises(ValueError, match="feedback mode"):
+        compare(variant)
+    groups = json.loads(outputs.read_text())
+    for group in groups:
+        for row in group:
+            row["worker_feedback"] = True
+    outputs.write_text(json.dumps(groups))
+    assert compare(variant)["variants"]["test"]["pooled"]["submitted"] == 8
+    inputs.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="feedback mode"):
+        compare(variant)
+
+
+def test_service_draw_survives_queueing_and_interruption(tmp_path):
+    inputs, outputs, _ = _write(tmp_path, "demand", 42)
+    job = json.loads(inputs.read_text())["patterns"][0][0]
+    row = json.loads(outputs.read_text())[0][1]
+    draws = [0.1, 0.2, 0.3, 0.4]
+    sampled = dict(job, potential=draws)
+    measured = dict(row, potential=draws, service_actual=0.1)
+    _check([sampled], [measured])  # Group zero is omitted.
+    _check([sampled], [dict(measured, group=3, service_actual=0.4, ok=False)])
+    timeout = dict(row, potential=draws, ok=False, ttft_s=None, ttlt_s=3600)
+    _check([sampled], [timeout])
+    _check([sampled], [dict(timeout, group=1, service_actual=0.2)])
+    for request, response in (
+        (sampled, row),
+        (job, measured),
+        (sampled, dict(row, potential=draws)),
+        (sampled, dict(measured, potential=[0.1, 0.2, 0.3, 0.5])),
+        (sampled, dict(measured, group=-1, service_actual=0.4)),
+        (sampled, dict(measured, group=4)),
+        (sampled, dict(measured, group=False)),
+        (sampled, dict(measured, group=1)),
+        (sampled, dict(timeout, group=1, service_actual=0.3)),
+    ):
+        with pytest.raises(ValueError, match="service"):
+            _check([request], [response])
 
 
 @pytest.mark.parametrize(
