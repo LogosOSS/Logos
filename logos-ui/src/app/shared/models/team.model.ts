@@ -13,12 +13,20 @@ export const TEAM_PRIVACY_SHORT: Record<TeamPrivacy, string> = {
   WORLDWIDE: 'Worldwide',
 };
 
-/** What a team may reach under a privacy scope. Each scope includes the ones above it. */
-export const TEAM_PRIVACY_DETAIL: Record<TeamPrivacy, string> = {
-  LOCAL: 'Only our own GPU workers.',
-  EU: 'Our own GPU workers and cloud providers in the EU.',
-  WORLDWIDE: 'Everything above, cloud providers outside the EU and third-party hardware.',
+/** One line for a card: what a team may reach under a privacy scope. */
+export const TEAM_PRIVACY_BRIEF: Record<TeamPrivacy, string> = {
+  LOCAL: 'Own GPU workers only',
+  EU: 'Own workers, EU cloud',
+  WORLDWIDE: 'Any cloud, third-party hardware',
 };
+
+/** The same in a full sentence, for a hint. Each scope includes the ones before it. */
+export const TEAM_PRIVACY_DETAIL: Record<TeamPrivacy, string> = {
+  LOCAL: 'Requests run on our own GPU workers only.',
+  EU: 'Requests run on our own GPU workers and on cloud providers in the EU.',
+  WORLDWIDE: 'Requests run on our own GPU workers, on cloud providers worldwide and on third-party hardware.',
+};
+
 export const TEAM_PRIVACY_OPTIONS = Object.entries(TEAM_PRIVACY);
 
 export interface Team {

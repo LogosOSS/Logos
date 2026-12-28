@@ -1,5 +1,5 @@
 import { Component, Input, ChangeDetectionStrategy } from '@angular/core';
-import { TeamDetail, TeamMember, TeamApiKey, TEAM_PRIVACY_DETAIL, TEAM_PRIVACY_SHORT } from '../../../../shared/models/team.model';
+import { TeamDetail, TeamMember, TeamApiKey, TEAM_PRIVACY_BRIEF, TEAM_PRIVACY_SHORT } from '../../../../shared/models/team.model';
 import { formatBudget } from '../budget';
 
 @Component({
@@ -17,7 +17,7 @@ export class OverviewTabComponent {
   @Input() modelCount = 0;
 
   readonly privacyShort = TEAM_PRIVACY_SHORT;
-  readonly privacyDetail = TEAM_PRIVACY_DETAIL;
+  readonly privacyBrief = TEAM_PRIVACY_BRIEF;
 
   get ownerCount(): number {
     return this.members.filter((m) => m.is_owner).length;
