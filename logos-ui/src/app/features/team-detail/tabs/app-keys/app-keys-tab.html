@@ -163,17 +163,14 @@
     <div class="form-row-2">
       <div class="form-field">
         <label class="field-label" for="c-env-type"> Environment type <span class="required">*</span> </label>
-        <select
+        <app-select
           id="c-env-type"
-          class="field-input"
+          [options]="environmentOptions"
           [value]="cEnvType()"
-          (change)="cEnvType.set($any($event.target).value)"
           [disabled]="createLoading()"
-        >
-          @for (option of environmentOptions; track option.value) {
-            <option [value]="option.value" [selected]="option.value === cEnvType()">{{ option.label }}</option>
-          }
-        </select>
+          ariaLabel="Environment type"
+          (valueChange)="cEnvType.set($any($event ?? ''))"
+        />
       </div>
       <div class="form-field">
         <label class="field-label" for="c-env"> Environment name </label>

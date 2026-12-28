@@ -129,17 +129,14 @@
             </div>
             <div class="form-field">
               <label class="field-label" for="km-env-type">Environment type</label>
-              <select
+              <app-select
                 id="km-env-type"
-                class="field-input"
+                [options]="environmentOptions"
                 [value]="fEnvType()"
-                (change)="fEnvType.set($any($event.target).value)"
                 [disabled]="saveLoading()"
-              >
-                @for (option of environmentOptions; track option.value) {
-                  <option [value]="option.value" [selected]="option.value === fEnvType()">{{ option.label }}</option>
-                }
-              </select>
+                ariaLabel="Environment type"
+                (valueChange)="fEnvType.set($any($event ?? ''))"
+              />
               <span class="field-hint">The type sets the queue order: production first, then test, then development and other.</span>
             </div>
           </div>

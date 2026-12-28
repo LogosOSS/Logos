@@ -89,20 +89,17 @@
              request's workflow-step tier first, then the key's environment, then this ranking (higher first). -->
         <div class="col-priority priority-cell" role="cell" data-label="Priority">
           @if (isLogosAdmin()) {
-            <select
-              class="field-input priority-select"
-              [attr.aria-label]="'Queue priority for team ' + team.name"
-              title="Ranks this team's requests against other teams' requests of the same tier and environment, higher first. It never changes a request's tier."
+            <app-select
+              class="priority-select"
+              [options]="priorityOptions"
+              [value]="priorityValue(team)"
+              [compact]="true"
               [disabled]="prioritySaving().has(team.id)"
+              [ariaLabel]="'Queue priority for team ' + team.name"
+              title="Ranks this team's requests against other teams' requests of the same tier and environment, higher first. It never changes a request's tier."
               (click)="$event.stopPropagation()"
-              (change)="$event.stopPropagation(); changeTeamPriority(team, $any($event.target).value)"
-            >
-              @for (option of priorityOptions; track option.value) {
-                <option [value]="option.value" [selected]="option.value === priorityValue(team)">
-                  {{ option.label }}
-                </option>
-              }
-            </select>
+              (valueChange)="changeTeamPriority(team, $event ?? '')"
+            />
           } @else {
             <span class="count-badge">{{ priorityLabel(team) }}</span>
           }
@@ -170,13 +167,14 @@
 
     <div class="form-field">
       <label class="field-label" for="team-privacy">Team privacy <span class="required">*</span></label>
-      <select id="team-privacy" class="field-input" [value]="createPrivacy()"
-        (change)="createPrivacy.set($any($event.target).value)" [disabled]="createLoading()">
-        <option value="" disabled>Choose where requests can be processed</option>
-        @for (option of privacyOptions; track option[0]) {
-          <option [value]="option[0]">{{ option[1] }}</option>
-        }
-      </select>
+      <app-select
+        id="team-privacy"
+        [options]="privacySelectOptions"
+        [value]="createPrivacy()"
+        [disabled]="createLoading()"
+        ariaLabel="Team privacy"
+        (valueChange)="createPrivacy.set($any($event ?? ''))"
+      />
       <p class="field-hint">Applies to every API key in this team.</p>
     </div>
 

@@ -14,6 +14,7 @@ import { DataTableComponent } from '../../../../shared/components/data-table/dat
 import { ApiKeyModalComponent } from '../../api-key-modal/api-key-modal';
 import { ModalFormComponent } from '../../../../shared/components/modal/modal-form/modal-form';
 import { ModalConfirmComponent } from '../../../../shared/components/modal/modal-confirm/modal-confirm';
+import { SelectComponent } from '../../../../shared/components/select/select';
 import { FormsModule } from '@angular/forms';
 import { ErrorMessageComponent } from '../../../../shared/components/error-message/error-message';
 import { KeyPermissionExpansion } from '../key-permission-expansion';
@@ -38,6 +39,7 @@ import { formatBudget, parseBudgetAmount } from '../budget';
     ModalFormComponent,
     ModalConfirmComponent,
     FormsModule,
+    SelectComponent,
     ErrorMessageComponent,
   ],
   templateUrl: './app-keys-tab.html',

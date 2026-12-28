@@ -25,6 +25,7 @@ import {
   KEY_ENVIRONMENT_OPTIONS,
   keyEnvironmentOf,
 } from '../tabs/key-environment';
+import { SelectComponent } from '../../../shared/components/select/select';
 import { CopyButton } from '../../../shared/components/copy-button/copy-button';
 import { budgetAmount, formatBudget, parseBudgetAmount } from '../tabs/budget';
 
@@ -36,7 +37,7 @@ function intOrMinus1(s: string): number {
 @Component({
   selector: 'app-api-key-modal',
   standalone: true,
-  imports: [CopyButton, FormsModule, ModalFormComponent, SearchInputComponent, ErrorMessageComponent],
+  imports: [CopyButton, FormsModule, SelectComponent, ModalFormComponent, SearchInputComponent, ErrorMessageComponent],
   templateUrl: './api-key-modal.html',
   changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './api-key-modal.scss',

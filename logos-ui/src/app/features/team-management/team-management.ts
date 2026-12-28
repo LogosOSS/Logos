@@ -14,6 +14,7 @@ import { ModalConfirmComponent } from '../../shared/components/modal/modal-confi
 import { AuthService } from '../../core/auth/services/auth.service';
 import { TeamManagementService } from '../../core/services/team-management.service';
 import { Team, AdminUser, TEAM_PRIVACY, TEAM_PRIVACY_OPTIONS, TeamPrivacy } from '../../shared/models/team.model';
+import { AppSelectOption, SelectComponent } from '../../shared/components/select/select';
 import { SearchInputComponent } from '../../shared/components/search-input/search-input';
 import { DataTableComponent } from '../../shared/components/data-table/data-table';
 import { ErrorMessageComponent } from '../../shared/components/error-message/error-message';
@@ -26,6 +27,7 @@ import { errorDetail } from '../../shared/utils/error-detail';
   standalone: true,
   imports: [
     FormsModule,
+    SelectComponent,
     ModalFormComponent,
     ModalConfirmComponent,
     SearchInputComponent,
@@ -66,6 +68,10 @@ export class TeamManagement implements OnInit {
   readonly filteredOwners = computed(() => this.adminUsers().filter(user => userMatchesQuery(user, this.ownerSearch())));
   readonly privacyLabels = TEAM_PRIVACY;
   readonly privacyOptions = TEAM_PRIVACY_OPTIONS;
+  readonly privacySelectOptions: AppSelectOption[] = [
+    { value: '', label: 'Choose where requests can be processed', disabled: true },
+    ...TEAM_PRIVACY_OPTIONS.map(([value, label]): AppSelectOption => ({ value, label })),
+  ];
   createPrivacy = signal<TeamPrivacy | ''>('');
   createLoading = signal(false);
   createError = signal('');
