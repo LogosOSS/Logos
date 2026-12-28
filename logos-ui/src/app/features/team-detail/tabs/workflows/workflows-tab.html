@@ -169,7 +169,7 @@
     </div>
   } @else if (!data() || data()!.repositories.length === 0) {
     <div class="empty-state">
-      No repositories linked yet. Add one under the Repositories tab; LogosOSSAgent analyses it within a few minutes.
+      No repositories linked yet. Link one under Repositories; the agent analyses it within a few minutes.
     </div>
   } @else {
     @for (repo of data()!.repositories; track repo.id) {
@@ -184,10 +184,6 @@
           </div>
           @if (repo.latest_analysis; as analysis) {
             <div class="analysis-meta">
-              <span class="status-badge status-badge--{{ analysis.status }}">{{ analysis.status }}</span>
-              @if (analysis.source) {
-                <span class="meta-chip">{{ analysis.source }}</span>
-              }
               @if (analysis.commit_sha) {
                 <span class="meta-chip" title="Analyzed commit">{{ analysis.commit_sha | slice: 0:7 }}</span>
               }

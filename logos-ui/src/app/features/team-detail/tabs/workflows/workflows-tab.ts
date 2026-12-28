@@ -566,6 +566,8 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
         startOnLoad: false,
         securityLevel: 'strict',
         theme: this.theme.isDark() ? 'dark' : 'neutral',
+        // The diagrams use the app's font and the size of its body text, not Mermaid's Arial at 16px.
+        themeVariables: { fontFamily: getComputedStyle(document.body).fontFamily, fontSize: '14px' },
         suppressErrorRendering: true,
       });
       // One at a time: a diagram that still fails to parse keeps its source

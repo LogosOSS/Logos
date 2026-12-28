@@ -1,6 +1,14 @@
 @use 'styles/glass' as *;
 
 .workflows-tab {
+  // Buttons and form controls keep the browser's own font unless told otherwise; this page uses one family.
+  button,
+  select,
+  option,
+  textarea {
+    font-family: inherit;
+  }
+
   padding-top: 4px;
   min-width: 0;
   max-width: 100%;
@@ -50,9 +58,9 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 24px 0;
+  padding: 16px 0;
   color: rgb(var(--color-typography-500));
-  font-size: var(--font-size-md);
+  font-size: var(--font-size-sm);
 }
 
 .repo-block {
@@ -131,38 +139,6 @@
   color: rgb(var(--color-typography-500));
   font-size: var(--font-size-xs);
   font-family: var(--font-family-mono);
-}
-
-.status-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 6px;
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-semibold);
-  text-transform: lowercase;
-  background: rgb(var(--nav-item-text) / var(--opacity-faint));
-  color: rgb(var(--color-typography-0));
-
-  &--succeeded,
-  &--accepted {
-    background: rgb(var(--color-success) / var(--opacity-soft));
-    color: rgb(var(--color-success));
-  }
-
-  &--failed,
-  &--rejected {
-    background: rgb(var(--color-error) / var(--opacity-soft));
-    color: rgb(var(--color-error));
-  }
-
-  &--queued,
-  &--running,
-  &--overridden,
-  &--pending {
-    background: rgb(var(--color-primary-400) / var(--opacity-soft));
-    color: rgb(var(--color-text-accent));
-  }
 }
 
 .workflow-card {
@@ -655,7 +631,9 @@
   .step-badge text {
     fill: #fff !important;
     stroke: none !important;
-    font: 700 13px sans-serif !important;
+    font-family: var(--font-family-base) !important;
+    font-size: var(--font-size-sm) !important;
+    font-weight: 700 !important;
     text-anchor: middle;
     dominant-baseline: central;
   }
