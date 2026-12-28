@@ -380,9 +380,21 @@ describe('WorkflowsTabComponent review actions', () => {
     component.openPendingNav();
     expect(component.pendingIndex()).toBe(0);
 
+    // Enter steps forward, Shift+Enter back, Escape closes.
+    const key = (init: KeyboardEventInit) => component.onFinderKey(new KeyboardEvent('keydown', init));
+    key({ key: 'Enter' });
+    expect(component.pendingIndex()).toBe(1);
+    key({ key: 'Enter', shiftKey: true });
+    expect(component.pendingIndex()).toBe(0);
+    key({ key: 'Escape' });
+    expect(component.pendingNavOpen()).toBe(false);
+    key({ key: 'Enter' }); // closed: Enter does nothing
+    expect(component.pendingIndex()).toBe(0);
+    expect(host.querySelector('.call--found')).toBeNull();
+
+    component.openPendingNav();
     component.closePendingNav();
     expect(component.pendingNavOpen()).toBe(false);
-    expect(host.querySelector('.call--found')).toBeNull();
     host.remove();
   });
 

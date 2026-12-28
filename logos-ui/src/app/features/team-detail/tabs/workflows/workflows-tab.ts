@@ -228,6 +228,8 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
   openPendingNav(): void {
     this.pendingNavOpen.set(true);
     this.goToPending(0);
+    // Focus the bar itself, so Enter and Shift+Enter step through the calls right away.
+    setTimeout(() => document.querySelector<HTMLElement>('.workflows-tab .pending-nav')?.focus());
   }
 
   closePendingNav(): void {
@@ -258,9 +260,21 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
     row.classList.add('call--found');
   }
 
-  @HostListener('document:keydown.escape')
-  onEscape(): void {
-    if (this.pendingNavOpen()) this.closePendingNav();
+  /** Escape closes the finder, Enter goes to the next call and Shift+Enter to the previous one. */
+  @HostListener('document:keydown', ['$event'])
+  onFinderKey(event: KeyboardEvent): void {
+    if (!this.pendingNavOpen()) return;
+    if (event.key === 'Escape') {
+      this.closePendingNav();
+      return;
+    }
+    if (event.key !== 'Enter') return;
+    const target = event.target as HTMLElement | null;
+    // Fields and links keep their own Enter. A button inside the finder would step once by itself and once here.
+    if (target?.closest('input, select, textarea, a, [contenteditable]')) return;
+    if (target?.closest('button') && !target.closest('.pending-nav')) return;
+    event.preventDefault();
+    this.stepPending(event.shiftKey ? -1 : 1);
   }
 
   @HostListener('mouseover', ['$event'])

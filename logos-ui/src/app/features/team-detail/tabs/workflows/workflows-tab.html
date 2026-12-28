@@ -105,7 +105,7 @@
           {{ pendingRecs().length }} pending
         </button>
         @if (pendingNavOpen()) {
-          <div class="pending-nav" role="group" aria-label="Pending calls">
+          <div class="pending-nav" role="group" aria-label="Pending calls" tabindex="-1">
             <button type="button" class="btn-icon" aria-label="Previous pending call" (click)="stepPending(-1)">
               <i class="pi pi-chevron-up" aria-hidden="true"></i>
             </button>
