@@ -100,9 +100,23 @@
     <div class="section-title">
       Workflows
       @if (pendingRecs().length > 0) {
-        <button type="button" class="section-count section-count--link" title="Jump to the next pending call" (click)="jumpToPending()">
+        <button type="button" class="section-count section-count--link" title="Find the pending calls" (click)="openPendingNav()">
           {{ pendingRecs().length }} pending
         </button>
+        @if (pendingNavOpen()) {
+          <div class="pending-nav" role="group" aria-label="Pending calls">
+            <button type="button" class="btn-icon" aria-label="Previous pending call" (click)="stepPending(-1)">
+              <i class="pi pi-chevron-up" aria-hidden="true"></i>
+            </button>
+            <span class="pending-nav__position" aria-live="polite">{{ pendingIndex() + 1 }} of {{ pendingTotal() }}</span>
+            <button type="button" class="btn-icon" aria-label="Next pending call" (click)="stepPending(1)">
+              <i class="pi pi-chevron-down" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="btn-icon" aria-label="Close" (click)="closePendingNav()">
+              <i class="pi pi-times" aria-hidden="true"></i>
+            </button>
+          </div>
+        }
       }
     </div>
     <button type="button" class="btn-secondary" (click)="load()" [disabled]="loading()">

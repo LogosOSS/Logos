@@ -355,7 +355,7 @@ describe('WorkflowsTabComponent review actions', () => {
     document.body.removeAttribute('style');
   });
 
-  it('jumps to the pending calls one after the other and wraps around', () => {
+  it('steps through the pending calls like a find bar, starting at the first', () => {
     const host = document.createElement('div');
     host.className = 'workflows-tab';
     host.innerHTML =
@@ -366,12 +366,23 @@ describe('WorkflowsTabComponent review actions', () => {
       el.scrollIntoView = () => scrolled.push(el.id);
     }
     const component = setup();
-    component.jumpToPending();
-    component.jumpToPending();
-    component.jumpToPending();
-    expect(scrolled).toEqual(['a', 'b', 'a']);
-    expect(host.querySelector('#a')?.classList.contains('call--found')).toBe(true);
-    expect(host.querySelector('#done')?.classList.contains('call--found')).toBe(false);
+    component.openPendingNav();
+    expect(component.pendingNavOpen()).toBe(true);
+    expect([component.pendingIndex(), component.pendingTotal()]).toEqual([0, 2]);
+    component.stepPending(1);
+    component.stepPending(1); // after the last one comes the first
+    component.stepPending(-1); // and back from the first to the last
+    expect(scrolled).toEqual(['a', 'b', 'a', 'b']);
+    expect(host.querySelector('#b')?.classList.contains('call--found')).toBe(true);
+    expect(host.querySelector('#a')?.classList.contains('call--found')).toBe(false);
+
+    // Clicking the chip again starts at the first.
+    component.openPendingNav();
+    expect(component.pendingIndex()).toBe(0);
+
+    component.closePendingNav();
+    expect(component.pendingNavOpen()).toBe(false);
+    expect(host.querySelector('.call--found')).toBeNull();
     host.remove();
   });
 

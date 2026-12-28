@@ -122,7 +122,10 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
   /** name/alias (lower) → model, for spider charts beside detected models */
   private modelsByName = signal<Map<string, Model>>(new Map());
 
-  private nextPending = 0;
+  /** The pending-call finder: open once the chip was clicked, then stepped through like the find bar of a browser. */
+  pendingNavOpen = signal(false);
+  pendingIndex = signal(0);
+  pendingTotal = signal(0);
 
   readonly sloOptions = SLO_OPTIONS;
   readonly sloLabel = sloLabel;
@@ -221,17 +224,43 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
     return wf && step ? buildStepKey(wf.id, step.id) : null;
   }
 
-  /** Scrolls to the next call nobody has decided yet, one per click, and starts again after the last. */
-  jumpToPending(): void {
+  /** The chip always starts at the first pending call. */
+  openPendingNav(): void {
+    this.pendingNavOpen.set(true);
+    this.goToPending(0);
+  }
+
+  closePendingNav(): void {
+    this.pendingNavOpen.set(false);
+    document.querySelectorAll('.workflows-tab .call--found').forEach((el) => el.classList.remove('call--found'));
+  }
+
+  /** Previous (-1) or next (1) pending call; after the last comes the first and the other way round. */
+  stepPending(direction: -1 | 1): void {
+    this.goToPending(this.pendingIndex() + direction);
+  }
+
+  private goToPending(index: number): void {
+    // Read the rows now: a review or a refresh changes which calls are still pending.
     const rows = Array.from(document.querySelectorAll<HTMLElement>('.workflows-tab .call--pending'));
-    if (rows.length === 0) return;
-    const row = rows[this.nextPending % rows.length];
-    this.nextPending = (this.nextPending + 1) % rows.length;
+    this.pendingTotal.set(rows.length);
+    if (rows.length === 0) {
+      this.pendingNavOpen.set(false);
+      return;
+    }
+    const at = ((index % rows.length) + rows.length) % rows.length;
+    this.pendingIndex.set(at);
+    const row = rows[at];
     const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     row.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' });
-    row.classList.remove('call--found');
+    document.querySelectorAll('.workflows-tab .call--found').forEach((el) => el.classList.remove('call--found'));
     void row.offsetWidth; // restart the highlight when the same row is picked again
     row.classList.add('call--found');
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscape(): void {
+    if (this.pendingNavOpen()) this.closePendingNav();
   }
 
   @HostListener('mouseover', ['$event'])

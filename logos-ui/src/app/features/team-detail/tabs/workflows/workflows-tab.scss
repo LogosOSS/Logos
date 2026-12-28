@@ -23,6 +23,33 @@
   color: rgb(var(--color-typography-0));
 }
 
+// The finder opened by the pending chip: position and arrows. It floats in the corner like the find bar of
+// a browser, so it stays within reach while the page scrolls to the calls.
+.pending-nav {
+  position: fixed;
+  // Below the notification and theme buttons in the corner of the page.
+  top: 72px;
+  right: 24px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border: 1px solid rgb(var(--input-border) / var(--input-border-opacity));
+  border-radius: 8px;
+  background: rgb(var(--color-background-0));
+  box-shadow: 0 4px 16px rgb(var(--shadow-color) / var(--opacity-soft));
+  font-weight: var(--font-weight-regular);
+}
+
+.pending-nav__position {
+  min-width: 56px;
+  text-align: center;
+  font-size: var(--font-size-xs);
+  color: rgb(var(--color-typography-500));
+  font-variant-numeric: tabular-nums;
+}
+
 .section-count {
   display: inline-flex;
   align-items: center;
