@@ -60,39 +60,6 @@
       }
     </div>
 
-    <div class="c-priority" data-label="Priority">
-      <ol class="priority-list" [attr.aria-label]="'Objective priority for recommendation ' + rec.id">
-        @for (key of priorityFor(rec); track key; let i = $index) {
-          <li class="priority-chip">
-            <span class="priority-rank">{{ i + 1 }}.</span>
-            {{ key | titlecase }}
-            @if (canEdit && rec.review_status === 'pending') {
-              <span class="priority-move">
-                <button
-                  type="button"
-                  class="btn-icon btn-icon--xs"
-                  [disabled]="i === 0 || reviewingId() === rec.id"
-                  [attr.aria-label]="'Move ' + key + ' up'"
-                  (click)="movePriority(rec.id, i, -1)"
-                >
-                  <i class="pi pi-arrow-up" aria-hidden="true"></i>
-                </button>
-                <button
-                  type="button"
-                  class="btn-icon btn-icon--xs"
-                  [disabled]="i === priorityFor(rec).length - 1 || reviewingId() === rec.id"
-                  [attr.aria-label]="'Move ' + key + ' down'"
-                  (click)="movePriority(rec.id, i, 1)"
-                >
-                  <i class="pi pi-arrow-down" aria-hidden="true"></i>
-                </button>
-              </span>
-            }
-          </li>
-        }
-      </ol>
-    </div>
-
     <div class="c-slo" data-label="SLO">
       @if (canEdit) {
         <!-- The field is the SLO that runs. A call nobody has decided yet runs as the default, ux-background. -->
@@ -122,7 +89,7 @@
       } @else if (rec.review_status === 'pending' && rec.previous; as prev) {
         <!-- A re-analysis proposes; the earlier decision stays until reviewed. -->
         <p class="previous-decision" title="Last decision on this call site">
-          Was {{ prev.review_status }}: {{ prev.slo }} · {{ prev.objective_priority.join(' › ') }}
+          Was {{ prev.review_status }}: {{ prev.slo }}
         </p>
       }
     </div>
@@ -323,7 +290,7 @@
                 <h4 class="recs-title">LLM calls ({{ recsForWorkflow(repo, wf).length }})</h4>
                 <div class="call-list">
                   <div class="call-head" aria-hidden="true">
-                    <span>Call</span><span>Model</span><span>Priority</span><span>SLO</span>
+                    <span>Call</span><span>Model</span><span>SLO</span>
                   </div>
                   @for (rec of recsForWorkflow(repo, wf); track rec.id) {
                     <ng-container *ngTemplateOutlet="recRow; context: { $implicit: rec, wf: wf }" />
@@ -346,7 +313,7 @@
             <div class="workflow-calls">
               <div class="call-list">
                   <div class="call-head" aria-hidden="true">
-                    <span>Call</span><span>Model</span><span>Priority</span><span>SLO</span>
+                    <span>Call</span><span>Model</span><span>SLO</span>
                   </div>
                 @for (rec of unassignedRecs(repo); track rec.id) {
                   <ng-container *ngTemplateOutlet="recRow; context: { $implicit: rec, wf: null }" />

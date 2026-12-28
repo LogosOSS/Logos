@@ -169,16 +169,15 @@ describe('WorkflowsTabComponent review actions', () => {
     ).toBe('flowchart TD\n  A --> J["Title LLM (deferred)"]');
   });
 
-  it('overrides with the selected SLO and reordered priority', async () => {
+  it('overrides with the selected SLO', async () => {
     const component = setup();
     await component.load();
     component.setOverrideSlo(55, 'ux-background');
-    component.movePriority(55, 0, 1);
     await component.override(pending);
     expect(reviewRecommendation).toHaveBeenCalledWith(7, 55, {
       action: 'override',
       confirmed_slo: 'ux-background',
-      confirmed_objective_priority: ['quality', 'latency', 'price'],
+      confirmed_objective_priority: ['latency', 'quality', 'price'],
     });
   });
 

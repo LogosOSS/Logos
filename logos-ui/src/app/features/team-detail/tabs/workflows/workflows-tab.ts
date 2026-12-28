@@ -112,7 +112,6 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
   data = signal<TeamWorkflowsResponse | null>(null);
   reviewingId = signal<number | null>(null);
   overrideSlo = signal<Record<number, KeySlo>>({});
-  overridePriority = signal<Record<number, ObjectiveKey[]>>({});
   savingModelId = signal<number | null>(null);
   /** Workflow id currently being edited in the Mermaid textarea. */
   editingDiagramId = signal<number | null>(null);
@@ -305,22 +304,10 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
   }
 
   priorityFor(rec: AiLlmCallRecommendation): ObjectiveKey[] {
-    const edited = this.overridePriority()[rec.id];
-    if (edited) return edited;
     if (rec.review_status !== 'pending' && rec.confirmed_objective_priority?.length) {
       return normalizePriority(rec.confirmed_objective_priority, rec.confirmed_slo ?? rec.recommended_slo);
     }
     return normalizePriority(rec.objective_priority, rec.recommended_slo);
-  }
-
-  movePriority(recId: number, index: number, dir: -1 | 1): void {
-    const rec = this.findRec(recId);
-    if (!rec) return;
-    const list = [...this.priorityFor(rec)];
-    const j = index + dir;
-    if (j < 0 || j >= list.length) return;
-    [list[index], list[j]] = [list[j], list[index]];
-    this.overridePriority.update((m) => ({ ...m, [recId]: list }));
   }
 
   ratingsForDetectedModel(name: string | null | undefined): Record<string, number> | null {
