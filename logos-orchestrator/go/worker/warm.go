@@ -15,6 +15,7 @@ import (
 // warmState belongs to a single socket session. A reconnect drops its bookings,
 // and a late release from the old session cannot affect the new worker.
 type warmState struct {
+	started              map[string]map[*WarmLease]time.Time
 	bookings             map[*WarmLease]replicaWork
 	lanes                []warmLane
 	vram                 *vramSnapshot
@@ -233,11 +234,19 @@ func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int
 	chosen.bookedModels[model]++
 	chosen.warm.active[best.lane]++
 	chosen.warm.fresh[best.lane]++
-	chosen.residency.recordUse(best.lane, time.Now())
+	now := time.Now()
+	chosen.residency.recordUse(best.lane, now)
 	lease := &WarmLease{
 		model: model, Provider: chosen.Provider, Lane: best.lane,
 		session: chosen, registry: r, epoch: chosen.statuses, vram: chosen.warm.vram,
 	}
+	if chosen.warm.started == nil {
+		chosen.warm.started = make(map[string]map[*WarmLease]time.Time)
+	}
+	if chosen.warm.started[best.lane] == nil {
+		chosen.warm.started[best.lane] = make(map[*WarmLease]time.Time)
+	}
+	chosen.warm.started[best.lane][lease] = now
 	if r.planner.mode == "simple" && r.planner.replicate && permit == nil {
 		if chosen.warm.bookings == nil {
 			chosen.warm.bookings = map[*WarmLease]replicaWork{}
@@ -255,6 +264,10 @@ func (l *WarmLease) Release() {
 		s := l.session
 		s.residency.recordModelActivity(l.model, time.Now())
 		delete(s.warm.bookings, l)
+		delete(s.warm.started[l.Lane], l)
+		if len(s.warm.started[l.Lane]) == 0 {
+			delete(s.warm.started, l.Lane)
+		}
 		if s.bookedModels[l.model] <= 1 {
 			delete(s.bookedModels, l.model)
 		} else {

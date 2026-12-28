@@ -18,6 +18,15 @@ from .paper_replay import PATTERNS, SEEDS, schedules, validate_controls
 from .paper_simulation import warmup
 
 POLICIES = ("simple", "demand")
+_OPTIONAL_FORECASTS = (
+    "estimate_s",
+    "shadow_s",
+    "first_s",
+    "served_s",
+    "served_shadow_s",
+    "served_first_s",
+    "predicted_queue_s",
+)
 
 
 def _digest(obj):
@@ -53,7 +62,7 @@ def _inputs(root, workload, start, historical=None, seeds=SEEDS):
     validate_controls(root, profile)
     models = {model: {**values, "context": PAPER_CONTEXT[model]} for model, values in profile["models"].items()}
     for seed in seeds:
-        inputs = schedules(profile, seed, False)
+        inputs = schedules(profile, seed, workload == "long")
         folder = root / f"seed{_placement_seed(seed)}"
         for policy in POLICIES:
             if historical is not None:
@@ -85,11 +94,9 @@ def _validate_results(expected, results):
                 raise ValueError("Arrival time mismatch")
             if type(row["ok"]) is not bool or type(row["rerouted"]) is not bool or not isinstance(row["tier"], str):
                 raise ValueError("Invalid replay status")
-            for key in ("estimate_s", "shadow_s", "predicted_queue_s", "ttft_s", "ttlt_s", "queue_s", "depth"):
+            for key in (*_OPTIONAL_FORECASTS, "ttft_s", "ttlt_s", "queue_s", "depth"):
                 value = row.get(key)
-                if value is None and (
-                    key in ("estimate_s", "shadow_s", "predicted_queue_s") or (key == "ttft_s" and not row["ok"])
-                ):
+                if value is None and (key in _OPTIONAL_FORECASTS or (key == "ttft_s" and not row["ok"])):
                     continue
                 if type(value) not in (int, float) or not 0 <= value < math.inf:
                     raise ValueError(f"Invalid {key}")
@@ -131,6 +138,7 @@ def _errors(rows):
         "depth_p95": _percentile(sorted(row["depth"] for row in rows), 0.95),
         **_forecast(rows, "estimate_s"),
         **_forecast(rows, "shadow_s", prefix="shadow_"),
+        **_forecast(rows, "first_s", prefix="first_"),
         **_forecast(rows, "predicted_queue_s", "queue_s", prefix="queue_"),
     }
 
@@ -206,7 +214,8 @@ def write_report(folder: Path, workload, start, inputs):
             "errors": "Estimate minus observed first-token time in seconds, including later interrupted streams.",
             "estimated_pct": "Estimates per 100 submissions.",
             "coverage_pct": "Paired observations per 100 measured first tokens.",
-            "shadow": "Optional alternate forecast on the same routing decisions.",
+            "shadow": "Baseline forecast on the same routing decisions.",
+            "first": "Optional forecast from the first correction on the same routing decisions.",
             "queue": "Predicted queue minus actual queue time for requests with an estimate.",
             "timeouts": "Requests ending at the 3600-second deadline, including unscored requests.",
             "ttft_gt_10s_pct": "Completed requests above 10 seconds per 100 completions.",
@@ -225,7 +234,7 @@ def _parse_args(argv=None):
     parser.add_argument("--package", type=Path, required=True, help="Extracted v3 replication package")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--serial-prefill", action="store_true", help="Serialize prompt processing on each lane")
-    parser.add_argument("--workload", choices=("control", "observed"), default="control")
+    parser.add_argument("--workload", choices=("control", "observed", "long"), default="control")
     parser.add_argument("--start", choices=(*POLICIES, "observed"), default="simple")
     parser.add_argument(
         "--seed",
@@ -242,9 +251,9 @@ def _parse_args(argv=None):
     if len(set(args.seed)) != len(args.seed):
         parser.error("Provide each --seed only once")
     if set(args.seed).difference(SEEDS) and (
-        args.workload != "observed" or args.start == "observed" or args.historical is not None
+        args.workload == "control" or args.start == "observed" or args.historical is not None
     ):
-        parser.error("New seeds require --workload observed and --start simple or demand without --historical")
+        parser.error("New seeds require --workload observed or long and --start simple or demand without --historical")
     return args
 
 

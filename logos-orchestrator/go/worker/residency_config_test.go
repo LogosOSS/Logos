@@ -3,10 +3,29 @@ package worker
 import (
 	"bytes"
 	"log"
+	"os"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestDefaultResidencyUsesDemandAndETTFT(t *testing.T) {
+	for _, key := range []string{"LOGOS_RESIDENCY_POLICY", "LOGOS_SCHEDULER_ETTFT_ENABLED"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := NewRegistry(time.Minute)
+	if simple, ettft := r.AutomaticRouting(); r.planner.mode != "demand" || simple || !ettft {
+		t.Fatalf("default policy %q with flags %v, %v", r.planner.mode, simple, ettft)
+	}
+	t.Setenv("LOGOS_SCHEDULER_ETTFT_ENABLED", "false")
+	r = NewRegistry(time.Minute)
+	if simple, ettft := r.AutomaticRouting(); r.planner.mode != "demand" || simple || ettft {
+		t.Fatalf("disabled ETTFT changed policy or remained active: %q, %v, %v", r.planner.mode, simple, ettft)
+	}
+}
 
 func TestResidencyPolicySnapshot(t *testing.T) {
 	t.Setenv("LOGOS_SCHEDULER_ETTFT_ENABLED", "true")
@@ -15,7 +34,7 @@ func TestResidencyPolicySnapshot(t *testing.T) {
 	log.SetOutput(&messages)
 	defer log.SetOutput(prior)
 	for _, tc := range []struct{ input, want string }{
-		{"", "simple"}, {"  ", "simple"}, {"invalid", "simple"}, {"simple", "simple"}, {" SIMPLE ", "simple"},
+		{"", "demand"}, {"  ", "demand"}, {"invalid", "demand"}, {"simple", "simple"}, {" SIMPLE ", "simple"},
 		{"demand", "demand"}, {" DEMAND ", "demand"}, {"lru", "lru"}, {" LRU ", "lru"},
 	} {
 		messages.Reset()
@@ -26,12 +45,12 @@ func TestResidencyPolicySnapshot(t *testing.T) {
 		if r.planner.mode != tc.want || simple != (tc.want == "simple") || corrected == simple {
 			t.Fatalf("startup policy %q became %q with flags %v, %v", tc.input, r.planner.mode, simple, corrected)
 		}
-		if warned := strings.Contains(messages.String(), "falling back to 'simple'"); warned != (tc.input == "invalid") {
+		if warned := strings.Contains(messages.String(), "falling back to 'demand'"); warned != (tc.input == "invalid") {
 			t.Fatalf("unexpected startup log for %q: %s", tc.input, messages.String())
 		}
 	}
 	if simple, corrected := new(Registry).AutomaticRouting(); !simple || corrected {
-		t.Fatal("unconfigured routing must use simple mode")
+		t.Fatal("a zero-value registry must keep routing without a planner")
 	}
 }
 

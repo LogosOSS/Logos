@@ -57,13 +57,13 @@ func (r *Registry) estimateWithDepth(provider int64, model string, prompt, depth
 	}
 	plan := s.requestPlan(model)
 	var action string
-	var reclaim float64
+	var reclaim, stall float64
 	if plan == nil {
 		proposal := r.reclaim(s, model, time.Now(), true)
 		if proposal == nil {
 			return Readiness{}, false
 		}
-		action, reclaim = proposal.targetCommand, proposal.reclaimSeconds
+		action, reclaim, stall = proposal.targetCommand, proposal.reclaimSeconds, proposal.stallSeconds
 	} else {
 		if !r.benchmarkAllows(s, model, plan.lane, nil) || !hostFits(s.Runtime, plan.hostMB, s.pendingHost(model)) {
 			return Readiness{}, false
@@ -84,6 +84,9 @@ func (r *Registry) estimateWithDepth(provider int64, model string, prompt, depth
 		}
 	}
 	state.Queue = load.wait(depth, r.latency[latencyKey{model, provider, "e2e"}].seconds)
+	// The blocked interval can overlap the work already counted ahead.
+	// A learned combined tier cost still supersedes the whole reclaim term.
+	state.Reclaim = max(state.Reclaim, stall-state.Queue)
 	return r.applyLearned(state, provider, model, prompt), true
 }
 

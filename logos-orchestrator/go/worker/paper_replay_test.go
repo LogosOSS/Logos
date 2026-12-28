@@ -35,6 +35,10 @@ type replayProfile struct {
 }
 
 type replayRequest struct {
+	FirstFix       *float64 `json:"first_s"`
+	Served         *float64 `json:"served_s"`
+	ServedFirst    *float64 `json:"served_first_s"`
+	ServedShadow   *float64 `json:"served_shadow_s"`
 	Index          int      `json:"index"`
 	Model          string   `json:"model"`
 	Prompt         int      `json:"prompt_tokens"`
@@ -68,7 +72,6 @@ type replayInput struct {
 type replayLane struct {
 	replayPlacement
 	*replayEngine
-	recent []float64
 }
 
 type replayNode struct {
@@ -115,17 +118,13 @@ func (n *replayNode) report() {
 				panic("replay VRAM overcommit")
 			}
 		}
-		service := 0.
-		if len(l.recent) > 0 {
-			v := slices.Clone(l.recent)
-			slices.Sort(v)
-			service = v[len(v)/2]
-		}
+		// Worker status exposes the E2E histogram. The registry learns
+		// from completions below. Do not inject a separate lane p50.
 		rows = append(rows, map[string]any{
 			"model": l.Model, "lane_id": id, "gpu_devices": l.Devices, "effective_vram_mb": resident, "runtime_state": state, "sleep_state": sleep, "sleep_mode_enabled": true,
 			"num_parallel": max(1, p.KV/p.Context), "context_length": p.Context, "active_requests": running + waiting,
 			"lane_config":     map[string]any{"model": l.Model, "vllm": true, "gpu_devices": l.Devices},
-			"backend_metrics": map[string]any{"requests_running": running, "queue_waiting": waiting, "e2e_latency_p50_seconds": service, "gpu_cache_usage_percent": 100 * l.usage() / float64(p.KV)},
+			"backend_metrics": map[string]any{"requests_running": running, "queue_waiting": waiting, "gpu_cache_usage_percent": 100 * l.usage() / float64(p.KV)},
 		})
 	}
 	devices := []any{}
@@ -263,10 +262,6 @@ func (n *replayNode) serve(ctx context.Context, lease *WarmLease, req *replayReq
 	case <-j.done:
 		req.OK = !req.Limit
 		elapsed := req.Last - req.Queue
-		l.recent = append(l.recent, elapsed)
-		if len(l.recent) > 32 {
-			l.recent = l.recent[1:]
-		}
 		if req.First == nil {
 			panic("completed without content")
 		}
@@ -284,15 +279,22 @@ func (n *replayNode) serve(ctx context.Context, lease *WarmLease, req *replayReq
 	n.changed()
 }
 
-// Evaluate the previous warm queue formula on the same pre-admission state.
-// The comparison has no say in routing. All non-queue terms are shared.
-func replayForecast(r *Registry, id int64, model string, prompt int) (Readiness, float64, bool) {
+// Both alternatives see the same pre-admission state and never route work.
+// The first fix shares the new warm formula and the baseline reclaim cost.
+func replayForecast(r *Registry, id int64, model string, prompt int) (Readiness, float64, float64, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	depth := r.providerQueueDepth(id, model)
 	e, ok := r.estimateWithDepth(id, model, prompt, depth)
+	if ok && e.Reclaim > 0 {
+		// The stall floor applies after placement and victim selection.
+		// Recompute the same plan to recover its unadjusted cost.
+		plan := r.reclaim(r.sessions[id], model, time.Now(), true)
+		original := e.Seconds - e.Reclaim + plan.reclaimSeconds
+		return e, original, original, true
+	}
 	if !ok || e.Tier != "warm" {
-		return e, e.Seconds, ok
+		return e, e.Seconds, e.Seconds, ok
 	}
 	s := r.sessions[id]
 	var old laneLoad
@@ -307,7 +309,7 @@ func replayForecast(r *Registry, id int64, model string, prompt int) (Readiness,
 		old.service = max(old.service, l.service)
 	}
 	queue := old.wait(depth, r.latency[latencyKey{model, id, "e2e"}].seconds)
-	return e, queue + e.Learned + e.Prefill, true
+	return e, queue + e.Learned + e.Prefill, e.Seconds, true
 }
 
 func replayOne(ctx context.Context, r *Registry, nodes map[int64]*replayNode, providers []int64, req *replayRequest) {
@@ -317,9 +319,11 @@ func replayOne(ctx context.Context, r *Registry, nodes map[int64]*replayNode, pr
 	start := time.Now()
 	estimates := make(map[int64]Readiness)
 	shadows := make(map[int64]float64)
+	firstFix := make(map[int64]float64)
 	for _, id := range providers {
-		if e, prev, ok := replayForecast(r, id, req.Model, req.Prompt); ok {
+		if e, prev, first, ok := replayForecast(r, id, req.Model, req.Prompt); ok {
 			shadows[id] = prev
+			firstFix[id] = first
 			estimates[id] = e
 		}
 	}
@@ -340,11 +344,17 @@ func replayOne(ctx context.Context, r *Registry, nodes map[int64]*replayNode, pr
 	}
 	req.Rerouted = id != lease.Provider
 	if e, ok := estimates[id]; ok {
-		prev := shadows[id]
-		req.Shadow = &prev
+		prev, first := shadows[id], firstFix[id]
+		req.Shadow, req.FirstFix = &prev, &first
 		req.Tier = e.Tier
 		req.Estimate = &e.Seconds
 		req.PredictedQueue = e.Queue
+	}
+	// Retrospective grouping only. All three values were computed before
+	// queueing, even when another worker ended up serving the request.
+	if e, ok := estimates[lease.Provider]; ok {
+		prev, first := shadows[lease.Provider], firstFix[lease.Provider]
+		req.Served, req.ServedFirst, req.ServedShadow = &e.Seconds, &first, &prev
 	}
 	nodes[lease.Provider].serve(ctx, lease, req, start)
 }
@@ -352,6 +362,7 @@ func replayOne(ctx context.Context, r *Registry, nodes map[int64]*replayNode, pr
 func replayRun(t *testing.T, input *replayInput) {
 	ctx, stop := context.WithCancel(t.Context())
 	r := NewRegistry(24 * time.Hour)
+	r.StreamTimeout = 600 * time.Second // Standard Compose budget for a busy drain.
 	r.latency = map[latencyKey]latencyValue{}
 	r.ColdGuards = coldGuardsFunc(func(context.Context, int64, string, string, bool) (bool, error) { return true, nil })
 	simple, ettft := r.AutomaticRouting()

@@ -275,7 +275,8 @@ func TestAutomaticModelRoutingModes(t *testing.T) {
 		weight              float64
 		want                int64
 	}{
-		{"", "true", "cold", 8, 1},
+		{"", "true", "cold", 8, 2},
+		{"simple", "true", "cold", 8, 1},
 		{"simple", "true", "cold", 7.8, 2},
 		{"simple", "false", "warm", 7.8, 1},
 		{"demand", "true", "cold", 8, 2},

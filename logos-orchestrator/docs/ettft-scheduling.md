@@ -52,7 +52,7 @@ This handles:
 ### Expected Wait Decomposition
 
 ```
-E[wait] = state_overhead + queue_wait
+E[wait] = state_overhead + reclaim + queue_wait + decode_step + prompt_tokens × prefill_per_token
 queue_wait = (scheduler_depth + engine_waiting + overflow) × generation_time / effective_parallel
 ```
 
@@ -72,12 +72,27 @@ The estimator maps runtime state + VRAM availability into six tiers:
 |------|-------------|-----------|-------------|
 | **WARM** | 0.0 | Lane loaded/running | Serve immediately |
 | **SLEEPING** | 2.5 | Lane sleeping, KV cache fits in available VRAM | Wake from L1 sleep (weights on GPU, allocate KV cache) |
-| **SLEEPING_RECLAIM** | 10.5 | Lane sleeping, KV cache > available VRAM | Must evict another model's KV cache first, then wake |
+| **SLEEPING_RECLAIM** | 2.5 + reclaim | Lane sleeping, KV cache > available VRAM | Must evict another model's KV cache first, then wake |
 | **COLD** | 45.0 | Lane cold/starting, model fits in available VRAM | Cold load from disk |
-| **COLD_RECLAIM** | 53.0 | Lane cold, model > available VRAM | Must evict another model to free VRAM, then cold load |
+| **COLD_RECLAIM** | 45 + reclaim | Lane cold, model > available VRAM | Must evict another model to free VRAM, then cold load |
 | **UNAVAILABLE** | ∞ | No lanes / all stopped/error | Cannot serve; logosnode models queue as COLD fallback |
 
-VRAM-awareness (the reclaim variants) is critical: without it, the estimator would assign the same cost to a cold model that fits in free VRAM (45s) and one that requires evicting an active model first (53s). The 8s reclaim overhead accounts for the sleep/stop + VRAM deallocation cycle.
+The table gives fallback costs. A learned load or wake time replaces its fallback.
+Reclaim includes 3 seconds per necessary eviction plus time to drain the remaining batches.
+A learned total for the combined tier supersedes both load and reclaim.
+
+When a target already has waiting requests, a long-running lease on a lane required for placement
+can delay the entire queue. For each such lane, use the age of its oldest outstanding lease if it
+exceeds the reported median service time. Limit this estimate to the remaining time to decode
+a full context at the observed time per output token. The true response length is unknown.
+If there is no usable context or decode rate, retain the batch estimate.
+
+These intervals overlap across lanes and can overlap the predicted backlog.
+Take the largest of the lane estimates, cap it at the age of the oldest eligible target waiter,
+and raise the sum of queue and reclaim to at least that value. A 40 s lease, a 25 s waiter
+and 4 s of backlog give a 21 s reclaim estimate if the context allows it and the batch estimate
+is lower. This calculation only affects the forecast. It cannot authorize an eviction or extend
+the drain timeout.
 
 ## 5. Multi-Provider Expansion
 

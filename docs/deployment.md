@@ -75,16 +75,23 @@ the store is unavailable. Live notifications between replicas can pause. The per
 
 ## Residency policy
 
-`LOGOS_RESIDENCY_POLICY` selects the orchestrator policy. The default is `simple`.
-Missing, empty, and invalid values select `simple`. Invalid values produce a warning.
+`LOGOS_RESIDENCY_POLICY` selects the orchestrator policy. The default is `demand`.
+If the value is absent, empty, or invalid, then the orchestrator uses `demand`.
+It writes a warning for an invalid value.
+To keep Simple after an upgrade, set `LOGOS_RESIDENCY_POLICY=simple` before you recreate the orchestrator.
+
+Demand and LRU use the estimated time to first token (ETTFT) for routing by default.
+For automatic model selection, a shorter delay can give an authorized cloud model priority over a local model.
+Set `LOGOS_SCHEDULER_ETTFT_ENABLED=false` to disable this estimate for routing.
+This setting does not change the residency policy.
 
 | Value | Routing and residency |
 |---|---|
-| `simple` | Shares requests across ready replicas by relative load and fair turns. Activates residency for the oldest waiting request and releases idle lanes by LRU. |
-| `demand` | ETTFT routing; demand-based residency, victim selection, and competitive activation gates; automatic drains of busy lanes. |
-| `lru` | ETTFT routing and demand-based residency; LRU victims; no competitive activation gates; automatic drains of busy lanes. |
+| `demand` | Compares demand for the requested model with demand for the resident models before it releases lanes. It can drain busy lanes. |
+| `lru` | Uses demand to select models to load. It releases the least recently used lanes first and can drain busy lanes. |
+| `simple` | Shares requests across ready replicas by relative load and fair turns. It activates lanes for the oldest requests first. |
 
-Simple prefers sleep to stop. It does not displace busy lanes.
+Simple releases idle lanes in LRU order. It prefers sleep to stop. It does not displace busy lanes.
 FIFO applies to residency activations. Existing request priorities within each model still apply.
 All policies retain GPU and host-RAM limits, locks, checks for active requests, minimum hold times, and failure cooldowns.
 
@@ -105,32 +112,27 @@ If these increases occur frequently, keep an additional lane ready.
 
 Set `LOGOS_REPLICATE_ON_FREE_VRAM=false` to disable this action.
 For Demand and LRU, this setting disables speculative replica loads.
-The production and local development Compose files pass both variables to the orchestrator.
+The production and local development Compose files pass these settings to the orchestrator.
 Check host environment variables and additional Compose files for overrides before a policy change.
 The benchmark topology retains its explicit `E2E_RESIDENCY_POLICY` default of `demand`.
 The simulation workflow selects each policy explicitly.
 
-The orchestrator reads the policy at startup. It does not reload the policy during operation.
-To return to Demand with production Compose:
+The orchestrator reads the policy at startup. A restart of the same container does not change its environment.
+Use these steps to select Simple with Compose.
 
-1. Set `LOGOS_RESIDENCY_POLICY=demand` in the core host's `.env` file.
+1. Set `LOGOS_RESIDENCY_POLICY=simple` in the `.env` file.
 2. Remove or update any conflicting shell environment or Compose override.
 3. Recreate the orchestrator with the command below.
-4. Check the startup log for `residency_policy=demand` and complete a test inference request.
+4. Check that the internal `/logosdb/scheduler_state` response shows `simple` for `residency_policy`.
+5. Send a test inference request.
 
 ```bash
 docker compose --env-file .env -f docker-compose.yaml up -d --no-deps --force-recreate logos-orchestrator
-docker compose -f docker-compose.yaml logs --since=5m logos-orchestrator
 ```
 
-Use `lru` or `simple` instead of `demand` to select another policy.
-For local development, use `-f docker-compose.dev.yaml` in both commands.
-A plain `docker compose restart` does not apply changes to the container environment.
-When the planner is enabled, its startup log reports the selected policy.
-The internal `/logosdb/scheduler_state` response also reports `residency_policy`.
-
-The inspected benchmark favored Simple. This result does not establish that Simple performs best for all production workloads.
-The deployed production policy requires a separate check on the target host.
+For local development, use `-f docker-compose.dev.yaml`.
+To restore the default, remove the policy override and recreate the orchestrator.
+To select LRU, use `LOGOS_RESIDENCY_POLICY=lru`.
 
 ## Container privileges
 

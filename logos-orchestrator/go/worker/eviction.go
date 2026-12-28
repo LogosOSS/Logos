@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -122,7 +123,7 @@ func (s *session) neededSteps(steps []reclaimStep, plan *coldProposal, p *placem
 // falls below the floor. Otherwise it must beat the sum of their scores.
 func (r *Registry) selectReclaim(s *session, steps []reclaimStep, plan *coldProposal, p *placement, now time.Time, estimate bool) *residencyAction {
 	if estimate {
-		return s.estimatedReclaim(steps, plan, p)
+		return r.estimatedReclaim(s, steps, plan, p, now)
 	}
 	if !r.planner.competitiveEviction() {
 		return s.residency.firstReclaim(steps, plan)
@@ -155,13 +156,21 @@ func (r *Registry) selectReclaim(s *session, steps []reclaimStep, plan *coldProp
 
 // The controller releases lanes sequentially. Every required step
 // contributes its own drain time and unload overhead.
-func (s *session) estimatedReclaim(steps []reclaimStep, plan *coldProposal, p *placement) *residencyAction {
+func (r *Registry) estimatedReclaim(s *session, steps []reclaimStep, plan *coldProposal, p *placement, now time.Time) *residencyAction {
 	steps = s.neededSteps(s.residency.placementSteps(steps, plan), plan, p)
 	if len(steps) == 0 {
 		return nil
 	}
 	next := steps[0].action
 	next.reclaimSeconds = estimateReclaimCost(steps)
+	if _, first := r.waitingOn(s.Provider, plan.model); !first.IsZero() {
+		// Busy victims can be decoding concurrently. The oldest target waiter
+		// provides evidence of a stall, not an additional batch of work.
+		for _, step := range steps {
+			next.stallSeconds = max(next.stallSeconds, r.drainStall(s, step.action, now))
+		}
+		next.stallSeconds = min(next.stallSeconds, max(0, now.Sub(first).Seconds()))
+	}
 	return &next
 }
 
@@ -173,4 +182,31 @@ func estimateReclaimCost(steps []reclaimStep) float64 {
 		total += step.action.reclaimSeconds
 	}
 	return max(idleReclaimSeconds, total)
+}
+
+// A long-running lease can survive many median service intervals. Use its
+// age as a conservative residual estimate, limited by a full context at the
+// observed decode rate. The window is a proxy, not a known output length.
+func (r *Registry) drainStall(s *session, victim residencyAction, now time.Time) float64 {
+	var oldest time.Time
+	for lease, start := range s.warm.started[victim.lane] {
+		if lease.model == victim.model && (oldest.IsZero() || start.Before(oldest)) {
+			oldest = start
+		}
+	}
+	if oldest.IsZero() {
+		return 0
+	}
+	elapsed := now.Sub(oldest).Seconds()
+	// The stored ttft intercept comes from the time-per-output-token histogram.
+	step := r.latency[latencyKey{victim.model, s.Provider, "ttft"}].seconds
+	for _, l := range s.warm.lanes {
+		if l.id == victim.lane && l.model == victim.model && elapsed > l.service && step > 0 && l.window > 0 {
+			horizon := float64(l.window) * step
+			if !math.IsInf(horizon, 0) {
+				return max(0, min(elapsed, horizon-elapsed))
+			}
+		}
+	}
+	return 0
 }

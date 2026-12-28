@@ -5,7 +5,9 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
+from unittest.mock import patch
 
+from benchmarks.residency_simulation import current_replay
 from benchmarks.residency_simulation.compare_replay import compare
 from benchmarks.residency_simulation.current_replay import (
     PATTERNS,
@@ -50,11 +52,29 @@ class CurrentReplayTest(unittest.TestCase):
         for extra in (
             ["--workload", "control"],
             ["--workload", "observed", "--historical", "historical.json"],
+            ["--workload", "long", "--start", "observed"],
             ["--workload", "observed", "--start", "observed"],
             ["--workload", "observed", "--seed", "45"],
         ):
             with self.subTest(extra=extra), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 _parse_args([*base, *extra, *flags])
+
+    def test_long_workload_applies_the_same_stress_schedule_to_both_policies(self):
+        args = _parse_args(
+            ["--package", "example", "--out", "reports", "--prepare", "--workload", "long", "--seed", "45"]
+        )
+        profile = {"models": {}}
+        inputs = {name: [_job(i)] for i, name in enumerate(PATTERNS)}
+        with (
+            patch.object(current_replay, "calibrate", return_value=profile),
+            patch.object(current_replay, "validate_controls"),
+            patch.object(current_replay, "_initial", return_value=[]),
+            patch.object(current_replay, "schedules", return_value=inputs) as schedules,
+        ):
+            simple, demand = current_replay._inputs(args.package, args.workload, args.start, seeds=args.seed)
+        schedules.assert_called_once_with(profile, 45, True)
+        self.assertEqual(simple["patterns"], demand["patterns"])
+        self.assertEqual(simple["patterns"], list(inputs.values()))
 
     def test_signed_and_absolute_errors_keep_real_zeros_and_observed_interruptions(self):
         rows = [
@@ -87,7 +107,16 @@ class CurrentReplayTest(unittest.TestCase):
 
     def test_changed_jobs_and_nonfinite_observations_cannot_enter_the_report(self):
         expected = [[_job(0), _job(1)] for _ in PATTERNS]
-        for change in ({"index": 1}, {"model": "other"}, {"arrival_s": 1}, {"shadow_s": float("inf")}):
+        for change in (
+            {"index": 1},
+            {"model": "other"},
+            {"arrival_s": 1},
+            {"shadow_s": float("inf")},
+            {"first_s": -1},
+            {"served_s": True},
+            {"served_first_s": float("nan")},
+            {"served_shadow_s": -1},
+        ):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 _validate_results(expected, [[{**_job(0), **change}, _job(1)], *expected[1:]])
         with self.assertRaisesRegex(ValueError, "Missing"):
@@ -147,6 +176,7 @@ class CurrentReplayTest(unittest.TestCase):
             report = compare([base], [candidate])
             self.assertEqual(report["same_demand_routes"]["all"]["shadow_paired"], 4)
             self.assertEqual(report["same_demand_routes"]["all"]["shadow_mae_s"], 0)
+            self.assertNotIn("served_provider", report["same_demand_routes"])
             with self.assertRaisesRegex(ValueError, "Shadow formula"):
                 compare([candidate], [base])
             fixture(candidate, [["other"]])
@@ -155,3 +185,65 @@ class CurrentReplayTest(unittest.TestCase):
             (candidate / "42-demand.out.json").write_text("[]")
             with self.assertRaisesRegex(ValueError, "Stale summary"):
                 compare([base], [candidate])
+
+    def test_three_builds_compare_forecasts_on_candidate_routes_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            base, first, candidate = [Path(d) / name for name in ("base", "first", "candidate")]
+
+            def fixture(folder, forecast, *, initial=None, **changes):
+                folder.mkdir(exist_ok=True)
+                arms = []
+                for policy in ("demand", "simple"):
+                    jobs = [_job(0), _job(1, tier="sleeping_reclaim", ttft_s=12, ttlt_s=14, rerouted=True)]
+                    data = dict(seed=42, policy=policy, models={}, initial=initial, patterns=[jobs] * len(PATTERNS))
+                    (folder / f"42-{policy}.in.json").write_text(json.dumps(data))
+                    output = [{**job, "estimate_s": forecast, "shadow_s": 0} for job in jobs]
+                    if folder == candidate:
+                        for row in output:
+                            row["first_s"] = 4
+                        output[1].update(served_s=11, served_first_s=10, served_shadow_s=0)
+                    output[1].update(changes)
+                    (folder / f"42-{policy}.out.json").write_text(json.dumps([output] * len(PATTERNS)))
+                    arms.append(data)
+                write_report(folder, "control", "simple", arms)
+
+            fixture(base, 0)
+            fixture(first, 3)
+            fixture(candidate, 5)
+            # An older first-correction summary has only routing and shadow errors.
+            path = first / "current.json"
+            legacy = json.loads(path.read_text())
+            for row in legacy["metrics"]:
+                for key in list(row):
+                    if key.startswith("first_") and key != "first_tokens":
+                        row.pop(key)
+            path.write_text(json.dumps(legacy))
+            report = compare([base], [candidate], first=[first])
+            self.assertEqual(report["scheduling"]["first-demand"]["medians"]["bias_s"], -4)
+            routes = report["same_demand_routes"]
+            self.assertEqual(routes["all"]["first_paired"], 8)
+            self.assertEqual(routes["warm"]["first_bias_s"], 2)
+            self.assertEqual(routes["gt10"]["first_bias_s"], -8)
+            self.assertEqual(routes["reclaim"]["first_bias_s"], -8)
+            self.assertEqual(routes["same_provider"]["first_paired"], 4)
+            served = routes["served_provider"]
+            self.assertEqual(served["coverage_pct"], 50)
+            self.assertEqual(served["first_paired"], 4)
+            self.assertEqual(served["bias_s"], -1)
+            self.assertEqual(served["first_bias_s"], -2)
+            self.assertEqual(served["shadow_bias_s"], -12)
+            self.assertEqual(served["queue_paired"], 0)
+
+            with self.assertRaisesRegex(ValueError, "paired repetitions"):
+                compare([base], [candidate], first=[first, first])
+            fixture(first, 3, initial=["changed"])
+            with self.assertRaisesRegex(ValueError, "Input mismatch"):
+                compare([base], [candidate], first=[first])
+            fixture(first, 3, first_s=2)
+            with self.assertRaisesRegex(ValueError, "First formula"):
+                compare([base], [candidate], first=[first])
+            fixture(first, 3, first_s=3)
+            for key in ("first_s", "served_shadow_s", "served_first_s", "served_s"):
+                fixture(candidate, 5, **{key: None})
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "Different forecast coverage"):
+                    compare([base], [candidate], first=[first])

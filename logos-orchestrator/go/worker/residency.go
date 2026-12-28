@@ -31,11 +31,11 @@ func newResidencyPolicy() residencyPolicy {
 	mode := strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_RESIDENCY_POLICY")))
 	switch mode {
 	case "simple", "demand", "lru":
-	case "":
-		mode = "simple"
 	default:
-		log.Print("Invalid LOGOS_RESIDENCY_POLICY, falling back to 'simple'")
-		mode = "simple"
+		if mode != "" {
+			log.Print("Invalid LOGOS_RESIDENCY_POLICY, falling back to 'demand'")
+		}
+		mode = "demand"
 	}
 	enabled, set := os.LookupEnv("LOGOS_SCHEDULER_ETTFT_ENABLED")
 	return residencyPolicy{
@@ -66,7 +66,7 @@ type laneAge struct {
 }
 type residencyAction struct {
 	// Populated only by the read-only simulation of a complete reclaim plan.
-	reclaimSeconds               float64
+	reclaimSeconds, stallSeconds float64
 	model, lane, target, command string
 	targetLane, targetCommand    string
 	level                        int
