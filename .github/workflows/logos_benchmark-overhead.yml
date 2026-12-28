@@ -99,44 +99,46 @@ jobs:
           # Same uv release as the images (ghcr.io/astral-sh/uv:0.13.9).
           version: "0.13.9"
 
-      - name: Restore HF model cache
-        # A cache miss is fine — the Prime step below downloads while the
-        # network is still healthy; the benchmark run itself is offline.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ github.workspace }}/.hf-cache
-          key: hf-all-MiniLM-L6-v2-v1-${{ runner.os }}
-          restore-keys: |
-            hf-all-MiniLM-L6-v2-
-            hf-
-
-      - name: Install Dependencies
+      - name: Install the benchmark harness
         run: |
-          # Match the orchestrator image instead of resolving newer libraries
-          # whose defaults can change the database driver or request path.
-          uv sync --locked
-          source .venv/bin/activate
-          # The worker under test runs in its own venv (the director launches
-          # .venv-worker/bin/python for it) so the worker's pinned
-          # dependencies cannot replace the orchestrator's locked versions.
-          uv venv .venv-worker
-          uv pip install --python .venv-worker/bin/python --no-deps --require-hashes \
-            -r ../logos-workernode/requirements-standalone.lock
-          uv pip check --python .venv-worker/bin/python
-        working-directory: logos-orchestrator
+          uv venv --python 3.13 logos-orchestrator/.venv
+          uv pip install --python logos-orchestrator/.venv/bin/python --no-deps --require-hashes -r e2e/requirements.lock
+          uv pip check --python logos-orchestrator/.venv/bin/python
 
-      - name: Prime HF model cache
+      - name: Verify stream timing and CSV playback
         run: |
-          source .venv/bin/activate
-          python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2', revision='1110a243fdf4706b3f48f1d95db1a4f5529b4d41')"
-        working-directory: logos-orchestrator
+          logos-orchestrator/.venv/bin/python -m pytest -q \
+            benchmarks/per_request_overhead/test_sse_ttft.py \
+            benchmarks/tests/test_sse_error_from_chunk.py \
+            benchmarks/tests/test_benchmark_csv.py
+
+      - name: Build the release worker and simulated GPU environment
+        run: |
+          docker build --target control-build -f logos-workernode/Dockerfile -t logos-overhead-release logos-workernode
+          id=$(docker create logos-overhead-release)
+          docker cp "$id:/worker" "$RUNNER_TEMP/logos-overhead-worker"
+          docker rm "$id"
+          docker build -f e2e/harness/nodesim/Dockerfile -t logos-overhead-hardware .
+
+      - name: Build the native release orchestrator and extract its FP32 encoder
+        run: |
+          docker build --target native -f logos-orchestrator/Dockerfile -t logos-overhead-orchestrator .
+          id=$(docker create logos-overhead-orchestrator)
+          docker cp "$id:/usr/local/bin/logos-orchestrator" "$RUNNER_TEMP/logos-overhead-orchestrator"
+          docker cp "$id:/opt/encoder" "$RUNNER_TEMP/encoder"
+          docker rm "$id"
 
       - name: Run benchmark
         # Offline: the model is in the local cache (restored or primed), so a
         # flaky HF Hub connection cannot turn a startup into a failure.
-        # Streaming TTFT + a slow /is_sleeping probe with TTL=0 makes a
-        # reintroduced acquire-time sleep wait fail the gate (issue #165).
+        # Delay /is_sleeping to detect admission waiting for a status probe.
+        # Only the Python worker uses the status TTL.
         env:
+          LOGOS_DOCS_ENABLED: "true"
+          LOGOS_BENCH_ORCHESTRATOR_BIN: ${{ runner.temp }}/logos-overhead-orchestrator
+          LOGOS_ENCODER_DIR: ${{ runner.temp }}/encoder
+          LOGOS_BENCH_WORKER_BIN: ${{ runner.temp }}/logos-overhead-worker
+          LOGOS_BENCH_WORKER_IMAGE: logos-overhead-hardware
           HF_HUB_OFFLINE: "1"
           LOGOS_BENCH_STREAM: "1"
           LOGOS_BENCH_IS_SLEEPING_DELAY_MS: "500"

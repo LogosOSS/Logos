@@ -30,7 +30,7 @@ RUN --mount=type=cache,target=/root/.m2 /opt/maven-central/mvn.sh -B -q package 
 # Extract dependencies at build time so the JVM loads them directly from disk.
 RUN java -Djarmode=tools -jar target/*.war extract --destination /build/extracted --application-filename app.jar
 
-FROM eclipse-temurin:25-jre-noble@sha256:22979b66470fe2b26bfe2716793388ddcc131cc6965772f1d0383c8154138fdd
+FROM eclipse-temurin:25-jre-noble@sha256:e1f573688f5faf6da5726c0edc3a52bfd8b160f512532ba3aa5a37a79d5c9ffb
 RUN rm -rf /opt/java/openjdk
 COPY --from=java-runtime /opt/java/openjdk /opt/java/openjdk
 ENV JAVA_VERSION=jdk-25.0.5.1+2

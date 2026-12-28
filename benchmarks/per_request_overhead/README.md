@@ -1,50 +1,35 @@
 # Per-Request Forwarding Overhead Benchmark
 
-Measures the overhead Logos adds to a request that is forwarded from the
-orchestrator to a local workernode and back — scenario: **logosnode provider,
-warm lane (model already loaded), no other running requests**. Default CI mode
-is **streaming** `POST /v1/chat/completions` measuring **time to first content
-chunk** (TTFT), with an artificial `/is_sleeping` delay and
-`LOGOS_LANE_STATUS_TTL_S=0` so a regression that awaits the sleep probe on
-acquire fails the gate (issue #165). Headline metrics: p50 and p95 of via-Logos
-latency minus the matching direct-lane percentile; goals are **< 10 ms p50**
-and **< 30 ms p95**. Cloud providers
-share the identical path up to the relay target, so the measured orchestrator
-phases transfer; only the last network hop differs.
+CI measures the time to the first content chunk on a streaming
+`POST /v1/chat/completions` request to a warm local lane with no other
+requests running. At each percentile it subtracts the direct lane latency
+from the latency through the Logos orchestrator and worker. The targets
+are **< 10 ms p50** and **< 30 ms p95**. Explicit cloud requests bypass the
+orchestrator and fall outside this measurement.
 
-## What is measured (and what is not)
+The mock lane delays `/is_sleeping` so that waiting for this probe during
+admission would be visible in the timings. The Go worker admits requests
+using its current lifecycle state while status probes run independently.
+CI passes `LOGOS_LANE_STATUS_TTL_S=0` for compatibility with the Python
+worker. This setting has no effect on Go admission.
 
-- **Measured:** every orchestrator phase (auth, setup, pipeline, context
-  resolution, RPC round trip, response/DB block) via the env-gated perf trace
-  (`LOGOS_PERF_TRACE=1`), plus worker phases (`LOGOS_WORKER_PERF_TRACE=1`,
-  returned inside the `command_result` `perf` block). End-to-end latency from
-  the client's point of view for both the Logos path and the direct baseline.
-- **Under-estimated (no GPU host in CI):** the worker's `nvidia-smi` VRAM
-  query and `/proc` host-RAM walk degrade to cheap no-ops because the fake
-  lane reports `pid=None`. The optimizations (status TTL cache, no
-  per-request status dirty-marking) remove most of that path from the hot
-  path anyway, so the CI number stays meaningful; the phase table shows the
-  remaining worker status-build cost (3 HTTP probes against the mock lane).
-- **Sleep-probe regression:** `LOGOS_BENCH_IS_SLEEPING_DELAY_MS` (CI: 500) makes
-  `/is_sleeping` slow; with TTL 0 every acquire rebuilds status. Overhead must
-  stay well below that delay — proving acquire does not await the probe.
-- **Not measured:** vLLM generation time (the mock lane answers instantly with
-  a fixed ~1.5 KB body), TLS, multi-tenant concurrency, cold lanes.
+## Workload
 
-## Components
+CI runs the production Go worker executable against the Go orchestrator, PostgreSQL and a deterministic vLLM-compatible HTTP process. The worker starts its own lane and registers over the production WebSocket. The nodesim environment supplies NVIDIA telemetry and CUDA compiler shims. The model process returns a fixed response of roughly 1.5 KB. The client's first-content time includes authentication, scheduler and database work, the relay and stream delivery. The report also includes the phases exposed by the orchestrator's performance trace.
+
+The director times a direct `/is_sleeping` call before the measured blocks to verify the configured 500 ms delay actually reaches the model process. It resets the probe counter, interleaves routed and direct requests and reports how often the worker queried sleep state. A worker may admit a warm request from its current runtime state while probes run independently. The simulated workload covers one warm lane and one client. GPU execution, TLS, cold starts and multi-tenant load require separate measurements.
 
 | File | Role |
 |---|---|
-| `run_benchmark.py` | Director: starts mock lane + worker + orchestrator as subprocesses, runs warmup + interleaved measurement blocks, fetches perf traces, writes the report |
-| `mock_lane.py` | FastAPI app imitating the vLLM endpoints the worker probes/relays to (`/v1/models`, `/metrics`, `/is_sleeping`, `/health`, `/v1/chat/completions`) |
-| `worker_under_test.py` | Real `LaneManager` + real `LogosBridgeClient` (production auth + WebSocket), one warm `FakeLaneHandle` injected into `manager._handles` |
-| `fake_lane_handle.py` | `ProcessHandle` reporting a RUNNING process with `pid=None`; the status probes are real HTTP calls against the mock lane |
-| `seed.sql` | Benchmark data (developer + admin key, team with **NULL** rate limits, logosnode provider, model, token types) — idempotent |
-| `stats.py` / `report.py` | Percentile statistics, JSON + Markdown report with p50/p95 goals |
+| `run_benchmark.py` | Starts and supervises the processes, times both paths and fetches traces |
+| `native_worker.py` | Seeds simulated GPU state, writes one static lane and executes the release binary |
+| `mock_vllm.py`, `mock_lane.py` | Provide the vLLM command and its deterministic HTTP/SSE responses |
+| `seed.sql` | Populates the benchmark's models, providers, users, permissions and token types |
+| `stats.py`, `report.py` | Calculate percentiles and write the JSON and Markdown reports |
 
 ## Running locally
 
-Prerequisites: Docker (postgres:17), `uv`, Python 3.13.
+Use a Linux Docker host with host networking, `uv` and Python 3.13. Run the following commands at the repository root.
 
 ```bash
 # 1. Database (throwaway container on port 5433 — the dev stack owns 5432)
@@ -53,7 +38,7 @@ docker run -d --name logos-bench-db -e POSTGRES_PASSWORD=root \
 
 # 2. Schema (Liquibase CLI bundles its own JRE; --search-path is a global option)
 docker run --rm --add-host=host.docker.internal:host-gateway \
-  -v "$PWD/logos/logos-webservice/src/main/resources:/resources" \
+  -v "$PWD/logos-webservice/src/main/resources:/resources" \
   liquibase/liquibase:4.28.0 --search-path=/resources migrate \
   --changelog-file=liquibase/changelog/master.xml \
   --url="jdbc:postgresql://host.docker.internal:5433/logosdb" \
@@ -63,19 +48,31 @@ docker run --rm --add-host=host.docker.internal:host-gateway \
 docker exec -i logos-bench-db psql -U postgres -d logosdb \
   < benchmarks/per_request_overhead/seed.sql
 
-# 4. Venvs (once)
-cd logos-orchestrator
-uv sync --locked
-# The worker under test runs in its own venv (the director launches
-# .venv-worker/bin/python for it) so the worker's pinned dependencies
-# cannot replace the orchestrator's locked versions.
-uv venv .venv-worker
-uv pip install -q --python .venv-worker/bin/python --no-deps --require-hashes \
-  -r ../logos-workernode/requirements-standalone.lock
+# 4. Build the production executable and the GPU simulator.
+docker build --target control-build -f logos-workernode/Dockerfile -t logos-overhead-release logos-workernode
+container=$(docker create logos-overhead-release)
+docker cp "$container:/worker" /tmp/logos-overhead-worker
+docker rm "$container"
+docker build -f e2e/harness/nodesim/Dockerfile -t logos-overhead-hardware .
 
-# 5. Run (ports 8090/11436/50051/5433 must be free — the dev stack may hold some)
+# 5. Extract the release orchestrator and its encoder.
+docker build --target native -f logos-orchestrator/Dockerfile -t logos-overhead-orchestrator .
+container=$(docker create logos-overhead-orchestrator)
+scratch=$(mktemp -d)
+docker cp "$container:/usr/local/bin/logos-orchestrator" "$scratch/controller"
+docker cp "$container:/opt/encoder" "$scratch/encoder"
+docker rm "$container"
+export LOGOS_BENCH_ORCHESTRATOR_BIN="$scratch/controller" LOGOS_ENCODER_DIR="$scratch/encoder"
+cd logos-orchestrator
+uv venv --python 3.13 .venv
+uv pip install --python .venv/bin/python --no-deps --require-hashes -r ../e2e/requirements.lock
+export LOGOS_BENCH_WORKER_BIN=/tmp/logos-overhead-worker LOGOS_BENCH_WORKER_IMAGE=logos-overhead-hardware
+export HF_HUB_OFFLINE=1 LOGOS_BENCH_STREAM=1 LOGOS_LANE_STATUS_TTL_S=0 LOGOS_BENCH_IS_SLEEPING_DELAY_MS=500
 .venv/bin/python ../benchmarks/per_request_overhead/run_benchmark.py
+.venv/bin/python ../benchmarks/per_request_overhead/pr_comment.py --check
 ```
+
+The Python comparison is reproducible from the historical tree at `5316071d4`. Use the instructions and locks from that revision for the reference run.
 
 Reports land in `benchmarks/per_request_overhead/reports/` (`result.json`
 + `report.md` + per-process logs under `reports/run/`).
@@ -93,6 +90,10 @@ every PR (incl. leaving draft) touching `logos/**`, against a
 postgres:17 service + Liquibase migration. The job **fails** when p50 exceeds
 25 ms or p95 exceeds 150 ms. Results between the 10 ms / 30 ms goals and those
 CI thresholds are warnings in the idempotent comment.
+
+## Worker comparison
+
+Three alternating Linux pairs used the same Python orchestrator, PostgreSQL fixture and delayed HTTP engine. Each arm ran 400 verified streaming calls and 200 interleaved direct calls after 50 warm-ups. Median forwarding overhead for the historical Python worker was 8.06 ms at p50 and 15.20 ms at p95. The production Go worker measured 9.00 ms at p50 and 13.61 ms at p95. The median rose by 0.94 ms, and the p95 fell by 1.59 ms. All six local rounds passed the existing 15/150 ms blocking limits. The third pair ran in isolation after PostgreSQL recovery interrupted its initial attempt. Other Docker workloads shared the host during part of the first two pairs. [Per-round results](worker_comparison.json)
 
 ## Notes
 

@@ -23,6 +23,10 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"logos.local/gateway/answerreuse"
+	"logos.local/gateway/credentials"
+	"logos.local/gateway/effort"
 )
 
 const limit = 51 << 20
@@ -44,6 +48,7 @@ type Gateway struct {
 	cloudRequests, localRequests     atomic.Uint64
 	occupancy                        relayOccupancy
 	cloudHealth                      cloudHealth
+	effortScales                     effort.Cache[effortTarget]
 	cors                             originPolicy
 }
 
@@ -52,7 +57,7 @@ type gatewayKey struct {
 	environment            *string
 	level, reasoningEffort string
 	input                  []byte
-	cacheMiss              *cacheMatch
+	cacheMiss              *answerreuse.Match
 	budget                 budgetReservation
 }
 
@@ -224,10 +229,10 @@ func orchestratorProxy(target string) (*httputil.ReverseProxy, error) {
 		if pin, ok := r.In.Context().Value(localDeploymentKey{}).(string); ok {
 			r.Out.Header.Set(localDeploymentHeader, pin)
 		}
-		r.Out.Header.Del(batchPriorityHeader)
+		r.Out.Header.Del(credentials.BatchPriorityHeader)
 		if id, ok := r.In.Context().Value(batchPriorityKey{}).(int); ok {
-			if secret := os.Getenv("LOGOS_INTERNAL_SECRET"); secret != "" {
-				r.Out.Header.Set(batchPriorityHeader, batchPrioritySignature(secret, id))
+			if tag := credentials.BatchPriorityTag(id, os.Getenv("LOGOS_INTERNAL_SECRET")); tag != "" {
+				r.Out.Header.Set(credentials.BatchPriorityHeader, tag)
 			}
 		}
 	}, ModifyResponse: func(res *http.Response) error {
@@ -410,10 +415,24 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(w, "Gateway database unavailable", 503)
 		return
 	}
-	bodyLimit := int64(limit)
-	if r.Method == http.MethodPost && batchPath(path) == "files" {
-		bodyLimit = int64(batchSetting("LOGOS_MAX_BATCH_REQUEST_BYTES", limit))
+	k.level = effectiveLogLevel(r.Header, k.level)
+	if g.serveBatch(w, r, k, policy, arrived) {
+		return
 	}
+	body, ok := readGatewayBody(w, r, limit)
+	if !ok {
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.ContentLength = int64(len(body))
+	r.TransferEncoding = nil
+	if g.handleJob(w, r, k, body) || g.serveWebSearch(w, r, body) || g.serveCatalog(w, r, k) {
+		return
+	}
+	g.serveModel(w, r, k, policy, body, arrived)
+}
+
+func readGatewayBody(w http.ResponseWriter, r *http.Request, bodyLimit int64) ([]byte, bool) {
 	reader := http.MaxBytesReader(w, r.Body, bodyLimit)
 	body, err := io.ReadAll(reader)
 	reader.Close()
@@ -424,16 +443,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			reject(w, "Could not read request body", 400)
 		}
-		return
+		return nil, false
 	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	r.ContentLength = int64(len(body))
-	r.TransferEncoding = nil
-	k.level = effectiveLogLevel(r.Header, k.level)
-	if g.serveBatch(w, r, k, policy, body, arrived) || g.handleJob(w, r, k, body) || g.serveWebSearch(w, r, body) || g.serveCatalog(w, r, k) {
-		return
-	}
-	g.serveModel(w, r, k, policy, body, arrived)
+	return body, true
 }
 
 func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, k gatewayKey, policy admissionPolicy, body []byte, arrived time.Time) {
@@ -453,6 +465,9 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, k gatewayKe
 	}
 	model := strings.TrimSpace(jsonText(fields["model"]))
 	if model == "" || orchestratorModel(model) {
+		if op == "messages" && g.serveMessageSearch(w, r, k, policy, deployment{name: model}, fields, body, nil) {
+			return
+		}
 		g.proxyLocal(w, r)
 		return
 	}
@@ -461,14 +476,14 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, k gatewayKe
 		reject(w, denied.message, denied.status)
 		return
 	}
-	if !d.direct() {
-		g.proxySelectedLocal(w, r, d)
-		return
-	}
 	if model != d.name {
 		d.requestModel = d.name
 	}
-	if op == "messages" && g.serveMessageSearch(w, r, k, policy, d, fields, body, arrived) {
+	if op == "messages" && g.serveMessageSearch(w, r, k, policy, d, fields, body, nil) {
+		return
+	}
+	if !d.direct() {
+		g.proxySelectedLocal(w, r, d)
 		return
 	}
 	g.forwardNamed(w, r, k, policy, d, fields, body, arrived, op)

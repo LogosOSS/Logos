@@ -2,8 +2,7 @@
 # Regenerate (or verify) every requirements lock in the repository. Each lock
 # pins every package, direct or transitive, to an exact version with hashes;
 # consumers install it with --no-deps and --require-hashes, so nothing is
-# resolved at install time. (The uv projects — logos-orchestrator,
-# logos-agent, logos-node-manager — use their uv.lock and `uv sync --locked`.)
+# resolved at install time. GuideLLM uses the orchestrator's separate uv.lock.
 #
 #   logos-workernode/requirements.lock
 #       The vLLM image (Dockerfile). Resolved from the VLLM_PIP_SPEC default,

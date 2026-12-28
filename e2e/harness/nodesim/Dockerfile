@@ -1,4 +1,4 @@
-# Simulated worker node: the real logos_worker_node, fake hardware underneath.
+# Simulated worker node: the release Go worker with simulated hardware.
 #
 # The production image is a CUDA base with vLLM compiled in — several GB, and it
 # needs an NVIDIA container runtime to start. This image swaps that bottom layer
@@ -12,7 +12,19 @@
 # Build context is the `logos/` directory:
 #   docker build -f e2e/harness/nodesim/Dockerfile logos/
 
-FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS control-build
+ARG TARGETOS TARGETARCH
+ARG WORKER_COVERAGE=false
+WORKDIR /src
+COPY logos-workernode/control/go.mod logos-workernode/control/go.sum ./
+RUN go mod download
+COPY logos-workernode/control/ ./
+RUN set -eu; \
+    case "$WORKER_COVERAGE" in true) set -- -cover -covermode=atomic;; false) set --;; *) exit 2;; esac; \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath "$@" \
+    -ldflags="-s -w -X logos.local/worker/device.memInfoPath=/app/data/sim-meminfo" -o /worker .
+
+FROM python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 
 WORKDIR /app
 
@@ -42,8 +54,23 @@ RUN uv pip install --system --no-cache --no-deps --require-hashes -r /tmp/requir
  && uv pip check --system \
  && rm /tmp/requirements.lock
 
-COPY logos-workernode/logos_worker_node/ /app/logos_worker_node/
+COPY --from=control-build /worker /usr/local/bin/logos-worker
+# Only vLLM helpers belong in the Linux image. The simulator peer also validates status models.
+COPY logos-workernode/logos_worker_node/__init__.py \
+     logos-workernode/logos_worker_node/_sharded_convert.py \
+     logos-workernode/logos_worker_node/calibration.py \
+     logos-workernode/logos_worker_node/flashinfer_cache.py \
+     logos-workernode/logos_worker_node/flashinfer_warmup.py \
+     logos-workernode/logos_worker_node/gpu_slice.py \
+     logos-workernode/logos_worker_node/host_ram.py \
+     logos-workernode/logos_worker_node/node_health.py \
+     logos-workernode/logos_worker_node/vllm_compat.py \
+     logos-workernode/logos_worker_node/vllm_launch.py \
+     logos-workernode/logos_worker_node/vllm_probe.py \
+     logos-workernode/logos_worker_node/models.py /app/logos_worker_node/
+COPY logos-workernode/logos_worker_node/fixtures/ /app/logos_worker_node/fixtures/
 COPY e2e/harness/ /app/harness/
+RUN ln -s /app/harness/gpusim/bin/nvidia-smi /usr/bin/nvidia-smi
 
 # The shims resolve their own imports relative to this layout, so `harness` must
 # sit where `parents[3]` from harness/gpusim/bin/<tool> lands.

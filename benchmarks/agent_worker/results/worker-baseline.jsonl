@@ -1,0 +1,25 @@
+{"implementation": "python", "phase": "screenshot", "batch": 0, "wall_ms": 25.548667}
+{"implementation": "python", "phase": "messages", "batch": 0, "wall_ms": 27.979667}
+{"implementation": "python", "phase": "messages", "batch": 0, "wall_ms": 28.8495}
+{"implementation": "python", "phase": "messages", "batch": 0, "wall_ms": 30.660167}
+{"implementation": "python", "phase": "screenshot", "batch": 0, "wall_ms": 33.268625}
+{"implementation": "python", "phase": "screenshot", "batch": 0, "wall_ms": 34.594583}
+{"implementation": "python", "phase": "messages", "batch": 0, "wall_ms": 35.304167}
+{"implementation": "python", "phase": "screenshot", "batch": 0, "wall_ms": 1091.020917}
+{"implementation": "python", "phase": "messages", "batch": 1, "wall_ms": 15.718958}
+{"implementation": "python", "phase": "messages", "batch": 1, "wall_ms": 17.477708}
+{"implementation": "python", "phase": "screenshot", "batch": 1, "wall_ms": 18.841416}
+{"implementation": "python", "phase": "messages", "batch": 1, "wall_ms": 21.424291}
+{"implementation": "python", "phase": "screenshot", "batch": 1, "wall_ms": 22.776333}
+{"implementation": "python", "phase": "screenshot", "batch": 1, "wall_ms": 23.828958}
+{"implementation": "python", "phase": "screenshot", "batch": 1, "wall_ms": 25.568125}
+{"implementation": "python", "phase": "messages", "batch": 1, "wall_ms": 1061.478375}
+{"implementation": "python", "phase": "screenshot", "batch": 2, "wall_ms": 9.71525}
+{"implementation": "python", "phase": "messages", "batch": 2, "wall_ms": 19.000209}
+{"implementation": "python", "phase": "messages", "batch": 2, "wall_ms": 38.852209}
+{"implementation": "python", "phase": "messages", "batch": 2, "wall_ms": 40.179709}
+{"implementation": "python", "phase": "screenshot", "batch": 2, "wall_ms": 42.561875}
+{"implementation": "python", "phase": "messages", "batch": 2, "wall_ms": 42.805667}
+{"implementation": "python", "phase": "screenshot", "batch": 2, "wall_ms": 42.873125}
+{"implementation": "python", "phase": "screenshot", "batch": 2, "wall_ms": 1047.725584}
+{"implementation": "python", "phase": "lifecycle", "register_ms": 1253.334334, "ready_ms": 6359.305503, "shutdown_ms": 450.307334, "cpu_s": 1.73, "VmHWM_kib": 91624, "VmRSS_kib": 91624}

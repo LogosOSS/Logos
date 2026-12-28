@@ -358,7 +358,7 @@ class LiquibaseBaselineTest {
     @Test
     void migration079_backfillsTheEnvironmentTypeOfApplicationKeys() throws Exception {
         assertThat(columnExists("api_keys", "environment_type")).isTrue();
-        String sql = changeSetSql("150_api_key_environment.xml", "150-api-key-environment-type-backfill");
+        String sql = changeSetSql("152_api_key_environment.xml", "152-api-key-environment-type-backfill");
         inRolledBackTransaction(tx -> {
             String[][] rows = {
                 {"Prod", "production"}, {" PRODUCTION ", "production"}, {"testing", "test"},

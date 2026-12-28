@@ -75,20 +75,7 @@ ARG BASE_IMAGE=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d
 # package is needed.) Extras must precede the version specifier (PEP 508):
 # vllm[audio]==vX.Y.Z parses, vllm==vX.Y.Z[audio] does not. The hourly
 # "Logos - Update vLLM" workflow carries the extra over when it bumps the pin.
-#
-# The pin is a direct wheel (PEP 508 "name[extras] @ URL") while no PyPI
-# release implements the qwen4_moe architecture: a build of the upstream
-# change that adds it, published as a release asset of this repository.
-# requirements.lock carries its SHA-256, and the update workflow replaces it
-# only with a PyPI release whose tag contains the wheel's build commit and
-# every pull request it carries (the +g<commit> and .pr<number> parts of its
-# version). A release with a higher version number can still lack them.
-#
-# The wheel also carries vllm-project/vllm#72087, which runs Qwen4's NVFP4 KV
-# cache on SM 11.x and 12.x GPUs through a Triton kernel, and requires
-# flashinfer-python 0.7.6.post1 like vLLM main (see the release notes of the
-# wheel). Without that change an NVFP4 KV cache on SM 12.0 fails at startup.
-ARG VLLM_PIP_SPEC="vllm[audio] @ https://github.com/LogosOSS/Logos/releases/download/vllm-wheel-0.35.0rc1.dev243-gc427d05c3.pr72087/vllm-0.35.0rc1.dev243%2Bgc427d05c3.pr72087-cp38-abi3-manylinux_2_28_x86_64.whl"
+ARG VLLM_PIP_SPEC="vllm[audio]==v0.36.0"
 # TORCH_INDEX_URL — leave empty (default) to use the PyPI torch that vLLM
 # installs, which already includes CUDA support matching its nvidia-* deps.
 # Only set this to override with a specific CUDA wheel index (e.g.
@@ -103,6 +90,14 @@ ARG NCCL_PIP_SPEC=
 # ---------------------------------------------------------------------------
 FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS control-build
+ARG TARGETOS TARGETARCH
+WORKDIR /src
+COPY control/go.mod control/go.sum ./
+RUN go mod download
+COPY control/ ./
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath -ldflags="-s -w" -o /worker .
+
 # ---------------------------------------------------------------------------
 # Final image
 #
@@ -112,7 +107,7 @@ FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 #   Python and fully supported by vLLM). All CUDA libraries, compilers and
 #   headers come from vLLM's pip dependency tree (see design notes above).
 # ---------------------------------------------------------------------------
-FROM ${BASE_IMAGE}
+FROM ${BASE_IMAGE} AS vllm-runtime
 
 # The apt packages come from the current Ubuntu archive without version pins:
 # the archive drops a superseded version from its indexes and its pool, and the
@@ -278,7 +273,26 @@ RUN set -e; \
 RUN /opt/venv/bin/python -c "from vllm.model_executor.layers.quantization import QUANTIZATION_METHODS; import json; json.dump(QUANTIZATION_METHODS, open('/opt/venv/bin/vllm_quantization_methods.json', 'w'))" \
     || echo "WARNING: could not bake vLLM quantization methods — the check will have nothing to compare against" >&2
 
-COPY logos_worker_node/ /app/logos_worker_node/
+# Fingerprint the pinned GPU runtime independently of unrelated worker changes.
+RUN --mount=type=bind,source=requirements.lock,target=/tmp/requirements.lock \
+    grep -E '^(apache-tvm-ffi|torch|vllm|triton|flashinfer-[^=]+|cuda-[^=]+|nvidia-[^=]+)==' /tmp/requirements.lock > /tmp/flashinfer-gpu-pins \
+    && LC_ALL=C sort /tmp/flashinfer-gpu-pins | sha256sum | cut -d' ' -f1 > /app/FLASHINFER_RUNTIME_SHA256 \
+    && rm /tmp/flashinfer-gpu-pins
+
+# Only the short-lived vLLM helpers and their imports belong in the Linux runtime.
+COPY logos_worker_node/__init__.py \
+     logos_worker_node/_sharded_convert.py \
+     logos_worker_node/calibration.py \
+     logos_worker_node/flashinfer_cache.py \
+     logos_worker_node/flashinfer_warmup.py \
+     logos_worker_node/gpu_slice.py \
+     logos_worker_node/host_ram.py \
+     logos_worker_node/node_health.py \
+     logos_worker_node/vllm_compat.py \
+     logos_worker_node/vllm_launch.py \
+     logos_worker_node/vllm_probe.py /app/logos_worker_node/
+COPY logos_worker_node/fixtures/ /app/logos_worker_node/fixtures/
+RUN --network=none /opt/venv/bin/python -c "from logos_worker_node import vllm_probe, vllm_launch, flashinfer_warmup"
 COPY tools/ /app/tools/
 RUN mkdir -p /app/certs /app/data
 
@@ -311,4 +325,8 @@ ENV NCCL_DEBUG=WARN
 
 EXPOSE ${WORKER_PORT:-80}
 
-CMD ["python3", "-m", "logos_worker_node.main"]
+FROM vllm-runtime AS go-worker
+COPY --from=control-build /worker /usr/local/bin/logos-worker
+CMD ["/usr/local/bin/logos-worker"]
+
+FROM go-worker AS production

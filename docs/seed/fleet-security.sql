@@ -1,6 +1,6 @@
 -- Illustrative fleet for the Fleet security role-guide shots on the isolated documentation stack.
 -- Hosts use example.org names and advisory IDs use the CVE-2099 range. The rows do not describe a real fleet.
--- Apply with: logos-agent/.venv/bin/python docs/seed/apply_sql.py docs/seed/fleet-security.sql
+-- Apply with: PGPASSWORD=root psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 15432 -U postgres -d logosdb -f docs/seed/fleet-security.sql
 -- The fingerprints are any non-null text. The documentation logos-agent runs with `--lifespan off`,
 -- so no poller computes them and nothing queues these rows again.
 BEGIN;

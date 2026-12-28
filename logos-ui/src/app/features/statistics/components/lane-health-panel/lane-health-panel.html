@@ -353,10 +353,16 @@
             <i class="pi pi-plus" aria-hidden="true"></i> Load lane
           </button>
         }
-        @if (acceptedModel() && !acceptedLoadHasTelemetry) {
+        @for (load of preparingLoads; track load.model) {
           <div class="lane-load__pending" aria-live="polite">
             <i class="pi pi-spin pi-spinner" aria-hidden="true"></i>
-            Preparing <strong>{{ acceptedModel() }}</strong> for loading.
+            <span>
+              @if (load.count === 1) {
+                Preparing <strong>{{ load.model }}</strong> for loading.
+              } @else {
+                Preparing {{ load.count }} lanes for <strong>{{ load.model }}</strong>.
+              }
+            </span>
           </div>
         }
       </div>

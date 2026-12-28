@@ -4,23 +4,23 @@ from __future__ import annotations
 
 import pytest
 
-from logos_worker_node import vllm_process
+from logos_worker_node import vllm_launch
 from logos_worker_node.calibration import _build_vllm_cmd, plans_from_config
 from logos_worker_node.model_profiles import ModelProfileRegistry
 from logos_worker_node.models import AppConfig, DeviceInfo, LaneConfig, VllmConfig, WorkerConfig
 from logos_worker_node.profile_fingerprint import compute_calibration_key
-from logos_worker_node.vllm_process import (
+from logos_worker_node.vllm_launch import (
     ATTENTION_BACKEND_FLAG,
-    VllmProcessHandle,
     attention_backend_args,
     auto_attention_backend,
     extra_args_set_attention_backend,
     reset_cuda_arch_cache,
 )
+from logos_worker_node.vllm_process import VllmProcessHandle
 
 
 def _cmd(plan: dict, monkeypatch: pytest.MonkeyPatch, arch: str | None = "12.0") -> list[str]:
-    monkeypatch.setattr(vllm_process, "detect_cuda_arch", lambda: arch)
+    monkeypatch.setattr(vllm_launch, "detect_cuda_arch", lambda: arch)
     return _build_vllm_cmd({"model": "org/model", **plan}, "vllm", "127.0.0.1", 18000, "8G")
 
 
@@ -79,13 +79,13 @@ def test_override_from_config_reaches_the_probe_command(monkeypatch, tmp_path):
         "        attention_backend: TRITON_ATTN\n"
     )
     (plan,) = plans_from_config(config)
-    monkeypatch.setattr(vllm_process, "detect_cuda_arch", lambda: "12.0")
+    monkeypatch.setattr(vllm_launch, "detect_cuda_arch", lambda: "12.0")
     cmd = _build_vllm_cmd(plan, "vllm", "127.0.0.1", 18000, "8G")
     assert _backends(cmd) == ["TRITON_ATTN"]
 
 
 def test_probe_and_serving_lane_choose_the_same_backend(monkeypatch, tmp_path):
-    monkeypatch.setattr(vllm_process, "detect_cuda_arch", lambda: "7.5")
+    monkeypatch.setattr(vllm_launch, "detect_cuda_arch", lambda: "7.5")
     handle = VllmProcessHandle("lane-test", 19000, WorkerConfig(models_path=str(tmp_path)))
     monkeypatch.setattr(handle, "_resolve_vllm_binary", lambda _c: "/tmp/vllm")
     for vc_kwargs, plan in (
@@ -143,14 +143,14 @@ def test_reset_cuda_arch_cache_probes_again(monkeypatch):
         calls.append(1)
         return type("R", (), {"returncode": 0, "stdout": "7.5\n"})()
 
-    monkeypatch.setattr(vllm_process.subprocess, "run", fake_run)
+    monkeypatch.setattr(vllm_launch.subprocess, "run", fake_run)
     reset_cuda_arch_cache()
     try:
-        assert vllm_process.detect_cuda_arch() == "7.5"
-        assert vllm_process.detect_cuda_arch() == "7.5"
+        assert vllm_launch.detect_cuda_arch() == "7.5"
+        assert vllm_launch.detect_cuda_arch() == "7.5"
         assert len(calls) == 1
         reset_cuda_arch_cache()
-        vllm_process.detect_cuda_arch()
+        vllm_launch.detect_cuda_arch()
         assert len(calls) == 2
     finally:
         reset_cuda_arch_cache()
@@ -162,7 +162,7 @@ def _gpu() -> DeviceInfo:
 
 def _calibration_key(plan: dict, monkeypatch: pytest.MonkeyPatch, arch: str | None) -> dict:
     monkeypatch.setenv("LOGOS_WORKER_BACKEND", "cuda")
-    monkeypatch.setattr(vllm_process, "detect_cuda_arch", lambda: arch)
+    monkeypatch.setattr(vllm_launch, "detect_cuda_arch", lambda: arch)
     return compute_calibration_key(AppConfig(), {"model": "org/model", **plan}, [_gpu()], "0.30.0")
 
 

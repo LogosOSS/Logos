@@ -29,6 +29,20 @@ describe('Keycloak startup', () => {
     expect(mock.updateToken).toHaveBeenCalledWith(30);
   });
 
+  it.each([
+    { name: 'enables', ui: { seasonal_features_enabled: true }, expected: true },
+    { name: 'disables', ui: { seasonal_features_enabled: false }, expected: false },
+    { name: 'disables without the ui section', ui: undefined, expected: false },
+  ])('$name seasonal features from the runtime config', async ({ ui, expected }) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+      keycloak: { issuer: 'https://identity.example/realms/tum', client_id: 'logos' }, ui,
+    }) }));
+    const { initKeycloak, isSeasonalFeaturesEnabled } = await import('./keycloak');
+    expect(isSeasonalFeaturesEnabled()).toBe(false);
+    await initKeycloak();
+    expect(isSeasonalFeaturesEnabled()).toBe(expected);
+  });
+
   it('does not continue after an identity service initialization failure', async () => {
     mock.init.mockRejectedValue(new Error('Identity service unavailable'));
     const { initKeycloak } = await import('./keycloak');

@@ -130,7 +130,7 @@ def test_reports_both_checks_when_one_fails(monkeypatch, capsys):
 
 
 def test_unrelated_changes_have_explicit_no_compile_selection(monkeypatch, capsys):
-    monkeypatch.setenv("LOGOS_VERIFICATION_PATHS", '["logos-agent/app/sessions.py"]')
+    monkeypatch.setenv("LOGOS_VERIFICATION_PATHS", '["logos-agent/go/sessions.go"]')
     monkeypatch.setattr(verify_checkout, "candidate_tree", lambda _: "a" * 40)
     assert verify_checkout.main([]) == 0
     assert "no compile check selected" in capsys.readouterr().out

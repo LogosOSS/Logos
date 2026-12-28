@@ -135,10 +135,14 @@ other models. If a locked lane sleeps, the planner wakes it. To release the
 lane, click the lock icon again. The lock stays after a restart of Logos. Only a
 Logos admin can lock or unlock a lane.
 
-A worker that restarts comes back without lanes. The capacity planner then loads
-each locked lane again. It uses the same model, the same GPUs and the same
-settings as before the restart. If you unload a locked lane, the planner does
-not load it again.
+After a worker restarts, the capacity planner checks the saved locks before it
+assigns GPUs to new lanes. Each missing locked lane has priority on its original
+GPUs. The planner reserves those GPUs until the worker reports the lane again.
+If a load fails, then the planner keeps the reservation between attempts.
+
+The planner restores each locked lane with its original model and settings.
+Other lanes can then use the free memory on those GPUs.
+If you use **Unload** on a locked lane, then Logos removes its lock.
 
 ![Lanes of two workers, the upper lane locked](/img/roles/logos-admin-statistics-lanes.png)
 
@@ -180,10 +184,29 @@ restart goes to sleep again. To release the worker, click **Worker locked**.
 
 ### Parallel Lane Actions
 
-A worker unloads a lane at once, also while it loads or wakes another lane. It
-loads two lanes at the same time only if they use different GPUs. If the only
-GPUs that fit are in use by a lane that loads, the second lane waits until the
-first lane has started.
+A worker can unload a lane while it loads or wakes another lane.
+You can also load 2 copies of the same model on the same worker at the same time.
+
+1. Open **Statistics → Local Providers**.
+2. On the worker, click **Load lane**.
+3. Select the model.
+4. Click **Load**.
+5. To start another copy, repeat steps 2 to 4 before the first load ends.
+
+The worker needs a separate set of GPUs for each simultaneous load.
+Each copy counts toward the lane limit and needs enough GPU memory and host RAM.
+If the worker cannot fit another copy, then Logos shows the reason under **Load lane**.
+Check the free memory and the lane limit before you try again.
+
+Logos tracks each load separately. In this example, **Preparing 2 lanes for
+example/Orion-8B** shows that Logos accepted both requests. Neither new lane
+appears in the list yet. The locked lane on GPU 0 stays active.
+
+![The Lanes panel shows 2 pending copies of example/Orion-8B below Load lane](/img/roles/logos-admin-statistics-parallel-loads.png)
+
+As the worker reports each copy, check its lane ID, status and GPUs under
+**Lanes**. If one load fails, then Logos shows the reason and continues to
+track the other load.
 
 ## Models
 
@@ -725,6 +748,23 @@ It also writes `--max-num-seqs` and `--max-num-batched-tokens` as the last lines
 A flag in **Extra arguments** decides over the field and over the global arguments of the node.
 A change of these batch values makes the calibration outdated.
 If the worker is offline, the page shows a banner and you cannot edit the model.
+
+### Review custom model code
+
+A worker cannot load custom model code without a valid approval.
+Logos sends an inbox notification to Logos administrators if a saved approval lacks matching commit hashes.
+
+1. Select **Review model** in the notification. Logos opens the model on the affected worker.
+2. Select **Review code** to inspect the files at the displayed commit in a new tab.
+   If Logos cannot find the commit, enter the full 40-character commit hash first.
+3. Return to Logos. Wait until the worker is online and calibration finishes.
+4. Select **Approve and save** only if you trust the code at this commit.
+
+Logos sets both `--revision` and `--code-revision` to the reviewed commit.
+The approval can also apply to other workers that serve this model.
+Opening the notification only marks it as read for you.
+
+![Review custom model code and approve the displayed commit](/img/roles/logos-admin-node-model-code-review.png)
 
 ### Edit the configuration of a model
 

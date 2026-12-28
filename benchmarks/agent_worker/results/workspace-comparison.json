@@ -1,0 +1,432 @@
+{
+  "baseline": "cfd5f149ea230b58c5611e14ed18e03e98bdb9b6",
+  "image": "sha256:197b5df7a4651a463469f0e5473b59c0284f3802d915de304f1aeeb39ec03874",
+  "workspace_binary_sha256": "453261392e535bfb6026d127af46fabafbdcebb5d6fab1a128bfe5985c46febc",
+  "cpuset": "12,13",
+  "rounds_per_run": 35,
+  "runs": [
+    {
+      "implementation": "python",
+      "run": 1,
+      "phase": "ssh-trust",
+      "p50_ms": 41.436,
+      "p95_ms": 48.442583,
+      "p99_ms": 59.498,
+      "serial_phases_s": 23.604011007739974,
+      "cpu_ms": 41.19922857142857,
+      "process_hwm_kib": 22928
+    },
+    {
+      "implementation": "python",
+      "run": 1,
+      "phase": "prepare",
+      "p50_ms": 55.525625,
+      "p95_ms": 67.072541,
+      "p99_ms": 72.098083,
+      "serial_phases_s": 17.50129182285332,
+      "cpu_ms": 56.14814285714285,
+      "process_hwm_kib": 22928
+    },
+    {
+      "implementation": "python",
+      "run": 1,
+      "phase": "agent",
+      "p50_ms": 42.628125,
+      "p95_ms": 57.285291,
+      "p99_ms": 59.712334,
+      "serial_phases_s": 22.566537362879153,
+      "cpu_ms": 43.33162857142857,
+      "process_hwm_kib": 23020
+    },
+    {
+      "implementation": "python",
+      "run": 1,
+      "phase": "snapshot",
+      "p50_ms": 65.223625,
+      "p95_ms": 77.661167,
+      "p99_ms": 78.934584,
+      "serial_phases_s": 15.05883620900247,
+      "cpu_ms": 64.54057142857143,
+      "process_hwm_kib": 24056
+    },
+    {
+      "implementation": "python",
+      "run": 1,
+      "phase": "finalize",
+      "p50_ms": 69.710791,
+      "p95_ms": 81.001333,
+      "p99_ms": 84.360958,
+      "serial_phases_s": 13.99960661105423,
+      "cpu_ms": 69.21928571428572,
+      "process_hwm_kib": 24056
+    },
+    {
+      "implementation": "go",
+      "run": 2,
+      "phase": "ssh-trust",
+      "p50_ms": 6.196042,
+      "p95_ms": 7.066541,
+      "p99_ms": 8.294542,
+      "serial_phases_s": 157.92091823054736,
+      "cpu_ms": 4.420828571428571,
+      "process_hwm_kib": 5560
+    },
+    {
+      "implementation": "go",
+      "run": 2,
+      "phase": "prepare",
+      "p50_ms": 18.062333,
+      "p95_ms": 19.943834,
+      "p99_ms": 21.224792,
+      "serial_phases_s": 54.75482413623436,
+      "cpu_ms": 17.757342857142856,
+      "process_hwm_kib": 5824
+    },
+    {
+      "implementation": "go",
+      "run": 2,
+      "phase": "agent",
+      "p50_ms": 6.054958,
+      "p95_ms": 7.705208,
+      "p99_ms": 8.643792,
+      "serial_phases_s": 160.6712724571213,
+      "cpu_ms": 4.011314285714286,
+      "process_hwm_kib": 5804
+    },
+    {
+      "implementation": "go",
+      "run": 2,
+      "phase": "snapshot",
+      "p50_ms": 29.617459,
+      "p95_ms": 32.9645,
+      "p99_ms": 35.000083,
+      "serial_phases_s": 33.42376447951617,
+      "cpu_ms": 27.944285714285712,
+      "process_hwm_kib": 9688
+    },
+    {
+      "implementation": "go",
+      "run": 2,
+      "phase": "finalize",
+      "p50_ms": 32.564667,
+      "p95_ms": 42.406208,
+      "p99_ms": 49.715375,
+      "serial_phases_s": 29.463546666314855,
+      "cpu_ms": 31.66325714285714,
+      "process_hwm_kib": 9784
+    },
+    {
+      "implementation": "go",
+      "run": 3,
+      "phase": "ssh-trust",
+      "p50_ms": 7.131791,
+      "p95_ms": 25.757709,
+      "p99_ms": 27.297208,
+      "serial_phases_s": 99.06389207234636,
+      "cpu_ms": 4.911142857142857,
+      "process_hwm_kib": 5560
+    },
+    {
+      "implementation": "go",
+      "run": 3,
+      "phase": "prepare",
+      "p50_ms": 22.279292,
+      "p95_ms": 46.965125,
+      "p99_ms": 48.535916,
+      "serial_phases_s": 39.42647216622186,
+      "cpu_ms": 19.042885714285713,
+      "process_hwm_kib": 5820
+    },
+    {
+      "implementation": "go",
+      "run": 3,
+      "phase": "agent",
+      "p50_ms": 7.217916,
+      "p95_ms": 19.879167,
+      "p99_ms": 20.087875,
+      "serial_phases_s": 98.80253696459795,
+      "cpu_ms": 4.261657142857143,
+      "process_hwm_kib": 5784
+    },
+    {
+      "implementation": "go",
+      "run": 3,
+      "phase": "snapshot",
+      "p50_ms": 35.008333,
+      "p95_ms": 71.582625,
+      "p99_ms": 77.239416,
+      "serial_phases_s": 23.068676663840648,
+      "cpu_ms": 29.444942857142856,
+      "process_hwm_kib": 9660
+    },
+    {
+      "implementation": "go",
+      "run": 3,
+      "phase": "finalize",
+      "p50_ms": 44.384208,
+      "p95_ms": 88.110875,
+      "p99_ms": 100.032542,
+      "serial_phases_s": 20.361992109819976,
+      "cpu_ms": 34.06265714285714,
+      "process_hwm_kib": 9756
+    },
+    {
+      "implementation": "python",
+      "run": 4,
+      "phase": "ssh-trust",
+      "p50_ms": 41.800542,
+      "p95_ms": 53.048583,
+      "p99_ms": 94.917,
+      "serial_phases_s": 22.461694807572112,
+      "cpu_ms": 42.300314285714286,
+      "process_hwm_kib": 22928
+    },
+    {
+      "implementation": "python",
+      "run": 4,
+      "phase": "prepare",
+      "p50_ms": 57.771708,
+      "p95_ms": 83.988416,
+      "p99_ms": 97.375041,
+      "serial_phases_s": 16.27842243136696,
+      "cpu_ms": 58.11102857142857,
+      "process_hwm_kib": 22928
+    },
+    {
+      "implementation": "python",
+      "run": 4,
+      "phase": "agent",
+      "p50_ms": 44.155417,
+      "p95_ms": 56.624958,
+      "p99_ms": 58.181833,
+      "serial_phases_s": 22.01880453719738,
+      "cpu_ms": 43.53848571428571,
+      "process_hwm_kib": 23020
+    },
+    {
+      "implementation": "python",
+      "run": 4,
+      "phase": "snapshot",
+      "p50_ms": 66.246208,
+      "p95_ms": 82.601875,
+      "p99_ms": 84.537875,
+      "serial_phases_s": 14.642299863797243,
+      "cpu_ms": 64.34002857142858,
+      "process_hwm_kib": 24056
+    },
+    {
+      "implementation": "python",
+      "run": 4,
+      "phase": "finalize",
+      "p50_ms": 71.253041,
+      "p95_ms": 91.030792,
+      "p99_ms": 98.741167,
+      "serial_phases_s": 13.423918122034141,
+      "cpu_ms": 69.45914285714285,
+      "process_hwm_kib": 24056
+    },
+    {
+      "implementation": "python",
+      "run": 5,
+      "phase": "ssh-trust",
+      "p50_ms": 39.868792,
+      "p95_ms": 50.77225,
+      "p99_ms": 52.686333,
+      "serial_phases_s": 24.2127121462322,
+      "cpu_ms": 39.97025714285714,
+      "process_hwm_kib": 22928
+    },
+    {
+      "implementation": "python",
+      "run": 5,
+      "phase": "prepare",
+      "p50_ms": 54.4305,
+      "p95_ms": 72.549166,
+      "p99_ms": 74.885,
+      "serial_phases_s": 17.71327894934951,
+      "cpu_ms": 54.79837142857143,
+      "process_hwm_kib": 22928
+    },
+    {
+      "implementation": "python",
+      "run": 5,
+      "phase": "agent",
+      "p50_ms": 42.239208,
+      "p95_ms": 52.911459,
+      "p99_ms": 55.00075,
+      "serial_phases_s": 22.72399325663812,
+      "cpu_ms": 42.33945714285714,
+      "process_hwm_kib": 23020
+    },
+    {
+      "implementation": "python",
+      "run": 5,
+      "phase": "snapshot",
+      "p50_ms": 61.740458,
+      "p95_ms": 74.895833,
+      "p99_ms": 81.351334,
+      "serial_phases_s": 15.574735544728386,
+      "cpu_ms": 61.72074285714285,
+      "process_hwm_kib": 24056
+    },
+    {
+      "implementation": "python",
+      "run": 5,
+      "phase": "finalize",
+      "p50_ms": 69.315542,
+      "p95_ms": 78.5935,
+      "p99_ms": 79.072417,
+      "serial_phases_s": 14.302064341456088,
+      "cpu_ms": 67.41691428571428,
+      "process_hwm_kib": 24056
+    },
+    {
+      "implementation": "go",
+      "run": 6,
+      "phase": "ssh-trust",
+      "p50_ms": 6.157,
+      "p95_ms": 8.803542,
+      "p99_ms": 14.776417,
+      "serial_phases_s": 153.02319108870233,
+      "cpu_ms": 4.4576,
+      "process_hwm_kib": 5568
+    },
+    {
+      "implementation": "go",
+      "run": 6,
+      "phase": "prepare",
+      "p50_ms": 17.895042,
+      "p95_ms": 26.581833,
+      "p99_ms": 35.342833,
+      "serial_phases_s": 52.30677878532041,
+      "cpu_ms": 18.24162857142857,
+      "process_hwm_kib": 5840
+    },
+    {
+      "implementation": "go",
+      "run": 6,
+      "phase": "agent",
+      "p50_ms": 5.894584,
+      "p95_ms": 9.096167,
+      "p99_ms": 13.197125,
+      "serial_phases_s": 156.1011589387123,
+      "cpu_ms": 4.020085714285714,
+      "process_hwm_kib": 5752
+    },
+    {
+      "implementation": "go",
+      "run": 6,
+      "phase": "snapshot",
+      "p50_ms": 29.282375,
+      "p95_ms": 39.264083,
+      "p99_ms": 40.694042,
+      "serial_phases_s": 32.184335897879606,
+      "cpu_ms": 28.673514285714283,
+      "process_hwm_kib": 9656
+    },
+    {
+      "implementation": "go",
+      "run": 6,
+      "phase": "finalize",
+      "p50_ms": 32.442542,
+      "p95_ms": 45.767584,
+      "p99_ms": 51.299583,
+      "serial_phases_s": 28.882799818864903,
+      "cpu_ms": 32.34634285714286,
+      "process_hwm_kib": 9752
+    }
+  ],
+  "median": {
+    "ssh-trust": {
+      "python": {
+        "p50_ms": 41.436,
+        "p95_ms": 50.77225,
+        "p99_ms": 59.498,
+        "serial_phases_s": 23.604011007739974,
+        "cpu_ms": 41.19922857142857,
+        "process_hwm_kib": 22928
+      },
+      "go": {
+        "p50_ms": 6.196042,
+        "p95_ms": 8.803542,
+        "p99_ms": 14.776417,
+        "serial_phases_s": 153.02319108870233,
+        "cpu_ms": 4.4576,
+        "process_hwm_kib": 5560
+      }
+    },
+    "prepare": {
+      "python": {
+        "p50_ms": 55.525625,
+        "p95_ms": 72.549166,
+        "p99_ms": 74.885,
+        "serial_phases_s": 17.50129182285332,
+        "cpu_ms": 56.14814285714285,
+        "process_hwm_kib": 22928
+      },
+      "go": {
+        "p50_ms": 18.062333,
+        "p95_ms": 26.581833,
+        "p99_ms": 35.342833,
+        "serial_phases_s": 52.30677878532041,
+        "cpu_ms": 18.24162857142857,
+        "process_hwm_kib": 5824
+      }
+    },
+    "agent": {
+      "python": {
+        "p50_ms": 42.628125,
+        "p95_ms": 56.624958,
+        "p99_ms": 58.181833,
+        "serial_phases_s": 22.566537362879153,
+        "cpu_ms": 43.33162857142857,
+        "process_hwm_kib": 23020
+      },
+      "go": {
+        "p50_ms": 6.054958,
+        "p95_ms": 9.096167,
+        "p99_ms": 13.197125,
+        "serial_phases_s": 156.1011589387123,
+        "cpu_ms": 4.020085714285714,
+        "process_hwm_kib": 5784
+      }
+    },
+    "snapshot": {
+      "python": {
+        "p50_ms": 65.223625,
+        "p95_ms": 77.661167,
+        "p99_ms": 81.351334,
+        "serial_phases_s": 15.05883620900247,
+        "cpu_ms": 64.34002857142858,
+        "process_hwm_kib": 24056
+      },
+      "go": {
+        "p50_ms": 29.617459,
+        "p95_ms": 39.264083,
+        "p99_ms": 40.694042,
+        "serial_phases_s": 32.184335897879606,
+        "cpu_ms": 28.673514285714283,
+        "process_hwm_kib": 9660
+      }
+    },
+    "finalize": {
+      "python": {
+        "p50_ms": 69.710791,
+        "p95_ms": 81.001333,
+        "p99_ms": 84.360958,
+        "serial_phases_s": 13.99960661105423,
+        "cpu_ms": 69.21928571428572,
+        "process_hwm_kib": 24056
+      },
+      "go": {
+        "p50_ms": 32.564667,
+        "p95_ms": 45.767584,
+        "p99_ms": 51.299583,
+        "serial_phases_s": 28.882799818864903,
+        "cpu_ms": 32.34634285714286,
+        "process_hwm_kib": 9756
+      }
+    }
+  },
+  "failures": []
+}

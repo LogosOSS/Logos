@@ -1,0 +1,168 @@
+{
+  "reference": "619d1ed078fb87f2a2bc4b43a0d3bcc50572e635",
+  "candidate": "87873ae426dad18cf78f3b0834fe0dbe77b2b1f1",
+  "run": "https://github.com/LogosOSS/Logos/actions/runs/49037805133",
+  "comparison": "No matched latency result. The Go worker did not confirm the requested max_num_seqs on all three trials.",
+  "rounds": [
+    {
+      "arm": "python",
+      "samples_ns": {
+        "journal_to_restored": [
+          [
+            0,
+            65402063174
+          ]
+        ]
+      },
+      "elapsed_ns": {
+        "journal_to_restored": 65402063174
+      },
+      "activation_wait_ns": 12484253904,
+      "restored_lane_served": true,
+      "measurements": [
+        {
+          "kind": "baseline",
+          "successful_requests": 1,
+          "tool": "guidellm"
+        },
+        {
+          "kind": "trial",
+          "successful_requests": 1,
+          "tool": "guidellm"
+        }
+      ],
+      "completed_jobs": 2
+    },
+    {
+      "arm": "go",
+      "round": 2,
+      "error": "CalledProcessError",
+      "exit_code": 1,
+      "jobs": [
+        {
+          "kind": "baseline",
+          "status": "success",
+          "parameters": {}
+        },
+        {
+          "kind": "trial",
+          "reason": "Worker did not confirm the requested vLLM configuration",
+          "status": "failed",
+          "parameters": {
+            "max_num_seqs": 128
+          }
+        }
+      ]
+    },
+    {
+      "arm": "go",
+      "round": 3,
+      "error": "CalledProcessError",
+      "exit_code": 1,
+      "jobs": [
+        {
+          "kind": "baseline",
+          "status": "success",
+          "parameters": {}
+        },
+        {
+          "kind": "trial",
+          "reason": "Worker did not confirm the requested vLLM configuration",
+          "status": "failed",
+          "parameters": {
+            "max_num_seqs": 128
+          }
+        }
+      ]
+    },
+    {
+      "arm": "python",
+      "samples_ns": {
+        "journal_to_restored": [
+          [
+            0,
+            58160529475
+          ]
+        ]
+      },
+      "elapsed_ns": {
+        "journal_to_restored": 58160529475
+      },
+      "activation_wait_ns": 12375408562,
+      "restored_lane_served": true,
+      "measurements": [
+        {
+          "kind": "baseline",
+          "successful_requests": 1,
+          "tool": "guidellm"
+        },
+        {
+          "kind": "trial",
+          "successful_requests": 1,
+          "tool": "guidellm"
+        },
+        {
+          "kind": "confirmation",
+          "successful_requests": 1,
+          "tool": "guidellm"
+        }
+      ],
+      "completed_jobs": 3
+    },
+    {
+      "arm": "python",
+      "samples_ns": {
+        "journal_to_restored": [
+          [
+            0,
+            80519756820
+          ]
+        ]
+      },
+      "elapsed_ns": {
+        "journal_to_restored": 80519756820
+      },
+      "activation_wait_ns": 12488969455,
+      "restored_lane_served": true,
+      "measurements": [
+        {
+          "kind": "baseline",
+          "successful_requests": 1,
+          "tool": "guidellm"
+        },
+        {
+          "kind": "trial",
+          "successful_requests": 1,
+          "tool": "guidellm"
+        },
+        {
+          "kind": "confirmation",
+          "successful_requests": 1,
+          "tool": "guidellm"
+        }
+      ],
+      "completed_jobs": 3
+    },
+    {
+      "arm": "go",
+      "round": 6,
+      "error": "CalledProcessError",
+      "exit_code": 1,
+      "jobs": [
+        {
+          "kind": "baseline",
+          "status": "success",
+          "parameters": {}
+        },
+        {
+          "kind": "trial",
+          "reason": "Worker did not confirm the requested vLLM configuration",
+          "status": "failed",
+          "parameters": {
+            "max_num_seqs": 128
+          }
+        }
+      ]
+    }
+  ]
+}

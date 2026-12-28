@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"logos.local/gateway/billingcounts"
 	"net/http"
 	"strings"
 	"sync"
@@ -270,6 +271,7 @@ func (e relayLogged) Error() string { return "relay failure logged" }
 func (e relayLogged) Unwrap() error { return e.error }
 
 func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d deployment, body []byte, start time.Time, requestedStream bool) error {
+	selected, body := g.prepareSelectedEffort(r, &k, d, body)
 	id, err := g.reserve(r.Context(), k, d, start)
 	if err != nil {
 		f := &admissionFailure{status: 500, message: "Gateway error: reservation failed", cause: err}
@@ -360,7 +362,13 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 		}
 	}
 	t.call = time.Now()
-	res, err := g.client.Do(req)
+	res, denied, err := g.sendSelected(client, req, selected, &c)
+	if denied != nil {
+		t.end = time.Now()
+		failure = denied.message
+		reject(w, failure, denied.status)
+		return nil
+	}
 	if err != nil {
 		if outcome, ok := transportOutcome(ctx, err); ok {
 			g.cloudHealth.record(d.provider, d.providerName, outcome, true, time.Now())
@@ -413,7 +421,7 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 			reject(w, failure, http.StatusBadGateway)
 			return errors.New(failure)
 		}
-		rendered, media, renderErr := renderTranscript(raw, d.transcriptFormat)
+		rendered, media, renderErr := billingcounts.RenderTranscript(raw, d.transcriptFormat)
 		if renderErr != nil {
 			failure = "Invalid verbose transcription response"
 			reject(w, failure, http.StatusBadGateway)

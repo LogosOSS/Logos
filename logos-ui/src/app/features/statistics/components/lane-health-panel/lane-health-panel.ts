@@ -10,7 +10,7 @@ import {
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { StatisticsService, ProviderModel } from '../../services/statistics.service';
+import { LaneLoadResult, StatisticsService, ProviderModel } from '../../services/statistics.service';
 import { getLaneStateColor } from '../../statistics.constants';
 import { formatTokenCount } from '../../statistics.utils';
 import { LaneSignalData, LaneTransferStatus, VramProviderMeta } from '../../statistics.models';
@@ -115,17 +115,18 @@ export function countLiveLanesByModel(
   return counts;
 }
 
-/**
- * Models the "Load lane" picker still offers.
- *
- * Every provider model is offered, loaded or not: a model that already runs
- * lanes on the node may take one more (multiple deployments of one model per
- * node are supported), and the worker's own VRAM is the final word on
- * whether the copy fits. The only model withheld is one whose load was just
- * accepted and whose lane has not shown up in the status stream yet (that
- * takes minutes) — offering it again would invite a second click on the very
- * lane the first request is still bringing up.
- */
+interface PendingLaneLoad {
+  providerId: number;
+  model: string;
+  loadId?: string;
+  laneId?: string | null;
+  baseline: Set<string>;
+  deadline: number;
+  timer: ReturnType<typeof setInterval> | null;
+  polling: boolean;
+}
+
+/** Only an untracked load from an older orchestrator prevents another copy. */
 export function filterLoadableModels(
   models: ProviderModel[],
   acceptedModel: string | null,
@@ -134,19 +135,7 @@ export function filterLoadableModels(
   return models.filter((m) => m.model_name && m.model_name.trim().toLowerCase() !== key);
 }
 
-/**
- * Whether the "load accepted" note can go.
- *
- * The note is keyed to the lane ids the provider reported when the load was
- * accepted, not to the model name: a model that already ran lanes keeps them
- * reporting while the accepted copy is still minutes away, and those siblings
- * must not end the note — that would re-offer the model before the lane it
- * just asked for has shown up. The note drops only when a lane of the model
- * appears under an id that was not among them: that lane is the accepted
- * replica itself, in whatever state it reports (one that arrived is served
- * by its own row now, one that landed in error is gone and may be offered
- * again).
- */
+/** Without a load ID, a new sibling in the stream confirms the requested copy. */
 export function acceptedModelIsResolved(
   acceptedModel: string,
   acceptedLaneIds: Iterable<string>,
@@ -273,9 +262,18 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
   @Input() selectedProvider: string | null = null;
   @Input() laneTransfers?: LaneTransferStatus[];
 
-  get acceptedLoadHasTelemetry(): boolean {
-    const model = this.acceptedModel();
-    return this.laneTransfers?.some((transfer) => transfer.operation === 'loading' && transfer.model === model) ?? false;
+  /** Group copies still waiting for a row of their own in the live worker status. */
+  get preparingLoads(): { model: string; count: number }[] {
+    const lanes = this.lanesByProvider[this.providerName ?? ''] ?? {};
+    const counts = new Map<string, number>();
+    for (const load of this.pendingLoads()) {
+      if (load.laneId && lanes[load.laneId]?.model === load.model) continue;
+      const transferring = this.laneTransfers?.some((t) =>
+        t.operation === 'loading' && t.model === load.model &&
+        (load.loadId ? load.laneId === t.lane_id : !load.baseline.has(t.lane_id)));
+      if (!transferring) counts.set(load.model, (counts.get(load.model) ?? 0) + 1);
+    }
+    return Array.from(counts, ([model, count]) => ({ model, count }));
   }
 
   transferProgress(transfer: LaneTransferStatus): number | null {
@@ -363,50 +361,17 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
   readonly laneKvSelection = computed(() => this.laneKv() ?? this.laneKvDefault()?.measured?.mib ?? '');
   addingLane = signal(false);
   addError = signal<string | null>(null);
-  /** Model whose background load was accepted and has not shown up as a lane yet. */
-  acceptedModel = signal<string | null>(null);
-  /** Lane ids the provider reported when the load was accepted — the baseline
-   *  acceptedModelIsResolved() checks the stream against. */
-  private acceptedLaneIds: Set<string> | null = null;
+  readonly pendingLoads = signal<PendingLaneLoad[]>([]);
+  private loadGeneration = 0;
   /** Fetched model lists, keyed by provider id — never shared across providers. */
   private readonly modelsByProvider = new Map<number, ProviderModel[]>();
   private readonly modelsInFlight = new Set<number>();
   /** Provider the currently visible picker state belongs to. */
   private pickerProviderId: number | null = null;
 
-  // ── Accepted-load outcome polling ────────────────────────────────────────
-  /**
-   * How often to ask for the outcome of an accepted background load. The
-   * load itself takes minutes; the question here is cheap and only interesting
-   * because a refusal in the background is otherwise a log line.
-   */
   private static readonly LOAD_STATUS_POLL_INTERVAL_MS = 2500;
-  /**
-   * Hard stop for the outcome poll. A manual load gets the load command
-   * timeout (30 min) plus the confirmation polling of the same length that
-   * follows it, so the terminal outcome — a refusal, a confirmed lane, or a
-   * recorded timeout — is recorded no later than ~60 min plus lock wait
-   * after dispatch. The cap must outlive that, or it stops asking while a
-   * late failure is still in flight and the note hangs; well past it the
-   * live outcome is gone (planner restart, entry aged out) and the poll can
-   * only re-ask for the same "unknown". The lane-appearance check in
-   * ngOnChanges keeps owning the note from there on.
-   */
+  // Allow for the command and its confirmation, each with a 30 minute budget.
   private static readonly LOAD_STATUS_POLL_CAP_MS = 65 * 60 * 1000;
-  /** Timer handle of the outcome poll; null while not polling. */
-  private loadStatusPoll: ReturnType<typeof setInterval> | null = null;
-  /** Provider the outcome poll belongs to — anything else is a stale poll. */
-  private loadStatusPollProviderId: number | null = null;
-  /** When the outcome poll must stop regardless of what it is told. */
-  private loadStatusPollDeadline = 0;
-  /**
-   * Generation of the polling session: every start bumps it, and each request
-   * captures its own at dispatch time. A response that only resolves after a
-   * newer session started (a retry of the same model) belongs to the old
-   * attempt — the provider/model guards cannot tell the two apart, so it is
-   * dropped instead of being applied to the new attempt's note.
-   */
-  private loadStatusPollGeneration = 0;
 
   get providerName(): string | null {
     return this.selectedProvider ?? Object.keys(this.lanesByProvider)[0] ?? null;
@@ -493,15 +458,11 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
     return countLiveLanesByModel(lanes);
   }
 
-  /**
-   * Models that may still be loaded on this provider.
-   *
-   * A model with live lanes stays offered — loading it adds another
-   * deployment on the node. An accepted load whose lane has not shown up in
-   * the status stream yet is withheld until it appears.
-   */
   get loadableModels(): ProviderModel[] {
-    return filterLoadableModels(this.loadModels(), this.acceptedModel());
+    return this.pendingLoads().reduce(
+      (models, load) => load.loadId ? models : filterLoadableModels(models, load.model),
+      filterLoadableModels(this.loadModels(), null),
+    );
   }
 
   /** Live lanes the model already runs here — "(2 lanes)", null when none. */
@@ -737,12 +698,7 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
     this.resetLaneKv();
     this.addError.set(null);
     this.pickerProviderId = null;
-    // The outcome poll deliberately keeps running: the picker's Close button
-    // is not the end of an accepted load. The pending note stays up, and the
-    // poll is what will surface a background refusal minutes later — stopping
-    // it here would let such a refusal leave the note hanging indefinitely.
-    // It stops on its own when the attempt resolves, is superseded by a new
-    // one, the provider changes, it outlives the cap, or the panel is gone.
+    // Background loads continue independently of the picker.
   }
 
   ngOnChanges(changes: SimpleChanges): void {
@@ -751,14 +707,9 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
     // and submitting it would load a model onto a provider that never served it.
     if (changes['selectedProvider'] && this.pickerProviderId !== this.providerId) {
       this.closePicker();
-      // closePicker() no longer stops the outcome poll on its own (a plain
-      // Close must not kill it) — a provider change abandons the attempt, so
-      // stop it explicitly here.
-      this.stopLoadStatusPoll();
+      this.resetLoads();
       this.loadModels.set([]);
       this.modelsLoading.set(false);
-      this.acceptedModel.set(null);
-      this.acceptedLaneIds = null;
       // Action feedback belongs to the worker it was reported on: an unload
       // error or a still-spinning button from worker A must not sit under
       // worker B's panel after the switch.
@@ -779,21 +730,12 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
       this.drainAttempt++;
       this.wakeAttempt++;
     }
-    // The lane the operator asked for has arrived in the status stream — the
-    // row itself now reports its state, so the pending note has nothing to
-    // add. Sibling lanes of the model do not count: the note is keyed to the
-    // lane ids present when the load was accepted, so it stays up until the
-    // accepted replica shows up under a fresh id of its own.
-    const accepted = this.acceptedModel();
-    const baseline = this.acceptedLaneIds;
-    if (accepted !== null && baseline !== null && changes['lanesByProvider']) {
-      const name = this.providerName;
-      if (
-        acceptedModelIsResolved(accepted, baseline, name ? (this.lanesByProvider[name] ?? {}) : {})
-      ) {
-        this.acceptedModel.set(null);
-        this.acceptedLaneIds = null;
-        this.stopLoadStatusPoll();
+    if (changes['lanesByProvider']) {
+      const lanes = this.lanesByProvider[this.providerName ?? ''] ?? {};
+      for (const load of this.pendingLoads()) {
+        if (!load.loadId && acceptedModelIsResolved(load.model, load.baseline, lanes)) {
+          this.finishLoad(load);
+        }
       }
     }
     // Locks are written only from this panel, so they are read once and after
@@ -932,192 +874,134 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
     }
   }
 
-  /**
-   * Start asking for the outcome of an accepted background load.
-   *
-   * addLane's 202 only says "accepted", and the planner refuses some loads
-   * after the fact — not enough VRAM for a second replica, the worker
-   * rejected the command, the confirmation timed out. Until this poll existed,
-   * such a refusal was a log line and the pending note stayed up forever.
-   * While the note is up, the poll turns a recorded "failed" into an error
-   * (and re-offers the model) and a "succeeded" is noted as well; "running"
-   * and "unknown" leave everything as it is, because the lane-appearance
-   * check in ngOnChanges remains the primary exit for a load that arrives.
-   */
-  private startLoadStatusPoll(providerId: number, model: string): void {
-    this.stopLoadStatusPoll();
-    this.loadStatusPollProviderId = providerId;
-    this.loadStatusPollDeadline = Date.now() + LaneHealthPanel.LOAD_STATUS_POLL_CAP_MS;
-    const generation = (this.loadStatusPollGeneration += 1);
-    this.loadStatusPoll = setInterval(
-      () => this.pollLoadStatus(providerId, model, generation),
-      LaneHealthPanel.LOAD_STATUS_POLL_INTERVAL_MS
-    );
+  private stopPoll(load: PendingLaneLoad): void {
+    if (load.timer !== null) clearInterval(load.timer);
+    load.timer = null;
   }
 
-  private stopLoadStatusPoll(): void {
-    if (this.loadStatusPoll != null) {
-      clearInterval(this.loadStatusPoll);
-      this.loadStatusPoll = null;
-    }
-    this.loadStatusPollProviderId = null;
-    this.loadStatusPollDeadline = 0;
+  private finishLoad(load: PendingLaneLoad): void {
+    this.stopPoll(load);
+    this.pendingLoads.update((loads) => loads.filter((other) => other !== load));
   }
 
-  private pollLoadStatus(providerId: number, model: string, generation: number): void {
-    // The note went away (lane appeared, operator acted) or the operator moved
-    // to another provider — this poll is stale, whatever the next answer says.
-    if (
-      this.loadStatusPollProviderId !== providerId ||
-      this.providerId !== providerId ||
-      this.acceptedModel()?.trim().toLowerCase() !== model.trim().toLowerCase()
-    ) {
-      this.stopLoadStatusPoll();
-      return;
-    }
-    if (Date.now() > this.loadStatusPollDeadline) {
-      // The orchestrator has long since resolved this load; keep the note,
-      // stop re-asking for an outcome that no longer exists.
-      this.stopLoadStatusPoll();
-      return;
-    }
-    this.statisticsService
-      .getLaneLoadStatus(providerId, model)
-      .then((outcome) => {
-        // A newer session (a retry of the same model) started while this
-        // request was in flight: the answer describes the old attempt, not
-        // the one whose note is up now. Drop it — and keep this session's
-        // timer running, since it belongs to the newer session.
-        if (generation !== this.loadStatusPollGeneration) return;
-        this.applyLoadStatus(outcome, model);
-      })
-      .catch((err: unknown) => {
-        if (generation !== this.loadStatusPollGeneration) return;
-        // A blip is fine — the next tick retries. 404/501 means the application server
-        // predates the load_status route, where the poll can never succeed:
-        // stop and fall back to the lane-appearance check.
-        const e = err as { status?: number };
-        if (e.status === 404 || e.status === 501) this.stopLoadStatusPoll();
-      });
+  private resetLoads(): void {
+    this.loadGeneration++;
+    this.addingLane.set(false);
+    for (const load of this.pendingLoads()) this.stopPoll(load);
+    this.pendingLoads.set([]);
   }
 
-  /**
-   * Fold one load_status answer into the pending note.
-   *
-   * "failed" is the interesting one: the load is over, its reason is
-   * recorded, so the picker comes back with the error — exactly where a
-   * synchronous refusal lands — and the model is offered again. "succeeded"
-   * only stops the poll: the note stays until the lane actually shows up in
-   * the stream, so the model is not re-offered in the gap between the
-   * planner's record and the next status push. "running"/"unknown" change
-   * nothing.
-   */
-  private applyLoadStatus(
-    outcome: { status?: string; reason?: string },
-    model: string
-  ): void {
-    // The answer can land after the note already went away — apply nothing.
-    if (this.acceptedModel()?.trim().toLowerCase() !== model.trim().toLowerCase()) {
-      this.stopLoadStatusPoll();
+  private trackLoad(providerId: number, model: string, baseline: Set<string>, result: LaneLoadResult | null): void {
+    const lanes = this.lanesByProvider[this.providerName ?? ''] ?? {};
+    if (!result?.load_id && acceptedModelIsResolved(model, baseline, lanes)) return;
+    const load: PendingLaneLoad = {
+      providerId, model, baseline,
+      loadId: result?.load_id,
+      laneId: result?.lane_id,
+      deadline: Date.now() + LaneHealthPanel.LOAD_STATUS_POLL_CAP_MS,
+      timer: null,
+      polling: false,
+    };
+    load.timer = setInterval(() => void this.pollLoad(load), LaneHealthPanel.LOAD_STATUS_POLL_INTERVAL_MS);
+    this.pendingLoads.update((loads) => [...loads, load]);
+  }
+
+  private endTracking(load: PendingLaneLoad): void {
+    // Older servers only distinguish attempts once a new lane appears in the stream.
+    if (load.loadId) this.finishLoad(load);
+    else this.stopPoll(load);
+  }
+
+  private async pollLoad(load: PendingLaneLoad): Promise<void> {
+    if (load.timer === null || load.polling) return;
+    if (this.providerId !== load.providerId) {
+      this.finishLoad(load);
       return;
     }
-    const status = (outcome.status ?? '').trim().toLowerCase();
-    if (status !== 'failed') {
-      if (status === 'succeeded') this.stopLoadStatusPoll();
+    if (Date.now() > load.deadline) {
+      this.endTracking(load);
       return;
     }
-    this.stopLoadStatusPoll();
-    this.acceptedModel.set(null);
-    this.acceptedLaneIds = null;
-    // The picker closed with the 202; reopen it so the reason sits next to
-    // the retry, like a synchronous refusal does.
-    this.openPicker();
-    this.addError.set(
-      `Loading ${model} failed: ${outcome.reason?.trim() || 'no reason was recorded'}`
-    );
+
+    load.polling = true;
+    try {
+      const outcome = await this.statisticsService.getLaneLoadStatus(load.providerId, load.model, load.loadId);
+      this.applyLoadStatus(load, outcome);
+    } catch (err: unknown) {
+      const status = (err as { status?: number }).status;
+      if (status === 404 || status === 501) this.endTracking(load);
+    } finally {
+      load.polling = false;
+    }
+  }
+
+  private applyLoadStatus(load: PendingLaneLoad, outcome: LaneLoadResult): void {
+    // A late answer may belong to a closed panel, a previous worker or a sibling copy.
+    if (load.timer === null || this.providerId !== load.providerId) return;
+    if (load.loadId && outcome.load_id !== load.loadId) return;
+    const status = outcome.status?.trim().toLowerCase();
+    if (status === 'failed') {
+      this.finishLoad(load);
+      if (!this.pickerOpen()) this.openPicker();
+      this.appendLoadError(`Loading ${load.model} failed: ${outcome.reason?.trim() || 'no reason was recorded'}`);
+    } else if (status === 'succeeded') {
+      this.endTracking(load);
+    } else if (outcome.lane_id && outcome.lane_id !== load.laneId) {
+      load.laneId = outcome.lane_id;
+      this.pendingLoads.update((loads) => [...loads]);
+    }
+  }
+
+  private appendLoadError(message: string): void {
+    this.addError.update((previous) => previous ? previous + ' ' + message : message);
+  }
+
+  private selectionError(pid: number, model: string, kv: number | undefined): string | null {
+    if (this.pickerProviderId !== pid || !this.loadModels().some((m) => m.model_name === model)) {
+      return 'The provider changed — reopen the picker and select a model again.';
+    }
+    if (!this.loadableModels.some((item) => item.model_name === model)) {
+      return `${model} is already being loaded.`;
+    }
+    if (kv !== undefined && !this.laneKvOptions().some((choice) => choice.mib === kv)) {
+      return 'The selected KV cache is no longer available. Choose a calibrated point again.';
+    }
+    return null;
   }
 
   async handleAddLane(): Promise<void> {
     const pid = this.providerId;
     const model = this.selectedModel();
     if (pid == null || model == null || this.addingLane() || this.laneKvLoading()) return;
-    // Guard against a provider switch between picking and submitting.
-    if (this.pickerProviderId !== pid || !this.loadModels().some((m) => m.model_name === model)) {
-      this.addError.set('The provider changed — reopen the picker and select a model again.');
-      return;
-    }
-    // Second guard, in case a selection survived the list it came from: the
-    // orchestrator answers 202 and loads in the background, so the only sign
-    // the first load is still running is this pending model.
-    if (this.acceptedModel()?.trim().toLowerCase() === model.trim().toLowerCase()) {
-      this.addError.set(`${model} is already being loaded.`);
-      return;
-    }
     const kv = this.laneKv();
-    if (kv !== undefined && !this.laneKvOptions().some((choice) => choice.mib === kv)) {
-      this.addError.set('The selected KV cache is no longer available. Choose a calibrated point again.');
-      return;
-    }
+    const error = this.selectionError(pid, model, kv);
+    this.addError.set(error);
+    if (error) return;
+
     this.addingLane.set(true);
-    this.addError.set(null);
-    // The orchestrator starts the background load before it answers 202, so a
-    // status update can report the new starting lane while this request is
-    // still in flight. The resolution baseline must be the lanes as they stood
-    // before the request went out: captured after the answer arrives, a fast
-    // stream would already contain the accepted lane, no update could ever
-    // see it as fresh, and the pending note (and the withheld model) would
-    // stay up indefinitely.
-    const name = this.providerName;
-    const preRequestLaneIds = new Set(Object.keys(name ? (this.lanesByProvider[name] ?? {}) : {}));
+    const generation = this.loadGeneration;
+    // A worker status can arrive before the acceptance response.
+    const baseline = new Set(Object.keys(this.lanesByProvider[this.providerName ?? ''] ?? {}));
     try {
-      if (kv === undefined) {
-        await this.statisticsService.addLane(pid, model);
-      } else {
-        await this.statisticsService.addLane(pid, model, kv);
-      }
-      this.addingLane.set(false);
-      this.closePicker();
-      // The orchestrator answers 202: it accepted the load and runs it in the
-      // background, which for a large model is minutes. Without a word here the
-      // picker just closes and the operator cannot tell the request from a no-op.
-      this.acceptedModel.set(model);
-      // Baseline for acceptedModelIsResolved(): the pre-request snapshot, so
-      // the accepted lane counts as fresh whatever the stream has shown since.
-      this.acceptedLaneIds = preRequestLaneIds;
-      // A fast stream may already have reported the accepted lane while this
-      // request was in flight: ngOnChanges ran with acceptedModel still null
-      // and could not resolve the note, and the next update might be minutes
-      // away (the lane only changes state when the load finishes). Re-check
-      // the resolution against the current stream right here, so a lane that
-      // is already visible clears the note (and re-offers the model)
-      // immediately instead of waiting for the next push.
-      if (
-        acceptedModelIsResolved(
-          model,
-          preRequestLaneIds,
-          name ? (this.lanesByProvider[name] ?? {}) : {},
-        )
-      ) {
-        this.acceptedModel.set(null);
-        this.acceptedLaneIds = null;
-      } else {
-        // The note stays up — put the outcome poll behind it, so a refusal in
-        // the background ends it with a reason instead of running away.
-        this.startLoadStatusPoll(pid, model);
-      }
+      const result = kv === undefined
+        ? await this.statisticsService.addLane(pid, model)
+        : await this.statisticsService.addLane(pid, model, kv);
+      if (generation !== this.loadGeneration || this.providerId !== pid) return;
+      if (!this.addError()) this.closePicker();
+      this.trackLoad(pid, model, baseline, result);
     } catch (err: unknown) {
-      this.addingLane.set(false);
-      const e = err as { status?: number };
-      if (e.status === 404 || e.status === 501 || e.status === 0) {
-        this.addError.set('Action not available on this server yet.');
-      } else {
-        this.addError.set(`Loading ${model} failed: ${this.failureDetail(err)}`);
-      }
+      if (generation !== this.loadGeneration || this.providerId !== pid) return;
+      const status = (err as { status?: number }).status;
+      this.appendLoadError(status === 404 || status === 501 || status === 0
+        ? 'Action not available on this server yet.'
+        : `Loading ${model} failed: ${this.failureDetail(err)}`);
+    } finally {
+      if (generation === this.loadGeneration) this.addingLane.set(false);
     }
   }
 
   ngOnDestroy(): void {
-    this.stopLoadStatusPoll();
+    this.resetLoads();
   }
 }
 

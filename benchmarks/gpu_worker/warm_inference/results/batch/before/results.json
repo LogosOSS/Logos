@@ -1,0 +1,30 @@
+{
+  "base": "cfd5f149ea230b58c5611e14ed18e03e98bdb9b6",
+  "median": {
+    "python": {
+      "p50_ms": 12.863625,
+      "p95_ms": 23.58929855,
+      "p99_ms": 31.277042079999994,
+      "reads_per_second": 337.2675238672106
+    }
+  },
+  "runs": [
+    {
+      "arm": "python",
+      "p50_ms": 12.863625,
+      "p95_ms": 23.58929855,
+      "p99_ms": 31.277042079999994,
+      "reads_per_second": 337.2675238672106,
+      "checked_requests": 400
+    }
+  ],
+  "regressions": [],
+  "cpu_sets": {
+    "controller": "0,1",
+    "client": "10,11"
+  },
+  "images": {
+    "python_controller": "sha256:96884ead0765c48a67ad5fe55cf77a50fccea6c279bc99f6c295986a71d711a6",
+    "gateway": "sha256:23afa66f455e2e548e44d9052bab10caacc6c43e6f9553340218f561a8a45d7d"
+  }
+}

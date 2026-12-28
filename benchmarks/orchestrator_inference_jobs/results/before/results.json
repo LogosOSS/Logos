@@ -1,0 +1,45 @@
+{
+  "baseline": "cfd5f149ea230b58c5611e14ed18e03e98bdb9b6",
+  "runs": [
+    {
+      "arm": "python",
+      "jobs_s": 55.02556296212116,
+      "settled": 51,
+      "submit_ms_p50": 3.610166,
+      "submit_ms_p95": 14.167417,
+      "submit_ms_p99": 37.496125,
+      "poll_ms_p50": 9.361959,
+      "poll_ms_p95": 12.791333,
+      "poll_ms_p99": 15.299417,
+      "total_ms_p50": 75.747667,
+      "total_ms_p95": 95.387625,
+      "total_ms_p99": 105.578042
+    }
+  ],
+  "median": {
+    "python": {
+      "jobs_s": 55.02556296212116,
+      "settled": 51,
+      "submit_ms_p50": 3.610166,
+      "submit_ms_p95": 14.167417,
+      "submit_ms_p99": 37.496125,
+      "poll_ms_p50": 9.361959,
+      "poll_ms_p95": 12.791333,
+      "poll_ms_p99": 15.299417,
+      "total_ms_p50": 75.747667,
+      "total_ms_p95": 95.387625,
+      "total_ms_p99": 105.578042
+    }
+  },
+  "regressions": [],
+  "images": {
+    "worker": "sha256:08d75c29f0102b87b363a575c59c72a7d2c9ceea0ca9bffc594a96fcb1f93aa7",
+    "python": "sha256:96884ead0765c48a67ad5fe55cf77a50fccea6c279bc99f6c295986a71d711a6"
+  },
+  "cpu_sets": {
+    "controller": "12,13",
+    "worker": "6,7",
+    "client": "8,9"
+  },
+  "concurrency": 4
+}

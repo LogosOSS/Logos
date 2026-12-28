@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   advancedSettings,
+  approveRemoteCode,
   BATCHING_FLAGS,
   flagValueOf,
   describePlacement,
@@ -12,6 +13,7 @@ import {
   formatTokens,
   hasBareFlag,
   pinnedCommit,
+  remoteCodeReview,
   withRemoteCodeApproval,
   kvToGb,
   mbToGb,
@@ -131,6 +133,44 @@ describe('the batch flags of an entry', () => {
 
 describe('approval of custom code', () => {
   const commit = 'b'.repeat(40);
+
+  it('requires review for a trust flag with a value even if both revisions match', () => {
+    const extra_args = ['--trust_remote_code=false', '--revision=' + commit, '--code-revision=' + commit];
+    const entry = { model_name: 'org/a', capability: {}, overrides: { extra_args } };
+    expect(remoteCodeReview(entry)).toEqual({ required: true, candidate: commit, approved: '' });
+    expect(approveRemoteCode(entry, commit).overrides['extra_args']).toEqual([
+      '--revision=' + commit, '--code-revision=' + commit, '--trust-remote-code',
+    ]);
+  });
+
+  it('requires a separate pair of pins in each source of custom code arguments', () => {
+    const pinned = ['--trust-remote-code', '--revision=' + commit, '--code-revision=' + commit];
+    const entry = {
+      model_name: 'org/a',
+      capability: { extra_args: pinned },
+      overrides: { extra_args: ['--trust_remote_code', '--revision', commit] },
+    };
+    expect(remoteCodeReview(entry)).toEqual({ required: true, candidate: commit, approved: '' });
+    expect(remoteCodeReview(approveRemoteCode(entry, commit))).toEqual({ required: false, candidate: '', approved: commit });
+  });
+
+  it('preserves the effective imported arguments and placement when saving the approval', () => {
+    const args = ['--trust_remote_code', '--revision=main', '--code_revision', 'old', '--flag=value_with_underscores'];
+    const entry = {
+      model_name: 'org/a',
+      capability: { tensor_parallel_size: 2, extra_args: args },
+      overrides: { quantization: 'awq', extra_args: ['--masked'] },
+    };
+    const saved = approveRemoteCode(entry, commit);
+    expect(saved.capability).toEqual({ tensor_parallel_size: 2 });
+    expect(saved.overrides).toEqual({
+      quantization: 'awq',
+      extra_args: ['--flag=value_with_underscores', '--revision=' + commit, '--code-revision=' + commit, '--trust-remote-code'],
+    });
+    expect(entry.capability.extra_args).toEqual(args);
+    expect(entry.overrides.extra_args).toEqual(['--masked']);
+    expect(approveRemoteCode(entry, 'main')).toBe(entry);
+  });
 
   it('pins the commit as revision and code revision next to the flag, replacing other revisions', () => {
     expect(withRemoteCodeApproval('--foo\n--revision=main', true, commit).split('\n')).toEqual([

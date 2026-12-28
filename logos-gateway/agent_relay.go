@@ -24,6 +24,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"logos.local/gateway/credentials"
 )
 
 const agentBodyLimit = 32 << 20
@@ -151,7 +153,9 @@ func (g *Gateway) serveAgent(w http.ResponseWriter, r *http.Request) bool {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
-		g.proxyLocal(w, r)
+		if !g.serveLocalAgentSearch(w, r, body, strings.TrimPrefix(auth, "Bearer "), expected) {
+			g.proxyLocal(w, r)
+		}
 		return true
 	}
 	token, ok := strings.CutPrefix(auth, "Bearer ")
@@ -172,6 +176,67 @@ func (g *Gateway) serveAgent(w http.ResponseWriter, r *http.Request) bool {
 	sum := sha256.Sum256([]byte(token))
 	g.agentMessages(w, r, hex.EncodeToString(sum[:]), tag, beta)
 	return true
+}
+
+// Handle server tools while the relay identity is still available. Each model
+// turn goes to the orchestrator with the signed bearer and local-only grants.
+func (g *Gateway) serveLocalAgentSearch(w http.ResponseWriter, r *http.Request, body []byte, token, secret string) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	var fields object
+	switch r.URL.EscapedPath() {
+	case "/v1/messages":
+		if !mayHaveSearchTool(body) {
+			return false
+		}
+		fields = parseObject(body)
+		if !mayHaveSearchTool(fields["tools"]) {
+			return false
+		}
+	case "/v1/web-search":
+	default:
+		return false
+	}
+	id, valid := credentials.VerifyAgent(token, secret, time.Now())
+	if !valid {
+		reject(w, "Invalid agent inference authorization", http.StatusUnauthorized)
+		return true
+	}
+	if denied := g.checkSearchAgent(r.Context(), id); denied != nil {
+		reject(w, denied.message, denied.status)
+		return true
+	}
+	if g.serveWebSearch(w, r, body) {
+		return true
+	}
+	// The local model and search may outlive the short-lived relay token.
+	// Revalidate the admitted identity before issuing each continuation.
+	renew := func(turn *http.Request) *admissionFailure {
+		if denied := g.checkSearchAgent(turn.Context(), id); denied != nil {
+			return denied
+		}
+		bearer, err := credentials.IssueAgent(id, secret, time.Now())
+		if err != nil {
+			return &admissionFailure{http.StatusServiceUnavailable, "Agent credentials unavailable", err}
+		}
+		turn.Header.Set("Authorization", "Bearer "+bearer)
+		return nil
+	}
+	return g.serveMessageSearch(w, r, gatewayKey{}, admissionPolicy{}, deployment{name: jsonText(fields["model"])}, fields, body, renew)
+}
+
+func (g *Gateway) checkSearchAgent(ctx context.Context, id int) *admissionFailure {
+	var active bool
+	err := g.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM api_keys
+        WHERE id=$1 AND is_active AND internal_service='agent')`, id).Scan(&active)
+	if err != nil {
+		return &admissionFailure{http.StatusServiceUnavailable, "Agent identity database unavailable", err}
+	}
+	if !active {
+		return &admissionFailure{http.StatusUnauthorized, "Invalid agent inference authorization", nil}
+	}
+	return nil
 }
 
 func (g *Gateway) acquireAgentRelay(w http.ResponseWriter) bool {

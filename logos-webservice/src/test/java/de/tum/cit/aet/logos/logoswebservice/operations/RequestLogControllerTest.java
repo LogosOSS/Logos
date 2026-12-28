@@ -6,12 +6,17 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.context.jdbc.SqlMergeMode;
 import org.springframework.test.web.servlet.MockMvc;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -440,6 +445,35 @@ class RequestLogControllerTest {
            .andExpect(status().isOk())
            .andExpect(jsonPath("$.requests").isArray())
            .andExpect(jsonPath("$.requests[0].request_id").value("req-aaa-111"));
+    }
+
+    @Test
+    void requestLogs_matchesTokenCountsByIdAndDeduplicatesMissingIds() throws Exception {
+        mvc.perform(post("/logosdb/request_logs")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("""
+                    {"request_ids":["req-bbb-222", "missing", "req-aaa-111", "missing"]}
+                    """))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.requests.length()").value(2))
+           .andExpect(jsonPath("$.requests[?(@.request_id == 'req-aaa-111')].completion_tokens").value(contains(4)))
+           .andExpect(jsonPath("$.requests[?(@.request_id == 'req-aaa-111')].total_tokens").value(contains(nullValue())))
+           .andExpect(jsonPath("$.requests[?(@.request_id == 'req-bbb-222')].completion_tokens").value(contains(3)))
+           .andExpect(jsonPath("$.missing_request_ids").value(contains("missing")));
+    }
+
+    @Test
+    void requestLogs_rejectsAnInferenceKeyWithoutUserAuthentication() throws Exception {
+        when(jwtDecoder.decode("dev-key-1")).thenThrow(new BadJwtException("Invalid JWT"));
+        mvc.perform(post("/logosdb/request_logs")
+                .header("logos_key", "dev-key-1")
+                .contentType("application/json")
+                .content("""
+                    {"request_ids":["req-aaa-111"]}
+                    """))
+           .andExpect(status().isUnauthorized());
+        verify(jwtDecoder).decode("dev-key-1");
     }
 
     @Test

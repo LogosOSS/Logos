@@ -431,16 +431,11 @@ public class ProviderController {
 
     @PostMapping("/providers/logosnode/lanes/load_status")
     @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
-    public ResponseEntity<?> laneLoadStatus(@RequestBody LaneLoadStatusRequestDTO req) {
+    public ResponseEntity<?> laneLoadStatus(@RequestBody LaneLoadStatusRequestDTO req,
+                                            @RequestParam(name = "load_id", required = false) String loadId) {
         if (req.providerId() == null || req.model() == null || req.model().isBlank())
             return ResponseEntity.badRequest().body(Map.of("error", "provider_id and model are required"));
-        try {
-            return workerAdminClient.getLaneLoadStatus(req.providerId(), req.model());
-        } catch (RestClientResponseException e) {
-            return ResponseEntity.status(e.getStatusCode()).body(parseOrWrap(e.getResponseBodyAsString()));
-        } catch (Exception e) {
-            return ResponseEntity.status(503).body(errorBody(e));
-        }
+        return relay(() -> workerAdminClient.getLaneLoadStatus(req.providerId(), req.model(), loadId));
     }
 
     @PostMapping("/providers/logosnode/lanes/delete")

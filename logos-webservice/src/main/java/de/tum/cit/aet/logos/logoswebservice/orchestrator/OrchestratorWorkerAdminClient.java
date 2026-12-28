@@ -176,14 +176,15 @@ public class OrchestratorWorkerAdminClient {
         return post("/internal/logosnode/lanes/add", Map.of("provider_id", providerId, "lane", lane));
     }
 
-    /**
-     * Asks the orchestrator for the outcome of the most recent manual load of a
-     * model. The load itself runs in the background after addLane's 202, and a
-     * refusal there (e.g. not enough VRAM) is otherwise only a log line — the
-     * statistics UI polls this while its "Loading" note is up.
-     */
-    public ResponseEntity<Map> getLaneLoadStatus(int providerId, String model) {
-        return post("/internal/logosnode/lanes/load_status", Map.of("provider_id", providerId, "model", model));
+    /** Polls one manual load, or the latest load of this model on this worker when the ID is omitted. */
+    public ResponseEntity<Map> getLaneLoadStatus(int providerId, String model, String loadId) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("provider_id", providerId);
+        body.put("model", model);
+        if (loadId != null) {
+            body.put("load_id", loadId);
+        }
+        return post("/internal/logosnode/lanes/load_status", body);
     }
 
     public ResponseEntity<Map> startModelBenchmark(int modelProviderId, int sampleSize, int maxOutputTokens,

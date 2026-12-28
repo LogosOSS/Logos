@@ -107,6 +107,22 @@ class OrchestratorWorkerAdminClientNodeConfigTest {
     }
 
     @Test
+    void laneLoadStatusIdentifiesOneAttemptOnTheWorker() {
+        client.getLaneLoadStatus(7, "org/a", "attempt-2");
+
+        assertThat(sentTo("http://orchestrator/internal/logosnode/lanes/load_status").getBody())
+            .isEqualTo(Map.of("provider_id", 7, "model", "org/a", "load_id", "attempt-2"));
+    }
+
+    @Test
+    void laneLoadStatusWithoutAnIdRequestsTheLatestAttempt() {
+        client.getLaneLoadStatus(7, "org/a", null);
+
+        assertThat(sentTo("http://orchestrator/internal/logosnode/lanes/load_status").getBody())
+            .isEqualTo(Map.of("provider_id", 7, "model", "org/a"));
+    }
+
+    @Test
     void readingTheSettingsSendsOnlyTheProvider() {
         client.getNodeSettings(7);
 
