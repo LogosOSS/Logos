@@ -277,7 +277,7 @@ public class ProviderController {
         if (req.model() == null || req.model().isBlank()) return missing("model");
         if (req.target() == null) return missing("target");
         ResponseEntity<?> response = relay(() -> workerAdminClient.nodeConfigShareRemove(
-            req.providerId(), auth.userId(), req.model(), req.target()));
+            req.providerId(), auth.userId(), req.model(), req.target(), Boolean.TRUE.equals(req.disconnect())));
         if (response.getStatusCode().is2xxSuccessful()) {
             auditLog.record("provider.config_share_removed", "provider", req.providerId(), null,
                 Map.of(), Map.of("model", req.model(), "target", req.target()));

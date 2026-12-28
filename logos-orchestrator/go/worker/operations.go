@@ -32,6 +32,7 @@ type operatorStore interface {
 	Platform(context.Context, int64) (string, error)
 	shareSource(context.Context, int64, string) (shareSource, error)
 	shareProviders(context.Context, int64, string) ([]shareProvider, error)
+	shareCalibrations(context.Context, string, []int64) (map[int64]string, error)
 	shareStates(context.Context, int64, string) (map[int64]string, error)
 	setShare(context.Context, int64, string, int64, string, *int64) error
 	shareSources(context.Context) ([]shareSourceRef, error)
@@ -260,7 +261,7 @@ func (o Operations) saveNodeConfig(w http.ResponseWriter, ctx context.Context, s
 	}
 	o.applyConfigEffects(ctx, effects)
 	o.excludeDeletedModels(ctx, id, config, plan.Entries, o.reportedModels(s), in.User)
-	o.Registry.requestAutoShare()
+	o.Registry.requestAutoShare(id)
 	writeJSON(w, 200, map[string]any{"provider_id": id, "config_revision": rev})
 }
 

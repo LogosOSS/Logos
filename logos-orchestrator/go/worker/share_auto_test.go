@@ -31,7 +31,7 @@ func TestAutoShareTakesOnlyTheNodesThatFit(t *testing.T) {
 		targetCfg: `[]`}
 	o := Operations{Registry: r, Store: f, Secret: "ops"}
 	done := make(chan struct{})
-	go func() { o.AutoShare(ctx); close(done) }()
+	go func() { o.AutoShare(ctx, shareScope{All: true}); close(done) }()
 	for _, action := range []string{"validate_node_config", "sync_node_config"} {
 		var cmd operatorCommand
 		if err := wsjson.Read(ctx, peer, &cmd); err != nil || cmd.Action != action {
@@ -62,9 +62,9 @@ func TestAutoShareSkipsAModelWithoutAProvenCalibrationAndANodeWithTooFewGPUs(t *
 		providers: []shareProvider{{ID: 7, Name: "small", Platform: "cuda"}}, targetCfg: `[]`}
 	o := Operations{Registry: r, Store: f, Secret: "ops"}
 
-	o.AutoShare(ctx)
+	o.AutoShare(ctx, shareScope{All: true})
 	f.source.Profile = shareProfile(t, `{"tensor_parallel_size":1}`)
-	o.AutoShare(ctx)
+	o.AutoShare(ctx, shareScope{All: true})
 
 	if len(f.set) != 0 {
 		t.Fatal(f.set)
@@ -79,7 +79,7 @@ func TestAutoShareRunsOnceForTriggersThatComeCloseTogether(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	runs := make(chan struct{}, 8)
-	go r.RunAutoShare(ctx, func(context.Context) { runs <- struct{}{} })
+	go r.RunAutoShare(ctx, func(context.Context, shareScope) { runs <- struct{}{} })
 
 	for i := 0; i < 5; i++ {
 		r.requestAutoShare()
@@ -134,7 +134,7 @@ func TestAutoShareRemovesANodeThatRefusesTheSettingsAndKeepsWhy(t *testing.T) {
 	}
 
 	done := make(chan struct{})
-	go func() { o.AutoShare(ctx); close(done) }()
+	go func() { o.AutoShare(ctx, shareScope{All: true}); close(done) }()
 	answer([]string{"validate_node_config"}, false, "the worker refused the settings")
 	<-done
 	if f.set[7] != "excluded" || r.shareFailure(key) != "the worker refused the settings" {
@@ -151,5 +151,47 @@ func TestAutoShareRemovesANodeThatRefusesTheSettingsAndKeepsWhy(t *testing.T) {
 
 	if !(&shareFailures{}).note(key, "a") || (func() bool { var s shareFailures; s.note(key, "a"); return s.note(key, "a") })() {
 		t.Fatal("a reason counts as new only when its text changes")
+	}
+}
+
+func TestTriggersForNodesMakeOnePassWithTheScopeOfAll(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	r.requestAutoShare(7)
+	r.requestAutoShare(8)
+	if got := r.shareQueue.take(); got.All || !got.Nodes[7] || !got.Nodes[8] || got.Nodes[9] {
+		t.Fatal("triggers for nodes add up", got)
+	}
+	r.requestAutoShare(7)
+	r.requestAutoShare()
+	if got := r.shareQueue.take(); !got.All || !got.covers(42) {
+		t.Fatal("a trigger without a node covers every node", got)
+	}
+	if got := r.shareQueue.take(); got.All || len(got.Nodes) != 0 {
+		t.Fatal("a pass starts with an empty scope", got)
+	}
+}
+
+func TestAutoShareLeavesAModelAloneWhenNoNodeOfTheScopeIsInvolved(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	ctx := t.Context()
+	f := &shareFixture{laneOpsFixture: &laneOpsFixture{}, source: shareSource{Platform: "cuda", Profile: shareProfile(t, calibratedTP2)},
+		providers: []shareProvider{{ID: 7, Name: "a", Platform: "cuda"}, {ID: 8, Name: "b", Platform: "cuda", Reserved: true}}}
+	o := Operations{Registry: r, Store: f, Secret: "ops"}
+
+	o.AutoShare(ctx, shareScope{Nodes: map[int64]bool{99: true}})
+	if f.sourceReads != 0 {
+		t.Fatal("no node of the scope gives or takes: the calibration is not read", f.sourceReads)
+	}
+	o.AutoShare(ctx, shareScope{Nodes: map[int64]bool{8: true}})
+	if f.sourceReads != 0 {
+		t.Fatal("the only node of the scope is reserved: nothing to give", f.sourceReads)
+	}
+	o.AutoShare(ctx, shareScope{Nodes: map[int64]bool{7: true}})
+	if f.sourceReads != 1 {
+		t.Fatal("a node of the scope could take the model", f.sourceReads)
+	}
+	o.AutoShare(ctx, shareScope{Nodes: map[int64]bool{3: true}})
+	if f.sourceReads != 2 {
+		t.Fatal("the node that gives is in the scope", f.sourceReads)
 	}
 }

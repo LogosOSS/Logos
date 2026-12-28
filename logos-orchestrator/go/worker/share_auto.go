@@ -81,11 +81,51 @@ func (p Postgres) shareSources(ctx context.Context) ([]shareSourceRef, error) {
 	return out, rows.Err()
 }
 
-// requestAutoShare asks for a pass of the automatic sharing. Triggers that come close together make one pass.
-func (r *Registry) requestAutoShare() {
+// shareScope says which nodes caused the next pass of the automatic sharing. A pass looks at what these nodes could give
+// to other nodes and what other nodes could give to them, and leaves the rest alone. All covers every node.
+type shareScope struct {
+	All   bool
+	Nodes map[int64]bool
+}
+
+func (s shareScope) covers(id int64) bool { return s.All || s.Nodes[id] }
+
+// shareQueue collects the scope of the triggers that come before a pass.
+type shareQueue struct {
+	mu    sync.Mutex
+	scope shareScope
+}
+
+func (q *shareQueue) add(nodes []int64) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(nodes) == 0 {
+		q.scope.All = true
+		return
+	}
+	if q.scope.Nodes == nil {
+		q.scope.Nodes = map[int64]bool{}
+	}
+	for _, id := range nodes {
+		q.scope.Nodes[id] = true
+	}
+}
+
+func (q *shareQueue) take() shareScope {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	scope := q.scope
+	q.scope = shareScope{}
+	return scope
+}
+
+// requestAutoShare asks for a pass of the automatic sharing for the given nodes, or for every node if there are none.
+// Triggers that come close together make one pass.
+func (r *Registry) requestAutoShare(nodes ...int64) {
 	if r == nil {
 		return
 	}
+	r.shareQueue.add(nodes)
 	select {
 	case r.shareKick <- struct{}{}:
 	default:
@@ -93,7 +133,7 @@ func (r *Registry) requestAutoShare() {
 }
 
 // RunAutoShare runs the automatic sharing after each trigger until the context ends.
-func (r *Registry) RunAutoShare(ctx context.Context, run func(context.Context)) {
+func (r *Registry) RunAutoShare(ctx context.Context, run func(context.Context, shareScope)) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -105,7 +145,7 @@ func (r *Registry) RunAutoShare(ctx context.Context, run func(context.Context)) 
 			return
 		case <-time.After(shareSettle):
 		}
-		run(ctx)
+		run(ctx, r.shareQueue.take())
 	}
 }
 
@@ -113,7 +153,9 @@ func (r *Registry) RunAutoShare(ctx context.Context, run func(context.Context)) 
 // same platform and enough GPUs, is not reserved, has no settings for the model, and no admin removed it. The worker of the
 // node must be connected, so a node that is offline waits for a later pass. A node whose worker refuses the settings is removed and
 // keeps the reason for the list. Other failures, such as a lost connection, are tried again in a later pass.
-func (o Operations) AutoShare(ctx context.Context) {
+// Only the nodes of the scope take part, as the giving or the taking node. The cheap checks come first: a model with no
+// node left to take it costs no read of its calibration.
+func (o Operations) AutoShare(ctx context.Context, scope shareScope) {
 	if err := o.Store.pruneShares(ctx); err != nil {
 		log.Printf("automatic sharing: remove the decisions of models that a node no longer has: %v", err)
 	}
@@ -122,7 +164,23 @@ func (o Operations) AutoShare(ctx context.Context) {
 		log.Printf("automatic sharing: list the models: %v", err)
 		return
 	}
+	targets := map[int64]shareTarget{}
 	for _, ref := range sources {
+		providers, err := o.Store.shareProviders(ctx, ref.Provider, ref.Model)
+		states, err2 := o.Store.shareStates(ctx, ref.Provider, ref.Model)
+		if err != nil || err2 != nil {
+			log.Printf("automatic sharing: read the nodes of %q: %v %v", ref.Model, err, err2)
+			continue
+		}
+		var open []shareProvider
+		for _, p := range providers {
+			if states[p.ID] == "" && !p.Reserved && !p.HasConfig && (scope.covers(ref.Provider) || scope.covers(p.ID)) {
+				open = append(open, p)
+			}
+		}
+		if len(open) == 0 {
+			continue
+		}
 		src, err := o.Store.shareSource(ctx, ref.Provider, ref.Model)
 		if err != nil {
 			continue
@@ -131,17 +189,12 @@ func (o Operations) AutoShare(ctx context.Context) {
 		if reason != "" {
 			continue
 		}
-		providers, err := o.Store.shareProviders(ctx, ref.Provider, ref.Model)
-		states, err2 := o.Store.shareStates(ctx, ref.Provider, ref.Model)
-		if err != nil || err2 != nil {
-			log.Printf("automatic sharing: read the nodes of %q: %v %v", ref.Model, err, err2)
-			continue
-		}
-		for _, p := range providers {
-			if states[p.ID] != "" || p.Reserved || p.HasConfig {
-				continue
+		for _, p := range open {
+			target, known := targets[p.ID]
+			if !known {
+				target = o.shareTargetOf(ctx, p)
+				targets[p.ID] = target
 			}
-			target := o.shareTargetOf(ctx, p)
 			if !target.Online || checkShare(proof, target).Status != shareFits {
 				continue
 			}

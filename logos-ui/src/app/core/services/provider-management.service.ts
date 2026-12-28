@@ -174,9 +174,11 @@ export class ProviderManagementService {
     );
   }
 
-  /** Removes a node from the sharing. The node keeps the configuration it has. */
-  removeNodeShare(providerId: number, model: string, target: number): Promise<unknown> {
-    return firstValueFrom(this.http.post('/api/logosdb/node_config/share_remove', { provider_id: providerId, model, target }));
+  /** Removes a node from the sharing. With disconnect, a node that took the configuration also loses its configuration of the model. */
+  removeNodeShare(providerId: number, model: string, target: number, disconnect = false): Promise<unknown> {
+    return firstValueFrom(
+      this.http.post('/api/logosdb/node_config/share_remove', { provider_id: providerId, model, target, disconnect }),
+    );
   }
 
   /** Gives the current configuration of a model to every node that took it before. */

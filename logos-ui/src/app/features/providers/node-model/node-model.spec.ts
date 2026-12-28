@@ -674,43 +674,34 @@ describe('NodeModel', () => {
         expect(service['replaceNodeConfig']).not.toHaveBeenCalled();
       });
 
-      it('leaves the sharing first and then deletes the configuration of the model on the node', async () => {
-        const calls: string[] = [];
-        service['removeNodeShare'].mockImplementation(async () => void calls.push('remove'));
-        service['getNodeConfig'].mockImplementation(async () => {
-          calls.push('read');
-          return { ...config, revision: 7, entries: [config.entries[0], { ...config.entries[0], model_name: 'org/b' }] };
-        });
-        service['replaceNodeConfig'].mockImplementation(async () => void calls.push('replace'));
+      it('removes the node and disconnects the model in one request', async () => {
         service['getNodeShares'].mockResolvedValue(shares([node({ provider_id: 9, name: 'Node 9', state: 'shared' })]));
         await openShare();
-        calls.length = 0;
+        service['getNodeConfig'].mockClear();
         const dlg = dialogOf();
         dlg.model = config.entries[0].model_name;
 
         dlg.removeAsk.set(dlg.shares()!.nodes[0]);
         await dlg.confirmRemove();
 
-        expect(calls).toEqual(['remove', 'read', 'replace']);
-        expect(service['removeNodeShare']).toHaveBeenCalledWith(4, config.entries[0].model_name, 9);
-        expect(service['replaceNodeConfig']).toHaveBeenCalledWith(9, 7, [{ ...config.entries[0], model_name: 'org/b' }]);
+        expect(service['removeNodeShare']).toHaveBeenCalledWith(4, config.entries[0].model_name, 9, true);
+        expect(service['getNodeConfig']).not.toHaveBeenCalled();
+        expect(service['replaceNodeConfig']).not.toHaveBeenCalled();
       });
 
       it('removes a node that only waits without asking and without a configuration to delete', async () => {
         service['getNodeShares'].mockResolvedValue(shares([node({ state: 'pending' })]));
         const root = await openShare();
-        service['getNodeConfig'].mockClear();
 
         removeButton(root).click();
         await settle();
 
-        expect(service['removeNodeShare']).toHaveBeenCalledWith(4, 'org/a', 8);
-        expect(service['getNodeConfig']).not.toHaveBeenCalled();
+        expect(service['removeNodeShare']).toHaveBeenCalledWith(4, 'org/a', 8, false);
         expect(service['replaceNodeConfig']).not.toHaveBeenCalled();
       });
 
-      it('says so when the configuration could not be deleted, and the node stays out of the sharing', async () => {
-        service['replaceNodeConfig'].mockRejectedValue(new Error('refused'));
+      it('shows the reason when the model could not be disconnected', async () => {
+        service['removeNodeShare'].mockRejectedValue({ error: { error: 'The model could not be disconnected from the node: refused' } });
         service['getNodeShares'].mockResolvedValue(shares([node({ provider_id: 9, name: 'Node 9', state: 'shared' })]));
         await openShare();
         const dlg = dialogOf();
@@ -718,8 +709,7 @@ describe('NodeModel', () => {
         dlg.removeAsk.set(dlg.shares()!.nodes[0]);
         await dlg.confirmRemove();
 
-        expect(service['removeNodeShare']).toHaveBeenCalled();
-        expect(dlg.failure()).toContain('the model stays connected');
+        expect(dlg.failure()).toContain('could not be disconnected');
       });
 
       it('does not remove a node that shares the configuration while its worker is offline', async () => {

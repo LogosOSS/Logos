@@ -56,9 +56,14 @@ type shareFixture struct {
 	lifted    []string
 	audits    []string
 	targetCfg string
+	// sourceReads counts the reads of a calibration of a source node.
+	sourceReads int
 }
 
 func (f *shareFixture) shareSource(_ context.Context, id int64, _ string) (shareSource, error) {
+	f.mu.Lock()
+	f.sourceReads++
+	f.mu.Unlock()
 	if id != 3 {
 		return shareSource{}, sql.ErrNoRows
 	}
@@ -66,6 +71,15 @@ func (f *shareFixture) shareSource(_ context.Context, id int64, _ string) (share
 }
 func (f *shareFixture) shareProviders(context.Context, int64, string) ([]shareProvider, error) {
 	return f.providers, nil
+}
+func (f *shareFixture) shareCalibrations(_ context.Context, _ string, ids []int64) (map[int64]string, error) {
+	out := map[int64]string{}
+	for _, p := range f.providers {
+		if slices.Contains(ids, p.ID) {
+			out[p.ID] = p.Calibration
+		}
+	}
+	return out, nil
 }
 func (f *shareFixture) shareSources(context.Context) ([]shareSourceRef, error) {
 	return []shareSourceRef{{Provider: 3, Model: "m"}}, nil
@@ -295,6 +309,56 @@ func TestShareRemoveExcludesTheNodeAndKeepsItsConfiguration(t *testing.T) {
 	}
 	if w := call("node_config/share_remove", `{"provider_id":3,"model":"m"}`); w.Code != 422 {
 		t.Fatal(w.Code, w.Body)
+	}
+}
+
+func TestShareRemoveWithDisconnectNeedsTheWorkerAndChangesNothingWithout(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	ctx, _ := coldPeer(t, r)
+	f := &shareFixture{laneOpsFixture: &laneOpsFixture{}, states: map[int64]string{7: "shared"}}
+	call := operatorRequest(ctx, Operations{Registry: r, Store: f, Secret: "ops"})
+
+	w := call("node_config/share_remove", `{"provider_id":3,"model":"m","target":7,"disconnect":true}`)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "must be online") {
+		t.Fatal(w.Code, w.Body)
+	}
+	if len(f.set) != 0 {
+		t.Fatal("the node stays in the sharing when the model cannot be disconnected", f.set)
+	}
+}
+
+func TestShareRemoveWithDisconnectDeletesTheConfigurationOfTheModel(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	ctx, peer := coldPeer(t, r)
+	announceResident(t, ctx, peer, r)
+	r.mu.Lock()
+	r.sessions[7].actions = map[string]bool{"validate_node_config": true, "sync_node_config": true}
+	r.mu.Unlock()
+	f := &shareFixture{laneOpsFixture: &laneOpsFixture{}, states: map[int64]string{7: "shared"},
+		targetCfg: `[{"model_name":"m","capability":{"tensor_parallel_size":1},"overrides":{}}]`}
+	call := operatorRequest(ctx, Operations{Registry: r, Store: f, Secret: "ops"})
+	done := make(chan string, 1)
+	go func() {
+		w := call("node_config/share_remove", `{"provider_id":3,"model":"m","target":7,"disconnect":true,"user_id":1}`)
+		done <- fmt.Sprint(w.Code, " ", w.Body.String())
+	}()
+	for _, action := range []string{"validate_node_config", "sync_node_config"} {
+		var cmd operatorCommand
+		if err := wsjson.Read(ctx, peer, &cmd); err != nil || cmd.Action != action {
+			t.Fatal(cmd, err)
+		}
+		if action == "validate_node_config" && len(cmd.Params["entries"].([]any)) != 0 {
+			t.Fatal("the worker validates the list without the model", cmd.Params)
+		}
+		if err := wsjson.Write(ctx, peer, map[string]any{"type": "command_result", "cmd_id": cmd.ID, "success": true, "result": map[string]any{"applied": true}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := <-done; !strings.HasPrefix(got, "200 ") || !strings.Contains(got, `"disconnected":true`) {
+		t.Fatal(got)
+	}
+	if f.set[7] != "excluded" {
+		t.Fatal("the node leaves the sharing", f.set)
 	}
 }
 

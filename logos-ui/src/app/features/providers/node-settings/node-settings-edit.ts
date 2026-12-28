@@ -165,7 +165,7 @@ function engineProblem(field: EngineField, text: string): string | null {
   }
   if (field.kind === 'fraction') {
     const n = Number(text);
-    return Number.isFinite(n) && n > 0 && n <= 1 && /^(\d+\.?\d*|\.\d+)$/.test(text) ? null : 'Use a number above 0 and up to 1.';
+    return Number.isFinite(n) && n > 0 && n <= 1 && /^(\d+(\.\d*)?|\.\d+)$/.test(text) ? null : 'Use a number above 0 and up to 1.';
   }
   if (field.kind === 'subsystems') {
     const names = text.split(',').map((name) => name.trim().toUpperCase());

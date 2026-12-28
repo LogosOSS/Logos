@@ -858,7 +858,7 @@ The button is on a model that has a stored configuration.
 1. Open the model page on the source node.
 2. Select **Share config**.
 3. Read the list. Each row is one node.
-4. Select **Add** to give the settings to a node. Select **Remove** to stop the sharing with a node and disconnect the model from it.
+4. Select **Add** to give the settings to a node whose worker is online. A node that the automatic sharing still waits for shows **Remove** instead. Select **Remove** to stop the sharing with a node and disconnect the model from it.
 5. Select **Close**.
 
 ![Share config view with the nodes that share the settings of a model](/img/roles/logos-admin-node-model-share.png)
@@ -904,8 +904,9 @@ If you save a changed setting on the source node, Logos asks if the shared nodes
 Select **Update nodes** to give them the new settings.
 The nodes replace their own values for these settings.
 Select **Keep them as they are** to leave them.
-A change of the tensor parallel size, the KV cache or the context length does not cause this question.
-If you remove a node, Logos asks you to confirm.
+A change of the tensor parallel size, the KV cache, the context length, the pipeline parallel size, the GPU choice or the approval of remote code does not cause this question, because the nodes never take these values.
+If you remove a node that took the settings, Logos asks you to confirm.
+A node that still waits for the automatic sharing leaves the sharing at once, without a question.
 Then Logos deletes the configuration of the model on that node, and the node stops serving the model.
 The worker of the node must be online.
 Logos does not add the node again. Select **Add** to connect the model to the node again.
@@ -950,7 +951,7 @@ expanded worker node.
 
 | Card | Setting | Meaning |
 |---|---|---|
-| **GPU pool** | `gpu_devices` | The GPUs on which the node can place lanes: all, none or selected GPUs. |
+| **Placement** | `gpu_devices` | The GPUs on which the node can place lanes: all, none or selected GPUs. |
 | **Engine defaults** | `global_extra_args` | The vLLM arguments that Logos adds to every lane. One argument in each line. |
 | **Node care** | `auto_reboot_on_stuck_gpu` | On Linux CUDA workers, if no lane can restart and at least one still holds GPU memory, then the worker restarts the host. The worker uses a new value after the next start. |
 | **Node care** | `gpu_poll_interval` | The time in seconds between two readings of the GPU memory (1 to 300). The worker uses a new value after the next start. |

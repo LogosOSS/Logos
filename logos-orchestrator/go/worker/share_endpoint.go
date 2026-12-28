@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"logos.local/orchestrator/profiles"
 )
@@ -41,7 +43,7 @@ func (p Postgres) shareSource(ctx context.Context, id int64, model string) (shar
 	return src, err
 }
 
-// shareProviders lists the other worker nodes with the platform stored for them.
+// shareProviders lists the other worker nodes with the platform stored for them. Calibration stays empty: shareCalibrations reads it.
 func (p Postgres) shareProviders(ctx context.Context, except int64, model string) ([]shareProvider, error) {
 	rows, err := p.DB.QueryContext(ctx, `SELECT p.id,coalesce(p.name,''),coalesce(p.node_platform,''),p.reserved,
 	EXISTS(SELECT 1 FROM node_model_config c WHERE c.provider_id=p.id AND c.model_name=$2 AND (c.capability<>'{}'::jsonb OR c.overrides<>'{}'::jsonb))
@@ -61,12 +63,18 @@ func (p Postgres) shareProviders(ctx context.Context, except int64, model string
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	for i := range out {
-		loaded, err := (profiles.Store{DB: p.DB}).Load(ctx, out[i].ID, []string{model})
+	return out, nil
+}
+
+// shareCalibrations reads the state of the calibration of a model on each of the nodes. Only the list that an admin opens needs it.
+func (p Postgres) shareCalibrations(ctx context.Context, model string, ids []int64) (map[int64]string, error) {
+	out := map[int64]string{}
+	for _, id := range ids {
+		loaded, err := (profiles.Store{DB: p.DB}).Load(ctx, id, []string{model})
 		if err != nil {
 			return nil, err
 		}
-		out[i].Calibration = calibrationOf(loaded[model])
+		out[id] = calibrationOf(loaded[model])
 	}
 	return out, nil
 }
@@ -208,6 +216,8 @@ type shareRequest struct {
 	Targets  []int64 `json:"targets"`
 	Target   *int64  `json:"target"`
 	User     *int64  `json:"user_id"`
+	// Disconnect also deletes the configuration of the model on a node that took it, in the same request.
+	Disconnect bool `json:"disconnect"`
 }
 
 func (o Operations) readShare(w http.ResponseWriter, q *http.Request) (shareRequest, bool) {
@@ -256,12 +266,24 @@ func (o Operations) shares(w http.ResponseWriter, q *http.Request) {
 			opError(w, 503, "Provider database unavailable")
 			return
 		}
+		var taken []int64
+		for _, p := range providers {
+			if states[p.ID] == "shared" {
+				taken = append(taken, p.ID)
+			}
+		}
+		calibrations, err := o.Store.shareCalibrations(ctx, in.Model, taken)
+		if err != nil {
+			opError(w, 503, "Provider database unavailable")
+			return
+		}
 		for _, p := range providers {
 			target := o.shareTargetOf(ctx, p)
 			finding := checkShare(proof, target)
 			if finding.Status == shareOtherPlatform || finding.Status == shareUnknownPlatform {
 				continue
 			}
+			p.Calibration = calibrations[p.ID]
 			nodes = append(nodes, map[string]any{"provider_id": p.ID, "name": p.Name, "online": target.Online, "state": shareNodeState(states[p.ID], finding, p),
 				"status": finding.Status, "reason": finding.Reason, "reserved": p.Reserved, "has_own_config": p.HasConfig, "calibration": p.Calibration,
 				"last_error": o.Registry.shareFailure(shareKey{id, in.Model, p.ID})})
@@ -323,8 +345,8 @@ func (o Operations) shareAdd(w http.ResponseWriter, q *http.Request) {
 	writeJSON(w, 200, map[string]any{"provider_id": id, "model": in.Model, "results": results})
 }
 
-// shareRemove removes a node from the sharing, and the automatic sharing leaves it out. It does not touch the configuration of the node:
-// the web application deletes it afterwards with a save of the configuration.
+// shareRemove removes a node from the sharing, and the automatic sharing leaves it out. With disconnect, a node that took the
+// configuration also loses its configuration of the model: either both happen or the node stays as it was.
 func (o Operations) shareRemove(w http.ResponseWriter, q *http.Request) {
 	in, ok := o.readShare(w, q)
 	if !ok {
@@ -334,11 +356,86 @@ func (o Operations) shareRemove(w http.ResponseWriter, q *http.Request) {
 		writeJSON(w, 422, map[string]string{"detail": "Invalid target ID"})
 		return
 	}
-	if err := o.Store.setShare(q.Context(), *in.Provider, in.Model, *in.Target, "excluded", in.User); err != nil {
+	ctx, source, target := q.Context(), *in.Provider, *in.Target
+	previous := ""
+	if in.Disconnect {
+		states, err := o.Store.shareStates(ctx, source, in.Model)
+		if err != nil {
+			opError(w, 503, "Provider database unavailable")
+			return
+		}
+		previous = states[target]
+	}
+	disconnect := previous == "shared"
+	if disconnect {
+		if s, online := o.opSession(target); !online || !o.supports(s, "validate_node_config") || !o.supports(s, "sync_node_config") {
+			opError(w, 409, "The worker of this node must be online to disconnect the model.")
+			return
+		}
+	}
+	// The node leaves the sharing first, so that the automatic sharing cannot give the configuration back meanwhile.
+	if err := o.Store.setShare(ctx, source, in.Model, target, "excluded", in.User); err != nil {
 		opError(w, 503, "Provider database unavailable")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"provider_id": *in.Provider, "model": in.Model, "target": *in.Target})
+	if disconnect {
+		if err := o.removeModelConfig(ctx, target, in.Model, in.User); err != nil {
+			if undo := o.Store.setShare(ctx, source, in.Model, target, previous, in.User); undo != nil {
+				log.Printf("share remove: restore provider %d for %q: %v", target, in.Model, undo)
+			}
+			opError(w, 502, "The model could not be disconnected from the node: "+err.Error())
+			return
+		}
+	}
+	writeJSON(w, 200, map[string]any{"provider_id": source, "model": in.Model, "target": target, "disconnected": disconnect})
+}
+
+// removeModelConfig deletes the stored configuration of a model on a node, as a save of the node configuration without the model
+// does. The worker of the node validates the shorter list, so it must be connected.
+func (o Operations) removeModelConfig(ctx context.Context, node int64, model string, user *int64) error {
+	s, ok := o.opSession(node)
+	if !ok || !o.supports(s, "validate_node_config") || !o.supports(s, "sync_node_config") {
+		return ErrOffline
+	}
+	cfg, err := o.Store.Config(ctx, node)
+	if err != nil {
+		return fmt.Errorf("read the configuration of the node: %w", err)
+	}
+	entries, err := configEntries(cfg)
+	if err != nil {
+		return fmt.Errorf("read the configuration of the node: %w", err)
+	}
+	next := slices.DeleteFunc(slices.Clone(entries), func(e ConfigEntry) bool { return e.Model == model })
+	plan, problems, err := o.Store.PrepareConfig(ctx, node, cfg, next)
+	if err != nil {
+		return fmt.Errorf("prepare the configuration of the node: %w", err)
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	reply, err := o.workerCommand(ctx, s, "validate_node_config", map[string]any{"entries": plan.validationEntries(plan.Entries)}, 30*time.Second)
+	if err != nil {
+		return fmt.Errorf("the worker could not validate the configuration: %w", err)
+	}
+	if !reply.Success {
+		problems := reply.Errors
+		if len(problems) == 0 {
+			problems = strings.Split(reply.Error, "; ")
+		}
+		return errors.New(strings.Join(problems, "; "))
+	}
+	revision, saved, effects, err := o.Store.SaveConfig(ctx, node, cfg.Revision, user, plan)
+	if err != nil {
+		return fmt.Errorf("store the configuration of the node: %w", err)
+	}
+	if !saved {
+		return fmt.Errorf("the configuration of the node changed meanwhile (revision %d)", revision)
+	}
+	_, _ = o.workerCommand(ctx, s, "sync_node_config", map[string]any{"revision": revision, "yaml_imported": true, "entries": plan.Entries}, 20*time.Second)
+	o.applyConfigEffects(ctx, effects)
+	o.excludeDeletedModels(ctx, node, cfg, plan.Entries, o.reportedModels(s), user)
+	o.Registry.requestAutoShare(node)
+	return nil
 }
 
 // shareApply gives the current configuration of a model to every node that took it before. The admin confirmed the update.

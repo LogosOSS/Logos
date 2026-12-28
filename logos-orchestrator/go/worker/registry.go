@@ -87,6 +87,7 @@ type Registry struct {
 	Capabilities                 CapabilityStore
 	Platforms                    PlatformStore
 	shareKick                    chan struct{}
+	shareQueue                   shareQueue
 	shareFailed                  shareFailures
 	ProbeLogs                    ProbeWriter
 	StreamLimits                 StreamLimits
@@ -355,7 +356,7 @@ func (r *Registry) Serve(ctx context.Context, conn *websocket.Conn, a Admission)
 			r.persistCapabilities(s)
 			r.persistPlatform(s)
 			if frame.Type == "hello" || len(frame.Report.Keys) > 0 {
-				r.requestAutoShare()
+				r.requestAutoShare(s.Provider)
 			}
 			if frame.Type == "status" && r.Profiles != nil {
 				r.enqueueStatus(s, frame)

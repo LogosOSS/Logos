@@ -23,14 +23,17 @@ function sharedPart(values: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
+/** Orders the entries of an object by key, so that two equal objects give the same text. */
+const byKey = ([a]: [string, unknown], [b]: [string, unknown]): number => (a < b ? -1 : a > b ? 1 : 0);
+
 /** Whether a save changed a setting that other nodes take. A change of TP, KV cache or context length never does. */
 export function sharedSettingsChanged(before: NodeConfigEntry | undefined, after: NodeConfigEntry | undefined): boolean {
   if (!after) return false;
   const left = JSON.stringify([sharedPart(before?.capability ?? {}), sharedPart(before?.overrides ?? {})], (_, v) =>
-    v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v,
+    v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(byKey)) : v,
   );
   const right = JSON.stringify([sharedPart(after.capability), sharedPart(after.overrides)], (_, v) =>
-    v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v,
+    v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(byKey)) : v,
   );
   return left !== right;
 }
@@ -157,30 +160,17 @@ export class NodeShareDialogComponent implements OnChanges {
 
   /**
    * Takes a node out of the sharing and disconnects the model from it: the stored configuration of the model on the node is deleted.
-   * The node leaves the sharing first, so that the automatic sharing does not give it the configuration again.
+   * The application server does both in one request, so either both happen or the node stays as it was.
    */
   async remove(node: NodeShareNode): Promise<void> {
     this.removeAsk.set(null);
     this.busy.set(node.provider_id);
     this.failure.set(null);
     try {
-      await this.service.removeNodeShare(this.providerId, this.model, node.provider_id);
-    } catch {
-      this.failure.set('The node could not be removed.');
-      await this.reload();
-      return;
-    }
-    if (node.state === 'shared') {
-      try {
-        const cfg = await this.service.getNodeConfig(node.provider_id);
-        await this.service.replaceNodeConfig(
-          node.provider_id,
-          cfg.revision,
-          cfg.entries.filter((entry) => entry.model_name !== this.model),
-        );
-      } catch {
-        this.failure.set(`The model could not be disconnected from ${node.name}. The node is out of the sharing, and the model stays connected.`);
-      }
+      await this.service.removeNodeShare(this.providerId, this.model, node.provider_id, node.state === 'shared');
+    } catch (e) {
+      const text = (e as { error?: { error?: string; detail?: string } })?.error;
+      this.failure.set(text?.error ?? text?.detail ?? 'The node could not be removed.');
     }
     await this.reload();
   }

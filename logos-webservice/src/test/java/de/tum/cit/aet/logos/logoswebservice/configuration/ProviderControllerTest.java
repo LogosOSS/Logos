@@ -1233,16 +1233,16 @@ class ProviderControllerTest {
     @Test
     void nodeConfigShareRemove_sendsTheTarget() throws Exception {
         Integer adminId = jdbc.queryForObject("SELECT id FROM users WHERE username = 'logosadmin'", Integer.class);
-        when(workerAdminClient.nodeConfigShareRemove(anyInt(), any(), any(), anyInt()))
+        when(workerAdminClient.nodeConfigShareRemove(anyInt(), any(), any(), anyInt(), anyBoolean()))
             .thenReturn(ResponseEntity.ok(Map.of("target", 6002)));
 
         mvc.perform(post("/logosdb/node_config/share_remove")
                 .with(TestJwt.logosAdmin())
                 .contentType("application/json")
-                .content("{\"provider_id\":6001,\"model\":\"org/a\",\"target\":6002}"))
+                .content("{\"provider_id\":6001,\"model\":\"org/a\",\"target\":6002,\"disconnect\":true}"))
            .andExpect(status().isOk());
 
-        verify(workerAdminClient).nodeConfigShareRemove(eq(6001), eq(adminId), eq("org/a"), eq(6002));
+        verify(workerAdminClient).nodeConfigShareRemove(eq(6001), eq(adminId), eq("org/a"), eq(6002), eq(true));
     }
 
     @Test
@@ -1277,7 +1277,7 @@ class ProviderControllerTest {
 
         verify(workerAdminClient, never()).nodeConfigShares(anyInt(), any());
         verify(workerAdminClient, never()).nodeConfigShareAdd(anyInt(), any(), any(), any());
-        verify(workerAdminClient, never()).nodeConfigShareRemove(anyInt(), any(), any(), anyInt());
+        verify(workerAdminClient, never()).nodeConfigShareRemove(anyInt(), any(), any(), anyInt(), anyBoolean());
     }
 
     // ------------------------------------------------------------ node settings

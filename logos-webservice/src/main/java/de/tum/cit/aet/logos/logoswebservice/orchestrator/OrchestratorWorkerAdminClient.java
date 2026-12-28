@@ -97,10 +97,10 @@ public class OrchestratorWorkerAdminClient {
     }
 
     /**
-     * Removes a node from the sharing of a model, so that the automatic sharing leaves it out. This does not change the
-     * configuration of the node: the web application deletes it with a separate save.
+     * Removes a node from the sharing of a model, so that the automatic sharing leaves it out. With disconnect, a node that took
+     * the configuration also loses its configuration of the model, in the same request.
      */
-    public ResponseEntity<Map> nodeConfigShareRemove(int providerId, Integer userId, String model, int target) {
+    public ResponseEntity<Map> nodeConfigShareRemove(int providerId, Integer userId, String model, int target, boolean disconnect) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("provider_id", providerId);
         if (userId != null) {
@@ -108,6 +108,7 @@ public class OrchestratorWorkerAdminClient {
         }
         body.put("model", model);
         body.put("target", target);
+        body.put("disconnect", disconnect);
         return post("/internal/logosnode/node_config/share_remove", body);
     }
 
