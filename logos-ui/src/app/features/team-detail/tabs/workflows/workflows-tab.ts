@@ -22,7 +22,6 @@ import {
   AiWorkflowStep,
   ObjectiveKey,
   RecommendedSlo,
-  TeamApiKey,
   TeamWorkflowsResponse,
 } from '../../../../shared/models/team.model';
 import { Model } from '../../../../shared/models/model.model';
@@ -89,7 +88,6 @@ const DEFAULT_SLO: KeySlo = 'ux-background';
 export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
   @Input() teamId!: number;
   @Input() canEdit = false;
-  @Input() apiKeys: TeamApiKey[] = [];
 
   private teamService = inject(TeamManagementService);
   private modelService = inject(ModelManagementService);
@@ -109,8 +107,6 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
   reviewingId = signal<number | null>(null);
   overrideSlo = signal<Record<number, KeySlo>>({});
   overridePriority = signal<Record<number, ObjectiveKey[]>>({});
-  /** The key Accept / Override apply to; null until the owner picks one (then the default applies). */
-  private reviewKeyPick = signal<number | '' | null>(null);
   savingModelId = signal<number | null>(null);
   /** Workflow id currently being edited in the Mermaid textarea. */
   editingDiagramId = signal<number | null>(null);
@@ -329,23 +325,6 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
     return ratings;
   }
 
-  /** Team keys, production keys first, then by id. */
-  sortedKeys(): TeamApiKey[] {
-    const isProd = (k: TeamApiKey) => /prod/i.test(k.environment ?? '') || /prod/i.test(k.name);
-    return [...this.apiKeys].sort((a, b) => Number(isProd(b)) - Number(isProd(a)) || a.id - b.id);
-  }
-
-  reviewKeyValue(): number | '' {
-    const picked = this.reviewKeyPick();
-    if (picked !== null) return picked;
-    return this.sortedKeys()[0]?.id ?? '';
-  }
-
-  setReviewKey(value: string | number): void {
-    const parsed = Number(value);
-    this.reviewKeyPick.set(value === '' || value == null || Number.isNaN(parsed) ? '' : parsed);
-  }
-
   /** Model names to pick from, plus whatever the analysis guessed if Logos does not know it. */
   modelOptions(rec: AiLlmCallRecommendation): string[] {
     const names = new Set([...this.modelsByName().values()].map((m) => m.name));
@@ -445,7 +424,6 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
   async accept(rec: AiLlmCallRecommendation): Promise<void> {
     await this.review(rec, {
       action: 'accept',
-      ...this.keyPayload(),
       confirmed_objective_priority: this.priorityFor(rec),
     });
   }
@@ -456,7 +434,6 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
       action: 'override',
       confirmed_slo: slo,
       confirmed_objective_priority: this.priorityFor(rec),
-      ...this.keyPayload(),
     });
   }
 
@@ -495,13 +472,6 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
 
   setOverrideSlo(recId: number, value: string): void {
     this.overrideSlo.update((m) => ({ ...m, [recId]: value as KeySlo }));
-  }
-
-  /** The key part of a review. The first review pins the default key for the following ones. */
-  private keyPayload(): { api_key_id: number } | { no_api_key: true } {
-    const value = this.reviewKeyValue();
-    if (this.reviewKeyPick() === null) this.reviewKeyPick.set(value);
-    return typeof value === 'number' ? { api_key_id: value } : { no_api_key: true };
   }
 
   private allRecs(): AiLlmCallRecommendation[] {
@@ -545,8 +515,6 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
       action: 'accept' | 'override';
       confirmed_slo?: RecommendedSlo;
       confirmed_objective_priority?: ObjectiveKey[];
-      api_key_id?: number;
-      no_api_key?: boolean;
     },
   ): Promise<void> {
     if (this.reviewingId() != null) return;

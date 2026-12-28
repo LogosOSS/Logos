@@ -6,7 +6,6 @@ import { ModelManagementService } from '../../../../core/services/model-manageme
 import { ThemeService } from '../../../../core/services/theme.service';
 import {
   AiLlmCallRecommendation,
-  TeamApiKey,
   TeamWorkflowsResponse,
 } from '../../../../shared/models/team.model';
 import { WorkflowsTabComponent } from './workflows-tab';
@@ -73,21 +72,6 @@ describe('WorkflowsTabComponent review actions', () => {
     pending_recommendations: [pending],
   };
 
-  const key = (id: number, name: string, environment?: string): TeamApiKey => ({
-    id,
-    name,
-    environment,
-    monthly_budget_micro_cents: null,
-    cloud_rpm_limit: null,
-    cloud_tpm_limit: null,
-    local_rpm_limit: null,
-    local_tpm_limit: null,
-  });
-  const apiKeys: TeamApiKey[] = [
-    key(3, 'staging', 'staging'),
-    key(12, 'prod-chat', 'production'),
-  ];
-
   beforeEach(() => {
     vi.clearAllMocks();
     isDark.set(false);
@@ -136,7 +120,6 @@ describe('WorkflowsTabComponent review actions', () => {
     const component = TestBed.runInInjectionContext(() => new WorkflowsTabComponent());
     component.teamId = 7;
     component.canEdit = true;
-    component.apiKeys = apiKeys;
     return component;
   }
 
@@ -147,64 +130,14 @@ describe('WorkflowsTabComponent review actions', () => {
     expect(component.pendingRecs()).toEqual([pending]);
   });
 
-  it('accepts with the production key and the objective priority by default', async () => {
+  it('accepts with the objective priority and without choosing a key', async () => {
     const component = setup();
     await component.load();
     await component.accept(pending);
     expect(reviewRecommendation).toHaveBeenCalledWith(7, 55, {
       action: 'accept',
-      api_key_id: 12,
       confirmed_objective_priority: ['latency', 'quality', 'price'],
     });
-  });
-
-  it('applies the one key picked for the whole tab, or none', async () => {
-    const component = setup();
-    await component.load();
-    component.setReviewKey('3');
-    await component.accept({ ...pending, api_key_id: null });
-    expect(reviewRecommendation).toHaveBeenLastCalledWith(7, 55, {
-      action: 'accept',
-      api_key_id: 3,
-      confirmed_objective_priority: ['latency', 'quality', 'price'],
-    });
-
-    component.setReviewKey('');
-    await component.accept(pending);
-    expect(reviewRecommendation).toHaveBeenLastCalledWith(7, 55, {
-      action: 'accept',
-      no_api_key: true,
-      confirmed_objective_priority: ['latency', 'quality', 'price'],
-    });
-  });
-
-  it('keeps the default key once a review has used it, even when the key list changes', async () => {
-    const component = setup();
-    await component.load();
-    await component.accept(pending);
-    expect(reviewRecommendation).toHaveBeenLastCalledWith(
-      7,
-      55,
-      expect.objectContaining({ api_key_id: 12 }),
-    );
-
-    // A key added after the first review must not move the next review off the pinned key.
-    component.apiKeys = [key(2, 'prod-eu', 'production'), key(3, 'staging', 'staging'), key(12, 'prod-chat', 'production')];
-    expect(component.reviewKeyValue()).toBe(12);
-    await component.accept(pending);
-    expect(reviewRecommendation).toHaveBeenLastCalledWith(
-      7,
-      55,
-      expect.objectContaining({ api_key_id: 12 }),
-    );
-  });
-
-  it('prefers a production key', () => {
-    const component = setup();
-    component.apiKeys = [key(4, 'dev', 'development'), key(9, 'live', 'production')];
-    expect(component.reviewKeyValue()).toBe(9);
-    component.apiKeys = [];
-    expect(component.reviewKeyValue()).toBe('');
   });
 
   it('saves a model the owner picks and offers the known models', async () => {
@@ -246,7 +179,6 @@ describe('WorkflowsTabComponent review actions', () => {
       action: 'override',
       confirmed_slo: 'ux-background',
       confirmed_objective_priority: ['quality', 'latency', 'price'],
-      api_key_id: 12,
     });
   });
 
@@ -430,7 +362,6 @@ describe('WorkflowsTabComponent review actions', () => {
       getTeamWorkflows.mockImplementation(async () => structuredClone(withSteps));
       const fixture = TestBed.createComponent(WorkflowsTabComponent);
       fixture.componentInstance.teamId = 7;
-      fixture.componentInstance.apiKeys = apiKeys;
       await fixture.componentInstance.load();
       fixture.detectChanges();
       return fixture.nativeElement as HTMLElement;

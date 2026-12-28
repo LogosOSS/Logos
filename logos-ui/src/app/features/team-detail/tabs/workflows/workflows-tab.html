@@ -160,28 +160,6 @@
     recommendations never take effect until you review them.
   </p>
 
-  @if (canEdit && apiKeys.length > 0) {
-    <div class="key-picker">
-      <label class="key-picker-label" for="workflows-review-key">Application key</label>
-      <select
-        id="workflows-review-key"
-        class="field-select"
-        [ngModel]="reviewKeyValue()"
-        (ngModelChange)="setReviewKey($event)"
-        [disabled]="reviewingId() != null"
-      >
-        <option value="">No key</option>
-        @for (key of sortedKeys(); track key.id) {
-          <option [value]="key.id">{{ key.name }}</option>
-        }
-      </select>
-      <span class="key-picker-hint">
-        The step's confirmed SLO decides the queue tier of requests that send its tag.
-        The key is stored with the review; it defaults to the first key, production keys first.
-      </span>
-    </div>
-  }
-
   @if (loadError()) {
     <app-error-message variant="banner" [message]="loadError()" />
   }
