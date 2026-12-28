@@ -28,7 +28,7 @@ import {
 import { Model } from '../../../../shared/models/model.model';
 import { KeySlo, SLO_OPTIONS, SloOption, sloLabel } from '../key-slo';
 import { quoteFlowchartLabels } from './mermaid-labels';
-import { linkNodes, mermaidNodeId, numberedSteps, stepKey as buildStepKey } from './step-links';
+import { linkNodes, mermaidNodeId, nodeLabel, numberedSteps, stepKey as buildStepKey } from './step-links';
 
 const OBJECTIVE_KEYS: ObjectiveKey[] = ['latency', 'quality', 'price'];
 
@@ -256,8 +256,8 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
       const matches = linkNodes(
         steps,
         nodes.map((node) => ({
-          label: node.querySelector('.nodeLabel, .label')?.textContent ?? '',
-          nodeId: mermaidNodeId(node.id),
+          label: nodeLabel(node),
+          nodeId: node.getAttribute('data-id') ?? mermaidNodeId(node.id),
         })),
       );
       nodes.forEach((node, index) => {

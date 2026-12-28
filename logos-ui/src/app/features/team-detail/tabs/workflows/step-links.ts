@@ -114,3 +114,17 @@ export function linkNodes(
     return stepForLabel(free, nodes[i].label);
   });
 }
+
+/**
+ * The label a drawn node shows. Newer Mermaid builds write it as SVG text with one line per `tspan`; older ones
+ * use an HTML `.nodeLabel`. Lines are joined by a space, so "Instructor starts" and "check" read as one label.
+ */
+export function nodeLabel(node: Element): string {
+  const html = node.querySelector('.nodeLabel, .label');
+  if (html?.textContent) return html.textContent;
+  const lines = Array.from(node.querySelectorAll('text tspan'))
+    .map((line) => line.textContent ?? '')
+    .filter((line) => line.trim() !== '');
+  if (lines.length > 0) return lines.join(' ');
+  return node.querySelector('text')?.textContent ?? '';
+}

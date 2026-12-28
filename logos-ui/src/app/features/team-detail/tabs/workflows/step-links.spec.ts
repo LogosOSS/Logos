@@ -1,5 +1,5 @@
 import { AiWorkflowStep } from '../../../../shared/models/team.model';
-import { linkNodes, mermaidNodeId, normalizeLabel, numberedSteps, stepForLabel, stepKey } from './step-links';
+import { linkNodes, mermaidNodeId, nodeLabel, normalizeLabel, numberedSteps, stepForLabel, stepKey } from './step-links';
 
 function step(id: number, name: string, sort_order: number): AiWorkflowStep {
   return { id, name, sort_order, tag: null };
@@ -140,5 +140,25 @@ describe('step links', () => {
       { ...step(2, 'Two', 1), node_id: 'B' },
     ]);
     expect(linkNodes(steps, [{ label: 'Other', nodeId: 'B' }])[0]).toBeUndefined();
+  });
+});
+
+describe('nodeLabel', () => {
+  const node = (markup: string): Element => {
+    const holder = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    holder.innerHTML = markup;
+    return holder;
+  };
+
+  it('reads an HTML label', () => {
+    expect(nodeLabel(node('<foreignObject><span class="nodeLabel">Verify issues</span></foreignObject>'))).toBe('Verify issues');
+  });
+
+  it('joins the tspan lines of an SVG text label with a space', () => {
+    expect(nodeLabel(node('<text><tspan>Instructor starts</tspan><tspan>check</tspan></text>'))).toBe('Instructor starts check');
+  });
+
+  it('is empty for a node without a label', () => {
+    expect(nodeLabel(node('<rect/>'))).toBe('');
   });
 });
