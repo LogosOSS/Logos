@@ -41,9 +41,10 @@ func (r *Registry) evictionScore(s *session, model string, queued int, now time.
 	return r.demand[model].value(now, r.planner.cycle) + .5*float64(s.evictionDepth(model, queued))
 }
 
-// A stop destroys the copy. A high score protects even a sleeping
-// resident, independently of the competitive ratio for reversible sleep.
-func (r *Registry) mayStopIdle(s *session, v victim, target string) bool {
+// A high score protects a resident from a full unload. When sleep is
+// unsupported a sustained wait may relax the score floor, but never
+// displace queued work or bypass the competitive ratio.
+func (r *Registry) mayStopIdle(s *session, v victim, target string, now time.Time) bool {
 	if v.busy || s.residency.committedDrain(v.lane, target) {
 		return true
 	}
@@ -51,7 +52,25 @@ func (r *Registry) mayStopIdle(s *session, v victim, target string) bool {
 	if s.evictionDepth(v.lane.Model, queued) != 0 {
 		return false
 	}
-	return r.planner.mode == "simple" || v.score < 1
+	return r.planner.mode == "simple" || v.score < 1 || r.waitedForReload(s, target, v.lane, now)
+}
+
+// Let ordinary placement try first. A request still blocked after two
+// full exchanges (start the target, restore the victim) risks starvation
+// as smaller models repeatedly fill each newly freed device.
+func (r *Registry) waitedForReload(s *session, target string, lane coldLane, now time.Time) bool {
+	if !r.planner.competitiveEviction() || lane.SleepEnabled || lane.Sleep == "sleeping" {
+		return false
+	}
+	load := r.activationSeconds(s.Provider, target, s.residency.profiles[target], false)
+	restore := r.activationSeconds(s.Provider, lane.Model, s.residency.profiles[lane.Model], false)
+	budget := 2 * max(load+restore, r.planner.coldTenure.Seconds())
+	for _, w := range r.warmQueue[target] {
+		if !w.arrived.IsZero() && now.Sub(w.arrived).Seconds() >= budget && benchmarkPermit(w.ctx) == nil && r.needsReclaim(s, target, w, now) {
+			return true
+		}
+	}
+	return false
 }
 
 // A wake is tied to specific GPUs. A new lane may instead require a
@@ -135,6 +154,14 @@ func (r *Registry) selectReclaim(s *session, steps []reclaimStep, plan *coldProp
 	next := &steps[0].action
 	if !next.drainLoadedAt.IsZero() {
 		return next
+	}
+	// A later status can lag behind a deletion. Only accelerate a second
+	// stop if this plan already needed that specific idle copy.
+	if len(steps) > 1 {
+		second := steps[1].action
+		if second.command == "delete_lane" && second.drainLoadedAt.IsZero() {
+			next.nextLane, next.nextModel = second.lane, second.model
+		}
 	}
 	var peak, sum float64
 	for _, step := range steps {

@@ -21,17 +21,19 @@ import (
 )
 
 type replayProfile struct {
-	Serial   bool       `json:"serial_prefill"`
-	KV       int        `json:"kv_tokens"`
-	Prefill  float64    `json:"prefill_tokens_s"`
-	Decode   [4]float64 `json:"decode_s"`
-	Context  int
-	TP       int     `json:"tensor_parallel_size"`
-	Loaded   float64 `json:"loaded_vram_mb"`
-	Residual float64 `json:"sleeping_residual_mb"`
-	Cold     float64 `json:"cold_load_time_s"`
-	Wake     float64 `json:"wake_from_sleep_time_s"`
-	Budget   float64 `json:"kv_budget_mb"`
+	MaxSequences int        `json:"max_sequences"`
+	Serial       bool       `json:"serial_prefill"`
+	KV           int        `json:"kv_tokens"`
+	Prefill      float64    `json:"prefill_tokens_s"`
+	Decode       [4]float64 `json:"decode_s"`
+	Context      int
+	TP           int     `json:"tensor_parallel_size"`
+	Loaded       float64 `json:"loaded_vram_mb"`
+	Residual     float64 `json:"sleeping_residual_mb"`
+	Cold         float64 `json:"cold_load_time_s"`
+	Unload       float64 `json:"unload_time_s"`
+	Wake         float64 `json:"wake_from_sleep_time_s"`
+	Budget       float64 `json:"kv_budget_mb"`
 }
 
 type replayRequest struct {
@@ -63,10 +65,13 @@ type replayPlacement struct {
 }
 
 type replayInput struct {
-	Policy   string
-	Models   map[string]*replayProfile
-	Initial  [][]replayPlacement
-	Patterns [][]replayRequest
+	Policy    string
+	NoSleep   bool    `json:"no_sleep"`
+	GPUs      int     `json:"gpus_per_worker"`
+	GPUMemory float64 `json:"gpu_memory_mb"`
+	Models    map[string]*replayProfile
+	Initial   [][]replayPlacement
+	Patterns  [][]replayRequest
 }
 
 type replayLane struct {
@@ -75,19 +80,26 @@ type replayLane struct {
 }
 
 type replayNode struct {
-	mu       sync.Mutex
-	t        *testing.T
-	r        *Registry
-	s        *session
-	profiles map[string]*replayProfile
-	lanes    map[string]*replayLane
-	pending  bool
-	actions  map[string]int
+	mu        sync.Mutex
+	t         *testing.T
+	r         *Registry
+	s         *session
+	noSleep   bool
+	gpus      int
+	gpuMemory float64
+	profiles  map[string]*replayProfile
+	lanes     map[string]*replayLane
+	pending   bool
+	actions   map[string]int
+	byModel   map[string]map[string]int
 }
 
 const replayGPU = 49152
 
 func (n *replayNode) install(id string, p replayPlacement) {
+	if n.lanes[id] != nil {
+		panic("replay replaced a lane without releasing it")
+	}
 	n.lanes[id] = &replayLane{replayPlacement: p, replayEngine: &replayEngine{profile: n.profiles[p.Model], lock: n.mu.Lock, unlock: n.mu.Unlock}}
 }
 
@@ -95,7 +107,10 @@ func (n *replayNode) install(id string, p replayPlacement) {
 // never sees a requested job's eventual output length or completion time.
 func (n *replayNode) report() {
 	rows := []any{}
-	free := []float64{replayGPU, replayGPU}
+	free := make([]float64, n.gpus)
+	for d := range free {
+		free[d] = n.gpuMemory
+	}
 	for _, id := range slices.Sorted(maps.Keys(n.lanes)) {
 		l := n.lanes[id]
 		l.advance()
@@ -108,11 +123,21 @@ func (n *replayNode) report() {
 				state = "running"
 			}
 		}
-		for _, device := range strings.Split(l.Devices, ",") {
+		if n.noSleep {
+			sleep = "unsupported"
+		}
+		devices := strings.Split(l.Devices, ",")
+		if len(devices) != p.TP {
+			panic("invalid replay tensor parallel placement")
+		}
+		seen := 0
+		for _, device := range devices {
 			d, err := strconv.Atoi(device)
-			if err != nil {
+			if err != nil || d < 0 || d >= len(free) || seen&(1<<d) != 0 {
 				panic("invalid replay placement")
 			}
+			seen |= 1 << d
+			// Check every device again when an add or wake becomes visible.
 			free[d] -= resident / float64(p.TP)
 			if free[d] < 0 {
 				panic("replay VRAM overcommit")
@@ -120,22 +145,28 @@ func (n *replayNode) report() {
 		}
 		// Worker status exposes the E2E histogram. The registry learns
 		// from completions below. Do not inject a separate lane p50.
+		parallel := max(1, p.KV/p.Context)
+		if p.MaxSequences > 0 {
+			parallel = min(parallel, p.MaxSequences)
+		}
 		rows = append(rows, map[string]any{
-			"model": l.Model, "lane_id": id, "gpu_devices": l.Devices, "effective_vram_mb": resident, "runtime_state": state, "sleep_state": sleep, "sleep_mode_enabled": true,
-			"num_parallel": max(1, p.KV/p.Context), "context_length": p.Context, "active_requests": running + waiting,
+			"model": l.Model, "lane_id": id, "gpu_devices": l.Devices, "effective_vram_mb": resident, "runtime_state": state, "sleep_state": sleep, "sleep_mode_enabled": !n.noSleep,
+			"num_parallel": parallel, "context_length": p.Context, "active_requests": running + waiting,
 			"lane_config":     map[string]any{"model": l.Model, "vllm": true, "gpu_devices": l.Devices},
 			"backend_metrics": map[string]any{"requests_running": running, "queue_waiting": waiting, "gpu_cache_usage_percent": 100 * l.usage() / float64(p.KV)},
 		})
 	}
 	devices := []any{}
+	var available float64
 	for d, mb := range free {
-		devices = append(devices, map[string]any{"health": "ok", "memory_total_mb": replayGPU, "memory_free_mb": mb, "extra": map[string]int{"index": d}})
+		available += mb
+		devices = append(devices, map[string]any{"health": "ok", "memory_total_mb": n.gpuMemory, "memory_free_mb": mb, "extra": map[string]int{"index": d}})
 	}
 	profiles := map[string]coldProfile{}
 	for model, p := range n.profiles {
-		profiles[model] = coldProfile{Engine: "vllm", Source: "calibrated", Base: p.Loaded, Loaded: p.Loaded, Residual: p.Residual, ColdSeconds: p.Cold, WakeSeconds: p.Wake, TP: p.TP, KV: p.Budget, GMU: p.Loaded / float64(replayGPU*p.TP), MaxContext: p.Context, Pairs: []coldKV{{MB: p.Budget, Context: p.Context}}}
+		profiles[model] = coldProfile{Engine: "vllm", Source: "calibrated", Base: p.Loaded, Loaded: p.Loaded, Residual: p.Residual, ColdSeconds: p.Cold, WakeSeconds: p.Wake, TP: p.TP, KV: p.Budget, GMU: p.Loaded / (n.gpuMemory * float64(p.TP)), MaxContext: p.Context, Pairs: []coldKV{{MB: p.Budget, Context: p.Context}}}
 	}
-	rt := coldRuntime(n.t, map[string]any{"lanes": rows, "devices": map[string]any{"mode": "nvidia", "devices": devices, "telemetry_available": true, "free_memory_mb": free[0] + free[1]}, "gpu_devices": "all", "model_profiles": profiles, "max_lanes": 8})
+	rt := coldRuntime(n.t, map[string]any{"lanes": rows, "devices": map[string]any{"mode": "nvidia", "devices": devices, "telemetry_available": true, "free_memory_mb": available}, "gpu_devices": "all", "model_profiles": profiles, "max_lanes": 8})
 	if err := n.r.receive(n.s, Frame{Type: "status", Runtime: rt}); err != nil {
 		n.t.Error(err)
 	}
@@ -192,12 +223,22 @@ func (n *replayNode) commands(peer *websocket.Conn) {
 		n.mu.Lock()
 		l := n.lanes[id]
 		delay := 1.
+		if n.noSleep && c.Action != "add_lane" && c.Action != "delete_lane" {
+			panic("unsupported replay command " + c.Action)
+		}
 		switch c.Action {
 		case "add_lane":
 			delay = n.profiles[c.Params["model"].(string)].Cold
 		case "wake_lane":
 			delay = l.profile.Wake
-		case "sleep_lane", "delete_lane":
+		case "delete_lane":
+			if n.noSleep {
+				if a, b := l.counts(); a+b > 0 {
+					panic("started unloading a busy lane")
+				}
+				delay = l.profile.Unload
+			}
+		case "sleep_lane":
 		default:
 			panic("unexpected command " + c.Action)
 		}
@@ -210,6 +251,11 @@ func (n *replayNode) commands(peer *websocket.Conn) {
 		}
 		n.mu.Lock()
 		n.actions[c.Action]++
+		if c.Action == "add_lane" {
+			n.byModel[c.Params["model"].(string)][c.Action]++
+		} else {
+			n.byModel[l.Model][c.Action]++
+		}
 		switch c.Action {
 		case "add_lane":
 			n.install(id, replayPlacement{c.Params["model"].(string), c.Params["gpu_devices"].(string), true})
@@ -359,7 +405,33 @@ func replayOne(ctx context.Context, r *Registry, nodes map[int64]*replayNode, pr
 	nodes[lease.Provider].serve(ctx, lease, req, start)
 }
 
-func replayRun(t *testing.T, input *replayInput) {
+func replayRun(t *testing.T, input *replayInput) map[string]int {
+	gpus := input.GPUs
+	if gpus == 0 {
+		gpus = 2
+	}
+	memory := input.GPUMemory
+	if memory == 0 {
+		memory = replayGPU
+	}
+	if (gpus != 1 && gpus != 2) || memory <= 0 {
+		t.Fatal("expected one or two GPUs with positive replay capacity")
+	}
+	if input.NoSleep {
+		for _, p := range input.Models {
+			if p == nil || p.Cold <= 0 || p.Unload <= 0 || p.Context <= 0 || p.KV <= 0 || p.Budget <= 0 || p.Loaded <= 0 || p.TP < 1 || p.TP > gpus || p.MaxSequences < 0 {
+				t.Fatal("invalid replay load, unload, context or capacity profile")
+			}
+		}
+		for _, pattern := range input.Patterns {
+			for _, req := range pattern {
+				p := input.Models[req.Model]
+				if p == nil || req.Prompt < 1 || req.Output < 1 || req.Output > min(p.Context, p.KV)-req.Prompt {
+					t.Fatal("replay job exceeds its model's usable context")
+				}
+			}
+		}
+	}
 	ctx, stop := context.WithCancel(t.Context())
 	r := NewRegistry(24 * time.Hour)
 	r.StreamTimeout = 600 * time.Second // Standard Compose budget for a busy drain.
@@ -379,7 +451,10 @@ func replayRun(t *testing.T, input *replayInput) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.actions = map[string]bool{"add_lane": true, "delete_lane": true, "wake_lane": true, "sleep_lane": true}
+		s.actions = map[string]bool{"add_lane": true, "delete_lane": true}
+		if !input.NoSleep {
+			s.actions["wake_lane"], s.actions["sleep_lane"] = true, true
+		}
 		handshake := &memoryHandshake{ResponseRecorder: httptest.NewRecorder(), s: s}
 		peer, _, err := websocket.Dial(ctx, "ws://synthetic.invalid/", &websocket.DialOptions{HTTPClient: &http.Client{Transport: handshake}})
 		if err != nil {
@@ -387,8 +462,15 @@ func replayRun(t *testing.T, input *replayInput) {
 		}
 		defer s.conn.CloseNow()
 		defer peer.CloseNow()
-		n := &replayNode{t: t, r: r, s: s, profiles: input.Models, lanes: map[string]*replayLane{}, actions: map[string]int{}}
+		n := &replayNode{t: t, r: r, s: s, profiles: input.Models, noSleep: input.NoSleep, gpus: gpus, gpuMemory: memory, lanes: map[string]*replayLane{}, actions: map[string]int{}}
+		n.byModel = make(map[string]map[string]int)
+		for model := range input.Models {
+			n.byModel[model] = make(map[string]int)
+		}
 		for k, p := range initial {
+			if input.NoSleep && !p.Awake {
+				continue
+			}
 			n.install(fmt.Sprintf("warm-%d", k), p)
 		}
 		nodes[id] = n
@@ -414,9 +496,17 @@ func replayRun(t *testing.T, input *replayInput) {
 	}
 	stop()
 	synctest.Wait()
+	actions := map[string]int{}
 	for _, id := range providers {
 		t.Logf("node %d %v", id, nodes[id].actions)
+		for i, model := range slices.Sorted(maps.Keys(input.Models)) {
+			t.Logf("commands %d M%d %v", id, i+1, nodes[id].byModel[model])
+		}
+		for action, count := range nodes[id].actions {
+			actions[action] += count
+		}
 	}
+	return actions
 }
 
 // TestPaperReplay runs only with a local synthetic workload. The registry,

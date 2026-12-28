@@ -2,8 +2,10 @@
 
 The baseline is `78cb38ef16ff8511774a9512931a911b0d41dc5a` (Base).
 `dac42eed5586885ae372f642abc564bb2b43f30a` corrects warm concurrency
-(Warm). The final build also estimates stalls on necessary eviction victims
-(Both). The policies are always explicit. Changing the repository default
+(Warm). Build `2035a47a7fd26716c6c076d9439ffe88b95fec75` also estimates
+stalls on necessary eviction victims (Both). The [subsequent scheduler
+experiment](PLACEMENT_REPLAY.md) uses Both as its reference.
+The policies are always explicit. Changing the repository default
 has no effect on the comparison. See the [historical validation](PAPER_REPLAY.md)
 for the archived Python scheduler experiment and its limitations.
 
@@ -92,8 +94,8 @@ Use the PR checkout with its Git history, Python 3.13.18 and Go 1.26.11 with
 the project's pinned modules. Run in a clean shell without scheduler overrides.
 Use a fresh output directory. No live services are required.
 
-The Go overlays restore all four changed application files for each reference
-build. They omit the new unit test for an API absent from those builds. The
+The Go overlays restore the application files for each reference
+build. They omit unit tests for APIs absent from those builds. The
 replay harness and simulated worker are identical. Each run sets the policy
 explicitly, independent of the deployment defaults.
 
@@ -113,23 +115,27 @@ root = pathlib.Path('logos-orchestrator/go/worker')
 versions = {
     'base': '78cb38ef16ff8511774a9512931a911b0d41dc5a',
     'first': 'dac42eed5586885ae372f642abc564bb2b43f30a',
+    'final': '2035a47a7fd26716c6c076d9439ffe88b95fec75',
 }
 for name, rev in versions.items():
     overlay = {}
-    for file in ('eviction.go', 'wait_estimate.go', 'residency.go', 'warm.go'):
+    for file in ('eviction.go', 'wait_estimate.go', 'residency.go', 'warm.go',
+                 'reclaim.go', 'registry.go', 'queue_placement.go', 'cold.go', 'drain_ws_probe_test.go'):
         source = root / file
         target = out / (name + '-' + file)
         target.write_bytes(subprocess.check_output(['git', 'show', rev + ':' + str(source)]))
         overlay[str(source.resolve())] = str(target.resolve())
-    overlay[str((root / 'drain_stall_test.go').resolve())] = ''
+    for file in ('drain_stall_test.go', 'warm_histogram_test.go', 'placement_progress_test.go',
+                 'placement_sequence_test.go', 'fresh_status_test.go'):
+        if (root / file).exists():
+            overlay[str((root / file).resolve())] = ''
     (out / (name + '.json')).write_text(json.dumps({'Replace': overlay}))
 PY
 (
   cd logos-orchestrator/go
-  for build in base first; do
+  for build in base first final; do
     go test -c -overlay="$out/$build.json" -o "$out/$build.test" ./worker
   done
-  go test -c -o "$out/final.test" ./worker
 )
 python3 -m benchmarks.residency_simulation.paper_concurrency --package "$PACKAGE" > "$out/hardware.json"
 python3 -m benchmarks.residency_simulation.paper_replay --package "$PACKAGE" --out "$out" --mode control-simple

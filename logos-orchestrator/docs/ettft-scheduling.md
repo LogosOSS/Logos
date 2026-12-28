@@ -62,7 +62,45 @@ For ready lanes, count the greater of reported active work plus fresh reservatio
 
 For example, a lane guaranteeing one full-context sequence can have eight short sequences running, no waiting requests and no extra bookings. It has zero queue contribution. With four additional requests waiting in the engine, eight concurrent sequences and a 12 s service time, its queue contribution is 6 s. The separate cost to drain this lane for another model still includes running work.
 
-See the [paired scheduler replay](../../benchmarks/residency_simulation/SCHEDULER_REPLAY.md) for measurements and limitations.
+If a warm estimate is zero, use the lowest valid median of the engine TTFT
+histograms from eligible lanes, excluding known context windows shorter
+than the prompt. Some engines report time to first token
+without separate prefill and decode measurements. This fallback already
+includes engine waiting, so it only replaces a missing estimate. An empty
+histogram, inconsistent counts or a median in the open-ended bucket cannot
+supply a prediction. A process-wide median cannot distinguish prompt lengths
+or account for transport to the client.
+
+Demand also responds to worker status changes. When a busy lane becomes
+idle, the worker can recheck compatible queued requests immediately. After
+confirmed reclamation, it rechecks the waiting target and current capacity
+before placing it or releasing another lane. A sleep report alone cannot
+trigger immediate deletion of that same lane. These events leave request
+counts and the configured scheduling policy unchanged.
+
+With the competitive eviction gate enabled, an idle lane without sleep
+support can otherwise block a multi-device model indefinitely. For a live,
+eligible request, compare time already spent waiting to twice the larger
+of the configured cold tenure and the sum of both model startup times.
+Use prior observed startup times, then calibration, then the existing
+45-second fallback. Once this budget is exhausted the resident score
+alone no longer vetoes a full unload. The competitive ratio, queue,
+tenure, lock and capacity checks still apply. An immediate second full
+unload also requires that the original plan already needed that idle
+copy and that the wait still qualifies at dispatch. This is a scheduling
+heuristic. It does not impose a hard upper bound on waiting.
+
+With cross-provider deduplication enabled, Demand can defer a second
+placement while fresh bookings have used up a fitting lane's allowance
+since its last report. This only applies when the engine reports no
+waiting work and the booking limit has room. A new status clears fresh
+bookings. After one planning cycle this check no longer defers placement.
+Benchmark reservations retain their normal placement rules.
+
+See the [paired estimator replay](../../benchmarks/residency_simulation/SCHEDULER_REPLAY.md),
+[placement experiments](../../benchmarks/residency_simulation/PLACEMENT_REPLAY.md)
+and [model changes without sleep](../../benchmarks/residency_simulation/SWITCH_REPLAY.md)
+for measurements and limitations.
 
 ## 4. Infrastructure Tiers
 

@@ -37,6 +37,7 @@ type warmLane struct {
 	// running tracks occupied slots for admission. The engine's own gauge
 	// excludes accepted requests still waiting for a slot.
 	engineRunning float64
+	medianTTFT    float64
 }
 type laneTelemetry struct {
 	ID         string          `json:"lane_id"`
@@ -78,6 +79,26 @@ func signalNumber(raw json.RawMessage) float64 {
 	}
 	return n
 }
+
+// Read the cumulative histogram once per status. A median in the open
+// upper bucket has no finite estimate, even when lower bounds exist.
+func warmTokenMedian(raw json.RawMessage) float64 {
+	var h telemetry
+	if len(raw) == 0 || json.Unmarshal(raw, &h) != nil || !validHistogram(h) || num(h["+Inf"]) == 0 {
+		return 0
+	}
+	for bound, count := range h {
+		if bound != "+Inf" && num(count) >= num(h["+Inf"])/2 {
+			median := num(bucketQuantile(h, .5))
+			if median > 0 && !math.IsInf(median, 0) {
+				return median
+			}
+			return 0
+		}
+	}
+	return 0
+}
+
 func (s *warmState) observe(snapshot map[string]json.RawMessage) {
 	var rows []warmLaneReport
 	var prof map[string]contextProfile
@@ -129,7 +150,8 @@ func (s *warmState) observe(snapshot map[string]json.RawMessage) {
 		s.lanes = append(s.lanes, warmLane{
 			id: row.ID, model: row.Model, window: window, step: max(1, int(parallel*max(0.0, 1-signalNumber(usage)/100))),
 			running: max(signalNumber(row.Active), engineRunning), engineRunning: engineRunning, parallel: parallel,
-			waiting: signalNumber(row.Backend.Waiting), service: signalNumber(row.Backend.Service),
+			medianTTFT: warmTokenMedian(row.Backend.TTFT),
+			waiting:    signalNumber(row.Backend.Waiting), service: signalNumber(row.Backend.Service),
 		})
 	}
 	for id := range s.turns {

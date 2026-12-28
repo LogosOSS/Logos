@@ -72,6 +72,9 @@ func replaySeconds(s float64) time.Duration {
 
 // Engine sequence limits can be lower than the registry's booking limit.
 func (e *replayEngine) full() bool {
+	if e.profile.MaxSequences > 0 && len(e.active) >= e.profile.MaxSequences {
+		return true
+	}
 	if e.profile.TP == 2 {
 		return len(e.active) >= 99
 	}

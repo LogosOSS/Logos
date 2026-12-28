@@ -6,8 +6,6 @@ import (
 )
 
 // A real first load deduplicates all waiters eligible for that provider.
-// In demand and LRU mode an additional copy on an already serving peer
-// cannot veto the first lane for a worker with queued requests.
 func (r *Registry) coversFirstLane(s *session, model string, permit *BenchmarkReservation, acceptWarm bool) bool {
 	serving := slices.ContainsFunc(s.warm.lanes, func(l warmLane) bool { return r.canUseWarmLane(s, l, model, permit) })
 	if serving && acceptWarm {
@@ -21,6 +19,36 @@ func (r *Registry) coversFirstLane(s *session, model string, permit *BenchmarkRe
 	return false
 }
 
+func (r *Registry) queuedColdCandidate(model string, w *warmWaiter) (*session, *coldProposal) {
+	if r.awaitingAdmissionStatus(model, w) {
+		return nil, nil
+	}
+	return r.coldCandidateLocked(model, w.providers, benchmarkPermit(w.ctx))
+}
+
+// A fresh booking can exhaust a lane's admission step until the next
+// report. Only defer expansion for a lane that fits this request.
+func (r *Registry) awaitingAdmissionStatus(model string, w *warmWaiter) bool {
+	if r.planner.mode != "demand" || !r.planner.dedup || benchmarkPermit(w.ctx) != nil || time.Since(w.arrived) >= r.planner.cycle {
+		return false
+	}
+	for _, id := range w.providers {
+		s := r.sessions[id]
+		if s == nil || !r.canPlan(s) || !slices.Contains(s.Capabilities, model) || s.bookedModels[model] >= bookingLimit(s.warm.liveLanes[model]) {
+			continue
+		}
+		for _, l := range s.warm.lanes {
+			if l.window > 0 && w.tokens > l.window {
+				continue
+			}
+			if l.waiting == 0 && s.warm.fresh[l.id] >= l.step && r.canUseWarmLane(s, l, model, nil) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Compute alternatives per request. A peer available to a different
 // caller cannot satisfy a provider-pinned waiter.
 func (r *Registry) needsReclaim(s *session, model string, w *warmWaiter, now time.Time) bool {
@@ -28,7 +56,7 @@ func (r *Registry) needsReclaim(s *session, model string, w *warmWaiter, now tim
 		return false
 	}
 	permit := benchmarkPermit(w.ctx)
-	if !r.benchmarkAllows(s, model, "", permit) {
+	if !r.benchmarkAllows(s, model, "", permit) || r.awaitingAdmissionStatus(model, w) {
 		return false
 	}
 	for _, id := range w.providers {

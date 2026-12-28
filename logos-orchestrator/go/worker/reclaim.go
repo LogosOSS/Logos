@@ -145,7 +145,7 @@ func (r *Registry) tryReclaim(s *session, target string, p *placement, victims [
 			cmd := "sleep_lane"
 			freed := l.VRAM - s.residency.profiles[l.Model].Residual
 			if !l.SleepEnabled || l.Sleep == "sleeping" || !canSleep(s, l, 1) || allowDelete {
-				if !allowDelete || l.Static || !assumeWaiting && !r.mayStopIdle(s, v, target) {
+				if !allowDelete || l.Static || !assumeWaiting && !r.mayStopIdle(s, v, target, now) {
 					continue
 				}
 				cmd = "delete_lane"
@@ -174,6 +174,9 @@ func (r *Registry) tryReclaim(s *session, target string, p *placement, victims [
 			selected = append(selected, step)
 			plan := availablePlacement(s.Runtime, summary, rows, target, p.profile, p.mem, false)
 			if plan != nil && hostFits(s.Runtime, plan.hostMB, s.pendingHost(target)) {
+				if !assumeWaiting && r.planner.mode == "demand" && !r.canLoadAfterReclaim(s, plan, now) {
+					return nil, true
+				}
 				// Bind the guard and final recheck to the exact post-reclaim
 				// placement, including collision suffixes and wake targets.
 				next := r.selectReclaim(s, selected, plan, p, now, assumeWaiting)
@@ -185,6 +188,20 @@ func (r *Registry) tryReclaim(s *session, target string, p *placement, victims [
 		}
 	}
 	return nil, false
+}
+
+// Check the exact post-release lane, including the suffix selected by
+// placement. Eligibility on another lane cannot justify this eviction.
+func (r *Registry) canLoadAfterReclaim(s *session, plan *coldProposal, now time.Time) bool {
+	if !s.actions[r.replicaCommand(plan)] || now.Before(r.coldCooldown[coldKey{s.Provider, plan.model}]) {
+		return false
+	}
+	for _, w := range r.warmQueue[plan.model] {
+		if r.benchmarkAllows(s, plan.model, plan.lane, benchmarkPermit(w.ctx)) && r.needsReclaim(s, plan.model, w, now) {
+			return true
+		}
+	}
+	return false
 }
 
 type reclaimStep struct {
@@ -229,7 +246,7 @@ func (r *Registry) needResidency(s *session, a *residencyAction) bool {
 		return current != nil && *current == *a
 	}
 	waiting, _ := r.waitingOn(s.Provider, a.target)
-	if waiting == 0 {
+	if waiting == 0 || s.residency.followupDelete == a && !r.waitedForReload(s, a.target, l, time.Now()) {
 		return false
 	}
 	queued, _ := r.waitingOn(s.Provider, a.model)
@@ -250,6 +267,43 @@ func (r *Registry) needResidency(s *session, a *residencyAction) bool {
 	return s.residency.draining || s.canDrainFor(l, queued, waiting)
 }
 
+// A confirmed release can be one of several steps for the same queued
+// placement. Recheck demand and feasibility on the latest status before
+// the next action. Reuse normal admission when the target already fits.
+func (r *Registry) continuePlacement(s *session, completed *residencyAction, freed bool) {
+	target := completed.target
+	if s.restorePending || s.cold != nil || s.residency.mutating() || !r.canPlan(s) || !r.hasWaitingRequest(target, s.Provider) {
+		return
+	}
+	if s.requestPlan(target) != nil {
+		r.dispatchWarm(target)
+		return
+	}
+	// The sleep flag can precede updated memory gauges. Wait for the
+	// periodic planner rather than displacing another lane on stale data.
+	if !freed {
+		return
+	}
+	now := time.Now()
+	next := r.reclaim(s, target, now, false)
+	if next == nil || next.lane == completed.lane {
+		return
+	}
+	// Another full unload normally waits for the planner to compare all
+	// targets again. Keep making progress on a persistently blocked load.
+	if next.command == "delete_lane" {
+		if !next.drainLoadedAt.IsZero() || next.lane != completed.nextLane || next.model != completed.nextModel {
+			return
+		}
+		lane, ok := s.residency.lane(next.lane)
+		if !ok || !r.waitedForReload(s, target, lane, now) {
+			return
+		}
+		s.residency.followupDelete = next
+	}
+	r.beginResidency(s, next)
+}
+
 func (r *Registry) runResidency(s *session, a *residencyAction) {
 	budget, drainBudget := 115*time.Second, 60*time.Second
 	if !a.drainLoadedAt.IsZero() {
@@ -259,6 +313,8 @@ func (r *Registry) runResidency(s *session, a *residencyAction) {
 	ctx, cancel := context.WithTimeout(s.life, budget)
 	defer cancel()
 	success := false
+	var before *vramSnapshot
+	var victimMB float64
 	defer func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -266,6 +322,7 @@ func (r *Registry) runResidency(s *session, a *residencyAction) {
 			return
 		}
 		s.residency.action = nil
+		s.residency.followupDelete = nil
 		s.residency.draining = false
 		s.residency.waitingForIdle = false
 		if !success {
@@ -273,6 +330,14 @@ func (r *Registry) runResidency(s *session, a *residencyAction) {
 				s.residency.retry = map[string]time.Time{}
 			}
 			s.residency.retry[a.lane] = time.Now().Add(r.coldWakeDelay)
+		} else if a.target != "" && r.planner.mode == "demand" {
+			after := s.warm.vram
+			freed := before != nil && before.measured && after != nil && after.measured && after.freeMB > before.freeMB
+			if a.command == "sleep_lane" {
+				l, ok := s.residency.lane(a.lane)
+				freed = freed && ok && l.Model == a.model && l.Sleep == "sleeping" && l.VRAM > 0 && l.VRAM < victimMB
+			}
+			r.continuePlacement(s, a, freed)
 		}
 		r.wakeScheduler()
 	}()
@@ -342,6 +407,7 @@ func (r *Registry) runResidency(s *session, a *residencyAction) {
 			return false
 		}
 		dispatchedAt = s.statuses
+		before, victimMB = s.warm.vram, l.VRAM
 		if a.target != "" {
 			current := r.reclaim(s, a.target, time.Now(), false)
 			if s.requestPlan(a.target) != nil || current == nil || *current != *a {

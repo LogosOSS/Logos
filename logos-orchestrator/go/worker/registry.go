@@ -412,7 +412,9 @@ func (r *Registry) receive(s *session, f Frame) error {
 			s.statuses++
 			s.warm.observe(s.Runtime)
 			now := time.Now()
-			s.residency.observe(s, now)
+			if s.residency.observe(s, now) {
+				r.hintIdleCapacity(s)
+			}
 			r.reconcileLoadFailures(s, now)
 			for model := range r.hints {
 				r.considerHintLocked(model)

@@ -103,7 +103,7 @@ func (r *Registry) startColdLocked(model string, w *warmWaiter) {
 	if r.ColdGuards == nil || r.coldDisabled || w.ctx.Err() != nil {
 		return
 	}
-	chosen, best := r.coldCandidateLocked(model, w.providers, benchmarkPermit(w.ctx))
+	chosen, best := r.queuedColdCandidate(model, w)
 	if chosen != nil {
 		chosen.cold = best
 		go r.runCold(chosen, best)

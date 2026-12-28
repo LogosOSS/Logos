@@ -49,8 +49,8 @@ func (r *Registry) estimateWithDepth(provider int64, model string, prompt, depth
 		return Readiness{}, false
 	}
 
-	if state, ok := r.warmReadiness(s, model, depth); ok {
-		return r.applyLearned(state, provider, model, prompt), true
+	if state, ok := r.warmReadiness(s, model, depth, prompt); ok {
+		return state, true
 	}
 	if r.coldDisabled || r.ColdGuards == nil {
 		return Readiness{}, false
@@ -90,7 +90,8 @@ func (r *Registry) estimateWithDepth(provider int64, model string, prompt, depth
 	return r.applyLearned(state, provider, model, prompt), true
 }
 
-func (r *Registry) warmReadiness(s *session, model string, depth int) (Readiness, bool) {
+func (r *Registry) warmReadiness(s *session, model string, depth, prompt int) (Readiness, bool) {
+	var median float64
 	var load laneLoad
 	for _, l := range s.warm.lanes {
 		if !r.canUseWarmLane(s, l, model, nil) {
@@ -106,6 +107,10 @@ func (r *Registry) warmReadiness(s *session, model string, depth int) (Readiness
 		// active count, as in bestWarmLocked.
 		load.accepted += max(l.running+float64(s.warm.fresh[l.id]), float64(s.warm.active[l.id]))
 		load.service = max(load.service, l.service)
+		// A fast copy with a shorter context cannot serve the full prompt.
+		if (l.window == 0 || prompt <= l.window) && l.medianTTFT > 0 && (median == 0 || l.medianTTFT < median) {
+			median = l.medianTTFT
+		}
 	}
 	if load.parallel == 0 {
 		return Readiness{}, false
@@ -115,7 +120,13 @@ func (r *Registry) warmReadiness(s *session, model string, depth int) (Readiness
 		warmth = 1 + max(0, depth) + int(load.waiting)
 	}
 	queue := load.wait(depth, r.latency[latencyKey{model, s.Provider, "e2e"}].seconds)
-	return Readiness{Tier: "warm", Warmth: warmth, Queue: queue}, true
+	state := r.applyLearned(Readiness{Tier: "warm", Warmth: warmth, Queue: queue}, s.Provider, model, prompt)
+	// Engine TTFT already includes its own queue and prefill. Use it only
+	// when neither a queue cost nor a learned component provides a forecast.
+	if state.Seconds == 0 && median > 0 {
+		state.Learned, state.Seconds = median, median
+	}
+	return state, true
 }
 
 type laneLoad struct{ parallel, waiting, running, accepted, service float64 }
