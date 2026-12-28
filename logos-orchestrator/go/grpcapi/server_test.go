@@ -20,7 +20,7 @@ import (
 func TestGenerateStreamsCancelsAndAdmitsOnlyPublicOperations(t *testing.T) {
 	cancelled := make(chan bool, 1)
 	server := New(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Logos_key") != "key" || r.Header.Get("Authorization") != "" || r.Header.Get("Policy") != "test" {
+		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Logos_key") != "key" || r.Header.Get("Authorization") != "" || r.Header.Get("Logos-Context") != "test" {
 			t.Error("wrong request")
 		}
 		body, _ := io.ReadAll(r.Body)
@@ -58,7 +58,7 @@ func TestGenerateStreamsCancelsAndAdmitsOnlyPublicOperations(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	stream, e := c.Generate(ctx, &wire.GenerateRequest{Path: "chat/completions", Payload: "{}", Metadata: map[string]string{"logos_key": "key", "Policy": "test", "Authorization": "untrusted"}})
+	stream, e := c.Generate(ctx, &wire.GenerateRequest{Path: "chat/completions", Payload: "{}", Metadata: map[string]string{"logos_key": "key", "Logos-Context": "test", "Authorization": "untrusted"}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -83,7 +83,7 @@ func TestGenerateMapsHTTPFailureAndBoundsChunks(t *testing.T) {
 		if r.URL.Path != "/v1/chat/completions" {
 			t.Error(r.URL.Path)
 		}
-		switch op := r.Header.Get("Policy"); op {
+		switch op := r.Header.Get("Logos-Context"); op {
 		case "abort":
 			panic(http.ErrAbortHandler)
 		case "large":
@@ -112,7 +112,7 @@ func TestGenerateMapsHTTPFailureAndBoundsChunks(t *testing.T) {
 	defer cancel()
 	generate := func(action string) grpc.ServerStreamingClient[wire.GenerateResponse] {
 		t.Helper()
-		stream, err := client.Generate(ctx, &wire.GenerateRequest{Payload: "{}", Metadata: map[string]string{"logos_key": "fixture", "Policy": action}})
+		stream, err := client.Generate(ctx, &wire.GenerateRequest{Payload: "{}", Metadata: map[string]string{"logos_key": "fixture", "Logos-Context": action}})
 		if err != nil {
 			t.Fatal(err)
 		}

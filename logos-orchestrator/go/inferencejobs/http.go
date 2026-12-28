@@ -151,7 +151,7 @@ func storedHeaders(h http.Header) map[string]string {
 			continue
 		}
 		switch n {
-		case "content-type", "policy", "logos-logging", "logos_logging", "x-logos-provider", "x-logos-gateway-local-deployment", "accept", "user-agent", "anthropic-version", "anthropic-beta":
+		case "content-type", "x-logos-workflow-tag", "logos-workflow-tag", "logos-logging", "logos_logging", "x-logos-provider", "x-logos-gateway-local-deployment", "accept", "user-agent", "anthropic-version", "anthropic-beta":
 			out[n] = h.Get(name)
 		}
 	}

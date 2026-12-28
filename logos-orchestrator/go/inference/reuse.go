@@ -49,8 +49,8 @@ func (a *API) cachedAnswer(w http.ResponseWriter, r *http.Request, c identity.Ca
 			return nil, false
 		}
 	} else {
-		p, problem := resolvePolicy(ctx, a.DB, r.Header, c)
-		if problem != nil || protocols.VirtualModel(requested) && p.applyVirtual(requested, len(r.Header.Values("Policy")) != 0) != nil {
+		p := teamPolicy(c)
+		if protocols.VirtualModel(requested) && p.applyVirtual(requested, true) != nil {
 			return nil, false
 		}
 		permitted, problem := allowedDeployments(ctx, a.Candidates, c.ID)

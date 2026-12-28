@@ -7,9 +7,11 @@ import (
 	"time"
 )
 
-// QueuePriority preserves the pipeline's three buckets, raw priority and
-// caller role. Equal entries retain arrival order.
-type QueuePriority struct{ Value, Role int }
+// QueuePriority orders waiting requests. Value is the SLO tier of the request (1 background, 5 high priority,
+// 10 critical), Role the rank of the caller inside the tier (production 7, test 6, then the role of the key
+// owner) and Team the priority of the team inside one tier and caller rank. Higher goes first; equal entries
+// retain arrival order.
+type QueuePriority struct{ Value, Role, Team int }
 
 func (p QueuePriority) bucket() int {
 	switch p.Value {
@@ -19,8 +21,10 @@ func (p QueuePriority) bucket() int {
 		return 5
 	}
 }
-func (p QueuePriority) before(other QueuePriority) bool {
-	return cmp.Or(cmp.Compare(p.bucket(), other.bucket()), cmp.Compare(p.Value, other.Value), cmp.Compare(p.Role, other.Role)) > 0
+
+// Before reports whether p is served before other.
+func (p QueuePriority) Before(other QueuePriority) bool {
+	return cmp.Or(cmp.Compare(p.bucket(), other.bucket()), cmp.Compare(p.Value, other.Value), cmp.Compare(p.Role, other.Role), cmp.Compare(p.Team, other.Team)) > 0
 }
 
 type warmWaiter struct {
@@ -45,7 +49,7 @@ func (r *Registry) enqueueWarm(model string, w *warmWaiter) {
 		w.coldAtQueue = r.coldAtQueue(model, w)
 	}
 	queue := r.warmQueue[model]
-	i := slices.IndexFunc(queue, func(other *warmWaiter) bool { return w.priority.before(other.priority) })
+	i := slices.IndexFunc(queue, func(other *warmWaiter) bool { return w.priority.Before(other.priority) })
 	if i < 0 {
 		i = len(queue)
 	}

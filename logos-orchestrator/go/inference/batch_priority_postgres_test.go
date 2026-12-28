@@ -13,7 +13,7 @@ import (
 
 func TestLocalBatchPriorityIsBoundToTheAuthenticatedKey(t *testing.T) {
 	f := newRoutingFixture(t)
-	f.exec("UPDATE api_keys SET default_priority=9, key_type='application' WHERE id=$1", f.key.ID)
+	f.exec("UPDATE api_keys SET environment_type='production', key_type='application' WHERE id=$1", f.key.ID)
 	const header = "X-Logos-Internal-Batch-Priority"
 	const secret = "fixture"
 	// The gateway signs the decimal key ID, using a hex digest on the wire.
@@ -27,15 +27,15 @@ func TestLocalBatchPriorityIsBoundToTheAuthenticatedKey(t *testing.T) {
 	for _, tc := range []struct {
 		name, secret string
 		tags         []string
-		want         int
+		want         int // caller rank
 	}{
-		{"batch", secret, []string{valid}, 1},
-		{"interactive", secret, nil, 9},
-		{"different key", secret, []string{tag(f.key.ID + 1)}, 9},
-		{"no secret", "", []string{valid}, 9},
-		{"mismatched secret", "other", []string{valid}, 9},
-		{"duplicate", secret, []string{valid, valid}, 9},
-		{"unsigned", secret, []string{"1"}, 9},
+		{"batch", secret, []string{valid}, -1},
+		{"interactive", secret, nil, 7},
+		{"different key", secret, []string{tag(f.key.ID + 1)}, 7},
+		{"no secret", "", []string{valid}, 7},
+		{"mismatched secret", "other", []string{valid}, 7},
+		{"duplicate", secret, []string{valid, valid}, 7},
+		{"unsigned", secret, []string{"1"}, 7},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			auth := identity.Public{Store: identity.Postgres{DB: f.db}, Secret: tc.secret}
@@ -52,8 +52,9 @@ func TestLocalBatchPriorityIsBoundToTheAuthenticatedKey(t *testing.T) {
 			if bad != nil || len(choices) != 1 {
 				t.Fatal("no local deployment", bad)
 			}
-			if p := choices[0].priority; p.Value != tc.want || p.Role != 2 {
-				t.Errorf("queue priority %+v, want value %d and application role", p, tc.want)
+			// A batch line trails every caller of its tier; an interactive production key ranks 7.
+			if p := choices[0].priority; p.Value != 1 || p.Role != tc.want {
+				t.Errorf("queue priority %+v, want the background tier and caller rank %d", p, tc.want)
 			}
 			if r.Header.Values(header) != nil {
 				t.Error("batch priority was not consumed")

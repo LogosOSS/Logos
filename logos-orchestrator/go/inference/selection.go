@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -33,6 +32,7 @@ type deployment struct {
 	aliases                           []string
 	cost                              int
 	priority                          worker.QueuePriority
+	workflow                          sloAttribution
 }
 
 func (d deployment) ModelNames() (string, []string) { return d.name, d.aliases }
@@ -89,52 +89,16 @@ func handoff(h http.Header) (*scope, *fault) {
 type policy struct {
 	affinity map[int64]int64
 	weights  classification.Weights
-	priority int
 	privacy  string
 	cost     int
 }
 
 var privacyLevels = []string{"LOCAL", "CLOUD_IN_EU_BY_EU_PROVIDER", "CLOUD_IN_EU_BY_US_PROVIDER", "CLOUD_NOT_IN_EU_BY_US_PROVIDER", "THIRD_PARTY_HARDWARE"}
 
-func resolvePolicy(ctx context.Context, db *sql.DB, h http.Header, c identity.Caller) (policy, *fault) {
-	p := policy{privacy: "CLOUD_NOT_IN_EU_BY_US_PROVIDER", cost: -1024}
-	vals := h.Values("Policy")
-	if len(vals) == 0 {
-		return p, nil
-	}
-	id, e := strconv.ParseInt(strings.TrimSpace(vals[0]), 10, 64)
-	if e != nil || len(vals) != 1 {
-		return p, &fault{400, "policy header must be an integer"}
-	}
-	e = db.QueryRowContext(ctx, `SELECT coalesce(p.threshold_privacy::text,'LOCAL'),coalesce(p.threshold_cost,0),coalesce(p.priority,0),coalesce(p.threshold_latency,0),coalesce(p.threshold_accuracy,0),coalesce(p.threshold_quality,0) FROM policies p JOIN api_keys k ON k.id=$1 LEFT JOIN users u ON u.id=k.user_id
- WHERE p.id=$2 AND k.is_active AND k.internal_service IS NULL AND (p.api_key_id=k.id OR p.team_id=k.team_id OR u.role='logos_admin')`, c.ID, id).Scan(&p.privacy, &p.cost, &p.priority, &p.weights.Latency, &p.weights.Accuracy, &p.weights.Quality)
-	if errors.Is(e, sql.ErrNoRows) {
-		return p, &fault{404, "Policy not found for this process"}
-	}
-	if e != nil {
-		return p, &fault{503, "Policy lookup unavailable"}
-	}
-	return p, nil
-}
-func (p policy) queuePriority(c identity.Caller) worker.QueuePriority {
-	priority := c.Priority
-	if priority == 0 {
-		priority = c.TeamPriority
-	}
-	if priority == 0 {
-		priority = p.priority
-	}
-	if priority == 0 {
-		priority = 5
-	}
-	role := 0
-	switch {
-	case c.Kind == "application":
-		role = 2
-	case c.Role == "app_admin" || c.Role == "logos_admin":
-		role = 1
-	}
-	return worker.QueuePriority{Value: priority, Role: role}
+// teamPolicy holds the thresholds of a request. The privacy ceiling comes from the privacy scope of the team of
+// the key; a virtual model name can only tighten it. Stored policies and the Policy header no longer exist.
+func teamPolicy(c identity.Caller) policy {
+	return policy{privacy: teamPrivacy(c), cost: -1024}
 }
 
 func (p policy) allows(d deployment) bool {
@@ -157,10 +121,8 @@ func (a *API) selectDeployments(ctx context.Context, c identity.Caller, h http.H
 	if bad != nil {
 		return nil, bad
 	}
-	p, bad := resolvePolicy(ctx, db, h, c)
-	if bad != nil {
-		return nil, bad
-	}
+	p := teamPolicy(c)
+	slo := resolveSLO(ctx, db, c, h)
 	original, _ := payload["model"].(string)
 	if saved := protocols.JobVirtualModel(ctx); saved != "" {
 		original = saved
@@ -169,7 +131,7 @@ func (a *API) selectDeployments(ctx context.Context, c identity.Caller, h http.H
 		original, model = model, ""
 	}
 	if protocols.VirtualModel(original) {
-		if bad := p.applyVirtual(original, len(h.Values("Policy")) != 0); bad != nil {
+		if bad := p.applyVirtual(original, true); bad != nil {
 			return nil, bad
 		}
 	}
@@ -228,7 +190,7 @@ func (a *API) selectDeployments(ctx context.Context, c identity.Caller, h http.H
 		user, system := prompts(payload)
 		p.weights.Cost = float64(p.cost)
 		rankStart := time.Now()
-		ranked, err := a.Classifier.Rank(ctx, classification.Policy{Threshold: p.weights, Priority: p.priority}, granted, user, system)
+		ranked, err := a.Classifier.Rank(ctx, classification.Policy{Threshold: p.weights}, granted, user, system)
 		a.Metrics.Classified(rankStart, len(ranked))
 		if err != nil {
 			return nil, &fault{503, "Model classification unavailable"}
@@ -271,7 +233,8 @@ func (a *API) selectDeployments(ctx context.Context, c identity.Caller, h http.H
 			return []deployment{d}, nil
 		}
 		if d.kind == "logosnode" {
-			d.priority = p.queuePriority(c)
+			d.priority = queuePriority(c, slo)
+			d.workflow = slo
 			d.multipleModels = multipleModels
 			d.latentDemand = latentDemand
 			eligible = append(eligible, d)

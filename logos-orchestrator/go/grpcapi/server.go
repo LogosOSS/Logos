@@ -59,7 +59,7 @@ func (s *service) Generate(input *wire.GenerateRequest, stream grpc.ServerStream
 	r.Header.Set("Content-Type", "application/json")
 	for k, v := range input.Metadata {
 		switch http.CanonicalHeaderKey(k) {
-		case "Policy", "Logos-Context", "Logos_context", "Logos-Logging", "Logos_logging", "X-Logos-Provider", "Anthropic-Version", "Anthropic-Beta", "Idempotency-Key", "Accept":
+		case "X-Logos-Workflow-Tag", "Logos-Workflow-Tag", "Logos-Context", "Logos_context", "Logos-Logging", "Logos_logging", "X-Logos-Provider", "Anthropic-Version", "Anthropic-Beta", "Idempotency-Key", "Accept":
 			r.Header.Set(k, v)
 		}
 	}
