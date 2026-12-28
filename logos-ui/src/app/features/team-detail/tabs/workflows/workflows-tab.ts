@@ -122,6 +122,8 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
   /** name/alias (lower) → model, for spider charts beside detected models */
   private modelsByName = signal<Map<string, Model>>(new Map());
 
+  private nextPending = 0;
+
   readonly sloOptions = SLO_OPTIONS;
   readonly sloLabel = sloLabel;
   constructor() {
@@ -217,6 +219,19 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
   stepKey(wf: AiWorkflow | null, rec: AiLlmCallRecommendation): string | null {
     const step = this.stepOf(wf, rec);
     return wf && step ? buildStepKey(wf.id, step.id) : null;
+  }
+
+  /** Scrolls to the next call nobody has decided yet, one per click, and starts again after the last. */
+  jumpToPending(): void {
+    const rows = Array.from(document.querySelectorAll<HTMLElement>('.workflows-tab .call--pending'));
+    if (rows.length === 0) return;
+    const row = rows[this.nextPending % rows.length];
+    this.nextPending = (this.nextPending + 1) % rows.length;
+    const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    row.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' });
+    row.classList.remove('call--found');
+    void row.offsetWidth; // restart the highlight when the same row is picked again
+    row.classList.add('call--found');
   }
 
   @HostListener('mouseover', ['$event'])

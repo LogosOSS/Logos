@@ -355,6 +355,26 @@ describe('WorkflowsTabComponent review actions', () => {
     document.body.removeAttribute('style');
   });
 
+  it('jumps to the pending calls one after the other and wraps around', () => {
+    const host = document.createElement('div');
+    host.className = 'workflows-tab';
+    host.innerHTML =
+      '<div class="call call--pending" id="a"></div><div class="call" id="done"></div><div class="call call--pending" id="b"></div>';
+    document.body.appendChild(host);
+    const scrolled: string[] = [];
+    for (const el of Array.from(host.querySelectorAll<HTMLElement>('.call'))) {
+      el.scrollIntoView = () => scrolled.push(el.id);
+    }
+    const component = setup();
+    component.jumpToPending();
+    component.jumpToPending();
+    component.jumpToPending();
+    expect(scrolled).toEqual(['a', 'b', 'a']);
+    expect(host.querySelector('#a')?.classList.contains('call--found')).toBe(true);
+    expect(host.querySelector('#done')?.classList.contains('call--found')).toBe(false);
+    host.remove();
+  });
+
   describe('workflow steps', () => {
     // The call sits in workflow 1 and, when steps are given, belongs to step 1.
     async function render(steps: unknown, rec: Partial<AiLlmCallRecommendation> = {}): Promise<HTMLElement> {
