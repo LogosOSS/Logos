@@ -337,7 +337,16 @@ ENGINE_WARMUP_STALLED = FatalLoadErrorPattern(
 
 REASON_REQUIRES_TRUST_REMOTE_CODE = "requires-trust-remote-code"
 
+TOKENIZER_LOAD_ERROR = FatalLoadErrorPattern(
+    needle="ValueError: Couldn't instantiate the backend tokenizer from one of:",
+    reason_code="tokenizer-initialization-failed",
+    description="vLLM could not initialize the tokenizer. Check the tokenizer files and the selected checkpoint.",
+    domain="model_resolution",
+    persist=False,
+)
+
 _FATAL_LOAD_ERROR_PATTERNS: tuple[FatalLoadErrorPattern, ...] = (
+    TOKENIZER_LOAD_ERROR,
     FatalLoadErrorPattern(
         needle="Invalid repository ID or local directory specified",
         reason_code="invalid-repo-id",

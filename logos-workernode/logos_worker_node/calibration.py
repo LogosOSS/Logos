@@ -59,6 +59,8 @@ from logos_worker_node.vllm_compat import (
     FALLBACK_GMU,
     LANE_ENV_MARKER,
     PROBE_ENV_MARKER,
+    REASON_REQUIRES_TRUST_REMOTE_CODE,
+    TOKENIZER_LOAD_ERROR,
     FatalLoadErrorPattern,
     _extract_vllm_kv_gib_needed_for_full,
     _extract_vllm_max_concurrency,
@@ -352,7 +354,44 @@ _DOMAIN_MULTI_GPU_COORDINATION = "multi_gpu_coordination"
 _DOMAIN_SERVER_START = "server_start"
 
 
-def _classify_fatal_load_error(log_tail: str) -> FatalLoadErrorPattern | None:
+def _custom_tokenizer_pending(plan: dict[str, Any], hf_home: str | None) -> bool:
+    """Check the failed probe's local metadata without fetching or importing model code."""
+    args = plan.get("extra_args") or []
+    flags = {arg.partition("=")[0].replace("_", "-") for arg in args}
+    if flags & {"--trust-remote-code", "--tokenizer", "--tokenizer-mode", "--tokenizer-revision"}:
+        return False
+    try:
+        if folder := plan.get("_model_path"):
+            path = Path(folder) / "tokenizer_config.json"
+        else:
+            from huggingface_hub import try_to_load_from_cache
+
+            overrides = plan.get("env_overrides") or {}
+            home = overrides.get("HF_HOME") or hf_home
+            cache = overrides.get("HF_HUB_CACHE") or os.getenv("HF_HUB_CACHE") or (Path(home) / "hub" if home else None)
+            cached = try_to_load_from_cache(
+                plan["model"], "tokenizer_config.json", cache_dir=cache, revision=extract_revision_arg(args)
+            )
+            if not isinstance(cached, str):
+                return False
+            path = Path(cached)
+        if path.with_name("tokenizer.json").exists():
+            return False
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(config, dict) or not isinstance(config.get("auto_map"), dict):
+        return False
+    mapping = config["auto_map"].get("AutoTokenizer")
+    return isinstance(mapping, list) and any(
+        isinstance(ref, str) and "." in ref and ref.rsplit(".", 1)[1] == config.get("tokenizer_class")
+        for ref in mapping
+    )
+
+
+def _classify_fatal_load_error(
+    log_tail: str, plan: dict[str, Any] | None = None, hf_home: str | None = None
+) -> FatalLoadErrorPattern | None:
     """Return the first matching :class:`FatalLoadErrorPattern`, or None.
 
     Conservative by design: only patterns explicitly listed in
@@ -364,6 +403,15 @@ def _classify_fatal_load_error(log_tail: str) -> FatalLoadErrorPattern | None:
         return None
     for pattern in _FATAL_LOAD_ERROR_PATTERNS:
         if pattern.needle in log_tail:
+            # Transformers may fall back to a generic tokenizer when the
+            # checkpoint's own tokenizer has no remote-code approval.
+            if pattern is TOKENIZER_LOAD_ERROR and plan and _custom_tokenizer_pending(plan, hf_home):
+                return FatalLoadErrorPattern(
+                    needle=pattern.needle,
+                    reason_code=REASON_REQUIRES_TRUST_REMOTE_CODE,
+                    description="Review the custom tokenizer code before approving this commit.",
+                    domain=pattern.domain,
+                )
             return pattern
     return None
 
@@ -3145,7 +3193,7 @@ def _calibrate_model_probe(
             # line. Latch ``_unsupported_box`` so the search loops bail
             # without spawning vLLM again; the session then marks the model
             # unsupported in its profile.
-            fatal_pattern = _classify_fatal_load_error(probe_log)
+            fatal_pattern = _classify_fatal_load_error(probe_log, planned, hf_home)
             if fatal_pattern is None and _ready_timeouts[0] >= _MAX_CONSECUTIVE_READY_TIMEOUTS:
                 fatal_pattern = _REPEATED_READY_TIMEOUT_FATAL
                 _observed_reason_box[:] = [_REPEATED_READY_TIMEOUT_OBSERVED]
