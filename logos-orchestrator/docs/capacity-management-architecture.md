@@ -706,6 +706,20 @@ including manual loads and restores, and reserves memory until confirmation.
 Waking a resident lane incurs no new cold-load charge. Workers without this telemetry
 keep their existing GPU placement checks.
 
+### Host RAM for sleep
+
+The idle timer preserves the last copy of a model that has never slept when another
+copy is sleeping or has already woken. Reclaim can still release its GPU if another
+model needs it. The planner budgets the greater of the measured transfer peak and
+the sleeping footprint above the lane's current host use. Without a measured level 1
+peak, it estimates how much VRAM the lane would release. A multi-lane reclaim plan
+must have room for the offloads and the new load together.
+
+Both admin sleep endpoints reject an unsafe sleep with HTTP 409 and leave the lane
+running. A drain or reclaim can unload a removable lane instead. Restoring a locked
+sleeper waits for sufficient RAM. The Linux worker serializes sleep transfers and
+requires a current host memory reading before each transfer and replica launch.
+
 `_validate_vram_budget()` filters the background planner's action batch:
 
 ```

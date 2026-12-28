@@ -43,12 +43,8 @@ func (p coldProfile) profileHost(tp int, beforeSleep float64) float64 {
 
 // The worker reports an explicit null until this process first wakes.
 // Older snapshots missing the field cannot establish that history.
-func (l *coldLane) beforeFirstSleep(tp int) bool {
-	if !l.serving() || l.Transition != "" || signalNumber(l.ColdSeconds) <= 0 || string(l.LastWake) != "null" {
-		return false
-	}
-	cfg, _ := l.Config["vllm_config"].(map[string]any)
-	return num(cfg["tensor_parallel_size"]) == float64(tp)
+func (l *coldLane) beforeFirstSleep() bool {
+	return l.serving() && l.Transition == "" && signalNumber(l.ColdSeconds) > 0 && string(l.LastWake) == "null"
 }
 
 func (p coldProfile) hostFootprint(model string, rows []coldLane, tp int, diskFallback bool) float64 {
@@ -63,7 +59,8 @@ func (p coldProfile) hostFootprint(model string, rows []coldLane, tp int, diskFa
 		}
 		mb := positiveMB(l.Host)
 		awake = max(awake, mb)
-		if l.beforeFirstSleep(tp) {
+		cfg, _ := l.Config["vllm_config"].(map[string]any)
+		if l.beforeFirstSleep() && num(cfg["tensor_parallel_size"]) == float64(tp) {
 			beforeSleep = max(beforeSleep, mb)
 		}
 	}

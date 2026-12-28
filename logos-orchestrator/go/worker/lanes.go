@@ -168,7 +168,7 @@ func (a *API) laneAction(w http.ResponseWriter, r *http.Request, action string, 
 		writeJSON(w, 503, map[string]string{"error": ErrOffline.Error()})
 		return
 	}
-	reply, err := a.Registry.commandGuarded(ctx, *in.Provider, action, params, s, func() bool {
+	reply, err := a.Registry.adminLaneCommand(ctx, s, action, params, func() bool {
 		if s.benchmark == nil {
 			return true
 		}
@@ -191,6 +191,10 @@ func (a *API) laneAction(w http.ResponseWriter, r *http.Request, action string, 
 		return
 	}
 	if !reply.Success {
+		if reply.Reason == hostRAMPressure || reply.Reason == sleepConflict {
+			writeJSON(w, 409, map[string]string{"error": reply.Error})
+			return
+		}
 		message := reply.Error
 		if message == "" {
 			message = "unknown worker command error"

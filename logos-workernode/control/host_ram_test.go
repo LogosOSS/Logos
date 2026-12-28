@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +12,93 @@ import (
 	"logos.local/worker/lane"
 	"logos.local/worker/settings"
 )
+
+func testHostMemory() map[string]any {
+	return map[string]any{"source": "proc-meminfo", "available_mb": 256000}
+}
+
+func TestApplyThirdLaneChecksCurrentHostRAM(t *testing.T) {
+	e, c := newTestLaneEngine(t)
+	e.gpu = simulatedInventory(t)
+	c.GPUs = "2"
+	e.profiles[c.Model] = map[string]any{"host_ram_mb": 140000}
+	memory := map[string]any{"source": "proc-meminfo", "total_mb": 250000, "available_mb": 20000}
+	e.hostMemory = func() map[string]any { return memory }
+	for id, gpu := range map[string]string{"resumed": "0", "fresh": "1"} {
+		l := &managedLane{config: c, static: true, state: "loaded", sleeping: "awake", coldSeconds: new(30.0)}
+		l.config.ID, l.config.GPUs = &id, gpu
+		l.observation.usage.Host = 42000
+		if id == "resumed" {
+			l.wakeSeconds = new(2.0)
+			l.observation.usage.Host = 112000
+		}
+		e.lanes[id] = l
+		e.order = append(e.order, id)
+	}
+	// With only eight percent of the host free even the fresh copy would not fit.
+	result, err := e.apply(t.Context(), []lane.Config{c})
+	if err != nil || result["success"] != false || result["rolled_back"] != true || len(e.lanes) != 2 {
+		t.Fatal("unsafe replica or incomplete rollback", result, err)
+	}
+	if messages := result["errors"].([]string); len(messages) != 1 || !strings.Contains(messages[0], "46096 MiB required") {
+		t.Fatal(messages)
+	}
+	memory["available_mb"] = 85000 + 4096
+	result, err = e.apply(t.Context(), []lane.Config{c})
+	if err != nil || result["success"] != true || len(e.lanes) != 3 {
+		t.Fatal("fitting replica was rejected", result, err)
+	}
+}
+
+func TestReplicaHostBudgetCountsEachStartOnce(t *testing.T) {
+	e, l := observedTestLane()
+	l.config.Engine.TP = 1
+	l.observation.usage.Host, l.coldSeconds = 6000, new(5.0)
+	target := &managedLane{config: l.config, state: "starting"}
+	e.lanes["target"] = target
+	e.profiles["m"] = map[string]any{
+		"host_ram_mb": 80000, "host_resident_bytes": 7000 * mib,
+		"calibrations_by_tp": []any{map[string]any{"tp": 2, "host_ram_mb": 50000}},
+	}
+	check := func(want float64) {
+		t.Helper()
+		if got, _ := e.loadHostMBLocked(target); got != want {
+			t.Fatalf("got %.0f MiB, want %.0f", got, want)
+		}
+	}
+	check(7000)
+	e.profiles["m"]["calibrations_by_tp"] = []any{map[string]any{"tp": 1, "host_ram_mb": 9000}}
+	check(9000)
+	e.cfg.Profiles = map[string]map[string]any{"m": {"host_ram_mb": 7500}}
+	check(7500)
+	e.cfg.Profiles = nil
+	l.config.Engine.TP = 2
+	check(80000)
+	l.config.Engine.TP, l.wakeSeconds = 1, new(1.0)
+	l.observation.usage.Host = 100000
+	check(100000)
+	l.wakeSeconds, l.observation.usage.Host = nil, 6000
+	e.lanes["peer"] = &managedLane{config: l.config, state: "starting", observation: laneObservation{usage: device.ProcessUsage{Host: 2000}}}
+	// The target needs 9000 and its peer still needs 7000.
+	mem := map[string]any{"source": "proc-meminfo", "available_mb": 20096}
+	e.hostMemory = func() map[string]any { return mem }
+	if err := e.checkReplicaLocked(target); err != nil {
+		t.Fatal(err)
+	}
+	mem["available_mb"] = 20095
+	if _, ok := e.checkReplicaLocked(target).(hostPressure); !ok {
+		t.Fatal("ignored pending replica")
+	}
+	delete(e.lanes, "m")
+	mem["available_mb"] = 0
+	if err := e.checkReplicaLocked(target); err != nil {
+		t.Fatal("applied replica guard without a resident", err)
+	}
+	e.lanes["peer"].process = &exec.Cmd{}
+	if _, ok := e.checkReplicaLocked(target).(hostPressure); !ok {
+		t.Fatal("launched a concurrent replica without headroom")
+	}
+}
 
 func TestLoadBudgetUsesLocalPeakOrSelectedProbe(t *testing.T) {
 	const name = "fixture/host"

@@ -15,6 +15,8 @@ func idleReclaimFixture(t *testing.T, wake bool, residentScore, targetScore floa
 	devices["free_memory_mb"] = 26000
 	gpu := devices["devices"].([]any)[0].(map[string]any)
 	gpu["memory_free_mb"], gpu["memory_total_mb"] = 26000, 96000
+	// Keep enough host RAM for the larger resident to sleep in these demand tests.
+	f["host_memory"].(map[string]any)["available_mb"] = 96000
 	for model, mem := range map[string]int{"resident": 70000, "org/model": 60000} {
 		p := f["model_profiles"].(map[string]any)[model].(map[string]any)
 		p["loaded_vram_mb"], p["sleeping_residual_mb"] = mem, 500
@@ -162,6 +164,8 @@ func TestIdleReclaimVictimSum(t *testing.T) {
 	t.Setenv("LOGOS_EVICTION_GATE_V2", "true")
 	t.Setenv("LOGOS_LOAD_COMPETITIVE_RATIO", "2")
 	f := residentFixture()
+	// Both 39,500 MiB offloads must fit before comparing their combined demand.
+	f["host_memory"].(map[string]any)["available_mb"] = 96000
 	f["gpu_devices"] = "0,1"
 	devices := f["devices"].(map[string]any)
 	devices["free_memory_mb"] = 11000

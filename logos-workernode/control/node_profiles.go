@@ -213,18 +213,27 @@ func probeHostRAM(p map[string]any, tp int) float64 {
 }
 
 func (e *laneEngine) hostRAMForLoadLocked(name string, tp int) float64 {
+	return e.profileHostRAMLocked(name, tp, 0)
+}
+
+func (e *laneEngine) profileHostRAMLocked(name string, tp int, beforeSleep float64) float64 {
 	p := e.profiles[name]
 	if value, set := effectiveOverrides(&e.cfg, name)["host_ram_mb"]; set {
 		if mb, ok := finiteNumber(value); ok {
-			return max(0, mb)
+			return max(beforeSleep, mb)
 		}
 	}
+	probe := probeHostRAM(p, tp)
+	resident, _ := nodeInt(p["host_resident_bytes"])
+	shards := float64(max(0, resident)) / mib
+	if beforeSleep > 0 {
+		return max(beforeSleep, probe, shards)
+	}
 	mb, _ := finiteNumber(p["host_ram_mb"])
-	if measured := max(mb, probeHostRAM(p, tp)); measured > 0 {
+	if measured := max(mb, probe); measured > 0 {
 		return measured
 	}
-	resident, _ := nodeInt(p["host_resident_bytes"])
-	return float64(max(0, resident)) / mib
+	return shards
 }
 
 func importHostRAM(p map[string]any) {

@@ -60,6 +60,13 @@ func TestThirdReplicaUsesHostRAMBeforeSleep(t *testing.T) {
 	if s.recheckLoad(plan, s.planManualLoad("resident", 0, plan)) || !strings.Contains(r.manualRejection(s, "resident"), "host RAM") {
 		t.Fatal("replica spent the safety margin")
 	}
+	s.releaseLoad(plan)
+	f["lanes"] = []any{lane("resumed", "0", 86000, 2), lane("fresh", "2", 110000, 3)}
+	f["host_memory"].(map[string]any)["available_mb"] = 20000
+	simpleReport(t, s, f, time.Now())
+	if !strings.Contains(r.manualRejection(s, "resident"), "host RAM") || manualPlan(s, "resident", 0) != nil || planPlacement(s, "resident", true) != nil {
+		t.Fatal("two resumed copies left insufficient RAM for a third")
+	}
 }
 
 func TestReplicaHostEstimateKeepsLargestComparableReadingAndFloors(t *testing.T) {

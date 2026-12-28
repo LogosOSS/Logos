@@ -76,7 +76,9 @@ If another model needs the VRAM, the planner sleeps or stops an idle lane at onc
 
 Lanes are woken automatically when demand is detected (exponential-decay demand score >= 1.0). New lanes can also be loaded preemptively when demand score >= 2.0, subject to the worker's VRAM and host RAM budgets.
 
-The background planner does not automatically stop/remove idle lanes. Lane removal happens only as reclaim when another request or load actually needs the VRAM.
+When copies of a model have already slept, the idle timer keeps the last copy that has never slept awake. A wake can leave substantial allocations in host RAM. The Linux worker requires a current host memory reading before each sleep transfer and replica launch. Overlapping sleep requests wait for the previous transfer to finish.
+
+If **Sleep** would exceed the host RAM budget, the request fails and the lane stays awake. Use **Unload** to free the GPU or **Drain** to let active requests finish first. Drain and automatic reclaim can unload a removable lane when sleeping it would exceed the budget.
 
 For vLLM lanes, the planner also auto-tunes `gpu_memory_utilization`:
 - Increases by 0.05 when KV cache usage > 85%
