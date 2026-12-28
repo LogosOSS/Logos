@@ -429,6 +429,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.handleJob(w, r, k, body) || g.serveWebSearch(w, r, body) || g.serveCatalog(w, r, k) {
 		return
 	}
+	if normalizedPath(path) == "/v1/search/chat/completions" {
+		g.serveSearchChat(w, r, k, policy, body, arrived)
+		return
+	}
 	g.serveModel(w, r, k, policy, body, arrived)
 }
 

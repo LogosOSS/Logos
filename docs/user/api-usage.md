@@ -52,6 +52,31 @@ Send a JSON body such as `{"query":"solar eclipse","max_results":5}`.
 The query can contain 1 to 500 characters. The result limit is 1 to 20, with a default of 10.
 Logos returns up to 10 results from the search provider.
 
+## Web search in Chatbox
+
+Use `POST /v1/search/chat/completions` to let a chat model search the web through Logos.
+The standard `/v1/chat/completions` path does not add this tool.
+For the web application, the Logos administrator must permit the Chatbox origin in the CORS settings.
+
+1. In Chatbox, open **Settings** → **Model Provider** → **Add** → **Add Custom Provider**.
+2. Select **OpenAI API Compatible**.
+3. Enter your Logos API key in **API Key**.
+4. Set **API Host** to `https://logos.example/v1`. Replace `logos.example` with your Logos host.
+5. Set **API Path** to `/search/chat/completions`.
+6. Select **Fetch** and add a model that supports function calls.
+7. Select **Check** and confirm the test results.
+8. Leave **Web Search** off in Chatbox. This switch uses a separate search service.
+9. Start a new chat and select the model.
+
+The model can request 1 search per API request. Logos sends the model's query to DuckDuckGo.
+The query can contain text from the conversation. Use this path only for public information.
+To prevent a separate request for each chat title, disable **Settings** → **Chat** → **Auto-Generate Chat Titles**.
+
+Logos waits for the first model response before it sends data to the client.
+If the model requests a search, Logos sends the results to the model in a second request.
+Both model requests count toward your usage. The response reports token counts for the last model request.
+To disable the Logos search tool, change **API Path** to `/chat/completions`.
+
 ## Reusing answers to similar questions
 
 Logos can answer a chat-completions request with a stored answer to a similar
