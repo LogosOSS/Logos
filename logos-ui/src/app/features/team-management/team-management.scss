@@ -74,8 +74,9 @@
   color: rgb(var(--color-typography-300));
 }
 
+// One width for every row, wide enough for the longest label ("Default (5)"), so the column lines up.
 .priority-select {
-  max-width: 140px;
+  width: 9.5rem;
 }
 
 .count-badge {

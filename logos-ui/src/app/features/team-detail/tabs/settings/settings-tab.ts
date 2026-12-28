@@ -15,6 +15,7 @@ import { FormsModule } from '@angular/forms';
 import { ModalConfirmComponent } from '../../../../shared/components/modal/modal-confirm/modal-confirm';
 import { TeamManagementService } from '../../../../core/services/team-management.service';
 import {
+  TEAM_PRIVACY_DETAIL,
   TEAM_PRIVACY_OPTIONS,
   TeamPrivacy,
   ProviderItem,
@@ -100,6 +101,7 @@ export class SettingsTabComponent implements OnChanges {
   deleteError = signal(false);
 
   readonly privacyOptions = TEAM_PRIVACY_OPTIONS;
+  readonly privacyDetail = TEAM_PRIVACY_DETAIL;
   privacy = signal<TeamPrivacy>('LOCAL');
   privacySaving = signal(false);
   privacyError = signal('');

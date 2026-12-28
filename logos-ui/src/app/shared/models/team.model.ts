@@ -5,6 +5,20 @@ export const TEAM_PRIVACY = {
 } as const;
 
 export type TeamPrivacy = keyof typeof TEAM_PRIVACY;
+
+/** The short name of a privacy scope, for a card or a badge. */
+export const TEAM_PRIVACY_SHORT: Record<TeamPrivacy, string> = {
+  LOCAL: 'Local',
+  EU: 'EU',
+  WORLDWIDE: 'Worldwide',
+};
+
+/** What a team may reach under a privacy scope. Each scope includes the ones above it. */
+export const TEAM_PRIVACY_DETAIL: Record<TeamPrivacy, string> = {
+  LOCAL: 'Only our own GPU workers.',
+  EU: 'Our own GPU workers and cloud providers in the EU.',
+  WORLDWIDE: 'Everything above, cloud providers outside the EU and third-party hardware.',
+};
 export const TEAM_PRIVACY_OPTIONS = Object.entries(TEAM_PRIVACY);
 
 export interface Team {

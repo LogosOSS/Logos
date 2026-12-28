@@ -93,7 +93,6 @@
               class="priority-select"
               [options]="priorityOptions"
               [value]="priorityValue(team)"
-              [compact]="true"
               [disabled]="prioritySaving().has(team.id)"
               [ariaLabel]="'Queue priority for team ' + team.name"
               title="Ranks this team's requests against other teams' requests of the same tier and environment, higher first. It never changes a request's tier."

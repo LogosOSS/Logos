@@ -280,7 +280,9 @@
         <option [value]="option[0]" [selected]="option[0] === privacy()">{{ option[1] }}</option>
       }
     </select>
-    <p class="settings-hint settings-hint--field">Applies to existing and new team keys, including keys with custom permissions.</p>
+    <p class="settings-hint settings-hint--field">
+      {{ privacyDetail[privacy()] }} Applies to existing and new team keys, including keys with custom permissions.
+    </p>
     @if (canManagePrivacy) {
       <div class="settings-actions">
         @if (privacyError()) { <app-error-message [message]="privacyError()" /> }
