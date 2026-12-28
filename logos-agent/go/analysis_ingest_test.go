@@ -58,7 +58,8 @@ func testAnalysisIngestSQL(t *testing.T, d database) {
 	t.Helper()
 	ctx := t.Context()
 	_, err := d.Exec(`CREATE TEMP TABLE ai_workflows(id bigserial PRIMARY KEY,analysis_id bigint,name text,trigger_summary text,diagram_mermaid text,sort_order int,diagram_set_by_owner boolean,proposed_diagram_mermaid text,dismissed_diagram_mermaid text);
- CREATE TEMP TABLE ai_llm_call_recommendations(id bigserial PRIMARY KEY,analysis_id bigint,workflow_id bigint,team_id bigint,file_path text,start_line int,end_line int,code_url text,detected_model text,model_set_by_owner boolean,recommended_slo text,objective_priority jsonb,confidence double precision,justification text,traffic_flags jsonb,review_status text,review_carried_over boolean,confirmed_slo text,confirmed_objective_priority jsonb,api_key_id bigint,reviewed_by bigint,reviewed_at timestamptz,previous_recommendation_id bigint);
+ CREATE TEMP TABLE ai_workflow_steps(id bigserial PRIMARY KEY,workflow_id bigint,team_id bigint,name text,sort_order int,tag text,recommended_slo text,confirmed_slo text,node_id text);
+ CREATE TEMP TABLE ai_llm_call_recommendations(id bigserial PRIMARY KEY,analysis_id bigint,workflow_id bigint,step_id bigint,team_id bigint,file_path text,start_line int,end_line int,code_url text,detected_model text,model_set_by_owner boolean,recommended_slo text,objective_priority jsonb,confidence double precision,justification text,traffic_flags jsonb,review_status text,review_carried_over boolean,confirmed_slo text,confirmed_objective_priority jsonb,api_key_id bigint,reviewed_by bigint,reviewed_at timestamptz,previous_recommendation_id bigint);
  UPDATE agent_sessions SET status='running',no_push=true,trigger_kind='analysis',trigger_ref='analysis-case',worker_id='worker' WHERE id=163;
  INSERT INTO ai_workflow_analyses(id,team_id,team_repository_id,status,source,commit_sha,agent_session_id,finished_at) VALUES(999,1,1,'succeeded','agent','prior',999,now()-interval '1 hour');
  INSERT INTO ai_workflows(id,analysis_id,name,diagram_mermaid,sort_order,diagram_set_by_owner) VALUES(999,999,'workflow','owner diagram',0,true);
@@ -149,5 +150,92 @@ func testAnalysisIngestSQL(t *testing.T, d database) {
 	}
 	if err := submit("worker", doc, "null"); !errors.Is(err, errArguments) {
 		t.Fatal(err)
+	}
+}
+
+// testWorkflowStepsSQL runs the step allocation against PostgreSQL: names, tags and node ids of new steps, and what
+// a later analysis of the same workflow takes over from the earlier one.
+func testWorkflowStepsSQL(t *testing.T, d database) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	newWorkflow := func(name string) int64 {
+		var id int64
+		if err := tx.QueryRowContext(ctx, `INSERT INTO ai_workflows(analysis_id,name,sort_order) VALUES(777,$1,0) RETURNING id`, name).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	pending := reviewDecision{status: "pending"}
+	first := newWorkflow("Chat flow")
+	sc := newStepContext(1)
+	sc.keys[first] = workflowKey("Chat flow")
+	var err2 error
+	if sc.taken, err2 = lockTeamTags(ctx, tx, 1); err2 != nil {
+		t.Fatal(err2)
+	}
+	sites := []analysisRow{
+		{"file_path": "a.go", "start_line": json.Number("20"), "step": "Summarise ticket", "node": "B"},
+		{"file_path": "a.go", "start_line": json.Number("10"), "step": "  Summarise ticket  "},
+		{"file_path": "b.go", "node": "not an id"},
+	}
+	in := []*int64{&first, &first, &first}
+	ids, err := insertSteps(ctx, tx, sc, sites, in, []string{"ux-high-prio", "ux-critical", "ux-background"}, []reviewDecision{pending, pending, pending})
+	if err != nil || len(ids) != 3 {
+		t.Fatal(ids, err)
+	}
+	type row struct{ name, tag, slo, node string }
+	read := func(workflow int64) []row {
+		rows, err := tx.QueryContext(ctx, `SELECT name,coalesce(tag,''),coalesce(confirmed_slo,''),coalesce(node_id,'') FROM ai_workflow_steps WHERE workflow_id=$1 ORDER BY sort_order`, workflow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []row
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.name, &r.tag, &r.slo, &r.node); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, r)
+		}
+		return out
+	}
+	// The call on line 10 is the first; the same name twice becomes "(2)"; a call without a name is "Step 1".
+	want := []row{{"Summarise ticket", "summarise-ticket", "", ""}, {"Summarise ticket (2)", "summarise-ticket-2", "", "B"}, {"Step 1", "step-1", "", ""}}
+	if got := read(first); !slices.Equal(got, want) {
+		t.Fatalf("steps %+v, want %+v", got, want)
+	}
+
+	// A later analysis of the same workflow keeps the tag and the confirmed SLO of a step that has the same name.
+	if _, err := tx.ExecContext(ctx, `UPDATE ai_workflow_steps SET confirmed_slo='ux-critical' WHERE workflow_id=$1 AND name='Summarise ticket'`, first); err != nil {
+		t.Fatal(err)
+	}
+	second := newWorkflow("chat-flow")
+	next := newStepContext(1)
+	next.keys[second] = workflowKey("chat-flow")
+	next.previousWorkflow[second] = first
+	if next.taken, err2 = lockTeamTags(ctx, tx, 1); err2 != nil {
+		t.Fatal(err2)
+	}
+	if next.previous, err2 = previousSteps(ctx, tx, []int64{first}); err2 != nil {
+		t.Fatal(err2)
+	}
+	ids, err = insertSteps(ctx, tx, next, []analysisRow{{"file_path": "a.go", "start_line": json.Number("12"), "step": "Summarise ticket"}, {"file_path": "c.go", "step": "Brand new"}},
+		[]*int64{&second, &second}, []string{"ux-background", "ux-high-prio"}, []reviewDecision{pending, {status: "accepted", slo: "ux-critical"}})
+	if err != nil || len(ids) != 2 {
+		t.Fatal(ids, err)
+	}
+	want = []row{{"Summarise ticket", "summarise-ticket", "ux-critical", ""}, {"Brand new", "brand-new", "ux-critical", ""}}
+	if got := read(second); !slices.Equal(got, want) {
+		t.Fatalf("later analysis %+v, want %+v", got, want)
+	}
+	var released int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM ai_workflow_steps WHERE workflow_id=$1 AND tag IS NULL`, first).Scan(&released); err != nil || released != 1 {
+		t.Fatal("the earlier step keeps its tag", released, err)
 	}
 }
