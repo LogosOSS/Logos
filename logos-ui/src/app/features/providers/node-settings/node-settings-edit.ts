@@ -11,11 +11,25 @@ export interface SettingsDraft {
   reboot: Toggle;
   poll: string;
   score: string;
+  heartbeat: string;
+  reconnect: string;
+  refresh: string;
+  metrics: string;
 }
 
 export const MAX_POLL_SECONDS = 300;
 export const MAX_PERFORMANCE_SCORE = 10000;
+
+/** The intervals of the connection to Logos: the draft field, the stored key and the highest value. */
+export const INTERVALS = [
+  { field: 'heartbeat', key: 'heartbeat_interval_seconds', max: 15 },
+  { field: 'reconnect', key: 'reconnect_backoff_seconds', max: 300 },
+  { field: 'refresh', key: 'status_refresh_interval_seconds', max: 300 },
+  { field: 'metrics', key: 'vllm_metrics_interval_seconds', max: 300 },
+] as const;
 const MAX_ARGS = 200;
+
+const intervalText = (value: number | undefined): string => (value === undefined ? '' : String(value));
 
 export function initialDraft(settings: NodeSettingsValues): SettingsDraft {
   const pool = settings.gpu_devices;
@@ -27,6 +41,10 @@ export function initialDraft(settings: NodeSettingsValues): SettingsDraft {
     reboot: settings.auto_reboot_on_stuck_gpu === undefined ? '' : (String(settings.auto_reboot_on_stuck_gpu) as Toggle),
     poll: settings.gpu_poll_interval === undefined ? '' : String(settings.gpu_poll_interval),
     score: settings.gpu_performance_score === undefined ? '' : String(settings.gpu_performance_score),
+    heartbeat: intervalText(settings.heartbeat_interval_seconds),
+    reconnect: intervalText(settings.reconnect_backoff_seconds),
+    refresh: intervalText(settings.status_refresh_interval_seconds),
+    metrics: intervalText(settings.vllm_metrics_interval_seconds),
   };
 }
 
@@ -59,6 +77,12 @@ export function draftErrors(draft: SettingsDraft): Record<string, string> {
   if (score !== '' && !(/^\d+$/.test(score) && Number(score) >= 1 && Number(score) <= MAX_PERFORMANCE_SCORE)) {
     errors['gpu_performance_score'] = `Use a whole number from 1 to ${MAX_PERFORMANCE_SCORE}.`;
   }
+  for (const { field, key, max } of INTERVALS) {
+    const text = draft[field].trim();
+    if (text !== '' && !(/^\d+$/.test(text) && Number(text) >= 1 && Number(text) <= max)) {
+      errors[key] = `Use whole seconds from 1 to ${max}.`;
+    }
+  }
   return errors;
 }
 
@@ -83,6 +107,11 @@ export function toSettings(draft: SettingsDraft): NodeSettingsValues {
   if (draft.score.trim() !== '') {
     settings.gpu_performance_score = Number(draft.score);
   }
+  for (const { field, key } of INTERVALS) {
+    if (draft[field].trim() !== '') {
+      settings[key] = Number(draft[field]);
+    }
+  }
   return settings;
 }
 
@@ -92,6 +121,10 @@ const LABELS: Record<keyof NodeSettingsValues, string> = {
   auto_reboot_on_stuck_gpu: 'Auto-reboot',
   gpu_poll_interval: 'GPU poll interval',
   gpu_performance_score: 'Performance score',
+  heartbeat_interval_seconds: 'Heartbeat interval',
+  reconnect_backoff_seconds: 'Reconnect delay',
+  status_refresh_interval_seconds: 'Status refresh interval',
+  vllm_metrics_interval_seconds: 'vLLM metrics interval',
 };
 
 /** The settings that differ between two documents, for the save bar. */

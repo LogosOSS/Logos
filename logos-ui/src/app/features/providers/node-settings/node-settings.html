@@ -189,6 +189,38 @@
         </div>
       </section>
 
+      <section class="card" aria-labelledby="link-title">
+        <h2 id="link-title">Connection to Logos</h2>
+        <p class="sub">How often the worker reports to Logos. Each value applies at the next worker start.</p>
+        @for (item of intervals; track item.key) {
+          <div class="row">
+            <div class="row-text">
+              <label class="label" [attr.for]="item.field">{{ item.label }} <code class="key">{{ item.key }}</code></label>
+              <p class="hint">{{ item.hint }} 1 to {{ item.max }} seconds.</p>
+            </div>
+            <div class="row-control">
+              <div class="control">
+                <input
+                  [id]="item.field"
+                  class="num"
+                  type="text"
+                  inputmode="numeric"
+                  placeholder="Default"
+                  [value]="d[item.field]"
+                  [class.invalid]="fieldError(item.key)"
+                  [attr.aria-invalid]="fieldError(item.key) ? 'true' : null"
+                  (input)="setIntervalValue(item.field, $any($event.target).value)"
+                />
+                <span class="unit">s</span>
+              </div>
+              @if (fieldError(item.key); as e) {
+                <p class="ferr" role="alert"><i class="pi pi-exclamation-circle" aria-hidden="true"></i>{{ e }}</p>
+              }
+            </div>
+          </div>
+        }
+      </section>
+
       <section class="card" aria-labelledby="care-title">
         <h2 id="care-title">Node care</h2>
         <p class="sub">How the worker watches and protects its hardware.</p>

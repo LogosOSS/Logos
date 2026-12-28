@@ -159,6 +159,10 @@ export interface NodeSettingsValues {
   auto_reboot_on_stuck_gpu?: boolean;
   gpu_poll_interval?: number;
   gpu_performance_score?: number;
+  heartbeat_interval_seconds?: number;
+  reconnect_backoff_seconds?: number;
+  status_refresh_interval_seconds?: number;
+  vllm_metrics_interval_seconds?: number;
 }
 
 export interface NodeSettings {

@@ -157,6 +157,32 @@ func TestPerformanceScoreAppliesLiveAndFallsBackToYAML(t *testing.T) {
 	}
 }
 
+func TestLogosIntervalsNeedARestartAndReturnToYAML(t *testing.T) {
+	e := newLaneEngine(settings.Defaults())
+	push := func(rev int, values map[string]any) map[string]any {
+		t.Helper()
+		r, ok, err := e.syncCommand(t.Context(), "sync_node_settings", map[string]any{"revision": rev, "settings": values})
+		if !ok || err != nil {
+			t.Fatal(r, ok, err)
+		}
+		return r.(map[string]any)
+	}
+	r := push(1, map[string]any{"heartbeat_interval_seconds": 10, "reconnect_backoff_seconds": 6, "status_refresh_interval_seconds": 30, "vllm_metrics_interval_seconds": 45})
+	l := e.cfg.Logos
+	if l.Heartbeat != 10 || l.Reconnect != 6 || l.Refresh != 30 || l.Metrics != 45 {
+		t.Fatal(l)
+	}
+	want := []string{"heartbeat_interval_seconds", "reconnect_backoff_seconds", "status_refresh_interval_seconds", "vllm_metrics_interval_seconds"}
+	if !reflect.DeepEqual(r["restart_needed"], want) {
+		t.Fatal(r["restart_needed"])
+	}
+	push(2, map[string]any{"heartbeat_interval_seconds": 16, "reconnect_backoff_seconds": 0})
+	l = e.cfg.Logos
+	if l.Heartbeat != 10 || l.Reconnect != 6 || l.Refresh != 15 || l.Metrics != 15 {
+		t.Fatal("unusable values keep the current setting and missing keys return to the YAML value", l)
+	}
+}
+
 func TestProfileSyncRefreshesFlagsKeepsNewerLocalMeasurement(t *testing.T) {
 	e := newLaneEngine(settings.Defaults())
 	e.cfg.Logos.Configured = []string{"m"}

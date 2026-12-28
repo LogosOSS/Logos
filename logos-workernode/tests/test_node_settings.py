@@ -77,6 +77,14 @@ def test_the_yaml_settings_are_taken_as_written(tmp_path):
         ("gpu_performance_score", 10001, False),
         ("gpu_performance_score", True, False),
         ("gpu_performance_score", "40", False),
+        ("heartbeat_interval_seconds", 15, True),
+        ("heartbeat_interval_seconds", 16, False),
+        ("reconnect_backoff_seconds", 300, True),
+        ("reconnect_backoff_seconds", 0, False),
+        ("status_refresh_interval_seconds", 1, True),
+        ("status_refresh_interval_seconds", 301, False),
+        ("vllm_metrics_interval_seconds", 15, True),
+        ("vllm_metrics_interval_seconds", True, False),
         ("colour", "red", False),
     ],
 )
@@ -108,6 +116,32 @@ def test_the_performance_score_applies_at_once_and_returns_to_the_yaml_value():
     assert "gpu_performance_score" not in RESTART_KEYS
     assert apply_node_settings(cfg, {}, 2) == ["gpu_performance_score"]
     assert cfg.worker.gpu_performance_score == 100
+
+
+def test_the_logos_intervals_apply_to_the_logos_section_and_need_a_restart():
+    cfg = _cfg()
+    values = {
+        "heartbeat_interval_seconds": 9,
+        "reconnect_backoff_seconds": 4,
+        "status_refresh_interval_seconds": 20,
+        "vllm_metrics_interval_seconds": 25,
+    }
+
+    changed = apply_node_settings(cfg, values, 3)
+
+    assert sorted(changed) == sorted(values)
+    assert (cfg.logos.heartbeat_interval_seconds, cfg.logos.reconnect_backoff_seconds) == (9, 4)
+    assert (cfg.logos.status_refresh_interval_seconds, cfg.logos.vllm_metrics_interval_seconds) == (20, 25)
+    assert set(values) <= RESTART_KEYS
+    assert sorted(apply_node_settings(cfg, {}, 4)) == sorted(values)
+    assert cfg.logos.heartbeat_interval_seconds == 5
+    assert cfg.logos.vllm_metrics_interval_seconds == 15
+
+
+def test_the_yaml_reads_the_logos_intervals_from_the_logos_section():
+    raw = {"logos": {"heartbeat_interval_seconds": 7, "vllm_metrics_interval_seconds": 20, "logos_url": "x"}}
+
+    assert settings_from_yaml(raw) == {"heartbeat_interval_seconds": 7, "vllm_metrics_interval_seconds": 20}
 
 
 def test_a_key_the_document_lacks_keeps_the_yaml_value():

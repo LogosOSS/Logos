@@ -2,9 +2,9 @@
 
 A settings document holds only the keys an admin set; a key it lacks leaves the
 value of config.yml in force. Of these, the global vLLM flags reach every
-plan, the GPU pool the next lane placement, the performance score the next status,
-and the GPU poll interval and the
-reboot on a stuck GPU the next start.
+plan, the GPU pool the next lane placement and the performance score the next
+status. The reboot on a stuck GPU, the GPU poll interval and the intervals of
+the Logos connection take effect at the next start.
 """
 
 from __future__ import annotations
@@ -22,14 +22,21 @@ from logos_worker_node.models import AppConfig
 logger = logging.getLogger(__name__)
 
 SYNC_NODE_SETTINGS_ACTION = "sync_node_settings"
-SETTING_KEYS = ("global_extra_args", "gpu_devices", "auto_reboot_on_stuck_gpu", "gpu_poll_interval", "gpu_performance_score")
-# Settings that only the next worker start puts into effect: the GPU collector and the
-# lane manager take them over once, when they are created.
-RESTART_KEYS = frozenset({"gpu_poll_interval", "auto_reboot_on_stuck_gpu"})
+# Whole-number settings: key -> (config section, lowest, highest, needs a restart).
+_WHOLE = {
+    "gpu_poll_interval": ("worker", 1, 300, True),
+    "gpu_performance_score": ("worker", 1, 10000, False),
+    "heartbeat_interval_seconds": ("logos", 1, 15, True),
+    "reconnect_backoff_seconds": ("logos", 1, 300, True),
+    "status_refresh_interval_seconds": ("logos", 1, 300, True),
+    "vllm_metrics_interval_seconds": ("logos", 1, 300, True),
+}
+SETTING_KEYS = ("global_extra_args", "gpu_devices", "auto_reboot_on_stuck_gpu", *_WHOLE)
+# Settings that only the next worker start puts into effect: the GPU collector, the
+# lane manager and the bridge loops take them over once, when they are created.
+RESTART_KEYS = frozenset({"auto_reboot_on_stuck_gpu"} | {key for key, spec in _WHOLE.items() if spec[3]})
 
 _GPU_POOL = re.compile(r"^(all|none|\d+(,\d+)*)$")
-_MAX_POLL_SECONDS = 300
-_MAX_PERFORMANCE_SCORE = 10000
 
 
 def normalize_node_settings(body: Any) -> dict[str, Any]:
@@ -51,9 +58,14 @@ def settings_from_yaml(raw: dict[str, Any]) -> dict[str, Any]:
     settings: dict[str, Any] = {}
     if isinstance(vllm.get("global_extra_args"), list):
         settings["global_extra_args"] = [str(arg) for arg in vllm["global_extra_args"]]
-    for key in ("gpu_devices", "auto_reboot_on_stuck_gpu", "gpu_poll_interval", "gpu_performance_score"):
+    logos = raw.get("logos") if isinstance(raw.get("logos"), dict) else {}
+    for key in ("gpu_devices", "auto_reboot_on_stuck_gpu"):
         if key in worker:
             settings[key] = worker[key]
+    for key, (section, _low, _high, _restart) in _WHOLE.items():
+        source = worker if section == "worker" else logos
+        if key in source:
+            settings[key] = source[key]
     return settings
 
 
@@ -70,10 +82,9 @@ def usable(key: str, value: Any) -> bool:
         return isinstance(value, str) and bool(_GPU_POOL.match(value.strip()))
     if key == "auto_reboot_on_stuck_gpu":
         return isinstance(value, bool)
-    if key == "gpu_poll_interval":
-        return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= _MAX_POLL_SECONDS
-    if key == "gpu_performance_score":
-        return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= _MAX_PERFORMANCE_SCORE
+    if key in _WHOLE:
+        _section, low, high, _restart = _WHOLE[key]
+        return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
     return False
 
 
@@ -87,7 +98,10 @@ def apply_node_settings(cfg: AppConfig, settings: dict[str, Any], revision: int)
     baseline = cfg.logos.node_settings_baseline
     changed = []
     for key in SETTING_KEYS:
-        target = cfg.engines.vllm if key == "global_extra_args" else cfg.worker
+        if key == "global_extra_args":
+            target = cfg.engines.vllm
+        else:
+            target = cfg.logos if _WHOLE.get(key, ("worker",))[0] == "logos" else cfg.worker
         if key not in settings:
             if key in baseline:
                 original = baseline.pop(key)

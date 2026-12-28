@@ -190,6 +190,7 @@ func Decode(raw []byte) (Config, error) {
 		}
 		var legacy struct {
 			Worker  map[string]any
+			Logos   map[string]any
 			Engines struct {
 				Ollama map[string]string
 				VLLM   map[string]any
@@ -200,6 +201,11 @@ func Decode(raw []byte) (Config, error) {
 		}
 		for _, key := range []string{"gpu_devices", "auto_reboot_on_stuck_gpu", "gpu_poll_interval", "gpu_performance_score"} {
 			if v, ok := legacy.Worker[key]; ok {
+				c.NodeSettings[key] = v
+			}
+		}
+		for _, key := range []string{"heartbeat_interval_seconds", "reconnect_backoff_seconds", "status_refresh_interval_seconds", "vllm_metrics_interval_seconds"} {
+			if v, ok := legacy.Logos[key]; ok {
 				c.NodeSettings[key] = v
 			}
 		}

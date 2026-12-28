@@ -102,3 +102,13 @@ func TestDecodeKeepsPerformanceScoreForTheNodeSettingsImport(t *testing.T) {
 		t.Fatal("a default must not be imported", c.NodeSettings)
 	}
 }
+
+func TestDecodeKeepsLogosIntervalsForTheNodeSettingsImport(t *testing.T) {
+	c, err := Decode([]byte("logos:\n  heartbeat_interval_seconds: 7\n  vllm_metrics_interval_seconds: 20\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.NodeSettings["heartbeat_interval_seconds"] != 7 || c.NodeSettings["vllm_metrics_interval_seconds"] != 20 || len(c.NodeSettings) != 2 {
+		t.Fatal(c.NodeSettings)
+	}
+}

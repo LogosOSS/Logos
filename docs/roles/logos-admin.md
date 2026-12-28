@@ -880,6 +880,10 @@ expanded worker node.
 | **Node care** | `auto_reboot_on_stuck_gpu` | On Linux CUDA workers, if no lane can restart and at least one still holds GPU memory, then the worker restarts the host. The worker uses a new value after the next start. |
 | **Node care** | `gpu_poll_interval` | The time in seconds between two readings of the GPU memory (1 to 300). The worker uses a new value after the next start. |
 | **Request routing** | `gpu_performance_score` | A weight from 1 to 10000. If two workers are equally ready for a model, then Logos splits the requests in proportion to this weight. The worker uses a new value at once. |
+| **Connection to Logos** | `heartbeat_interval_seconds` | The time in seconds between two heartbeats of the worker (1 to 15). A longer time can make Logos treat the worker as stale. The worker uses a new value after the next start. |
+| **Connection to Logos** | `reconnect_backoff_seconds` | The time in seconds that the worker waits before it connects again (1 to 300). The worker uses a new value after the next start. |
+| **Connection to Logos** | `status_refresh_interval_seconds` | The longest time in seconds between two full status reports (1 to 300). The worker uses a new value after the next start. |
+| **Connection to Logos** | `vllm_metrics_interval_seconds` | The time in seconds between two sends of the lane metrics (1 to 300). The worker uses a new value after the next start. |
 
 An empty field keeps the value of the `config.yml` file of the worker.
 If you change the global arguments, then every model of the node is measured again

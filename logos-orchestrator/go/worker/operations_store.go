@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -94,6 +95,17 @@ func validateOperatorEntries(entries []ConfigEntry) []string {
 	}
 	return append(problems, configWarnings(entries)...)
 }
+
+// wholeSettings maps each whole-number node setting to its allowed range.
+var wholeSettings = map[string][2]int{
+	"gpu_poll_interval":               {1, 300},
+	"gpu_performance_score":           {1, 10000},
+	"heartbeat_interval_seconds":      {1, 15},
+	"reconnect_backoff_seconds":       {1, 300},
+	"status_refresh_interval_seconds": {1, 300},
+	"vllm_metrics_interval_seconds":   {1, 300},
+}
+
 func settingProblems(values map[string]json.RawMessage) []string {
 	var failures []string
 	for _, k := range slices.Sorted(maps.Keys(values)) {
@@ -111,18 +123,20 @@ func settingProblems(values map[string]json.RawMessage) []string {
 			if string(raw) != "true" && string(raw) != "false" {
 				reason = "must be true or false"
 			}
-		case "gpu_poll_interval":
-			n, e := strconv.Atoi(string(raw))
-			if e != nil || n < 1 || n > 300 {
-				reason = "whole seconds from 1 to 300"
-			}
-		case "gpu_performance_score":
-			n, e := strconv.Atoi(string(raw))
-			if e != nil || n < 1 || n > 10000 {
-				reason = "whole number from 1 to 10000"
-			}
 		default:
-			reason = "unknown setting"
+			bounds, whole := wholeSettings[k]
+			if !whole {
+				reason = "unknown setting"
+				break
+			}
+			n, e := strconv.Atoi(string(raw))
+			if e != nil || n < bounds[0] || n > bounds[1] {
+				unit := "number"
+				if k == "gpu_poll_interval" || strings.HasSuffix(k, "_seconds") {
+					unit = "seconds"
+				}
+				reason = fmt.Sprintf("whole %s from %d to %d", unit, bounds[0], bounds[1])
+			}
 		}
 		if reason != "" {
 			failures = append(failures, k+": "+reason)

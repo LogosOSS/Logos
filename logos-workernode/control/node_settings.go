@@ -6,11 +6,29 @@ import (
 	"log"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"logos.local/worker/settings"
 )
+
+// A whole-number node setting: its allowed range, its place in the config and
+// whether only the next worker start puts a new value into effect.
+type intSetting struct {
+	min, max int
+	restart  bool
+	field    func(*settings.Config) *int
+}
+
+var intSettings = map[string]intSetting{
+	"gpu_poll_interval":               {1, 300, true, func(c *settings.Config) *int { return &c.Worker.Poll }},
+	"gpu_performance_score":           {1, 10000, false, func(c *settings.Config) *int { return &c.Worker.Performance }},
+	"heartbeat_interval_seconds":      {1, 15, true, func(c *settings.Config) *int { return &c.Logos.Heartbeat }},
+	"reconnect_backoff_seconds":       {1, 300, true, func(c *settings.Config) *int { return &c.Logos.Reconnect }},
+	"status_refresh_interval_seconds": {1, 300, true, func(c *settings.Config) *int { return &c.Logos.Refresh }},
+	"vllm_metrics_interval_seconds":   {1, 300, true, func(c *settings.Config) *int { return &c.Logos.Metrics }},
+}
 
 var gpuPool = regexp.MustCompile(`^(all|none|[0-9]+(,[0-9]+)*)$`)
 
@@ -68,17 +86,12 @@ func nodeSetting(key string, v any) (any, bool) {
 	case "auto_reboot_on_stuck_gpu":
 		b, ok := v.(bool)
 		return b, ok
-	case "gpu_poll_interval":
+	}
+	if spec, whole := intSettings[key]; whole {
 		switch v.(type) {
 		case int, json.Number, float64:
 			n, ok := nodeInt(v)
-			return n, ok && n >= 1 && n <= 300
-		}
-	case "gpu_performance_score":
-		switch v.(type) {
-		case int, json.Number, float64:
-			n, ok := nodeInt(v)
-			return n, ok && n >= 1 && n <= 10000
+			return n, ok && n >= spec.min && n <= spec.max
 		}
 	}
 	return nil, false
@@ -86,8 +99,14 @@ func nodeSetting(key string, v any) (any, bool) {
 
 func (e *laneEngine) applySettingsLocked(values map[string]any, revision int) []string {
 	var restart = []string{}
-	current := map[string]any{"global_extra_args": e.cfg.Engines.VLLM.Args, "gpu_devices": e.cfg.Worker.GPUs, "auto_reboot_on_stuck_gpu": e.cfg.Worker.AutoReboot, "gpu_poll_interval": e.cfg.Worker.Poll, "gpu_performance_score": e.cfg.Worker.Performance}
-	for _, key := range []string{"auto_reboot_on_stuck_gpu", "global_extra_args", "gpu_devices", "gpu_performance_score", "gpu_poll_interval"} {
+	current := map[string]any{"global_extra_args": e.cfg.Engines.VLLM.Args, "gpu_devices": e.cfg.Worker.GPUs, "auto_reboot_on_stuck_gpu": e.cfg.Worker.AutoReboot}
+	keys := []string{"auto_reboot_on_stuck_gpu", "global_extra_args", "gpu_devices"}
+	for key, spec := range intSettings {
+		current[key] = *spec.field(&e.cfg)
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
 		want, overridden := values[key]
 		if overridden {
 			var usable bool
@@ -118,11 +137,12 @@ func (e *laneEngine) applySettingsLocked(values map[string]any, revision int) []
 		case "auto_reboot_on_stuck_gpu":
 			e.cfg.Worker.AutoReboot = want.(bool)
 			restart = append(restart, key)
-		case "gpu_poll_interval":
-			e.cfg.Worker.Poll = want.(int)
-			restart = append(restart, key)
-		case "gpu_performance_score":
-			e.cfg.Worker.Performance = want.(int)
+		default:
+			spec := intSettings[key]
+			*spec.field(&e.cfg) = want.(int)
+			if spec.restart {
+				restart = append(restart, key)
+			}
 		}
 	}
 	e.settingsRevision = revision

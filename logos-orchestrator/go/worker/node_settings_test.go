@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -79,6 +80,27 @@ func TestPerformanceScoreIsImportedAndValidated(t *testing.T) {
 		problems := settingProblems(map[string]json.RawMessage{"gpu_performance_score": json.RawMessage(raw)})
 		if (len(problems) > 0) != bad {
 			t.Fatal(raw, problems)
+		}
+	}
+}
+
+func TestIntervalSettingsAreImportedAndBounded(t *testing.T) {
+	f := &fakeNodeSettings{}
+	a := API{NodeSettings: f, Identities: repository{}, AllowInsecure: true}
+	m := http.NewServeMux()
+	a.Routes(m)
+	body := `{"shared_key":"worker-key","settings":{"heartbeat_interval_seconds":5,"reconnect_backoff_seconds":3,"status_refresh_interval_seconds":15,"vllm_metrics_interval_seconds":15,"unknown_interval":1}}`
+	w := httptest.NewRecorder()
+	m.ServeHTTP(w, httptest.NewRequest(http.MethodPost, nodePath+"node-settings/import", strings.NewReader(body)))
+	if w.Code != 200 || len(f.settings) != 4 {
+		t.Fatal(w.Code, f.settings)
+	}
+	for key, limit := range map[string]int{"heartbeat_interval_seconds": 15, "reconnect_backoff_seconds": 300, "status_refresh_interval_seconds": 300, "vllm_metrics_interval_seconds": 300} {
+		for value, bad := range map[int]bool{1: false, limit: false, 0: true, limit + 1: true} {
+			problems := settingProblems(map[string]json.RawMessage{key: json.RawMessage(strconv.Itoa(value))})
+			if (len(problems) > 0) != bad {
+				t.Fatal(key, value, problems)
+			}
 		}
 	}
 }

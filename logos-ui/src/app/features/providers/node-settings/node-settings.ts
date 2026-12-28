@@ -10,6 +10,7 @@ import {
   draftErrors,
   GpuMode,
   initialDraft,
+  INTERVALS,
   MAX_PERFORMANCE_SCORE,
   MAX_POLL_SECONDS,
   remeasures,
@@ -34,6 +35,12 @@ export class NodeSettingsPage implements OnInit {
 
   readonly maxPoll = MAX_POLL_SECONDS;
   readonly maxScore = MAX_PERFORMANCE_SCORE;
+  readonly intervals = [
+    { ...INTERVALS[0], label: 'Heartbeat', hint: 'How often the worker tells Logos that it is alive.' },
+    { ...INTERVALS[1], label: 'Reconnect delay', hint: 'How long the worker waits before it connects again after a break.' },
+    { ...INTERVALS[2], label: 'Status refresh', hint: 'The longest time between two full status reports.' },
+    { ...INTERVALS[3], label: 'vLLM metrics', hint: 'How often the worker sends the metrics of its lanes.' },
+  ];
   readonly providerId = signal<number | null>(null);
   readonly providerName = signal('');
   readonly loading = signal(true);
@@ -172,6 +179,10 @@ export class NodeSettingsPage implements OnInit {
 
   setScore(value: string): void {
     this.patch({ score: value });
+  }
+
+  setIntervalValue(field: (typeof INTERVALS)[number]['field'], value: string): void {
+    this.patch({ [field]: value });
   }
 
   reset(): void {
