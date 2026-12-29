@@ -1430,6 +1430,31 @@ def test_the_lane_gets_a_working_max_num_seqs_even_if_only_an_estimated_probe_su
     assert 0 < result.max_num_seqs <= server.ceiling(2048.0)
 
 
+def test_the_saved_cap_works_at_the_smallest_usable_size_even_if_a_larger_probe_names_a_higher_ceiling():
+    """1 GiB names a ceiling and still fails, 2 GiB succeeds with an estimate, and a larger size rejects its
+    estimate and names a higher ceiling. The lane may use the smallest size, so the cap is the lowest value that
+    worked."""
+    server = _MambaServer(lambda gib: 42.3 * gib if gib <= 2 else 0.85 * 42.3 * gib)
+    start_ready = server.ready
+
+    def ready(*args, **kwargs):
+        if server.starts[-1][0] < 2048.0:
+            server.rejected.append(server.starts[-1])
+            raise RuntimeError("vLLM exited (code=1)")
+        return start_ready(*args, **kwargs)
+
+    patches = server.patches()
+    patches["ready"] = patch("logos_worker_node.calibration.wait_ready", side_effect=ready)
+
+    result, _ = _run_search_calibrate(patches, plan=_make_search_plan())
+
+    assert result.success, result.error
+    assert result.min_kv_cache_mb == 2048.0
+    # A larger probe did name a ceiling above the estimate that worked at 2 GiB.
+    assert any(kv > 2048.0 and seqs is not None and seqs > 84 for kv, seqs in server.starts), server.starts
+    assert 0 < result.max_num_seqs <= server.ceiling(2048.0)
+
+
 def test_a_plan_that_pins_max_num_seqs_is_not_estimated():
     server = _MambaServer(lambda gib: 42.3 * gib)
 

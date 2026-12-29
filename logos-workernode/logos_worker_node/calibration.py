@@ -2854,9 +2854,6 @@ def _calibrate_model_probe(
     resolved_max_num_seqs = int(plan.get("max_num_seqs") or 0)
     # The ceilings that vLLM named per KV size (MB) in this calibration. They predict those of the sizes still to try.
     _seq_ceilings: dict[float, int] = {}
-    # The lowest estimate that a probe came up with. It is no measurement, but it is a value that works, for the case
-    # that no probe came up with a value that vLLM named.
-    estimated_seqs_worked = 0
 
     def _override_error_if_unsupported() -> None:
         """If a fatal model-level error was detected mid-search, replace
@@ -2934,10 +2931,8 @@ def _calibrate_model_probe(
                     estimated,
                 )
                 planned["max_num_seqs"] = estimated
-                planned["_max_num_seqs_estimated"] = True
                 if plan_overrides is not None:
                     plan_overrides["max_num_seqs"] = estimated
-                    plan_overrides["_max_num_seqs_estimated"] = True
         fingerprint = _cmd_fingerprint(_build_vllm_cmd(planned, vllm_binary, host, port, kv_str))
         # Whitelist: known-good from a previous calibration run.  Trust the
         # result — skip the expensive vLLM spawn during the binary search.
@@ -3041,11 +3036,9 @@ def _calibrate_model_probe(
             )
             if plan_overrides is not None:
                 plan_overrides["_resolved_max_model_len"] = int(planned.get("max_model_len") or 0)
-                # Only a value that vLLM named or the operator set is a result. An estimate may be far too low.
-                if planned.get("_max_num_seqs_estimated"):
-                    plan_overrides["_estimated_max_num_seqs"] = int(planned["max_num_seqs"])
-                else:
-                    plan_overrides["_resolved_max_num_seqs"] = int(planned.get("max_num_seqs") or 0)
+                # An estimate counts like a named value: the start worked with it. The lane may run at any size that
+                # worked, so the cap that is saved is the lowest value of all the probes.
+                plan_overrides["_resolved_max_num_seqs"] = int(planned.get("max_num_seqs") or 0)
             # Record success — whitelist this command for future runs.
             _record_succeeded_command(succeeded_path, fingerprint)
             succeeded_commands.add(fingerprint)
@@ -3222,7 +3215,6 @@ def _calibrate_model_probe(
                         plan_overrides = {}
                     retry_overrides = plan_overrides
                     retry_overrides["max_num_seqs"] = suggested_max_seqs
-                    retry_overrides["_max_num_seqs_estimated"] = False
                     retry_overrides["_max_num_seqs_retry_count"] = ns_attempts_used + 1
                     return _try_start(
                         kv_mb,
@@ -3340,7 +3332,7 @@ def _calibrate_model_probe(
         anchors_parallelity: dict[float, float] = {}
 
         def _probe_kv(kv_mb: float) -> int | None:
-            nonlocal model_default_max_len, kv_needed_for_full_mb, resolved_max_num_seqs, estimated_seqs_worked
+            nonlocal model_default_max_len, kv_needed_for_full_mb, resolved_max_num_seqs
             probe_overrides: dict[str, Any] = {"max_model_len": None, "_max_model_len_retry_count": 0}
             p = _try_start(kv_mb, plan_overrides=probe_overrides, record_blacklist=False, allow_whitelist=False)
             if p is None:
@@ -3402,9 +3394,6 @@ def _calibrate_model_probe(
                 resolved_max_num_seqs = (
                     resolved_seqs if resolved_max_num_seqs <= 0 else min(resolved_max_num_seqs, resolved_seqs)
                 )
-            worked = int(probe_overrides.get("_estimated_max_num_seqs") or 0)
-            if worked > 0:
-                estimated_seqs_worked = worked if estimated_seqs_worked <= 0 else min(estimated_seqs_worked, worked)
             _stop_if_real(p)
             logger.info(
                 _render_search_bar(_KV_CACHE_MIN_STEP_MB, original_ceiling, _KV_CACHE_MIN_STEP_MB, _probes, kv_mb)
@@ -3723,10 +3712,7 @@ def _calibrate_model_probe(
     # Keep legacy compatibility field populated from the pair curve when present.
     if partial.kv_max_model_len_pairs and partial.max_model_len <= 0:
         partial.max_model_len = max(mml for _, mml in partial.kv_max_model_len_pairs)
-    # Same for a Mamba/SSM --max-num-seqs cap injected during the search. If no probe came up with a value that vLLM
-    # named, the lowest estimate that came up is the cap: the lane must not start with vLLM's default.
-    if resolved_max_num_seqs <= 0 and estimated_seqs_worked > 0:
-        resolved_max_num_seqs = estimated_seqs_worked
+    # Same for a Mamba/SSM --max-num-seqs cap injected during the search.
     if resolved_max_num_seqs > 0:
         partial.max_num_seqs = int(resolved_max_num_seqs)
 
