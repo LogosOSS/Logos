@@ -9,12 +9,14 @@
          then by the key's environment type, then by the priority of the team. The scope check of the internal agent
          identity and the auth-cache trigger named the column, so both are re-created without it; the trigger now
          watches the environment type, which decides the caller rank.
-         The rollback restores the column with its old default; the stored values are not restored. -->
-    <changeSet id="156-drop-api-key-priority" author="logos">
+         The column itself stays and nothing reads it: the previous release still selects it, and the database is
+         migrated before the orchestrator is replaced. A later change drops it once no release reads it.
+         The rollback restores the old scope check and trigger. -->
+    <changeSet id="156-api-key-priority-unused" author="logos">
         <sql splitStatements="false"><![CDATA[
             DROP TRIGGER IF EXISTS auth_cache_key_update ON api_keys;
             ALTER TABLE api_keys DROP CONSTRAINT IF EXISTS api_keys_internal_service_scope;
-            ALTER TABLE api_keys DROP COLUMN IF EXISTS default_priority;
+            ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS default_priority INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE api_keys ADD CONSTRAINT api_keys_internal_service_scope CHECK (
                 internal_service IS NULL OR (
                     internal_service = 'agent' AND team_id IS NULL AND user_id IS NULL
@@ -34,7 +36,6 @@
             <sql splitStatements="false"><![CDATA[
                 DROP TRIGGER IF EXISTS auth_cache_key_update ON api_keys;
                 ALTER TABLE api_keys DROP CONSTRAINT IF EXISTS api_keys_internal_service_scope;
-                ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS default_priority INTEGER NOT NULL DEFAULT 0;
                 UPDATE api_keys SET default_priority = 1 WHERE internal_service = 'agent';
                 ALTER TABLE api_keys ADD CONSTRAINT api_keys_internal_service_scope CHECK (
                     internal_service IS NULL OR (

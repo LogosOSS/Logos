@@ -148,5 +148,5 @@
     <include file="liquibase/changelog/153_recommendation_review_status_no_rejected.xml"/>
     <include file="liquibase/changelog/154_drop_policies.xml"/>
     <include file="liquibase/changelog/155_workflow_step_node_id.xml"/>
-    <include file="liquibase/changelog/156_drop_api_key_priority.xml"/>
+    <include file="liquibase/changelog/156_api_key_priority_unused.xml"/>
 </databaseChangeLog>
