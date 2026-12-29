@@ -459,3 +459,16 @@ func TestShareAddRefusesTooManyTargets(t *testing.T) {
 		t.Fatal(w.Code, w.Body)
 	}
 }
+
+func TestShareRemoveWithDisconnectOfANodeThatDoesNotShareYetOnlyExcludesIt(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	ctx, _ := coldPeer(t, r)
+	// The row said "pending" when the admin looked. The server decides from the state that it reads now.
+	f := &shareFixture{laneOpsFixture: &laneOpsFixture{}, providers: []shareProvider{{ID: 7, Name: "n", Platform: "cuda"}}}
+	call := operatorRequest(ctx, Operations{Registry: r, Store: f, Secret: "ops"})
+
+	w := call("node_config/share_remove", `{"provider_id":3,"model":"m","target":7,"disconnect":true}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"disconnected":false`) || f.set[7] != "excluded" {
+		t.Fatal(w.Code, w.Body, f.set)
+	}
+}

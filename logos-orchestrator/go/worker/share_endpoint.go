@@ -354,7 +354,7 @@ func (o Operations) shareAdd(w http.ResponseWriter, q *http.Request) {
 			failure = "This node has another platform."
 		default:
 			unlock := o.lockShares()
-			err := o.applyShare(ctx, id, in.Model, target, in.User)
+			err := o.applyShare(ctx, id, in.Model, target, in.User, false)
 			unlock()
 			if errors.Is(err, ErrOffline) {
 				failure = "The worker of this node is not connected."
@@ -498,7 +498,7 @@ func (o Operations) shareApply(w http.ResponseWriter, q *http.Request) {
 	results := []map[string]any{}
 	for _, target := range targets {
 		result := map[string]any{"provider_id": target, "ok": true}
-		if err := o.applyShare(ctx, id, in.Model, target, in.User); errors.Is(err, ErrOffline) {
+		if err := o.applyShare(ctx, id, in.Model, target, in.User, false); errors.Is(err, ErrOffline) {
 			result["ok"], result["error"] = false, "The worker of this node is not connected."
 		} else if err != nil {
 			result["ok"], result["error"] = false, err.Error()

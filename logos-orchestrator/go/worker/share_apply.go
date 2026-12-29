@@ -111,6 +111,9 @@ func sharedEntry(model string, source ConfigEntry, own *ConfigEntry) ConfigEntry
 	return entry
 }
 
+// errOwnSettings says that the node has settings of its own for the model, which the automatic sharing leaves alone.
+var errOwnSettings = errors.New("the node has its own settings for the model")
+
 // shareRefused is a refusal of the configuration by the target node: the settings do not fit that node. Another try with the same
 // settings gives the same answer, unlike a lost connection or a change that raced.
 type shareRefused struct{ reason string }
@@ -127,7 +130,7 @@ func configEntries(cfg NodeConfig) ([]ConfigEntry, error) {
 
 // applyShare stores the configuration of a model on a target node, from the stored entry of the source node.
 // The worker of the target validates it, so the worker must be connected. The node calibrates the model itself later.
-func (o Operations) applyShare(ctx context.Context, source int64, model string, target int64, user *int64) error {
+func (o Operations) applyShare(ctx context.Context, source int64, model string, target int64, user *int64, keepOwn bool) error {
 	sourceCfg, err := o.Store.Config(ctx, source)
 	if err != nil {
 		return fmt.Errorf("read the configuration of the source node: %w", err)
@@ -157,6 +160,11 @@ func (o Operations) applyShare(ctx context.Context, source int64, model string, 
 	at := slices.IndexFunc(next, func(e ConfigEntry) bool { return e.Model == model })
 	if at >= 0 {
 		own = &next[at]
+	}
+	// The automatic sharing never replaces settings that the node has. This is decided on the configuration whose revision
+	// the save expects, so a save of an admin that came meanwhile makes the save below fail instead of being overwritten.
+	if keepOwn && own != nil && (len(own.Capability) > 0 || len(own.Overrides) > 0) {
+		return errOwnSettings
 	}
 	taken := sharedEntry(model, sourceEntries[i], own)
 	if at >= 0 {

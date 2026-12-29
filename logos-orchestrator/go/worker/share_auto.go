@@ -206,8 +206,11 @@ func (o Operations) AutoShare(ctx context.Context, scope shareScope) {
 				unlock()
 				continue
 			}
-			err := o.applyShare(ctx, ref.Provider, ref.Model, p.ID, nil)
+			err := o.applyShare(ctx, ref.Provider, ref.Model, p.ID, nil, true)
 			unlock()
+			if errors.Is(err, errOwnSettings) {
+				continue
+			}
 			if err == nil {
 				if err := o.Store.audit(ctx, "provider.config_shared", ref.Provider, nil, map[string]any{"model": ref.Model, "targets": []int64{p.ID}, "automatic": true}); err != nil {
 					log.Printf("automatic sharing: audit %q to provider %d: %v", ref.Model, p.ID, err)

@@ -160,14 +160,15 @@ export class NodeShareDialogComponent implements OnChanges {
 
   /**
    * Takes a node out of the sharing and disconnects the model from it: the stored configuration of the model on the node is deleted.
-   * The application server does both in one request, so either both happen or the node stays as it was.
+   * The application server does both in one request, so either both happen or the node stays as it was. The server decides from the
+   * current state whether there is a configuration to delete, because a row that waited can have taken the configuration since.
    */
   async remove(node: NodeShareNode): Promise<void> {
     this.removeAsk.set(null);
     this.busy.set(node.provider_id);
     this.failure.set(null);
     try {
-      await this.service.removeNodeShare(this.providerId, this.model, node.provider_id, node.state === 'shared');
+      await this.service.removeNodeShare(this.providerId, this.model, node.provider_id, true);
     } catch (e) {
       const text = (e as { error?: { error?: string; detail?: string } })?.error;
       this.failure.set(text?.error ?? text?.detail ?? 'The node could not be removed.');

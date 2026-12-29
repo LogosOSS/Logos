@@ -689,14 +689,14 @@ describe('NodeModel', () => {
         expect(service['replaceNodeConfig']).not.toHaveBeenCalled();
       });
 
-      it('removes a node that only waits without asking and without a configuration to delete', async () => {
+      it('removes a node that only waits without asking, and leaves it to the server whether a configuration is there to delete', async () => {
         service['getNodeShares'].mockResolvedValue(shares([node({ state: 'pending' })]));
         const root = await openShare();
 
         removeButton(root).click();
         await settle();
 
-        expect(service['removeNodeShare']).toHaveBeenCalledWith(4, 'org/a', 8, false);
+        expect(service['removeNodeShare']).toHaveBeenCalledWith(4, 'org/a', 8, true);
         expect(service['replaceNodeConfig']).not.toHaveBeenCalled();
       });
 

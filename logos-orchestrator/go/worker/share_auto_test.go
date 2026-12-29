@@ -144,7 +144,7 @@ func TestAutoShareRemovesANodeThatRefusesTheSettingsAndKeepsWhy(t *testing.T) {
 
 	// An admin adds the node later: the same call as the automatic one, and it clears the reason when it succeeds.
 	errc := make(chan error, 1)
-	go func() { errc <- o.applyShare(ctx, 3, "m", 7, nil) }()
+	go func() { errc <- o.applyShare(ctx, 3, "m", 7, nil, true) }()
 	answer([]string{"validate_node_config", "sync_node_config"}, true, "")
 	if err := <-errc; err != nil || f.set[7] != "shared" || r.shareFailure(key) != "" {
 		t.Fatal("adding the node later takes the settings and clears the reason", err, f.set, r.shareFailure(key))
@@ -240,5 +240,31 @@ func TestAutoShareDoesNotGiveTheConfigurationToANodeThatAnAdminRemovedMeanwhile(
 	}
 	if len(f.set) != 0 || len(f.audits) != 0 {
 		t.Fatal("a removal that came meanwhile stays", f.set, f.audits)
+	}
+}
+
+func TestAutoShareLeavesSettingsThatAnAdminSavedMeanwhileAlone(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	ctx, peer := coldPeer(t, r)
+	announceResident(t, ctx, peer, r)
+	r.mu.Lock()
+	r.sessions[7].actions = map[string]bool{"validate_node_config": true, "sync_node_config": true}
+	r.sessions[7].Runtime["devices"] = json.RawMessage(`{"mode":"nvidia","devices":[{"memory_total_mb":24000,"extra":{"index":0}},{"memory_total_mb":24000,"extra":{"index":1}}]}`)
+	r.mu.Unlock()
+	// The list says that node 7 has no settings, but its stored configuration has some by the time the save reads it.
+	f := &shareFixture{laneOpsFixture: &laneOpsFixture{}, source: shareSource{Platform: "cuda", Profile: shareProfile(t, calibratedTP2)},
+		providers: []shareProvider{{ID: 7, Name: "online", Platform: "cuda"}},
+		targetCfg: `[{"model_name":"m","capability":{"max_num_seqs":4},"overrides":{}}]`}
+	o := Operations{Registry: r, Store: f, Secret: "ops"}
+	done := make(chan struct{})
+	go func() { o.AutoShare(ctx, shareScope{All: true}); close(done) }()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the pass sent the settings to a worker that the node would have replaced")
+	}
+	if len(f.set) != 0 || len(f.audits) != 0 {
+		t.Fatal("the settings of the admin stay", f.set, f.audits)
 	}
 }
