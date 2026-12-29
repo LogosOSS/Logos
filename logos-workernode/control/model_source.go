@@ -2,14 +2,41 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"strings"
 )
 
 const requiresRemoteCode = "requires-trust-remote-code"
 
 type modelSource struct {
-	revision, codeRevision string
-	trust, invalid         bool
+	revision, codeRevision, subfolder string
+	trust, invalid, invalidSubfolder  bool
+}
+
+// Subfolder segments are used both as URL components and as local paths.
+func validSubfolder(folder string) bool {
+	for part := range strings.SplitSeq(folder, "/") {
+		if !modelPart.MatchString(part) {
+			return false
+		}
+	}
+	return true
+}
+
+// Keep the selector in the stored plan and calibration key, but never send it
+// to vLLM. Validation rejects duplicates and missing values before this step.
+func withoutSubfolder(args []string) []string {
+	for i, arg := range args {
+		flag, _, inline := strings.Cut(arg, "=")
+		if strings.ReplaceAll(flag, "_", "-") == "--hf-subfolder" {
+			end := i + 1
+			if !inline && end < len(args) {
+				end++
+			}
+			return slices.Concat(args[:i], args[end:])
+		}
+	}
+	return args
 }
 
 // vLLM accepts dashes and underscores in option names. Preserve values and
@@ -23,6 +50,9 @@ func parseModelSource(args []string) modelSource {
 			value = args[i+1]
 		}
 		switch flag {
+		case "--hf-subfolder":
+			source.invalidSubfolder = source.invalidSubfolder || source.subfolder != "" || !validSubfolder(value)
+			source.subfolder = value
 		case "--revision":
 			source.revision = value
 		case "--code-revision":
@@ -51,6 +81,9 @@ func (s modelSource) approved() bool {
 }
 
 func (s modelSource) validate() error {
+	if s.invalidSubfolder {
+		return errors.New("--hf-subfolder requires one relative directory inside the model repository")
+	}
 	if s.invalid || s.trust && !s.approved() {
 		return errors.New("--trust-remote-code requires --revision and --code-revision pinned to the same reviewed 40-character commit")
 	}
@@ -61,6 +94,9 @@ func (s modelSource) validate() error {
 // connected worker, check the exact commit against the current model entry.
 func (e *laneEngine) modelSourceLocked(name string, args []string) (modelSource, error) {
 	global := parseModelSource(e.cfg.Engines.VLLM.Args)
+	if global.subfolder != "" || global.invalidSubfolder {
+		return modelSource{}, errors.New("--hf-subfolder is only allowed in per-model arguments")
+	}
 	if global.trust || global.invalid {
 		return modelSource{}, errors.New("--trust-remote-code is only allowed in per-model arguments")
 	}

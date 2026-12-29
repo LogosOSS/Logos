@@ -30,6 +30,9 @@ var unsafeRevision = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 // Share the layout with sharded_checkpoint.py. The converted directory can
 // contain executable files from the repository as well as model weights.
 func (s modelSource) shardDirectory(base string, tp int) string {
+	if s.subfolder != "" {
+		base = filepath.Join(base, "folder-"+digest(s.subfolder))
+	}
 	if s.revision != "" || s.codeRevision != "" {
 		part := "rev-" + unsafeRevision.ReplaceAllString(cmp.Or(s.revision, "default"), "_")
 		if s.codeRevision != "" && s.codeRevision != s.revision {
@@ -46,6 +49,10 @@ func (e *laneEngine) prepareShards(ctx context.Context, c lane.Config, afterCali
 	root := cmp.Or(os.Getenv("LOGOS_WORKER_CACHE_ROOT"), e.cfg.Worker.Cache, e.cfg.Worker.Models)
 	version := e.version
 	source, err := e.modelSourceLocked(c.Model, c.Engine.Args)
+	var env map[string]string
+	if source.subfolder != "" {
+		env = e.snapshotEnvLocked(c.Engine.Env)
+	}
 	e.mu.Unlock()
 	if err != nil {
 		return "", err
@@ -136,7 +143,14 @@ func (e *laneEngine) prepareShards(ctx context.Context, c lane.Config, afterCali
 	if st, e := os.Stat(interpreter); e != nil || !st.Mode().IsRegular() {
 		interpreter = "/opt/venv/bin/python"
 	}
-	args := []string{"/app/logos_worker_node/_sharded_convert.py", "--model", c.Model, "--tensor-parallel-size", strconv.Itoa(c.Engine.TP), "--output", tmp, "--dtype", cmp.Or(c.Engine.Dtype, "auto"), "--max-file-size", strconv.FormatInt(v.ShardBytes, 10)}
+	model := c.Model
+	if source.subfolder != "" {
+		model, err = ensureSubfolder(ctx, c.Model, source, env)
+		if err != nil {
+			return "", err
+		}
+	}
+	args := []string{"/app/logos_worker_node/_sharded_convert.py", "--model", model, "--tensor-parallel-size", strconv.Itoa(c.Engine.TP), "--output", tmp, "--dtype", cmp.Or(c.Engine.Dtype, "auto"), "--max-file-size", strconv.FormatInt(v.ShardBytes, 10)}
 	if c.Engine.Quant != "" {
 		args = append(args, "--quantization", c.Engine.Quant)
 	}
@@ -156,6 +170,9 @@ func (e *laneEngine) prepareShards(ctx context.Context, c lane.Config, afterCali
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.Env = os.Environ()
+	if endpoint, ok := c.Engine.Env["HF_ENDPOINT"]; ok && endpoint != os.Getenv("HF_ENDPOINT") {
+		cmd.Env = append(cmd.Env, "HF_TOKEN=")
+	}
 	cmd.Env = append(cmd.Env, "CUDA_DEVICE_ORDER=PCI_BUS_ID", "HF_HOME="+cmp.Or(os.Getenv("HF_HOME"), filepath.Join(root, ".hf_cache")))
 	if c.GPUs != "" && c.GPUs != "all" {
 		cmd.Env = append(cmd.Env, "CUDA_VISIBLE_DEVICES="+c.GPUs)

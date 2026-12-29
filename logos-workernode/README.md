@@ -21,6 +21,35 @@ The Linux Docker image starts `/usr/local/bin/logos-worker` as PID 1. Its Go pro
 
 No overlap. Credentials never go in `config.yml`. Hardware config never goes in `.env`.
 
+## Choose a Hugging Face checkpoint directory
+
+On the Linux vLLM worker, keep the model ID as `org/model`. If the repository
+stores a complete checkpoint in `bf16/`, add `--hf-subfolder=bf16` on its own
+line in the model's **Extra arguments** and save. Run calibration for that
+model. For an initial configuration imported from YAML, use the same setting
+in the model override.
+
+```yaml
+engines:
+  vllm:
+    model_overrides:
+      org/model:
+        extra_args: ["--hf-subfolder=bf16"]
+```
+
+Give one relative directory, such as `bf16` or `checkpoints/bf16`. It must
+contain `config.json`, weights and the files vLLM needs to load the model.
+The worker checks the selected configuration and downloads that directory
+including its nested files. Calibration, checkpoint conversion and serving use
+the same directory. The worker expands `{model_path}` relative to that directory
+and keeps `org/model` as the name clients request.
+
+Without a selector the worker uses the repository root. When only nested
+directories have a `config.json`, automatic prefetch waits for a selection.
+A GGUF-only repository with no such configuration still cannot use this path.
+Existing revision pins and remote-code approval requirements apply. Complete
+one online download or inventory check before using a selected directory offline.
+
 ## Media access
 
 Worker-served models accept embedded media by default: use base64 `data:` URLs

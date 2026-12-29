@@ -206,8 +206,6 @@ func (e *laneEngine) claimLocked(request laneStart, static bool, budget *budgetO
 	if e.ram != nil {
 		if _, ok := e.ram.entries[c.Model]; ok {
 			l.ramHome = e.ram.home
-			launch.Env["HF_HOME"] = l.ramHome
-			launch.Env["HF_HUB_CACHE"] = filepath.Join(l.ramHome, "hub")
 		}
 	}
 	if c.Engine.Sleep {
@@ -254,6 +252,16 @@ func (e *laneEngine) spawn(ctx context.Context, c laneStart, static bool, budget
 		if sharded != "" {
 			launch.Args[2] = sharded
 			launch.Args = slices.Insert(launch.Args, 3, "--load-format", "sharded_state", "--served-model-name", c.Model)
+		}
+	}
+	if l.ramHome != "" {
+		// The RAM copy can predate a variant change. Never download a
+		// missing folder into tmpfs outside its admission budget.
+		hub := filepath.Join(l.ramHome, "hub")
+		source := parseModelSource(launch.Args)
+		if source.subfolder == "" || cachedSubfolder(hub, l.config.Model, source) != "" {
+			launch.Env["HF_HOME"] = l.ramHome
+			launch.Env["HF_HUB_CACHE"] = hub
 		}
 	}
 	if err := expandModelPath(ctx, l.config, &launch); err != nil {
