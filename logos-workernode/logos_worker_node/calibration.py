@@ -47,7 +47,7 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from logos_worker_node.gpu_slice import calibration_gpu_slice, parse_gpu_indices
 from logos_worker_node.host_ram import measure_process_tree_host_ram_mb
@@ -125,6 +125,30 @@ _probe_process_groups_lock = threading.Lock()
 _KV_CACHE_MIN_STEP_MB = 1024.0  # sweep step and safety margin
 _KV_CACHE_VRAM_CAP_RATIO = 0.8  # fraction of total GPU VRAM used as KV search ceiling
 _FINAL_MEASUREMENT_RETRIES = 3  # retries for the final VRAM measurement startup
+# vLLM starts with this many sequences unless told otherwise. A hybrid Mamba/SSM model rejects it when its
+# state-cache pool holds fewer blocks, and the pool grows with the KV cache.
+_VLLM_DEFAULT_MAX_NUM_SEQS = 1024
+# The share of the estimated ceiling that a probe asks for. The ceiling is only roughly proportional to the KV cache.
+_MAX_NUM_SEQS_HEADROOM = 0.9
+
+
+def _estimate_max_num_seqs(
+    ceilings: Mapping[float, int], kv_mb: float, limit: int = _VLLM_DEFAULT_MAX_NUM_SEQS
+) -> int | None:
+    """The ``--max-num-seqs`` that a hybrid Mamba/SSM model should start with at ``kv_mb``, or None to start as usual.
+
+    ``ceilings`` are the values that vLLM named per KV size (in MB) when it rejected a start. The ceiling is about
+    proportional to the KV cache, so the lowest ratio seen so far scales to the new size, with a margin below it.
+    None means that nothing was observed yet, or that the estimate does not stay under ``limit``, the value that
+    applies anyway, so that there is nothing to lower.
+    """
+    ratios = [ceiling / size for size, ceiling in ceilings.items() if size > 0 and ceiling > 0]
+    if not ratios:
+        return None
+    estimate = math.floor(min(ratios) * kv_mb * _MAX_NUM_SEQS_HEADROOM)
+    return estimate if 1 <= estimate < limit else None
+
+
 # Delay before each retry of the Phase-1 baseline VRAM read. First retry
 # short (most nvidia-smi blips clear in seconds); last keeps the original
 # 15s — no telemetry rules out a slower teardown after a huge model, so
@@ -2828,6 +2852,8 @@ def _calibrate_model_probe(
     # after a kv change. More than that signals a different problem.
     _MAX_NUM_SEQS_RETRIES_PER_KV = 2
     resolved_max_num_seqs = int(plan.get("max_num_seqs") or 0)
+    # The ceilings that vLLM named per KV size (MB) in this calibration. They predict those of the sizes still to try.
+    _seq_ceilings: dict[float, int] = {}
 
     def _override_error_if_unsupported() -> None:
         """If a fatal model-level error was detected mid-search, replace
@@ -2893,6 +2919,20 @@ def _calibrate_model_probe(
         planned = {**plan, "kv_cache_memory_bytes": kv_str}
         if plan_overrides:
             planned.update(plan_overrides)
+        # A hybrid Mamba/SSM model rejects vLLM's default number of sequences, and the first rejection named the
+        # ceiling of its KV size. The ceiling grows with the KV cache, so start with the estimate for this size
+        # instead of paying for another rejected start. A value that the operator or an earlier retry set stays.
+        if not planned.get("max_num_seqs"):
+            estimated = _estimate_max_num_seqs(_seq_ceilings, kv_mb)
+            if estimated is not None:
+                logger.info(
+                    "        Starting kv_cache=%s with --max-num-seqs=%d (estimated from vLLM's ceilings so far)",
+                    kv_str,
+                    estimated,
+                )
+                planned["max_num_seqs"] = estimated
+                if plan_overrides is not None:
+                    plan_overrides["max_num_seqs"] = estimated
         fingerprint = _cmd_fingerprint(_build_vllm_cmd(planned, vllm_binary, host, port, kv_str))
         # Whitelist: known-good from a previous calibration run.  Trust the
         # result — skip the expensive vLLM spawn during the binary search.
@@ -2996,6 +3036,8 @@ def _calibrate_model_probe(
             )
             if plan_overrides is not None:
                 plan_overrides["_resolved_max_model_len"] = int(planned.get("max_model_len") or 0)
+                # An estimate counts like a named value: the start worked with it. The lane may run at any size that
+                # worked, so the cap that is saved is the lowest value of all the probes.
                 plan_overrides["_resolved_max_num_seqs"] = int(planned.get("max_num_seqs") or 0)
             # Record success — whitelist this command for future runs.
             _record_succeeded_command(succeeded_path, fingerprint)
@@ -3153,6 +3195,7 @@ def _calibrate_model_probe(
             # otherwise the lane reverts to 1024 and crashes identically at runtime.
             suggested_max_seqs = _extract_vllm_max_num_seqs_suggestion(probe_log)
             if suggested_max_seqs is not None:
+                _seq_ceilings[kv_mb] = suggested_max_seqs
                 ns_attempts_used = int(planned.get("_max_num_seqs_retry_count") or 0)
                 current_seqs = planned.get("max_num_seqs")
                 current_seqs_int = int(current_seqs) if current_seqs else None
