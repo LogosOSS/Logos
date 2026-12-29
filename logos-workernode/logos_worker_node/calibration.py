@@ -147,6 +147,8 @@ def _estimate_max_num_seqs(
         return None
     estimate = math.floor(min(ratios) * kv_mb * _MAX_NUM_SEQS_HEADROOM)
     return estimate if 1 <= estimate < limit else None
+
+
 # Delay before each retry of the Phase-1 baseline VRAM read. First retry
 # short (most nvidia-smi blips clear in seconds); last keeps the original
 # 15s — no telemetry rules out a slower teardown after a huge model, so
