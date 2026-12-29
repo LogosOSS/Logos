@@ -114,8 +114,17 @@ func TestGatewaySelectorAndLogOptOut(t *testing.T) {
 	if logLevel(h, "FULL") != "BILLING" {
 		t.Fatal("unknown consent opted into full logging")
 	}
+}
+
+func TestRequestWindowUsesPromptEstimate(t *testing.T) {
 	raw := map[string]any{"messages": []any{map[string]any{"content": "abcd", "image_url": map[string]any{"url": "opaque"}}}, "max_tokens": json.Number("8")}
-	if n := requestWindow(raw); n != 3010 {
+	if n := requestWindow(raw, promptEstimate(raw)); n != 3010 {
+		t.Fatal(n)
+	}
+	if n := requestWindow(raw, 0); n != 0 {
+		t.Fatal(n)
+	}
+	if n := requestWindow(nil, 42); n != 23042 {
 		t.Fatal(n)
 	}
 }
@@ -180,7 +189,7 @@ func TestEmptyToolDeltaDoesNotRecordFirstToken(t *testing.T) {
 	}
 }
 func TestLargeRequestedWindowCannotWrap(t *testing.T) {
-	n := requestWindow(map[string]any{"prompt": "text", "max_tokens": json.Number(strconv.Itoa(math.MaxInt))})
+	n := requestWindow(map[string]any{"max_tokens": json.Number(strconv.Itoa(math.MaxInt))}, 2)
 	if n != math.MaxInt {
 		t.Fatal(n)
 	}
@@ -275,7 +284,8 @@ func TestAutomaticModelRoutingModes(t *testing.T) {
 		weight              float64
 		want                int64
 	}{
-		{"", "true", "cold", 8, 1},
+		{"", "true", "cold", 8, 2},
+		{"simple", "true", "cold", 8, 1},
 		{"simple", "true", "cold", 7.8, 2},
 		{"simple", "false", "warm", 7.8, 1},
 		{"demand", "true", "cold", 8, 2},

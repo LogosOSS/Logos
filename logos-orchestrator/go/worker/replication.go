@@ -53,6 +53,12 @@ func (r *Registry) replicaPlan(s *session, model string, now time.Time) *coldPro
 		}
 		for _, l := range session.warm.lanes {
 			if l.model == model {
+				if r.planner.mode == "demand" && r.planner.dedup && session != s && !r.servesModel(s, model) && r.canUseWarmLane(session, l, model, nil) {
+					start := session.oldestBooking(l.id, model)
+					if !start.IsZero() && now.Sub(start) > r.planner.cycle && r.hasWideDemand(s, model, now) {
+						return nil
+					}
+				}
 				loaded++
 				pressure += max(session.warm.active[l.id], int(l.waiting+l.running))
 			}
@@ -65,10 +71,13 @@ func (r *Registry) replicaPlan(s *session, model string, now time.Time) *coldPro
 		}
 		return nil
 	}
-	// Waking an existing local standby beside a serving lane needs only
-	// the wake floor. Waking a remote copy still requires cluster pressure.
 	sleeping := slices.ContainsFunc(s.residency.rows, func(l coldLane) bool { return l.Model == model && l.Sleep == "sleeping" })
 	if sleeping && r.servesModel(s, model) {
+		// With recent multi-GPU demand, apply the remote standby pressure
+		// floor to a local sibling too, unless the model has a waiter.
+		if r.planner.mode == "demand" && r.planner.dedup && pressure < 4 && len(r.warmQueue[model]) == 0 && r.hasWideDemand(s, model, now) {
+			return nil
+		}
 		return planPlacement(s, model, true)
 	}
 	if !r.planner.replicate || score < 2 || sleeping && pressure+len(r.warmQueue[model]) < 4 {

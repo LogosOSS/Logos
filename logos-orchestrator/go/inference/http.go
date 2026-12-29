@@ -26,6 +26,7 @@ import (
 type API struct {
 	FirstTokens                       *FirstTokenWriter
 	Candidates                        *sql.Stmt
+	Ledger                            LedgerQueries
 	scales                            effort.Cache[string]
 	EncodeAnswer                      func(context.Context, string) ([]float32, error)
 	RequestOwner                      int64
@@ -186,7 +187,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		return
 	}
 	clientTimeout := requestTimeout(p["timeout_s"])
-	store := ledger{db: a.DB, owner: a.RequestOwner, route: a.observeQueue(choices)}
+	store := ledger{db: a.DB, queries: a.Ledger, owner: a.RequestOwner, route: a.observeQueue(choices)}
 	ip := ""
 	if a.ClientIP != nil {
 		ip = a.ClientIP(r)
@@ -301,7 +302,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	track := a.Workers.Track(rec.request, choices[0].model, providers[0], key.ID, choices[0].priority.Value)
 	defer track.Finish()
 	acquire = a.Workers.WithPrefix(acquire, key.ID, choices[0].model, p)
-	window := requestWindow(p)
+	window := requestWindow(p, promptTokens)
 	queueStart := time.Now()
 	peers := worker.PeerRouting{QueueEstimates: beforeQueue, PromptTokens: promptTokens, Completion: !stream && upload == nil, MultipleModels: choices[0].multipleModels}
 	lease, err := a.Workers.AcquireQueued(acquire, providers, model, window, choices[0].priority, peers)

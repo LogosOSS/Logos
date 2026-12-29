@@ -34,17 +34,40 @@ const callerSQL = `SELECT k.id,k.team_id,k.user_id,coalesce(k.name,''),coalesce(
  AND k.internal_service IS NOT DISTINCT FROM $3::text
  AND (($2::bigint IS NULL AND k.key_value=$1::text) OR ($1::text IS NULL AND k.id=$2))`
 
-func scanCaller(row *sql.Row) (Caller, error) {
+// PreparePostgres reuses the lookup statement across requests. Every caller
+// still reads the current key, team limits and policy from PostgreSQL.
+func PreparePostgres(ctx context.Context, db *sql.DB) (Postgres, error) {
+	stmt, err := db.PrepareContext(ctx, callerSQL)
+	if err != nil {
+		return Postgres{}, err
+	}
+	return Postgres{DB: db, caller: stmt}, nil
+}
+
+func (p Postgres) Close() error {
+	if p.caller == nil {
+		return nil
+	}
+	return p.caller.Close()
+}
+
+func (p Postgres) lookup(ctx context.Context, key, id, service any) (Caller, error) {
+	var row *sql.Row
+	if p.caller != nil {
+		row = p.caller.QueryRowContext(ctx, key, id, service)
+	} else {
+		row = p.DB.QueryRowContext(ctx, callerSQL, key, id, service)
+	}
 	var c Caller
 	err := row.Scan(&c.ID, &c.Team, &c.User, &c.Name, &c.Kind, &c.Environment, &c.Role, &c.LogLevel, &c.Priority, &c.TeamPriority, &c.Settings, &c.LocalRPM, &c.LocalTPM)
 	return c, err
 }
 
 func (p Postgres) Lookup(ctx context.Context, key string) (Caller, error) {
-	return scanCaller(p.DB.QueryRowContext(ctx, callerSQL, key, nil, nil))
+	return p.lookup(ctx, key, nil, nil)
 }
 func (p Postgres) Agent(ctx context.Context, id int) (Caller, error) {
-	return scanCaller(p.DB.QueryRowContext(ctx, callerSQL, nil, id, "agent"))
+	return p.lookup(ctx, nil, id, "agent")
 }
 
 type Public struct {
@@ -109,7 +132,7 @@ type BatchKeyStore interface {
 }
 
 func (p Postgres) BatchKey(ctx context.Context, id int) (Caller, error) {
-	return scanCaller(p.DB.QueryRowContext(ctx, callerSQL, nil, id, nil))
+	return p.lookup(ctx, nil, id, nil)
 }
 
 // AuthenticateBatch permits a batch-scoped credential only on the batch API.

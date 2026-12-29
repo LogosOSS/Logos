@@ -52,11 +52,87 @@ This handles:
 ### Expected Wait Decomposition
 
 ```
-E[wait] = state_overhead + queue_wait
-queue_wait = (queue_depth / effective_parallel) × generation_time
+E[wait] = state_overhead + reclaim + queue_wait + decode_step + prompt_tokens × prefill_per_token
+queue_wait = (scheduler_depth + engine_waiting + overflow) × generation_time / effective_parallel
 ```
 
 For queue-wait estimation, each loaded/running lane contributes `max(1, num_parallel, requests_running)` to `effective_parallel`. The full-context guarantee supplies a baseline; a higher observed running count shows that short requests already execute concurrently and must not be counted as backlog. `active_requests` includes accepted work that the engine has not started and never raises this divisor. Missing signals fall back to one per ready lane; without a ready lane the estimate uses one. This is a conservative service estimate, not a guaranteed maximum throughput or an admission limit. Sleeping and starting lanes do not add service concurrency before they are ready; the existing state overhead still accounts for waking or loading. The loose in-flight ledger ceiling and stored `providers.parallel_capacity` never enter this queue-wait divisor.
+
+For ready lanes, count the greater of reported active work plus fresh reservations and all outstanding leases on each lane. Fresh means booked since the last worker report. Earlier bookings can already be included in that report. Subtract the engine waiting count from the accepted total before computing overflow, with reported running work as the lower bound. Only work above effective parallelism counts as overflow. The next report clears the fresh count.
+
+For example, a lane guaranteeing one full-context sequence can have eight short sequences running, no waiting requests and no extra bookings. It has zero queue contribution. With four additional requests waiting in the engine, eight concurrent sequences and a 12 s service time, its queue contribution is 6 s. The separate cost to drain this lane for another model still includes running work.
+
+If a warm estimate is zero, use the lowest valid median of the engine TTFT
+histograms from eligible lanes, excluding known context windows shorter
+than the prompt. Some engines report time to first token
+without separate prefill and decode measurements. This fallback already
+includes engine waiting, so it only replaces a missing estimate. An empty
+histogram, inconsistent counts or a median in the open-ended bucket cannot
+supply a prediction. A process-wide median cannot distinguish prompt lengths
+or account for transport to the client.
+
+Demand also responds to worker status changes. When a busy lane becomes
+idle, the worker can recheck compatible queued requests immediately. After
+confirmed reclamation, it rechecks the waiting target and current capacity
+before placing it or releasing another lane. A sleep report alone cannot
+trigger immediate deletion of that same lane. These events leave request
+counts and the configured scheduling policy unchanged.
+
+With the competitive eviction gate enabled, an idle lane without sleep
+support can otherwise block a multi-device model indefinitely. For a live,
+eligible request, compare time already spent waiting to twice the larger
+of the configured cold tenure and the sum of both model startup times.
+Use prior observed startup times, then calibration, then the existing
+45-second fallback. Once this budget is exhausted the resident score
+alone no longer vetoes a full unload. The competitive ratio, queue,
+tenure, lock and capacity checks still apply. An immediate second full
+unload also requires that the original plan already needed that idle
+copy and that the wait still qualifies at dispatch. After that second
+stop, a fitting request can start immediately. Any further release
+needs a normal planning pass because memory reports can lag behind
+the lane inventory. There is no hard upper bound on waiting.
+
+With cross-provider deduplication enabled, Demand can defer a second
+placement while fresh bookings have used up a fitting lane's allowance
+since its last report. This only applies when the engine reports no
+waiting work and the booking limit has room. A new status clears fresh
+bookings. After one planning cycle this check no longer defers placement.
+Benchmark reservations retain their normal placement rules.
+
+Demand also considers the cost of occupying another worker. A single-GPU
+stream already running for more than a planning cycle can prevent an
+additional copy on a worker that supports a calibrated multi-GPU model.
+This requires cross-provider deduplication and either a waiting request for
+the wider model or real demand within its cold-start interval. For queued
+work the original lane must be eligible for that request. The delay ends
+when the lease ends, eligibility changes, or the wait reaches the lease's
+age at arrival. A deadline also limits this delay to half the available
+time and reserves startup time plus a planning cycle. An explicit request
+for only the other worker can still place there.
+
+When a worker already serves a single-GPU model, Demand can wake a
+second copy sleeping on the same worker. With deduplication and recent
+demand for a calibrated multi-GPU model, that speculative wake needs
+the same pressure as a remote standby unless the single-GPU model has
+a registry waiter. Across eligible workers, sum the larger of bookings
+or reported running plus waiting requests on each lane of the model.
+A total of four qualifies. The first copy keeps its existing rules.
+This reduces [unused wakes](../../benchmarks/residency_simulation/STANDBY_REPLAY.md)
+but can delay a second copy during long streams.
+
+With the competitive eviction gate and the default wake ratio, a queued
+multi-GPU wake may use a smaller margin after four planning cycles or
+twice the cold waiter tenure, whichever is longer (40 seconds by default).
+Demand must still strictly exceed the combined scores of all necessary
+victims. Each release must be an idle sleep. An explicit
+`LOGOS_WAKE_COMPETITIVE_RATIO`, a busy drain or any full unload keeps
+the usual threshold.
+
+See the [paired estimator replay](../../benchmarks/residency_simulation/SCHEDULER_REPLAY.md),
+[placement experiments](../../benchmarks/residency_simulation/PLACEMENT_REPLAY.md),
+[model changes without sleep](../../benchmarks/residency_simulation/SWITCH_REPLAY.md)
+and [multi-GPU contention results](../../benchmarks/residency_simulation/WIDE_DEMAND.md)
+for measurements and limitations.
 
 ## 4. Infrastructure Tiers
 
@@ -66,12 +142,27 @@ The estimator maps runtime state + VRAM availability into six tiers:
 |------|-------------|-----------|-------------|
 | **WARM** | 0.0 | Lane loaded/running | Serve immediately |
 | **SLEEPING** | 2.5 | Lane sleeping, KV cache fits in available VRAM | Wake from L1 sleep (weights on GPU, allocate KV cache) |
-| **SLEEPING_RECLAIM** | 10.5 | Lane sleeping, KV cache > available VRAM | Must evict another model's KV cache first, then wake |
+| **SLEEPING_RECLAIM** | 2.5 + reclaim | Lane sleeping, KV cache > available VRAM | Must evict another model's KV cache first, then wake |
 | **COLD** | 45.0 | Lane cold/starting, model fits in available VRAM | Cold load from disk |
-| **COLD_RECLAIM** | 53.0 | Lane cold, model > available VRAM | Must evict another model to free VRAM, then cold load |
+| **COLD_RECLAIM** | 45 + reclaim | Lane cold, model > available VRAM | Must evict another model to free VRAM, then cold load |
 | **UNAVAILABLE** | ∞ | No lanes / all stopped/error | Cannot serve; logosnode models queue as COLD fallback |
 
-VRAM-awareness (the reclaim variants) is critical: without it, the estimator would assign the same cost to a cold model that fits in free VRAM (45s) and one that requires evicting an active model first (53s). The 8s reclaim overhead accounts for the sleep/stop + VRAM deallocation cycle.
+The table gives fallback costs. A learned load or wake time replaces its fallback.
+Reclaim includes 3 seconds per necessary eviction plus time to drain the remaining batches.
+A learned total for the combined tier supersedes both load and reclaim.
+
+When a target already has waiting requests, a long-running lease on a lane required for placement
+can delay the entire queue. For each such lane, use the age of its oldest outstanding lease if it
+exceeds the reported median service time. Limit this estimate to the remaining time to decode
+a full context at the observed time per output token. The true response length is unknown.
+If there is no usable context or decode rate, retain the batch estimate.
+
+These intervals overlap across lanes and can overlap the predicted backlog.
+Take the largest of the lane estimates, cap it at the age of the oldest eligible target waiter,
+and raise the sum of queue and reclaim to at least that value. A 40 s lease, a 25 s waiter
+and 4 s of backlog give a 21 s reclaim estimate if the context allows it and the batch estimate
+is lower. This calculation only affects the forecast. It cannot authorize an eviction or extend
+the drain timeout.
 
 ## 5. Multi-Provider Expansion
 

@@ -116,6 +116,8 @@ func TestColdReadinessRejectsReservedDestination(t *testing.T) {
 func TestReservedWarmLaneDoesNotPreventColdPlacementOnPeer(t *testing.T) {
 	r, peer, _ := residentRegistry(t, coldFixture())
 	model := "org/model"
+	// Isolate the lane reservation. A queued request can justify a second copy.
+	delete(r.warmQueue, model)
 	held := &session{Snapshot: Snapshot{Provider: 8, HasStatus: true, Heartbeat: time.Now(), Capabilities: []string{model}}}
 	held.warm.observe(map[string]json.RawMessage{"lanes": json.RawMessage(`[{"lane_id":"held","model":"org/model","runtime_state":"loaded"}]`)})
 	r.sessions[held.Provider] = held

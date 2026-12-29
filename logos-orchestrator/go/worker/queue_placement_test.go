@@ -96,3 +96,11 @@ func TestReclaimHonorsPendingPlacementsAndModelRemoval(t *testing.T) {
 		t.Fatal("eviction for a model removed after enqueue")
 	}
 }
+
+func (r *Registry) coldCandidateLocked(model string, providers []int64, permit *BenchmarkReservation) (*session, *coldProposal) {
+	ctx := context.Background()
+	if permit != nil {
+		ctx = permit.Context(ctx)
+	}
+	return r.queuedColdCandidate(model, &warmWaiter{ctx: ctx, providers: providers})
+}

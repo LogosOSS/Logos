@@ -173,12 +173,19 @@ jobs:
       - name: Prepare report directory
         run: mkdir -p "benchmarks/residency_simulation/reports/${{ matrix.residency_policy }}"
 
+      - name: Test replay and report calculations without paper data
+        if: matrix.residency_policy == 'demand'
+        run: |
+          e2e/.venv/bin/python -m pytest -q \
+            benchmarks/residency_simulation/tests/test_current_replay.py \
+            benchmarks/residency_simulation/tests/test_paper_*.py
+
       - name: Run GPU-sim topology unit tests (no stack)
         # Fail-fast pins before compose. JUnit stays in junit-gpu.xml only —
         # it must never substitute for the integrated junit.xml gate.
         run: |
           .venv/bin/python -m pytest \
-            tests/gpu/test_aisim_lane.py tests/gpu/test_performance_benchmark.py \
+            tests/gpu/test_aisim_lane.py tests/gpu/test_performance_benchmark.py tests/gpu/test_paper_workload.py \
             tests/gpu/test_benchmark_topology.py tests/gpu/test_simulation_migration_image.py \
             -v --timeout=120 \
             --junitxml="../benchmarks/residency_simulation/reports/${{ matrix.residency_policy }}/junit-gpu.xml"

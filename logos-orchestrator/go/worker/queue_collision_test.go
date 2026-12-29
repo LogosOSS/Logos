@@ -33,6 +33,7 @@ func TestReclaimChecksActualTargetBeforeChangingVictim(t *testing.T) {
 		"model": "org:model", "lane_id": existing, "runtime_state": "loaded", "gpu_devices": "1", "is_static": true,
 	})
 	r, s, now := residentRegistry(t, f)
+	s.actions["apply_lanes"] = true
 	a := r.reclaim(s, "org/model", now, false)
 	if a == nil || a.lane != "main" || a.command != "sleep_lane" {
 		t.Fatalf("no feasible sleep before load: %+v", a)

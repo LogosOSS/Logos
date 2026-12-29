@@ -410,3 +410,73 @@ func TestQueuedDemandAllowsSleepUntilTheResidentIsBooked(t *testing.T) {
 		}
 	}
 }
+
+func TestSustainedMultiGPUWakeNeedsIdleCopiesAndCombinedDemand(t *testing.T) {
+	t.Setenv("LOGOS_RESIDENCY_POLICY", "demand")
+	t.Setenv("LOGOS_EVICTION_GATE_V2", "true")
+	t.Setenv("LOGOS_WAKE_COMPETITIVE_RATIO", "")
+	for _, scenario := range []string{"at budget", "insufficient host RAM", "explicit threshold", "too early", "tie", "busy", "unload", "canceled", "wrong provider", "single GPU", "reserved"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := residentFixture()
+			// Both transfers must fit together even after the waiter ages.
+			available := hostMarginMB + 2*(35000-500)
+			if scenario == "insufficient host RAM" {
+				available--
+			}
+			f["host_memory"].(map[string]any)["available_mb"] = available
+			f["gpu_devices"] = "0,1"
+			devices := f["devices"].(map[string]any)
+			devices["free_memory_mb"] = 25500
+			var gpus, lanes []any
+			profiles := f["model_profiles"].(map[string]any)
+			for i, name := range []string{"left", "right"} {
+				gpus = append(gpus, map[string]any{"memory_total_mb": 48000, "memory_free_mb": 12750, "extra": map[string]int{"index": i}})
+				lanes = append(lanes, map[string]any{"lane_id": name, "model": name, "runtime_state": "loaded", "sleep_state": "awake", "sleep_mode_enabled": scenario != "unload", "effective_vram_mb": 35000, "gpu_devices": strconv.Itoa(i)})
+				profiles[name] = map[string]any{"engine": "vllm", "sleeping_residual_mb": 500}
+			}
+			if scenario == "explicit threshold" {
+				t.Setenv("LOGOS_WAKE_COMPETITIVE_RATIO", "1.5")
+			}
+			target := profiles["org/model"].(map[string]any)
+			target["loaded_vram_mb"], target["tensor_parallel_size"], target["sleeping_residual_mb"] = 60000, 2, 500
+			ids := "0,1"
+			if scenario == "single GPU" {
+				ids = "0"
+				target["loaded_vram_mb"], target["tensor_parallel_size"] = 30000, 1
+			}
+			devices["devices"] = gpus
+			f["lanes"] = append(lanes, map[string]any{"lane_id": "target", "model": "org/model", "runtime_state": "sleeping", "sleep_state": "sleeping", "effective_vram_mb": 500, "gpu_devices": ids})
+			r, s, now := residentRegistry(t, f)
+			r.planner.cycle, r.planner.coldTenure = 10*time.Second, 15*time.Second
+			r.demand = map[string]*modelDemand{"left": {score: 1, updated: now}, "right": {score: 1, updated: now}, "org/model": {score: 1.9, updated: now}}
+			w := r.warmQueue["org/model"][0]
+			w.arrived = now.Add(-40 * time.Second)
+			switch scenario {
+			case "too early":
+				w.arrived = w.arrived.Add(time.Nanosecond)
+			case "tie":
+				r.demand["org/model"].score = 1.5
+			case "single GPU":
+				r.demand["org/model"].score = .7
+			case "busy":
+				s.warm.active["right"] = 1
+			case "wrong provider":
+				w.providers = []int64{8}
+			case "canceled":
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				w.ctx = ctx
+			case "reserved":
+				s.benchmark = &BenchmarkReservation{model: "other", lane: "target"}
+			}
+			a := r.reclaim(s, "org/model", now, false)
+			if scenario == "at budget" {
+				if a == nil || a.command != "sleep_lane" || a.targetCommand != "wake_lane" {
+					t.Fatalf("missing reversible wake path: %+v", a)
+				}
+			} else if a != nil {
+				t.Fatalf("unexpected release %+v", a)
+			}
+		})
+	}
+}

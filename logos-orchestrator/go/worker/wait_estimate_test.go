@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"encoding/json"
 	"maps"
 	"testing"
 )
@@ -15,7 +16,7 @@ func TestEngineAndWorkerQueueEstimates(t *testing.T) {
 		{"idle", 0, 0, 0, 0, 0, 0, 0, 0},
 		{"free slot", 2, 2, 0, 0, 0, 3, 0, 1},
 		{"scheduler and engine backlog", 1, 1, 3, 0, 2, 4, 5, 6},
-		{"engine backlog", 8, 8, 40, 0, 0, 3, 33, 41},
+		{"engine backlog", 8, 8, 40, 0, 0, 3, 15, 41},
 		{"accepted includes waiters", 10, 4, 6, 0, 0, 20, 30, 7},
 		{"accepted and booked include waiters", 10, 4, 6, 10, 0, 20, 30, 7},
 		{"engine ahead", 0, 4, 6, 0, 0, 20, 30, 7},
@@ -224,5 +225,62 @@ func TestReclaimCostFloorDoesNotGrantMissingCapacity(t *testing.T) {
 	}
 	if state, ok := r.ReadinessFor(s.Provider, "org/model"); !ok || state.Tier != "cold" || state.Reclaim != 0 {
 		t.Fatalf("a cold load with sufficient memory needs no reclaim, got %+v, available=%v", state, ok)
+	}
+}
+
+func TestWarmWaitUsesPerLaneObservedConcurrency(t *testing.T) {
+	f := residentFixture()
+	first := f["lanes"].([]any)[0].(map[string]any)
+	first["num_parallel"], first["active_requests"] = 1, 8
+	first["backend_metrics"] = map[string]int{"requests_running": 8, "e2e_latency_p50_seconds": 12}
+	second := maps.Clone(first)
+	second["lane_id"], second["num_parallel"], second["active_requests"] = "other", 4, 1
+	second["backend_metrics"] = map[string]int{"requests_running": 1}
+	f["lanes"] = []any{first, second}
+	r, s, _ := residentRegistry(t, f)
+	check := func(depth int, want float64) {
+		t.Helper()
+		state, ok := r.estimateWithDepth(7, "resident", 0, depth)
+		if !ok || state.Queue != want {
+			t.Fatalf("depth %d: got %+v, want queue %g", depth, state, want)
+		}
+	}
+	check(0, 0)
+	check(2, 2)
+	// A booking after this status is additional work. A refreshed report
+	// that already includes it must clear the extra reservation.
+	s.warm.active["main"] = 1
+	second["active_requests"] = 4
+	second["backend_metrics"] = map[string]int{"requests_running": 4}
+	s.Runtime = coldRuntime(t, f)
+	s.warm.observe(s.Runtime)
+	check(0, 0)
+	s.warm.fresh["main"] = 1
+	check(0, 1)
+	first["active_requests"] = 9
+	first["backend_metrics"] = map[string]int{"requests_running": 9, "e2e_latency_p50_seconds": 12}
+	s.warm.observe(coldRuntime(t, f))
+	check(0, 0)
+}
+
+func TestStreamingPeerServingShortRequestsHasNoPhantomBacklog(t *testing.T) {
+	r := peerFixture(t, "demand")
+	s := r.sessions[1]
+	s.Runtime["lanes"] = json.RawMessage(`[{"lane_id":"a","model":"m","runtime_state":"running","num_parallel":1,"active_requests":8,"backend_metrics":{"requests_running":8,"queue_waiting":0,"e2e_latency_p50_seconds":12}}]`)
+	s.warm.observe(s.Runtime)
+	r.latency[latencyKey{"m", 1, "ttft"}] = latencyValue{.1, 1}
+	r.latency[latencyKey{"m", 2, "ttft"}] = latencyValue{.5, 1}
+	// The two estimates share the same worker status as live streaming admission.
+	estimate, ok := r.Estimate(1, "m", 20)
+	if !ok || estimate.Seconds != .1 {
+		t.Fatal(estimate)
+	}
+	lease, err := r.AcquireQueued(t.Context(), []int64{1, 2}, "m", 100, QueuePriority{Value: 5}, PeerRouting{PromptTokens: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	if lease.Provider != 1 {
+		t.Fatal("mistook concurrent decodes for a queue")
 	}
 }

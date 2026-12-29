@@ -107,6 +107,8 @@ func TestWakeThenDrainInMemory(t *testing.T) {
 		defer l.Release()
 		ack(read("sleep_lane", "main"))
 		report("main", "sleeping", "sleeping")
+		// This status still reports the old VRAM usage. Do not follow
+		// the successful sleep with an immediate delete of the same lane.
 		if len(s.pending) > 0 || s.residency.mutating() || s.cold != nil {
 			t.Fatal("unsettled reservation")
 		}

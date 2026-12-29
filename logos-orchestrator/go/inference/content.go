@@ -51,8 +51,7 @@ func promptEstimate(p map[string]any) int {
 	}
 	return int(float64(total)/3.5) + 1
 }
-func requestWindow(p map[string]any) int {
-	input := promptEstimate(p)
+func requestWindow(p map[string]any, input int) int {
 	if input == 0 {
 		return 0
 	}

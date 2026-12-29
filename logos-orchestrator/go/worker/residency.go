@@ -31,11 +31,11 @@ func newResidencyPolicy() residencyPolicy {
 	mode := strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_RESIDENCY_POLICY")))
 	switch mode {
 	case "simple", "demand", "lru":
-	case "":
-		mode = "simple"
 	default:
-		log.Print("Invalid LOGOS_RESIDENCY_POLICY, falling back to 'simple'")
-		mode = "simple"
+		if mode != "" {
+			log.Print("Invalid LOGOS_RESIDENCY_POLICY, falling back to 'demand'")
+		}
+		mode = "demand"
 	}
 	enabled, set := os.LookupEnv("LOGOS_SCHEDULER_ETTFT_ENABLED")
 	return residencyPolicy{
@@ -62,13 +62,14 @@ type laneAge struct {
 	model                       string
 	loaded, lastUse, sleepSince time.Time
 	level                       int
-	awaitingServe               bool
+	awaitingServe, busy         bool
 }
 type residencyAction struct {
 	// Populated only by the read-only simulation of a complete reclaim plan.
-	reclaimSeconds               float64
+	reclaimSeconds, stallSeconds float64
 	model, lane, target, command string
 	targetLane, targetCommand    string
+	nextLane, nextModel          string
 	level                        int
 	hostMB                       float64
 	drainLoadedAt                time.Time
@@ -83,6 +84,7 @@ type residencyState struct {
 	ages           map[string]*laneAge
 	retry          map[string]time.Time
 	action         *residencyAction
+	followupDelete *residencyAction
 }
 
 // A restart excludes the affected lane from serving. Other lanes can still
@@ -107,11 +109,18 @@ func (a *laneAge) observeReadiness(l *laneTelemetry, now time.Time) {
 	}
 }
 
-func (s *residencyState) observe(owner *session, now time.Time) {
+// Report a newly idle serving lane only once per busy interval. A new lane
+// or a model substitution must not manufacture a capacity transition.
+func (s *residencyState) observe(owner *session, now time.Time) bool {
 	s.rows = nil
 	s.profiles = nil
 	_ = json.Unmarshal(owner.Runtime["lanes"], &s.rows)
 	_ = json.Unmarshal(owner.Runtime["model_profiles"], &s.profiles)
+	return s.observeActivity(owner, now)
+}
+
+func (s *residencyState) observeActivity(owner *session, now time.Time) bool {
+	becameIdle := false
 	if s.ages == nil {
 		s.ages = map[string]*laneAge{}
 	}
@@ -127,7 +136,12 @@ func (s *residencyState) observe(owner *session, now time.Time) {
 			s.ages[l.ID] = a
 		}
 		a.observeReadiness(&l.laneTelemetry, now)
-		if busyLane(owner, l) {
+		busy := busyLane(owner, l)
+		if a.busy && !busy && l.serving() {
+			becameIdle = true
+		}
+		a.busy = busy
+		if busy {
 			a.lastUse = now
 		}
 		if l.Sleep == "sleeping" {
@@ -142,6 +156,7 @@ func (s *residencyState) observe(owner *session, now time.Time) {
 	}
 	maps.DeleteFunc(s.ages, func(id string, _ *laneAge) bool { return !live[id] })
 	maps.DeleteFunc(s.retry, func(id string, t time.Time) bool { return !live[id] || !now.Before(t) })
+	return becameIdle
 }
 func busyLane(s *session, l coldLane) bool {
 	return s.warm.active[l.ID] > 0 || signalNumber(l.Active) > 0 || signalNumber(l.Backend.Running) > 0 || signalNumber(l.Backend.Waiting) > 0
@@ -183,6 +198,23 @@ func (r *Registry) waitingOn(provider int64, model string) (int, time.Time) {
 		}
 	}
 	return n, first
+}
+
+// A newly idle lane may unblock queued placement before the next
+// periodic pass. No request arrived, so do not decay demand again.
+func (r *Registry) hintIdleCapacity(s *session) {
+	if r.planner.mode != "demand" || len(r.warmQueue) == 0 || s.cold != nil || s.residency.mutating() || s.restorePending {
+		return
+	}
+	for model := range r.warmQueue {
+		if slices.Contains(s.Capabilities, model) && r.hasWaitingRequest(model, s.Provider) {
+			select {
+			case s.demandWake <- struct{}{}:
+			default:
+			}
+			return
+		}
+	}
 }
 
 func (r *Registry) residencyLoop(s *session) {
@@ -243,6 +275,12 @@ func (r *Registry) residencyCycle(s *session, now time.Time) {
 	for _, model := range models {
 		if r.planner.mode == "simple" && !slices.ContainsFunc(r.warmQueue[model], func(w *warmWaiter) bool {
 			return w.ctx.Err() == nil && slices.Contains(w.providers, s.Provider) && !r.hasReadyCopy(w, model)
+		}) {
+			continue
+		}
+		// Do not let a deferred expansion hide a different queued model.
+		if r.planner.mode == "demand" && !slices.ContainsFunc(r.warmQueue[model], func(w *warmWaiter) bool {
+			return w.ctx.Err() == nil && slices.Contains(w.providers, s.Provider) && !r.awaitingAdmissionStatus(model, w) && !r.deferPeerExpansion(s, model, w, now)
 		}) {
 			continue
 		}

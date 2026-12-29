@@ -10,6 +10,14 @@ It does four things:
 
 The Linux Docker image starts `/usr/local/bin/logos-worker` as PID 1. Its Go process owns lane scheduling, the WebSocket bridge, metrics and recovery. vLLM, CUDA kernel warmup and individual calibration measurements use the engine's Python environment. The macOS installation runs the native Metal worker described in [MACOS.md](MACOS.md). GPU-less before-and-after measurements and hardware limits are recorded in [the worker benchmark](../benchmarks/gpu_worker/README.md).
 
+### Occupancy updates
+
+The Go worker and orchestrator can negotiate `logos-counts-v1` on their authenticated WebSocket. After a full status, a change in request counts sends only the current count for **every** lane, including idle lanes. For example, `{"type":"lane_counts","counts":{"lane-a":1,"lane-b":0}}` renews the scheduling budget even if a request started and finished between observations. The orchestrator preserves the timestamp of the last device sample. It uses the new counts for admission and idle transitions.
+
+A reconnect starts with a full report. A lifecycle change, a different lane set, updated calibration keys, changed worker metadata and periodic runtime probes use the full status path. Both peers fall back to complete reports if the protocol was not negotiated. A partial or invalid count set ends the session to avoid scheduling against a falsely idle lane.
+
+Run `go test -run '^$' -bench '^BenchmarkWorkerLaneCounts$' -benchmem` in `logos-workernode/control` to measure sending and reading one update over loopback. Run `go test ./worker -run '^$' -bench '^BenchmarkLaneStatus$' -benchmem` in `logos-orchestrator/go` to measure decoding and scheduling state updates. The latter varies the interval between full reports from every message to every third or 32nd message. Both benchmarks exclude token generation.
+
 ## Configuration split
 
 | Source | What | Managed by |

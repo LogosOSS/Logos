@@ -188,7 +188,12 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	auth := &identity.Public{Store: identity.Postgres{DB: db}, Secret: health.Secret, AllowFailure: worker.FailureBudget(failureRPM, networks)}
+	keys, err := identity.PreparePostgres(ctx, db)
+	if err != nil {
+		return fmt.Errorf("prepare caller lookup: %w", err)
+	}
+	defer keys.Close()
+	auth := &identity.Public{Store: keys, Secret: health.Secret, AllowFailure: worker.FailureBudget(failureRPM, networks)}
 	publicModels := catalog.Catalog{Store: catalog.Postgres{DB: db}, Auth: auth, Stats: contexts.Stats, Start: time.Now().UTC().Truncate(time.Second)}
 	publicModels.Warmup = func(ctx context.Context, key int, model string) (bool, error) {
 		providers, err := pg.WarmupProviders(ctx, key, model)
@@ -202,7 +207,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	batches := batchapi.API{Gateway: upstream, Auth: auth, Keys: identity.Postgres{DB: db}}
+	batches := batchapi.API{Gateway: upstream, Auth: auth, Keys: keys}
 	batches.Routes(mux)
 	// A deployment-wide timeout overrides the per-stage worker settings.
 	workerTimeout := func(key string, fallback time.Duration) time.Duration {
@@ -242,7 +247,12 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("prepare deployment selection: %w", err)
 	}
 	defer candidates.Close()
-	infer := inference.API{Candidates: candidates, RequestOwner: owner.ID, Metrics: metrics, Live: live, Traces: trace, DB: db, Auth: auth, Workers: api.Registry, ClientIP: health.ClientIP, Timeout: callTimeout, StreamIdle: idle, QueueTimeout: queueTimeout}
+	ledger, err := inference.PrepareLedger(ctx, db)
+	if err != nil {
+		return fmt.Errorf("prepare inference ledger: %w", err)
+	}
+	defer ledger.Close()
+	infer := inference.API{Candidates: candidates, Ledger: ledger, RequestOwner: owner.ID, Metrics: metrics, Live: live, Traces: trace, DB: db, Auth: auth, Workers: api.Registry, ClientIP: health.ClientIP, Timeout: callTimeout, StreamIdle: idle, QueueTimeout: queueTimeout}
 	encoder, err := openEncoder()
 	if err != nil {
 		return fmt.Errorf("open FP32 model classifier: %w", err)
@@ -257,7 +267,7 @@ func run(ctx context.Context) error {
 	infer.Gateway = upstream
 	benchmarks.Inference = &infer
 	infer.Routes(mux)
-	jobs := inferencejobs.New(db, auth, identity.Postgres{DB: db}, infer.JobTarget, infer.ServeJob, upstream, health.ClientIP)
+	jobs := inferencejobs.New(db, auth, keys, infer.JobTarget, infer.ServeJob, upstream, health.ClientIP)
 	if err := jobs.SetPublicOrigin(os.Getenv("LOGOS_GATEWAY_PUBLIC_ORIGIN")); err != nil {
 		return err
 	}
@@ -266,7 +276,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	issuer := identity.Issuer{Store: identity.Postgres{DB: db}, Secret: os.Getenv("LOGOS_INTERNAL_SECRET"), BatchTTL: time.Duration(ttl) * time.Second}
+	issuer := identity.Issuer{Store: keys, Secret: os.Getenv("LOGOS_INTERNAL_SECRET"), BatchTTL: time.Duration(ttl) * time.Second}
 	issuer.Routes(mux)
 	handler := publicAPIAliases(protocols.CanonicalPublicPaths(live.Tagged(mux)))
 	server := &http.Server{Addr: configured("LOGOS_ORCHESTRATOR_LISTEN", ":8080"), Handler: handler, ReadHeaderTimeout: 10 * time.Second,

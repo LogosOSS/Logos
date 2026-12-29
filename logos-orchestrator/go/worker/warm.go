@@ -15,6 +15,7 @@ import (
 // warmState belongs to a single socket session. A reconnect drops its bookings,
 // and a late release from the old session cannot affect the new worker.
 type warmState struct {
+	started              map[string]map[*WarmLease]time.Time
 	bookings             map[*WarmLease]replicaWork
 	lanes                []warmLane
 	vram                 *vramSnapshot
@@ -36,6 +37,7 @@ type warmLane struct {
 	// running tracks occupied slots for admission. The engine's own gauge
 	// excludes accepted requests still waiting for a slot.
 	engineRunning float64
+	medianTTFT    float64
 }
 type laneTelemetry struct {
 	ID         string          `json:"lane_id"`
@@ -77,6 +79,26 @@ func signalNumber(raw json.RawMessage) float64 {
 	}
 	return n
 }
+
+// Read the cumulative histogram once per status. A median in the open
+// upper bucket has no finite estimate, even when lower bounds exist.
+func warmTokenMedian(raw json.RawMessage) float64 {
+	var h telemetry
+	if len(raw) == 0 || json.Unmarshal(raw, &h) != nil || !validHistogram(h) || num(h["+Inf"]) == 0 {
+		return 0
+	}
+	for bound, count := range h {
+		if bound != "+Inf" && num(count) >= num(h["+Inf"])/2 {
+			median := num(bucketQuantile(h, .5))
+			if median > 0 && !math.IsInf(median, 0) {
+				return median
+			}
+			return 0
+		}
+	}
+	return 0
+}
+
 func (s *warmState) observe(snapshot map[string]json.RawMessage) {
 	var rows []warmLaneReport
 	var prof map[string]contextProfile
@@ -128,7 +150,8 @@ func (s *warmState) observe(snapshot map[string]json.RawMessage) {
 		s.lanes = append(s.lanes, warmLane{
 			id: row.ID, model: row.Model, window: window, step: max(1, int(parallel*max(0.0, 1-signalNumber(usage)/100))),
 			running: max(signalNumber(row.Active), engineRunning), engineRunning: engineRunning, parallel: parallel,
-			waiting: signalNumber(row.Backend.Waiting), service: signalNumber(row.Backend.Service),
+			medianTTFT: warmTokenMedian(row.Backend.TTFT),
+			waiting:    signalNumber(row.Backend.Waiting), service: signalNumber(row.Backend.Service),
 		})
 	}
 	for id := range s.turns {
@@ -233,11 +256,19 @@ func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int
 	chosen.bookedModels[model]++
 	chosen.warm.active[best.lane]++
 	chosen.warm.fresh[best.lane]++
-	chosen.residency.recordUse(best.lane, time.Now())
+	now := time.Now()
+	chosen.residency.recordUse(best.lane, now)
 	lease := &WarmLease{
 		model: model, Provider: chosen.Provider, Lane: best.lane,
 		session: chosen, registry: r, epoch: chosen.statuses, vram: chosen.warm.vram,
 	}
+	if chosen.warm.started == nil {
+		chosen.warm.started = make(map[string]map[*WarmLease]time.Time)
+	}
+	if chosen.warm.started[best.lane] == nil {
+		chosen.warm.started[best.lane] = make(map[*WarmLease]time.Time)
+	}
+	chosen.warm.started[best.lane][lease] = now
 	if r.planner.mode == "simple" && r.planner.replicate && permit == nil {
 		if chosen.warm.bookings == nil {
 			chosen.warm.bookings = map[*WarmLease]replicaWork{}
@@ -255,6 +286,10 @@ func (l *WarmLease) Release() {
 		s := l.session
 		s.residency.recordModelActivity(l.model, time.Now())
 		delete(s.warm.bookings, l)
+		delete(s.warm.started[l.Lane], l)
+		if len(s.warm.started[l.Lane]) == 0 {
+			delete(s.warm.started, l.Lane)
+		}
 		if s.bookedModels[l.model] <= 1 {
 			delete(s.bookedModels, l.model)
 		} else {

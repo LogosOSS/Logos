@@ -134,8 +134,8 @@ func (r *Registry) immediateProviders(providers []int64, model string, tokens in
 	if len(providers) < 2 || permit != nil || r.planner.mode == "simple" {
 		return providers
 	}
-	request.Completion = request.Completion && !request.MultipleModels && r.planner.ettft
-	peers := make([]readyPeer, 0, len(providers))
+	var local [4]readyPeer
+	peers := local[:0]
 	shortfall := math.MaxInt
 	for _, id := range providers {
 		s, lane := r.bestWarmLocked([]int64{id}, model, tokens, 0, nil)
@@ -147,11 +147,16 @@ func (r *Registry) immediateProviders(providers []int64, model string, tokens in
 			peers = peers[:0]
 		}
 		if lane.waiting == 0 {
-			peers = append(peers, r.forecast(s, model, preferred, request))
+			peers = append(peers, readyPeer{id: id})
 		}
 	}
+	// Only equally fitting, available peers need a forecast to break the tie.
 	if len(peers) < 2 {
 		return providers
+	}
+	request.Completion = request.Completion && !request.MultipleModels && r.planner.ettft
+	for i, peer := range peers {
+		peers[i] = r.forecast(r.sessions[peer.id], model, preferred, request)
 	}
 	return []int64{pickPeer(peers, request.Completion)}
 }

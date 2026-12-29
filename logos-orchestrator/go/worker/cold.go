@@ -103,14 +103,18 @@ func (r *Registry) startColdLocked(model string, w *warmWaiter) {
 	if r.ColdGuards == nil || r.coldDisabled || w.ctx.Err() != nil {
 		return
 	}
-	chosen, best := r.coldCandidateLocked(model, w.providers, benchmarkPermit(w.ctx))
+	chosen, best := r.queuedColdCandidate(model, w)
 	if chosen != nil {
 		chosen.cold = best
 		go r.runCold(chosen, best)
 	}
 }
 
-func (r *Registry) coldCandidateLocked(model string, providers []int64, permit *BenchmarkReservation) (*session, *coldProposal) {
+func (r *Registry) queuedColdCandidate(model string, w *warmWaiter) (*session, *coldProposal) {
+	if r.awaitingAdmissionStatus(model, w) {
+		return nil, nil
+	}
+	providers, permit := w.providers, benchmarkPermit(w.ctx)
 	for _, id := range providers {
 		s, err := r.active(id)
 		if err != nil || !s.HasStatus || s.calibrating || !slices.Contains(s.Capabilities, model) || !s.warm.healthy || r.cordonedLocked(id) || !r.benchmarkAllows(s, model, "", permit) {
@@ -135,6 +139,9 @@ func (r *Registry) coldCandidateLocked(model string, providers []int64, permit *
 			continue
 		}
 		if !s.actions[r.replicaCommand(p)] {
+			continue
+		}
+		if r.deferPeerExpansion(s, model, w, time.Now()) {
 			continue
 		}
 		if best == nil || p.preferredOver(best, id, chosen.Provider) {
@@ -167,12 +174,12 @@ func (r *Registry) stillNeedsCold(s *session, p *coldProposal) bool {
 	if s.extra == p {
 		return r.stillWantsReplica(s, p)
 	}
-	if !r.hasWaitingRequest(p.model, s.Provider) && (p.belowFloor > 0 || !r.hintWantsLocked(p, s.Provider)) {
-		return false
-	}
-	if r.benchmarkHeldLocked(s.Provider, p.model, p.lane) && !slices.ContainsFunc(r.warmQueue[p.model], func(w *warmWaiter) bool {
-		return w.ctx.Err() == nil && r.benchmarkAllows(s, p.model, p.lane, benchmarkPermit(w.ctx))
-	}) {
+	// The triggering waiter may have canceled during the external guard.
+	// An unrelated or deferred waiter cannot authorize this placement.
+	needed := slices.ContainsFunc(r.warmQueue[p.model], func(w *warmWaiter) bool {
+		return w.ctx.Err() == nil && slices.Contains(w.providers, s.Provider) && r.benchmarkAllows(s, p.model, p.lane, benchmarkPermit(w.ctx)) && !r.deferPeerExpansion(s, p.model, w, time.Now())
+	})
+	if !needed && (p.belowFloor > 0 || r.benchmarkHeldLocked(s.Provider, p.model, p.lane) || !r.hintWantsLocked(p, s.Provider)) {
 		return false
 	}
 	current := s.requestPlan(p.model)

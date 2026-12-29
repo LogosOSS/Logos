@@ -2,6 +2,7 @@ package inference
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -21,7 +22,7 @@ import (
 	"logos.local/orchestrator/worker"
 )
 
-func streamWorker(t *testing.T, ctx context.Context, registry *worker.Registry, f routingFixture) *websocket.Conn {
+func streamWorker(t testing.TB, ctx context.Context, registry *worker.Registry, f routingFixture) *websocket.Conn {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
@@ -51,14 +52,77 @@ func streamWorker(t *testing.T, ctx context.Context, registry *worker.Registry, 
 	}
 }
 
+func localAPI(t testing.TB, f routingFixture) *API {
+	t.Helper()
+	keys, err := identity.PreparePostgres(t.Context(), f.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { keys.Close() })
+	queries, err := PrepareLedger(t.Context(), f.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(queries.Close)
+	return &API{
+		DB: f.db, Candidates: f.candidates, Ledger: queries, Auth: &identity.Public{Store: keys},
+		Workers: worker.NewRegistry(time.Minute), Live: &monitoring.Live{Secret: "fixture"}, Timeout: time.Second, StreamIdle: time.Second,
+	}
+}
+
+func TestPreparedLookupRevalidatesKey(t *testing.T) {
+	f := newRoutingFixture(t)
+	keys := localAPI(t, f).Auth.Store
+	ctx := t.Context()
+	if key, err := keys.Lookup(ctx, f.name); err != nil || key.ID != f.key.ID {
+		t.Fatalf("active key lookup failed: %v", err)
+	}
+	if _, err := keys.Agent(ctx, f.key.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("ordinary key accepted as an agent: %v", err)
+	}
+	f.exec("UPDATE api_keys SET is_active=false WHERE id=$1", f.key.ID)
+	if _, err := keys.Lookup(ctx, f.name); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected revoked key to be rejected, got %v", err)
+	}
+}
+
+func TestPreparedLedgerFailureStopsDispatch(t *testing.T) {
+	for _, step := range []string{"insert", "route"} {
+		t.Run(step, func(t *testing.T) {
+			f := newRoutingFixture(t)
+			api := localAPI(t, f)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			streamWorker(t, ctx, api.Workers, f)
+			if step == "insert" {
+				api.Ledger.insert.Close()
+			} else {
+				api.Ledger.route.Close()
+			}
+			mux := http.NewServeMux()
+			api.Routes(mux)
+			req := httptest.NewRequestWithContext(ctx, "POST", "/v1/chat/completions", strings.NewReader(fmt.Sprintf(`{"model":%q,"stream":true}`, f.name)))
+			req.Header.Set("Authorization", "Bearer "+f.name)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != 503 || !strings.Contains(rec.Body.String(), "Usage database unavailable") {
+				t.Fatalf("expected ledger failure, got %d %s", rec.Code, rec.Body.String())
+			}
+			var total, failed int
+			err := f.db.QueryRow("SELECT count(*), count(*) FILTER (WHERE result_status='error' AND timestamp_provider_call IS NULL) FROM log_entry WHERE api_key_id=$1", f.key.ID).Scan(&total, &failed)
+			if err != nil || total != failed || (step == "insert" && total != 0) || (step == "route" && total != 1) {
+				t.Fatalf("unexpected ledger after %s failure: total=%d failed=%d err=%v", step, total, failed, err)
+			}
+		})
+	}
+}
+
 func beginLocalRequest(t *testing.T, f routingFixture, path string, stream bool) (*websocket.Conn, *http.ServeMux, <-chan *http.Response, func(worker.Frame)) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
-	live := &monitoring.Live{Secret: "fixture"}
-	api := API{
-		DB: f.db, Candidates: f.candidates, Auth: &identity.Public{Store: identity.Postgres{DB: f.db}},
-		Workers: worker.NewRegistry(time.Minute), Live: live, Timeout: time.Second, StreamIdle: time.Second,
-	}
+	api := localAPI(t, f)
+	live := api.Live
 	api.FirstTokens = NewFirstTokenWriter(f.db)
 	done := make(chan struct{})
 	go func() {

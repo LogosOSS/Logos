@@ -49,21 +49,21 @@ func (r *Registry) estimateWithDepth(provider int64, model string, prompt, depth
 		return Readiness{}, false
 	}
 
-	if state, ok := r.warmReadiness(s, model, depth); ok {
-		return r.applyLearned(state, provider, model, prompt), true
+	if state, ok := r.warmReadiness(s, model, depth, prompt); ok {
+		return state, true
 	}
 	if r.coldDisabled || r.ColdGuards == nil {
 		return Readiness{}, false
 	}
 	plan := s.requestPlan(model)
 	var action string
-	var reclaim float64
+	var reclaim, stall float64
 	if plan == nil {
 		proposal := r.reclaim(s, model, time.Now(), true)
 		if proposal == nil {
 			return Readiness{}, false
 		}
-		action, reclaim = proposal.targetCommand, proposal.reclaimSeconds
+		action, reclaim, stall = proposal.targetCommand, proposal.reclaimSeconds, proposal.stallSeconds
 	} else {
 		if !r.benchmarkAllows(s, model, plan.lane, nil) || !hostFits(s.Runtime, plan.hostMB, s.pendingHost(model)) {
 			return Readiness{}, false
@@ -84,20 +84,33 @@ func (r *Registry) estimateWithDepth(provider int64, model string, prompt, depth
 		}
 	}
 	state.Queue = load.wait(depth, r.latency[latencyKey{model, provider, "e2e"}].seconds)
+	// The blocked interval can overlap the work already counted ahead.
+	// A learned combined tier cost still supersedes the whole reclaim term.
+	state.Reclaim = max(state.Reclaim, stall-state.Queue)
 	return r.applyLearned(state, provider, model, prompt), true
 }
 
-func (r *Registry) warmReadiness(s *session, model string, depth int) (Readiness, bool) {
+func (r *Registry) warmReadiness(s *session, model string, depth, prompt int) (Readiness, bool) {
+	var median float64
 	var load laneLoad
 	for _, l := range s.warm.lanes {
 		if !r.canUseWarmLane(s, l, model, nil) {
 			continue
 		}
-		load.parallel += l.parallel
+		// The full-context guarantee can be smaller than the batch of
+		// shorter requests already decoding on this lane. Only the
+		// engine's running gauge demonstrates additional concurrency.
+		load.parallel += max(l.parallel, l.engineRunning)
 		load.waiting += l.waiting
 		load.running += l.engineRunning
-		load.accepted += max(l.running, float64(s.warm.active[l.id]))
+		// Fresh leases postdate the report. Older leases overlap its
+		// active count, as in bestWarmLocked.
+		load.accepted += max(l.running+float64(s.warm.fresh[l.id]), float64(s.warm.active[l.id]))
 		load.service = max(load.service, l.service)
+		// A fast copy with a shorter context cannot serve the full prompt.
+		if (l.window == 0 || prompt <= l.window) && l.medianTTFT > 0 && (median == 0 || l.medianTTFT < median) {
+			median = l.medianTTFT
+		}
 	}
 	if load.parallel == 0 {
 		return Readiness{}, false
@@ -107,7 +120,13 @@ func (r *Registry) warmReadiness(s *session, model string, depth int) (Readiness
 		warmth = 1 + max(0, depth) + int(load.waiting)
 	}
 	queue := load.wait(depth, r.latency[latencyKey{model, s.Provider, "e2e"}].seconds)
-	return Readiness{Tier: "warm", Warmth: warmth, Queue: queue}, true
+	state := r.applyLearned(Readiness{Tier: "warm", Warmth: warmth, Queue: queue}, s.Provider, model, prompt)
+	// Engine TTFT already includes its own queue and prefill. Use it only
+	// when neither a queue cost nor a learned component provides a forecast.
+	if state.Seconds == 0 && median > 0 {
+		state.Learned, state.Seconds = median, median
+	}
+	return state, true
 }
 
 type laneLoad struct{ parallel, waiting, running, accepted, service float64 }

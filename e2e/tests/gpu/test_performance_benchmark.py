@@ -1,17 +1,73 @@
 """Timing inputs, deterministic workloads and honest outcome summaries."""
 
+import hashlib
 import json
 
 import httpx
 import pytest
 from harness.gpusim.performance import load_timing_profile
+from harness.paper_workload import PAPER_CONTEXT, build_paper_schedule
 from harness.stack.run_performance_benchmark import (
+    _case_schedule,
+    _parse_args,
     build_schedule,
     percentile,
     run_requests,
     served_context,
     summarize,
 )
+
+
+def test_paper_replay_preserves_the_offered_schedule_and_hashes_both_forms(tmp_path):
+    profile = {"models": {model: {"pairs": [[30, 70], [60, 120]]} for model in PAPER_CONTEXT}}
+    path = tmp_path / "pairs.json"
+    path.write_text(json.dumps(profile))
+    args = _parse_args(["--out", "a.json", "--paper-workload", str(path), "--seed", "42", "--seed", "43"])
+    assert args.timeout_s * args.time_factor == 3600
+    assert args.requests_per_pattern == 1500
+    assert args.seed == [42, 43]
+    assert args.paper_profile_sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+
+    expected = build_paper_schedule("mixed", 42, profile)
+    rows, hashes = _case_schedule(args, "mixed", 42, {})
+    assert hashes == {
+        "paper_schedule_sha256": hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest(),
+        "workload_sha256": hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest(),
+    }
+    for row, original in zip(rows, expected, strict=True):
+        body = row.pop("body")
+        assert row == original
+        assert len(body["messages"][0]["content"].split()) == row["prompt_tokens"]
+        assert body["max_tokens"] == row["output_tokens"]
+        assert body["model"] == row["model"] and body["stream"]
+        if row["model"].startswith("Qwen/"):
+            assert body["chat_template_kwargs"]["enable_thinking"] is False
+
+
+@pytest.mark.parametrize(
+    "flags", [[], ["--seed", "42", "--seed", "42"], ["--seed", "42", "--requests-per-pattern", "25"]]
+)
+def test_paper_replay_rejects_ambiguous_size_or_seed(flags, capsys):
+    with pytest.raises(SystemExit):
+        _parse_args(["--out", "a.json", "--paper-workload", "pairs.json", *flags])
+    assert "--paper-workload requires" in capsys.readouterr().err
+
+
+def test_paper_replay_rejects_incomplete_profiles_before_startup(tmp_path, capsys):
+    path = tmp_path / "pairs.json"
+    path.write_text('{"models": {}}')
+    with pytest.raises(SystemExit):
+        _parse_args(["--out", "a.json", "--paper-workload", str(path), "--seed", "42"])
+    assert "invalid paper workload" in capsys.readouterr().err
+
+
+def test_default_schedule_keeps_its_size_and_http_digest():
+    args = _parse_args(["--out", "a.json"])
+    assert args.requests_per_pattern == 250 and args.seed is None and args.timeout_s == 300
+    profile = load_timing_profile()
+    rows, hashes = _case_schedule(args, "burst", 42, profile)
+    assert rows == build_schedule("burst", 250, 42, 0.3, profile)
+    assert hashes == {"workload_sha256": hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()}
 
 
 def test_profile_covers_every_model_with_measured_lengths():
@@ -105,6 +161,10 @@ async def test_stream_requires_content_finish_reason_and_done(monkeypatch, omit)
     schedule = build_schedule("burst", 5, 42, 1, load_timing_profile())
     (result,) = await run_requests(schedule[:1], url="http://test", speed=1, timeout_s=5)
     assert result["ok"] is (omit is None)
+    if omit is None:
+        schedule[0]["context_limit"] = True
+        (limited,) = await run_requests(schedule[:1], url="http://test", speed=1, timeout_s=5)
+        assert not limited["ok"] and limited["ttft_s"] is not None
 
 
 def test_profile_rejects_invalid_rates(tmp_path):

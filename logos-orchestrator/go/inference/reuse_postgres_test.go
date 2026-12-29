@@ -35,7 +35,7 @@ type routingFixture struct {
 	exec            func(string, ...any)
 }
 
-func newRoutingFixture(t *testing.T) routingFixture {
+func newRoutingFixture(t testing.TB) routingFixture {
 	t.Helper()
 	dsn := os.Getenv("LOGOS_ORCHESTRATOR_TEST_DSN")
 	if dsn == "" {

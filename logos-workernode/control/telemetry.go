@@ -19,21 +19,46 @@ func (s *workerSession) events() []map[string]any {
 	}
 	return nil
 }
-func (s *workerSession) status(payload map[string]any, force bool) error {
+
+// Full reports and count updates share a single writer. A delta references
+// the last full report on this connection, never a global or previous session.
+func (s *workerSession) status(payload map[string]any, force bool, counts map[string]int) error {
 	h := s.b.engine.Hello(s.ctx)
-	frame := map[string]any{"type": "status", "worker_id": s.id, "capabilities_models": h["capabilities_models"], "configured_models": h["configured_models"], "calibrating": h["calibrating"], "runtime": payload}
+	frame := map[string]any{"type": "status", "worker_id": s.id, "capabilities_models": h["capabilities_models"], "configured_models": h["configured_models"], "calibrating": h["calibrating"]}
 	keys := map[string]any{}
 	for _, k := range []string{"calibration_key_hashes", "config_fingerprints", "slice_gpu_counts"} {
 		if v, ok := h[k]; ok {
 			keys[k] = v
 		}
 	}
-	keyData, _ := json.Marshal(keys)
-	sig, err := json.Marshal(frame)
+	keyData, err := json.Marshal(keys)
+	if err != nil {
+		return err
+	}
+	metadata, err := json.Marshal(frame)
 	if err != nil {
 		return err
 	}
 	changed := !bytes.Equal(keyData, s.lastKeys)
+	if counts != nil {
+		if !changed && bytes.Equal(metadata, s.lastMetadata) && s.conn.Subprotocol() == laneCountsProtocol {
+			// A coalesced increment and decrement may leave all counts unchanged.
+			// Still send the whole set to renew the scheduler's forwarding budget.
+			if err = s.send(map[string]any{"type": "lane_counts", "counts": counts}); err != nil {
+				return err
+			}
+			s.lastStatus = nil // The next full frame must pass deduplication.
+			stamp := time.Now().UTC()
+			s.lastSent.Store(&stamp)
+			return nil
+		}
+		payload = patchCounts(payload, counts)
+	}
+	frame["runtime"] = payload
+	sig, err := json.Marshal(frame)
+	if err != nil {
+		return err
+	}
 	if !force && !changed && bytes.Equal(sig, s.lastStatus) {
 		return nil
 	}
@@ -43,7 +68,7 @@ func (s *workerSession) status(payload map[string]any, force bool) error {
 	if err = s.send(frame); err != nil {
 		return err
 	}
-	s.lastStatus, s.lastKeys, s.lastRuntime = sig, keyData, payload
+	s.lastStatus, s.lastKeys, s.lastMetadata, s.lastRuntime = sig, keyData, metadata, payload
 	stamp := time.Now().UTC()
 	s.lastSent.Store(&stamp)
 	return nil
@@ -54,7 +79,45 @@ func (s *workerSession) statusLoopStart() error {
 	if err != nil {
 		return err
 	}
-	return s.status(payload, true)
+	return s.status(payload, true, nil)
+}
+
+// Count-only snapshots cannot certify a lifecycle change. Compare against
+// the revision actually reported: a probe can overlap a replacement, or a
+// previous full refresh may have failed after the observer advanced.
+func sameCountLanes(runtime map[string]any, revision uint64, counts map[string]int) bool {
+	last, ok := runtime["lifecycle_revision"].(uint64)
+	if !ok || last != revision || len(counts) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(counts))
+	check := func(lane map[string]any) bool {
+		id := stringField(lane, "lane_id")
+		count, present := counts[id]
+		if id == "" || seen[id] || !present || count < 0 {
+			return false
+		}
+		seen[id] = true
+		return true
+	}
+	switch lanes := runtime["lanes"].(type) {
+	case []map[string]any:
+		for _, lane := range lanes {
+			if !check(lane) {
+				return false
+			}
+		}
+	case []any:
+		for _, raw := range lanes {
+			lane, ok := raw.(map[string]any)
+			if !ok || !check(lane) {
+				return false
+			}
+		}
+	default:
+		return false
+	}
+	return len(seen) == len(counts)
 }
 
 func patchCounts(previous map[string]any, counts map[string]int) map[string]any {
@@ -162,7 +225,7 @@ func (s *workerSession) statusUpdates(revision, countRevision uint64, changed <-
 	refresh := time.NewTicker(defaultInterval(s.b.cfg.Refresh, 15*time.Second))
 	defer refresh.Stop()
 	for {
-		full := false
+		full, force := false, false
 		select {
 		case <-s.ctx.Done():
 			return
@@ -171,9 +234,11 @@ func (s *workerSession) statusUpdates(revision, countRevision uint64, changed <-
 		case <-changed:
 			newRev, newCount, counts, next := observer.BridgeStatus()
 			if newRev != revision {
-				full = true
+				full, force = true, true
 			} else if newCount != countRevision {
-				if s.status(patchCounts(s.lastRuntime, counts), true) != nil {
+				if s.conn.Subprotocol() == laneCountsProtocol && !sameCountLanes(s.lastRuntime, newRev, counts) {
+					full, force = true, true
+				} else if s.status(s.lastRuntime, true, counts) != nil {
 					return
 				}
 			}
@@ -181,7 +246,7 @@ func (s *workerSession) statusUpdates(revision, countRevision uint64, changed <-
 		}
 		if full {
 			r, err := s.runtime(s.ctx)
-			if err == nil && s.status(r, false) != nil {
+			if err == nil && s.status(r, force, nil) != nil {
 				return
 			}
 		}
