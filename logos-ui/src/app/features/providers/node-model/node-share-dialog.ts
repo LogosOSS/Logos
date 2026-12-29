@@ -110,38 +110,63 @@ export class NodeShareDialogComponent implements OnChanges {
   readonly tone = shareTone;
   readonly calibrationTone = calibrationTone;
 
+  /** The latest request for the list; an answer to an older one is dropped. */
+  private loadToken = 0;
+
   ngOnChanges(changes: SimpleChanges): void {
+    if (changes['model'] || changes['providerId']) {
+      // The rows, the question about removing and the busy row belong to the node and model that were shown before.
+      this.loadToken++;
+      this.shares.set(null);
+      this.removeAsk.set(null);
+      this.busy.set(null);
+      this.failure.set(null);
+      this.loading.set(false);
+    }
     if (this.visible && (changes['visible'] || changes['model'] || changes['providerId'])) {
       void this.load();
     }
   }
 
+  /** Whether the dialog still shows the node and the model that an action started with. */
+  private current(id: number, model: string): boolean {
+    return id === this.providerId && model === this.model;
+  }
+
   async load(): Promise<void> {
+    const token = ++this.loadToken;
     this.loading.set(true);
     this.failure.set(null);
     try {
-      this.shares.set(await this.service.getNodeShares(this.providerId, this.model));
+      const list = await this.service.getNodeShares(this.providerId, this.model);
+      if (token === this.loadToken) this.shares.set(list);
     } catch {
-      this.shares.set(null);
-      this.failure.set('The list of nodes could not be loaded.');
+      if (token === this.loadToken) {
+        this.shares.set(null);
+        this.failure.set('The list of nodes could not be loaded.');
+      }
     } finally {
-      this.loading.set(false);
+      if (token === this.loadToken) this.loading.set(false);
     }
   }
 
   async add(node: NodeShareNode): Promise<void> {
+    const id = this.providerId;
+    const model = this.model;
     this.busy.set(node.provider_id);
     this.failure.set(null);
     try {
-      const { results } = await this.service.addNodeShares(this.providerId, this.model, [node.provider_id]);
+      const { results } = await this.service.addNodeShares(id, model, [node.provider_id]);
       const error = results.find((r) => !r.ok)?.error;
-      if (error) {
+      if (error && this.current(id, model)) {
         this.failure.set(error);
       }
     } catch {
-      this.failure.set('The configuration could not be shared with this node.');
+      if (this.current(id, model)) {
+        this.failure.set('The configuration could not be shared with this node.');
+      }
     }
-    await this.reload();
+    await this.reload(id, model);
   }
 
   /** A node that took the configuration has it stored, so removing it asks first. A node that waits has nothing to delete. */
@@ -164,25 +189,33 @@ export class NodeShareDialogComponent implements OnChanges {
    * current state whether there is a configuration to delete, because a row that waited can have taken the configuration since.
    */
   async remove(node: NodeShareNode): Promise<void> {
+    const id = this.providerId;
+    const model = this.model;
     this.removeAsk.set(null);
     this.busy.set(node.provider_id);
     this.failure.set(null);
     try {
-      await this.service.removeNodeShare(this.providerId, this.model, node.provider_id, true);
+      await this.service.removeNodeShare(id, model, node.provider_id, true);
     } catch (e) {
-      const text = (e as { error?: { error?: string; detail?: string } })?.error;
-      this.failure.set(text?.error ?? text?.detail ?? 'The node could not be removed.');
+      if (this.current(id, model)) {
+        const text = (e as { error?: { error?: string; detail?: string } })?.error;
+        this.failure.set(text?.error ?? text?.detail ?? 'The node could not be removed.');
+      }
     }
-    await this.reload();
+    await this.reload(id, model);
   }
 
-  private async reload(): Promise<void> {
+  /** Reads the list again after a change. If the dialog moved to another node or model meanwhile, the answer is not for it. */
+  private async reload(id: number, model: string): Promise<void> {
+    if (!this.current(id, model)) return;
+    const token = ++this.loadToken;
     try {
-      this.shares.set(await this.service.getNodeShares(this.providerId, this.model));
+      const list = await this.service.getNodeShares(id, model);
+      if (token === this.loadToken) this.shares.set(list);
     } catch {
-      this.failure.set(this.failure() ?? 'The list of nodes could not be loaded.');
+      if (token === this.loadToken) this.failure.set(this.failure() ?? 'The list of nodes could not be loaded.');
     } finally {
-      this.busy.set(null);
+      if (this.current(id, model)) this.busy.set(null);
     }
   }
 

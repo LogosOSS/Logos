@@ -247,12 +247,17 @@ func (o Operations) saveNodeConfig(w http.ResponseWriter, ctx context.Context, s
 	if !o.workerAcceptsEntries(w, ctx, s, plan.validationEntries(plan.Entries)) {
 		return
 	}
+	// The save and the record of the deleted models are one decision: the automatic sharing reads the list and the sharing states under
+	// the same lock, so it cannot connect a model again between the two.
+	unlock := o.lockShares()
 	rev, saved, effects, err := o.Store.SaveConfig(ctx, id, *in.Revision, in.User, plan)
 	if err != nil {
+		unlock()
 		opError(w, 503, "Provider database unavailable")
 		return
 	}
 	if !saved {
+		unlock()
 		opError(w, 409, fmt.Sprintf("Configuration changed meanwhile (revision %d); reload it", rev))
 		return
 	}
@@ -260,7 +265,13 @@ func (o Operations) saveNodeConfig(w http.ResponseWriter, ctx context.Context, s
 		_, _ = o.workerCommand(ctx, s, "sync_node_config", map[string]any{"revision": rev, "yaml_imported": true, "entries": plan.Entries}, 20*time.Second)
 	}
 	o.applyConfigEffects(ctx, effects)
+	var removed []string
+	if before, err := configEntries(config); err == nil {
+		removed = deletedNames(before, plan.Entries, o.reportedModels(s))
+	}
 	o.excludeDeletedModels(ctx, id, config, plan.Entries, o.reportedModels(s), in.User)
+	unlock()
+	o.unloadModelLanes(ctx, s, removed)
 	o.Registry.requestAutoShare(id)
 	writeJSON(w, 200, map[string]any{"provider_id": id, "config_revision": rev})
 }
@@ -363,6 +374,47 @@ func (o Operations) reportedModels(s *session) []string {
 	return append(slices.Clone(s.Capabilities), s.Configured...)
 }
 
+// deletedNames are the models that a save removed from a node: the models of the stored configuration and the models that the
+// worker announced without an entry, as far as the new list does not hold them. The result is sorted and has no duplicates.
+func deletedNames(before, after []ConfigEntry, reported []string) []string {
+	names := slices.Clone(reported)
+	for _, entry := range before {
+		names = append(names, entry.Model)
+	}
+	slices.Sort(names)
+	return slices.DeleteFunc(slices.Compact(names), func(name string) bool {
+		return strings.TrimSpace(name) == "" || slices.IndexFunc(after, func(e ConfigEntry) bool { return e.Model == name }) >= 0
+	})
+}
+
+// unloadModelLanes stops the lanes of a node that still serve a model whose configuration was removed. The worker takes the shorter
+// configuration without touching running lanes, so the engine would keep its GPU memory. A reservation of a benchmark keeps its lane.
+func (o Operations) unloadModelLanes(ctx context.Context, s *session, models []string) {
+	if s == nil || len(models) == 0 || !o.supports(s, "delete_lane") {
+		return
+	}
+	type lane struct{ id, model string }
+	var live []lane
+	o.Registry.mu.Lock()
+	var reported []laneTelemetry
+	_ = json.Unmarshal(s.Runtime["lanes"], &reported)
+	for _, l := range reported {
+		if name := strings.TrimSpace(l.Model); l.ID != "" && slices.Contains(models, name) {
+			live = append(live, lane{l.ID, name})
+		}
+	}
+	o.Registry.mu.Unlock()
+	for _, l := range live {
+		call, cancel := context.WithTimeout(ctx, 30*time.Second)
+		reply, err := o.sendUnload(call, s, l.id, "delete_lane", map[string]any{"lane_id": l.id, "expected_model": l.model},
+			func() bool { return !o.Registry.benchmarkLaneHeld(s, l.id) })
+		cancel()
+		if err != nil || !reply.Success {
+			log.Printf("worker %d could not stop lane %s of the removed model %q: %v %s", s.Provider, l.id, l.model, err, reply.Error)
+		}
+	}
+}
+
 // excludeDeletedModels records the models that a save removed from a node, so that the automatic sharing does not connect them
 // again: the models of the stored configuration and the models that the worker announced without an entry.
 func (o Operations) excludeDeletedModels(ctx context.Context, id int64, before NodeConfig, after []ConfigEntry, reported []string, user *int64) {
@@ -370,10 +422,7 @@ func (o Operations) excludeDeletedModels(ctx context.Context, id int64, before N
 	if err != nil {
 		return
 	}
-	names := slices.Clone(reported)
-	for _, entry := range entries {
-		names = append(names, entry.Model)
-	}
+	names := deletedNames(entries, after, reported)
 	// A model that the save connected again is no longer deleted.
 	for _, entry := range after {
 		if slices.IndexFunc(entries, func(e ConfigEntry) bool { return e.Model == entry.Model }) < 0 {
@@ -382,11 +431,7 @@ func (o Operations) excludeDeletedModels(ctx context.Context, id int64, before N
 			}
 		}
 	}
-	slices.Sort(names)
-	for _, name := range slices.Compact(names) {
-		if strings.TrimSpace(name) == "" || slices.IndexFunc(after, func(e ConfigEntry) bool { return e.Model == name }) >= 0 {
-			continue
-		}
+	for _, name := range names {
 		fresh, err := o.Store.excludeModel(ctx, id, name, user)
 		if err != nil {
 			log.Printf("record the deleted model %q of provider %d: %v", name, id, err)

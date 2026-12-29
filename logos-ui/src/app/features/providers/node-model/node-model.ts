@@ -593,6 +593,8 @@ export class NodeModel implements OnInit {
           this.calibrationStarting.set(false);
           this.calibrationStopping.set(false);
           this.calibrateAsk.set(false);
+          this.shareUpdateAsk.set(false);
+          this.shareUpdateFor = null;
           this.stopAsk.set(false);
           this.retryAsk.set(false);
           // What was typed or looked up about the commit of the model left must not be approved for this one.
@@ -1036,11 +1038,13 @@ export class NodeModel implements OnInit {
       return;
     }
     const entries = this.entriesToSave(cfg.entries);
+    const page = this.pageKey();
+    const model = this.modelName();
     await this.saveEntries(id, this.editRevision ?? cfg.revision, entries);
-    if (this.failure() === null) {
-      const model = this.modelName();
+    // The save belongs to the page that started it. If the admin went to another model meanwhile, the nodes of that save are not asked about.
+    if (this.failure() === null && page === this.pageKey()) {
       await this.askToUpdateShares(
-        id,
+        { page, id, model },
         cfg.entries.find((e) => e.model_name === model),
         entries.find((e) => e.model_name === model),
       );
@@ -1243,16 +1247,22 @@ export class NodeModel implements OnInit {
   readonly shareOpen = signal(false);
   /** The admin saved shared settings and decides whether the nodes that took the configuration follow. */
   readonly shareUpdateAsk = signal(false);
+  /** The page that the update question was asked for. */
+  private shareUpdateFor: string | null = null;
   /** The stored configuration of this model can be shared. */
   readonly canShare = computed(() => !!this.config()?.entries.some((e) => e.model_name === this.modelName()));
 
   /** Asks whether the shared nodes follow, if a save changed a setting they took and some node shares this configuration. */
-  private async askToUpdateShares(id: number, before: NodeConfigEntry | undefined, after: NodeConfigEntry | undefined): Promise<void> {
+  private async askToUpdateShares(
+    from: { page: string; id: number; model: string },
+    before: NodeConfigEntry | undefined,
+    after: NodeConfigEntry | undefined,
+  ): Promise<void> {
     if (!sharedSettingsChanged(before, after)) return;
-    const page = this.pageKey();
     try {
-      const shares = await this.service.getNodeShares(id, this.modelName());
-      if (page === this.pageKey() && shares.nodes.some((n) => n.state === 'shared')) {
+      const shares = await this.service.getNodeShares(from.id, from.model);
+      if (from.page === this.pageKey() && shares.nodes.some((n) => n.state === 'shared')) {
+        this.shareUpdateFor = from.page;
         this.shareUpdateAsk.set(true);
       }
     } catch {
@@ -1264,9 +1274,13 @@ export class NodeModel implements OnInit {
   async updateShares(): Promise<void> {
     this.shareUpdateAsk.set(false);
     const id = this.providerId();
-    if (id === null) return;
+    const page = this.pageKey();
+    // The question was asked for one page. A confirmation on another page updates nothing.
+    if (id === null || this.shareUpdateFor !== page) return;
+    this.shareUpdateFor = null;
     try {
       const { results } = await this.service.applyNodeShares(id, this.modelName());
+      if (page !== this.pageKey()) return;
       const failed = results.filter((r) => !r.ok);
       this.notice.set(
         failed.length === 0
@@ -1274,7 +1288,9 @@ export class NodeModel implements OnInit {
           : { title: 'Some nodes were not updated', text: failed.map((r) => r.error).join(' ') },
       );
     } catch {
-      this.notice.set({ title: 'Update failed', text: 'The shared nodes could not be updated.' });
+      if (page === this.pageKey()) {
+        this.notice.set({ title: 'Update failed', text: 'The shared nodes could not be updated.' });
+      }
     }
   }
 

@@ -471,6 +471,7 @@ func (o Operations) removeModelConfig(ctx context.Context, node int64, model str
 	_, _ = o.workerCommand(ctx, s, "sync_node_config", map[string]any{"revision": revision, "yaml_imported": true, "entries": plan.Entries}, 20*time.Second)
 	o.applyConfigEffects(ctx, effects)
 	o.excludeDeletedModels(ctx, node, cfg, plan.Entries, o.reportedModels(s), user)
+	o.unloadModelLanes(ctx, s, []string{model})
 	o.Registry.requestAutoShare(node)
 	return nil
 }

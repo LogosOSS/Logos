@@ -742,6 +742,41 @@ describe('NodeModel', () => {
       expect(dialog(root).querySelectorAll('.share-row')).toHaveLength(1);
     });
 
+    it('shows the nodes of the model that is open, even if the list of the model before arrives last', async () => {
+      let late: (value: unknown) => void = () => undefined;
+      service['getNodeShares'].mockReset();
+      service['getNodeShares']
+        .mockReturnValueOnce(new Promise((resolve) => (late = resolve)))
+        .mockResolvedValue({ ...shares([node({ provider_id: 12, name: 'Node of b' })]), model: 'org/b' });
+      const root = await openShare();
+
+      query.next(convertToParamMap({ model: 'org/b' }));
+      await settle();
+      late(shares([node({ provider_id: 11, name: 'Node of a' })]));
+      await settle();
+      fixture.detectChanges();
+
+      expect(dialog(root).textContent).toContain('Node of b');
+      expect(dialog(root).textContent).not.toContain('Node of a');
+      Array.from(dialog(root).querySelectorAll<HTMLElement>('.share-row button')).find((b) => b.textContent!.includes('Add'))!.click();
+      await settle();
+      expect(service['addNodeShares']).toHaveBeenCalledWith(4, 'org/b', [12]);
+    });
+
+    it('drops the question about removing a node when the dialog moves to another model', async () => {
+      service['getNodeShares'].mockResolvedValue(shares([node({ provider_id: 9, name: 'Node 9', state: 'shared' })]));
+      const root = await openShare();
+      Array.from(dialog(root).querySelectorAll<HTMLElement>('.share-row button')).find((b) => b.textContent!.includes('Remove'))!.click();
+      fixture.detectChanges();
+
+      query.next(convertToParamMap({ model: 'org/b' }));
+      await settle();
+
+      const component = fixture.debugElement.query((e) => e.name === 'app-node-share-dialog').componentInstance;
+      expect(component.removeAsk()).toBeNull();
+      expect(service['removeNodeShare']).not.toHaveBeenCalled();
+    });
+
     it('shows the error of a node that did not take the configuration', async () => {
       service['addNodeShares'].mockResolvedValue({ results: [{ provider_id: 8, ok: false, error: 'The worker of this node is not connected.' }] });
       const root = await openShare();
@@ -758,7 +793,7 @@ describe('NodeModel', () => {
         const page = fixture.componentInstance;
         const entry = config.entries[0];
         const next = { ...entry, overrides: { ...entry.overrides, ...settings } };
-        await page['askToUpdateShares'](4, entry, next);
+        await page['askToUpdateShares']({ page: page['pageKey'](), id: 4, model: 'org/a' }, entry, next);
       };
 
       it('asks whether the shared nodes follow when a shared setting changed', async () => {
@@ -769,6 +804,40 @@ describe('NodeModel', () => {
         await fixture.componentInstance.updateShares();
         expect(service['applyNodeShares']).toHaveBeenCalledWith(4, 'org/a');
         expect(fixture.componentInstance.notice()?.title).toBe('Shared nodes updated');
+      });
+
+      it('does not update the nodes of a page that the admin left after the question was asked', async () => {
+        service['getNodeShares'].mockResolvedValue(shares([node({ provider_id: 9, state: 'shared' })]));
+        await saveWith({ quantization: 'fp8' });
+        expect(fixture.componentInstance.shareUpdateAsk()).toBe(true);
+
+        query.next(convertToParamMap({ model: 'org/b' }));
+        await settle();
+
+        expect(fixture.componentInstance.shareUpdateAsk()).toBe(false);
+        await fixture.componentInstance.updateShares();
+        expect(service['applyNodeShares']).not.toHaveBeenCalled();
+      });
+
+      it('does not ask about the nodes of a save when the admin opened another model meanwhile', async () => {
+        service['getNodeShares'].mockResolvedValue(shares([node({ provider_id: 9, state: 'shared' })]));
+        await create();
+        const page = fixture.componentInstance;
+        const asking = vi.spyOn(page as never, 'askToUpdateShares' as never);
+        page.startEdit();
+        page.setKv(2);
+        let finish: (value: unknown) => void = () => undefined;
+        service['replaceNodeConfig'].mockReturnValue(new Promise((resolve) => (finish = resolve)));
+
+        const saving = page.save();
+        query.next(convertToParamMap({ model: 'org/b' }));
+        await settle();
+        finish({ provider_id: 4, config_revision: 4 });
+        await saving;
+        await settle();
+
+        expect(asking).not.toHaveBeenCalled();
+        expect(page.shareUpdateAsk()).toBe(false);
       });
 
       it('never asks for a change of TP, KV cache or context length', async () => {
@@ -788,7 +857,8 @@ describe('NodeModel', () => {
 
       it('reports the nodes that did not follow', async () => {
         service['applyNodeShares'].mockResolvedValue({ results: [{ provider_id: 9, ok: false, error: 'The worker of this node is not connected.' }] });
-        await create();
+        service['getNodeShares'].mockResolvedValue(shares([node({ provider_id: 9, state: 'shared' })]));
+        await saveWith({ quantization: 'fp8' });
 
         await fixture.componentInstance.updateShares();
 

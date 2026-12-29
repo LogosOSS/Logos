@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
 
@@ -104,6 +106,10 @@ func (f *shareFixture) excludeModel(_ context.Context, node int64, model string,
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.excluded = append(f.excluded, fmt.Sprintf("%d/%s", node, model))
+	if f.states == nil {
+		f.states = map[int64]string{}
+	}
+	f.states[node] = "excluded"
 	return true, nil
 }
 func (f *shareFixture) shareStates(context.Context, int64, string) (map[int64]string, error) {
@@ -111,9 +117,9 @@ func (f *shareFixture) shareStates(context.Context, int64, string) (map[int64]st
 	defer f.mu.Unlock()
 	f.stateReads++
 	if f.laterStates != nil && f.stateReads > 1 {
-		return f.laterStates, nil
+		return maps.Clone(f.laterStates), nil
 	}
-	return f.states, nil
+	return maps.Clone(f.states), nil
 }
 func (f *shareFixture) setShare(_ context.Context, source int64, model string, target int64, state string, _ *int64) error {
 	f.mu.Lock()
@@ -470,5 +476,115 @@ func TestShareRemoveWithDisconnectOfANodeThatDoesNotShareYetOnlyExcludesIt(t *te
 	w := call("node_config/share_remove", `{"provider_id":3,"model":"m","target":7,"disconnect":true}`)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"disconnected":false`) || f.set[7] != "excluded" {
 		t.Fatal(w.Code, w.Body, f.set)
+	}
+}
+
+func shareWorkerCommand(t *testing.T, ctx context.Context, peer *websocket.Conn, action string) operatorCommand {
+	t.Helper()
+	var cmd operatorCommand
+	if err := wsjson.Read(ctx, peer, &cmd); err != nil || cmd.Action != action {
+		t.Fatal(cmd, err)
+	}
+	return cmd
+}
+
+func answerShareCommand(t *testing.T, ctx context.Context, peer *websocket.Conn, cmd operatorCommand) {
+	t.Helper()
+	if err := wsjson.Write(ctx, peer, map[string]any{"type": "command_result", "cmd_id": cmd.ID, "success": true, "result": map[string]any{"applied": true}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The worker takes the shorter configuration without touching its lanes. Without a command that stops them, the engine of a removed
+// model keeps its GPU memory.
+func TestRemovingAModelFromANodeStopsItsRunningLanes(t *testing.T) {
+	for name, remove := range map[string]string{
+		"the sharing":    `node_config/share_remove`,
+		"the model list": `node_config/replace`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := NewRegistry(time.Minute)
+			ctx, peer := coldPeer(t, r)
+			announceResident(t, ctx, peer, r)
+			r.mu.Lock()
+			r.sessions[7].actions = map[string]bool{"validate_node_config": true, "sync_node_config": true, "delete_lane": true}
+			r.mu.Unlock()
+			f := &shareFixture{laneOpsFixture: &laneOpsFixture{events: make(chan unloadEvent, 8)}, states: map[int64]string{7: "shared"}, providers: []shareProvider{{ID: 7, Name: "n", Platform: "cuda"}},
+				targetCfg: `[{"model_name":"resident","capability":{},"overrides":{}},{"model_name":"keep","capability":{},"overrides":{}}]`}
+			call := operatorRequest(ctx, Operations{Registry: r, Store: f, Secret: "ops"})
+			body := `{"provider_id":3,"model":"resident","target":7,"disconnect":true}`
+			if remove == "node_config/replace" {
+				body = `{"provider_id":7,"expected_revision":2,"entries":[{"model_name":"keep"}]}`
+			}
+			done := make(chan int, 1)
+			go func() { done <- call(remove, body).Code }()
+			answerShareCommand(t, ctx, peer, shareWorkerCommand(t, ctx, peer, "validate_node_config"))
+			answerShareCommand(t, ctx, peer, shareWorkerCommand(t, ctx, peer, "sync_node_config"))
+			stop := shareWorkerCommand(t, ctx, peer, "delete_lane")
+			if stop.Params["lane_id"] != "main" || stop.Params["expected_model"] != "resident" {
+				t.Fatal("the lane of the removed model is stopped, and only if it still serves that model", stop.Params)
+			}
+			answerShareCommand(t, ctx, peer, stop)
+			if code := <-done; code != 200 {
+				t.Fatal(code)
+			}
+		})
+	}
+}
+
+// The save of a shorter list and the record that the model was deleted are one decision. The automatic sharing may not connect the
+// model again in between, while the worker takes its time to answer the synchronization.
+func TestAutomaticSharingWaitsForTheRecordOfADeletedModel(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	ctx, peer := coldPeer(t, r)
+	announceResident(t, ctx, peer, r)
+	r.mu.Lock()
+	r.sessions[7].actions = map[string]bool{"validate_node_config": true, "sync_node_config": true, "delete_lane": true}
+	r.sessions[7].Runtime["devices"] = json.RawMessage(`{"mode":"nvidia","devices":[{"memory_total_mb":24000,"extra":{"index":0}},{"memory_total_mb":24000,"extra":{"index":1}}]}`)
+	r.mu.Unlock()
+	// The list of the nodes is read after the save: the node has no settings for the model any more, and nobody recorded the removal yet.
+	f := &shareFixture{laneOpsFixture: &laneOpsFixture{}, source: shareSource{Platform: "cuda", Profile: shareProfile(t, calibratedTP2)},
+		providers: []shareProvider{{ID: 7, Name: "n", Platform: "cuda"}}, targetCfg: `[{"model_name":"m","capability":{},"overrides":{}}]`}
+	o := Operations{Registry: r, Store: f, Secret: "ops"}
+	call := operatorRequest(ctx, o)
+	saved := make(chan int, 1)
+	go func() {
+		saved <- call("node_config/replace", `{"provider_id":7,"expected_revision":2,"entries":[]}`).Code
+	}()
+	sync := shareWorkerCommand(t, ctx, peer, "sync_node_config")
+
+	passed := make(chan struct{})
+	go func() { o.AutoShare(ctx, shareScope{All: true}); close(passed) }()
+	next := make(chan operatorCommand, 1)
+	go func() {
+		var cmd operatorCommand
+		if wsjson.Read(ctx, peer, &cmd) == nil {
+			next <- cmd
+		}
+	}()
+	select {
+	case <-passed:
+		t.Fatal("the pass ended before the save recorded the deleted model")
+	case cmd := <-next:
+		t.Fatal("the automatic sharing talked to the worker before the save recorded the deleted model", cmd.Action)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	answerShareCommand(t, ctx, peer, sync)
+	if code := <-saved; code != 200 {
+		t.Fatal(code)
+	}
+	select {
+	case <-passed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the pass did not continue after the save")
+	}
+	select {
+	case cmd := <-next:
+		t.Fatal("the model that the admin deleted is connected again", cmd.Action)
+	default:
+	}
+	if len(f.set) != 0 {
+		t.Fatal(f.set)
 	}
 }
