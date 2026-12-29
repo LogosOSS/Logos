@@ -1409,6 +1409,27 @@ def test_an_estimate_above_the_ceiling_is_rejected_once_and_the_retry_names_the_
     assert result.max_num_seqs == 42
 
 
+def test_the_lane_gets_a_working_max_num_seqs_even_if_only_an_estimated_probe_succeeded():
+    """The smallest size can name the ceiling and still fail for another reason (too little KV cache). The first
+    probe that comes up then ran with an estimate, and the lane must not start with vLLM's default of 1024 either."""
+    server = _MambaServer(lambda gib: 42.3 * gib)
+    start_ready = server.ready
+
+    def ready(*args, **kwargs):
+        if server.starts[-1][0] < 2048.0:
+            server.rejected.append(server.starts[-1])
+            raise RuntimeError("vLLM exited (code=1)")
+        return start_ready(*args, **kwargs)
+
+    patches = server.patches()
+    patches["ready"] = patch("logos_worker_node.calibration.wait_ready", side_effect=ready)
+
+    result, _ = _run_search_calibrate(patches, plan=_make_search_plan())
+
+    assert result.success, result.error
+    assert 0 < result.max_num_seqs <= server.ceiling(2048.0)
+
+
 def test_a_plan_that_pins_max_num_seqs_is_not_estimated():
     server = _MambaServer(lambda gib: 42.3 * gib)
 
