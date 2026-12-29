@@ -5625,6 +5625,23 @@ async def test_changed_global_flags_refresh_the_calibration_keys(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("key, value", [("nccl_p2p_available", True), ("disable_sleep_mode", True)])
+async def test_changed_and_restored_engine_settings_refresh_the_calibration_keys(tmp_path, key, value):
+    client = _settings_client(tmp_path)
+    refreshed = []
+
+    async def _refresh():
+        refreshed.append(True)
+
+    client._refresh_calibration_keys = _refresh  # noqa: SLF001
+
+    await client._execute_command("sync_node_settings", _document(3, **{key: value}))  # noqa: SLF001
+    assert refreshed == [True]
+    await client._execute_command("sync_node_settings", _document(4))  # noqa: SLF001
+    assert refreshed == [True, True]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status, outcome", [(404, None), (405, None)])
 async def test_a_logos_without_node_settings_answers_none(tmp_path, monkeypatch, status, outcome):
     _fake_http(monkeypatch, status, None, [])

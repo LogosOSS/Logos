@@ -250,6 +250,8 @@ func (o Operations) saveNodeConfig(w http.ResponseWriter, ctx context.Context, s
 	// The save and the record of the deleted models are one decision: the automatic sharing reads the list and the sharing states under
 	// the same lock, so it cannot connect a model again between the two.
 	unlock := o.lockShares()
+	// Snapshot the reported models before the worker synchronizes: a status arriving during the wait already omits the deleted ones.
+	reported := o.reportedModels(s)
 	rev, saved, effects, err := o.Store.SaveConfig(ctx, id, *in.Revision, in.User, plan)
 	if err != nil {
 		unlock()
@@ -267,9 +269,9 @@ func (o Operations) saveNodeConfig(w http.ResponseWriter, ctx context.Context, s
 	o.applyConfigEffects(ctx, effects)
 	var removed []string
 	if before, err := configEntries(config); err == nil {
-		removed = deletedNames(before, plan.Entries, o.reportedModels(s))
+		removed = deletedNames(before, plan.Entries, reported)
 	}
-	o.excludeDeletedModels(ctx, id, config, plan.Entries, o.reportedModels(s), in.User)
+	o.excludeDeletedModels(ctx, id, config, plan.Entries, reported, in.User)
 	unlock()
 	o.unloadModelLanes(ctx, s, removed)
 	o.Registry.requestAutoShare(id)
