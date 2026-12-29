@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"cmp"
 	"encoding/json"
 	"math"
 	"reflect"
@@ -21,37 +22,59 @@ func positiveMB(n float64) float64 {
 	return 0
 }
 
-// Every calibration is already the footprint of all ranks in the process tree.
-func (p coldProfile) profileHost(tp int) float64 {
-	measured := positiveMB(p.Host)
+// Each calibration covers all ranks in the process tree.
+func (p coldProfile) profileHost(tp int, beforeSleep float64) float64 {
+	peak := positiveMB(p.Host)
 	if slices.Contains(p.OverriddenFields, "host_ram_mb") {
-		return measured
+		return max(beforeSleep, peak)
 	}
-	if tp <= 0 {
-		tp = max(1, p.TP)
-	}
+	var probe float64
 	for _, run := range p.CalibrationsByTP {
 		if run.TP == tp {
-			measured = max(measured, positiveMB(run.Host))
+			probe = max(probe, positiveMB(run.Host))
 		}
 	}
-	if measured == 0 {
-		return positiveMB(float64(p.HostResidentBytes) / (1 << 20))
+	shards := positiveMB(float64(p.HostResidentBytes) / (1 << 20))
+	if beforeSleep > 0 {
+		return max(beforeSleep, probe, shards)
 	}
-	return measured
+	return cmp.Or(max(peak, probe), shards)
+}
+
+// The worker reports an explicit null until this process first wakes.
+// Older snapshots missing the field cannot establish that history.
+func (l *coldLane) beforeFirstSleep() bool {
+	return l.serving() && l.Transition == "" && signalNumber(l.ColdSeconds) > 0 && string(l.LastWake) == "null"
 }
 
 func (p coldProfile) hostFootprint(model string, rows []coldLane, tp int, diskFallback bool) float64 {
-	estimate := p.profileHost(tp)
+	if tp <= 0 {
+		tp = max(1, p.TP)
+	}
+	var awake, beforeSleep float64
+	for i := range rows {
+		l := &rows[i]
+		if l.Model != model || l.Sleep == "sleeping" || l.State == "sleeping" {
+			continue
+		}
+		mb := positiveMB(l.Host)
+		awake = max(awake, mb)
+		cfg, _ := l.Config["vllm_config"].(map[string]any)
+		if l.beforeFirstSleep() && num(cfg["tensor_parallel_size"]) == float64(tp) {
+			beforeSleep = max(beforeSleep, mb)
+		}
+	}
+
+	// A wake can leave allocations in host RAM. MemAvailable already reflects
+	// them, and the worker's lifetime peak can include them too.
+	estimate := p.profileHost(tp, beforeSleep)
+	if beforeSleep > 0 {
+		return estimate
+	}
 	if estimate == 0 && diskFallback {
 		estimate = positiveMB(float64(p.Disk) / (1 << 20))
 	}
-	for _, l := range rows {
-		if l.Model == model && l.Sleep != "sleeping" && l.State != "sleeping" {
-			estimate = max(estimate, positiveMB(l.Host))
-		}
-	}
-	return estimate
+	return max(estimate, awake)
 }
 
 func (job *restoreWork) restoreTP() int {

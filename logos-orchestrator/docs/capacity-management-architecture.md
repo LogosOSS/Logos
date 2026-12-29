@@ -686,18 +686,40 @@ The statistics UI's **Drain** button runs the same recipe as a one-shot, operato
 
 ### Host RAM for cold loads
 
-The planner checks host RAM before reclaiming GPU memory. The awake process tree's
-`host_ram_mb` covers all tensor-parallel ranks of a lane. The planner uses the highest
-measurement from the model profile, the selected tensor-parallel size and the largest
-awake copy on that worker. An operator override replaces the profile measurements.
-Without measurements, the planner can use the size of known host-resident checkpoint
-shards. Request-time loads and Simple replica checks fall back to the disk-size estimate.
+The planner checks host RAM before reclaiming GPU memory. Each lane's `host_ram_mb`
+covers its entire process tree, including all tensor-parallel ranks. A lane can
+retain host allocations after waking from sleep. Those allocations already reduce
+`MemAvailable` and can raise the model's recorded peak long after the wake.
+
+For another copy, the planner uses the largest reading from a serving lane of the
+same model and tensor-parallel size that has completed startup and never woken from
+sleep. It also budgets at least the matching calibration and the size of known
+host-resident checkpoint shards. Without a comparable reading, it uses the highest
+of the model's recorded peak, the matching calibration and any awake copy.
+An operator override replaces the profile estimates. If the profile has no memory
+measurement, the planner falls back to known host-resident shards, then to disk
+size for request-time loads and Simple replica checks.
 
 On Linux workers that report `MemAvailable`, the planner keeps 4 GiB free and accounts
 for concurrent loads and other loads in the same cycle. It rechecks at dispatch,
 including manual loads and restores, and reserves memory until confirmation.
 Waking a resident lane incurs no new cold-load charge. Workers without this telemetry
 keep their existing GPU placement checks.
+
+### Host RAM for sleep
+
+The idle timer preserves the last copy of a model that has never slept when another
+copy is sleeping or has already woken. Reclaim can still release its GPU if another
+model needs it. The planner budgets the greater of the measured transfer peak and
+the sleeping footprint above the lane's current host use. Without a measured level 1
+peak, it estimates how much VRAM the lane would release. A multi-lane reclaim plan
+must have room for the offloads and the new load together.
+
+Both admin sleep endpoints reject an unsafe sleep with HTTP 409 and leave the lane
+running. A drain or reclaim can unload a removable lane instead. Restoring a locked
+sleeper waits for sufficient RAM. The Linux worker serializes sleep transfers and
+requires a current host memory reading before each transfer and each additional
+lane launch, even when the new lane serves a different model.
 
 `_validate_vram_budget()` filters the background planner's action batch:
 

@@ -95,6 +95,17 @@ func TestManualSleepWakeReplyAndDeadline(t *testing.T) {
 					t.Fatal(cmd)
 				}
 				if tc.timeout {
+					if tc.route == "sleep" {
+						time.Sleep(120 * time.Second)
+						synctest.Wait()
+						if len(p.done) == 0 || !p.blocked() {
+							t.Fatal("the HTTP deadline must leave the pending sleep reserved")
+						}
+						if err := p.r.receive(p.s, Frame{Type: "command_result", ID: cmd.ID, Reason: hostRAMPressure, Error: "not enough host RAM"}); err != nil {
+							t.Fatal(err)
+						}
+						synctest.Wait()
+					}
 					p.check(503, "", "Command timeout waiting for worker response")
 					if elapsed := time.Since(started); elapsed != 120*time.Second {
 						t.Fatal(elapsed)

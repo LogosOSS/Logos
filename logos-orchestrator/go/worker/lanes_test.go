@@ -61,9 +61,15 @@ func TestLaneCommandValidatesAndForwardsWorkerOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.CloseNow()
+	status := residentFixture()
+	status["lanes"].([]any)[0].(map[string]any)["lane_id"] = "a"
+	raw, err := json.Marshal(Frame{Type: "status", Runtime: coldRuntime(t, status)})
+	if err != nil || conn.Write(ctx, websocket.MessageText, raw) != nil {
+		t.Fatal("could not publish worker status")
+	}
 	// The HTTP upgrade can finish before Serve registers the worker.
 	for {
-		if _, err := reg.Snapshot(17); err == nil {
+		if snap, err := reg.Snapshot(17); err == nil && snap.HasStatus {
 			break
 		}
 		select {
@@ -93,7 +99,7 @@ func TestLaneCommandValidatesAndForwardsWorkerOutcome(t *testing.T) {
 				t.Errorf("command %s", data)
 			}
 			result := json.RawMessage(`{"success":true}`)
-			if i == 1 {
+			if i == 0 {
 				result = json.RawMessage(`{"ok":false,"error":"worker calibrating"}`)
 			}
 			raw, _ := json.Marshal(Frame{Type: "command_result", ID: cmd.ID, Success: true, Result: result})
@@ -112,8 +118,8 @@ func TestLaneCommandValidatesAndForwardsWorkerOutcome(t *testing.T) {
 		{`{"logos_key":"ordinary","provider_id":17,"lane_id":"a"}`, 403, "Admin"},
 		{`{"logos_key":"admin","provider_id":17}`, 422, "Invalid"},
 		{`{"logos_key":"admin","provider_id":88,"lane_id":"a"}`, 503, "No active"},
-		{`{"logos_key":"admin","provider_id":17,"lane_id":"a"}`, 200, "success"},
 		{`{"logos_key":"admin","provider_id":17,"lane_id":"a"}`, 502, "worker calibrating"},
+		{`{"logos_key":"admin","provider_id":17,"lane_id":"a"}`, 200, "success"},
 	} {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest("POST", nodePath+"lanes/sleep", strings.NewReader(tc.body)))

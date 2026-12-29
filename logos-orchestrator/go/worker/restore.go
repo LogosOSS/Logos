@@ -379,6 +379,9 @@ func (r *Registry) canRestore(s *session, job *restoreWork, action *residencyAct
 	if !found || l.Model != job.model || l.Transition != "" || busyLane(s, l) {
 		return false
 	}
+	if job.command == "sleep_lane" {
+		return canSleep(s, l, 1)
+	}
 	return job.command != "wake_lane" || s.canWakeLockedLane(l, job.revision)
 }
 
@@ -460,7 +463,7 @@ func (r *Registry) restoreLane(store restoreStore, s *session, a *residencyActio
 	if e != nil {
 		return
 	}
-	if job.command == "sleep_lane" {
+	if job.command == "sleep_lane" && reply.Reason != hostRAMPressure {
 		if e = store.settleRestoreSleep(ctx, s.Provider, job); e != nil {
 			log.Printf("worker %d settling locked sleeper: %v", s.Provider, e)
 		}

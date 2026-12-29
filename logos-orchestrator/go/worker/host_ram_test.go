@@ -9,11 +9,11 @@ import (
 
 func TestLoadFootprintUsesWholeLaneMeasurements(t *testing.T) {
 	p := coldProfile{TP: 1, Host: 6000, CalibrationsByTP: []hostCalibration{{TP: 1, Host: 4000}, {TP: 2, Host: 12000}}}
-	if p.profileHost(0) != 6000 || p.profileHost(2) != 12000 {
+	if p.hostFootprint("a", nil, 0, false) != 6000 || p.hostFootprint("a", nil, 2, false) != 12000 {
 		t.Fatal("wrong process tree for selected rank count")
 	}
 	p.OverriddenFields = []string{"host_ram_mb"}
-	if p.profileHost(2) != 6000 {
+	if p.hostFootprint("a", nil, 2, false) != 6000 {
 		t.Fatal("lost explicit override")
 	}
 	rows := []coldLane{
@@ -23,6 +23,102 @@ func TestLoadFootprintUsesWholeLaneMeasurements(t *testing.T) {
 	}
 	if got := p.hostFootprint("a", rows, 2, false); got != 8500 {
 		t.Fatal(got)
+	}
+}
+
+func TestThirdReplicaUsesHostRAMBeforeSleep(t *testing.T) {
+	f := simpleFixture()
+	devices := f["devices"].(map[string]any)
+	devices["devices"] = append(devices["devices"].([]any), map[string]any{
+		"memory_total_mb": 24000, "memory_free_mb": 3000, "extra": map[string]int{"index": 2},
+	})
+	f["host_memory"].(map[string]any)["available_mb"] = hostMarginMB + 85000
+	profile := f["model_profiles"].(map[string]any)["resident"].(map[string]any)
+	profile["host_ram_mb"] = 140000
+	profile["tensor_parallel_size"] = 1
+	lane := func(id, gpu string, host int, wake any) map[string]any {
+		return map[string]any{
+			"lane_id": id, "gpu_devices": gpu, "model": "resident", "runtime_state": "loaded", "sleep_state": "awake",
+			"host_ram_mb": host, "last_cold_load_s": 30, "last_wake_from_sleep_s": wake,
+			"lane_config": map[string]any{"vllm_config": map[string]int{"tensor_parallel_size": 1}},
+		}
+	}
+	f["lanes"] = []any{lane("resumed", "0", 112000, 2), lane("fresh", "2", 42000, nil)}
+	r, s, _ := residentRegistry(t, f)
+	if reason := r.manualRejection(s, "resident"); reason != "" {
+		t.Fatal(reason)
+	}
+	plan, why := r.reserveManual(s, "resident", 0)
+	if plan == nil || plan.params["gpu_devices"] != "1" || plan.hostMB != 42000 || s.pendingHost("other") != 42000 {
+		t.Fatal("wrong replica reservation", plan, why)
+	}
+	if !s.recheckLoad(plan, s.planManualLoad("resident", 0, plan)) {
+		t.Fatal("dispatch rejected a fitting replica")
+	}
+	f["host_memory"].(map[string]any)["available_mb"] = hostMarginMB + 41999
+	s.Runtime = coldRuntime(t, f)
+	if s.recheckLoad(plan, s.planManualLoad("resident", 0, plan)) || !strings.Contains(r.manualRejection(s, "resident"), "host RAM") {
+		t.Fatal("replica spent the safety margin")
+	}
+	s.releaseLoad(plan)
+	f["lanes"] = []any{lane("resumed", "0", 86000, 2), lane("fresh", "2", 110000, 3)}
+	f["host_memory"].(map[string]any)["available_mb"] = 20000
+	simpleReport(t, s, f, time.Now())
+	if !strings.Contains(r.manualRejection(s, "resident"), "host RAM") || manualPlan(s, "resident", 0) != nil || planPlacement(s, "resident", true) != nil {
+		t.Fatal("two resumed copies left insufficient RAM for a third")
+	}
+}
+
+func TestReplicaHostEstimateKeepsLargestComparableReadingAndFloors(t *testing.T) {
+	p := coldProfile{TP: 1, Host: 90000, Disk: 100000 << 20}
+	first := coldLane{
+		laneTelemetry: laneTelemetry{ID: "first", Model: "a", State: "running", Sleep: "awake"},
+		Config:        map[string]any{"vllm_config": map[string]any{"tensor_parallel_size": 1}},
+		Host:          9000, ColdSeconds: json.RawMessage("20"), LastWake: json.RawMessage("null"),
+	}
+	second := first
+	second.ID, second.Host = "second", 6000
+	rows := []coldLane{first, second}
+	check := func(want float64) {
+		t.Helper()
+		if got := p.hostFootprint("a", rows, 0, true); got != want {
+			t.Fatalf("replica charge %v, want %v", got, want)
+		}
+	}
+	check(9000)
+	p.HostResidentBytes = 10000 << 20
+	check(10000)
+	p.CalibrationsByTP = []hostCalibration{{TP: 1, Host: 11000}, {TP: 2, Host: 30000}}
+	check(11000)
+	p.OverriddenFields = []string{"host_ram_mb"}
+	check(90000)
+	p.Host = 7000
+	check(9000)
+}
+
+func TestReplicaHostEstimateFallsBackWithoutComparableReading(t *testing.T) {
+	p := coldProfile{TP: 1, Host: 90000}
+	for name, change := range map[string]func(*coldLane){
+		"different model":      func(l *coldLane) { l.Model = "b" },
+		"different ranks":      func(l *coldLane) { l.Config = map[string]any{"vllm_config": map[string]any{"tensor_parallel_size": 2}} },
+		"missing config":       func(l *coldLane) { l.Config = nil },
+		"missing wake history": func(l *coldLane) { l.LastWake = nil },
+		"woke":                 func(l *coldLane) { l.LastWake = json.RawMessage("2") },
+		"no completed start":   func(l *coldLane) { l.ColdSeconds = nil },
+		"starting":             func(l *coldLane) { l.State = "starting" },
+		"sleeping":             func(l *coldLane) { l.Sleep = "sleeping" },
+		"transition":           func(l *coldLane) { l.Transition = "waking" },
+		"no measurement":       func(l *coldLane) { l.Host = 0 },
+	} {
+		l := coldLane{
+			laneTelemetry: laneTelemetry{ID: "first", Model: "a", State: "loaded", Sleep: "awake"},
+			Config:        map[string]any{"vllm_config": map[string]any{"tensor_parallel_size": 1}},
+			Host:          6000, ColdSeconds: json.RawMessage("20"), LastWake: json.RawMessage("null"),
+		}
+		change(&l)
+		if got := p.hostFootprint("a", []coldLane{l}, 1, false); got != p.Host {
+			t.Errorf("%s reduced the estimate to %v", name, got)
+		}
 	}
 }
 

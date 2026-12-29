@@ -303,7 +303,7 @@ func (r *Registry) idleSleep(s *session, now time.Time) *residencyAction {
 		} else if (l.State == "loaded" || l.State == "running") && (l.Sleep == "awake" || l.Sleep == "unknown") && now.Sub(a.lastUse) >= r.planner.idle {
 			level = 1
 		}
-		if level == 0 {
+		if level == 0 || level == 1 && s.residency.lastFreshCopy(l) {
 			continue
 		}
 		if action := r.idleTransition(s, l, level); action != nil {
@@ -311,6 +311,27 @@ func (r *Registry) idleSleep(s *session, now time.Time) *residencyAction {
 		}
 	}
 	return nil
+}
+
+// Keep one copy free of retained sleep allocations on idle workers.
+// Reclaim and an explicit drain can still release its GPU when needed.
+func (s *residencyState) lastFreshCopy(l coldLane) bool {
+	if !l.beforeFirstSleep() {
+		return false
+	}
+	hasSlept := false
+	for _, peer := range s.rows {
+		if peer.ID == l.ID || peer.Model != l.Model {
+			continue
+		}
+		if peer.beforeFirstSleep() {
+			return false
+		}
+		if peer.Sleep == "sleeping" || peer.serving() && signalNumber(peer.LastWake) > 0 {
+			hasSlept = true
+		}
+	}
+	return hasSlept
 }
 
 // Sleeping can relocate weights to host RAM. When measured headroom
@@ -335,26 +356,36 @@ func (r *Registry) idleTransition(s *session, l coldLane, level int) *residencyA
 }
 
 func canSleep(s *session, l coldLane, level int) bool {
-	available, known := hostAvailableMB(s.Runtime)
-	if !known {
-		return true
-	}
-	return available >= s.residency.profiles[l.Model].sleepHostMB(level, l.Host)
+	available, required, known := s.sleepBudget(l, level)
+	return !known || available >= required
 }
 
-func (p coldProfile) sleepHostMB(level int, live float64) float64 {
-	cost := 4096.
+func (s *session) sleepBudget(l coldLane, level int) (float64, float64, bool) {
+	available, known := hostAvailableMB(s.Runtime)
+	// Sleep cannot share a pending load, even for the same model.
+	var reserved coldDevices
+	s.excludeRestoreGPUs(&reserved)
+	available = max(0, available-s.reservedHostExcept(nil)-reserved.restoreHostMB())
+	return available, s.residency.profiles[l.Model].sleepHostMB(level, l), known
+}
+
+func (p coldProfile) sleepHostMB(level int, l coldLane) float64 {
+	// Without a measured peak, budget the VRAM that can move to the host.
+	cost := max(4096, cmp.Or(l.VRAM, p.Loaded, p.Base)-p.Residual)
 	transient := p.SleepL1
 	if level == 2 {
 		transient = p.SleepL2
+		cost = 4096
 		if p.Disk > 0 {
 			cost = float64(p.Disk) / (1 << 20)
 		}
 	}
-	if transient != nil {
+	if transient != nil && *transient > 0 {
 		cost = *transient
 	}
-	return hostMarginMB + max(0, cost, p.HostResidual-max(0, live))
+	// The transient is an increase. Only the total sleeping footprint
+	// can be reduced by RAM the process tree already holds after a wake.
+	return hostMarginMB + max(cost, p.HostResidual-positiveMB(l.Host))
 }
 func (s *session) desiredLaneSet(remove string, add map[string]any) ([]any, bool) {
 	runtime := s.Runtime

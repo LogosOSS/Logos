@@ -199,8 +199,8 @@ func (s *session) drainUnloadReason(l coldLane) string {
 	if sleepUnsupported(l) {
 		return unsupportedSleepReason
 	}
-	available, known := hostAvailableMB(s.Runtime)
-	required := s.residency.profiles[l.Model].sleepHostMB(1, 0)
+	l.Host = 0
+	available, required, known := s.sleepBudget(l, 1)
 	if known && available < required {
 		return fmt.Sprintf("host RAM headroom too low (%.0fMB available < %.0fMB required)", available, required)
 	}
@@ -261,9 +261,14 @@ func (d *drainStep) dispatch(ctx context.Context, o Operations, s *session, hold
 			}
 			return d.reason == ""
 		})
-		// Only a failed pre-dispatch check can change the terminal command.
-		// Never send a second command after a refusal or a lost response.
-		if !errors.Is(err, errColdSuperseded) || d.reason == "" {
+		// A worker can detect pressure after waiting for idle. This specific
+		// refusal guarantees that it never sent the engine a sleep request.
+		if err == nil && !result.Success && result.Reason == hostRAMPressure {
+			// Status may still show this sleep draining. Wait for the
+			// refusal's revision before rechecking the lane for unload.
+			r.awaitLaneStatus(ctx, s, d.id, result)
+			d.reason = escalatedSleepReason
+		} else if !errors.Is(err, errColdSuperseded) || d.reason == "" {
 			return result, err
 		}
 	}

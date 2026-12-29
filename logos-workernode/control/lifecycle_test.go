@@ -77,6 +77,7 @@ func newTestLaneEngine(t *testing.T) (*laneEngine, lane.Config) {
 		t.Fatal(err)
 	}
 	e := newLaneEngine(c)
+	e.hostMemory = testHostMemory
 	e.gpu = device.NewNvidiaAt(filepath.Join(dir, "nvidia-smi"))
 	t.Cleanup(e.Close)
 	return e, config
