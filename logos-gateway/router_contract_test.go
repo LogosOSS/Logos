@@ -64,6 +64,9 @@ func TestGatewayBrowserOriginsAndHeaders(t *testing.T) {
 		allowed                   string
 	}{
 		{"https://sub.example.test:444", "POST", "Authorization, X-Request-Id", true, 200, "Authorization, X-Request-Id"},
+		{"https://sub.example.test", "POST", "authorization,content-type,user-agent", true, 200, "authorization, content-type, user-agent"},
+		{"https://exact.local", "POST", "User-Agent, X-Unknown", true, 200, "User-Agent"},
+		{"https://elsewhere.test", "POST", "User-Agent", true, 403, ""},
 		{"https://sub.example.test", "POST", "X-Unknown", true, 403, ""},
 		{"https://sub.example.test", "TRACE", "", true, 403, ""},
 		{"https://elsewhere.test", "GET", "", true, 403, ""},
