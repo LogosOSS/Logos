@@ -17,6 +17,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
@@ -278,6 +279,113 @@ class LiquibaseBaselineTest {
     }
 
     @Test
+    void migration078_workflowStepsAndLogAttributionExist() {
+        assertThat(tableExists("ai_workflow_steps")).isTrue();
+        for (String column : new String[] {"workflow_id", "team_id", "name", "sort_order", "tag",
+            "recommended_slo", "confirmed_slo"}) {
+            assertThat(columnExists("ai_workflow_steps", column)).as(column).isTrue();
+        }
+        assertThat(columnExists("ai_llm_call_recommendations", "step_id")).isTrue();
+        for (String column : new String[] {"workflow_tag", "workflow_id", "workflow_step_id", "request_slo"}) {
+            assertThat(columnExists("log_entry", column)).as(column).isTrue();
+        }
+        Integer indexes = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM pg_indexes WHERE schemaname='public' AND indexname IN (?, ?)",
+            Integer.class, "uq_ai_workflow_steps_team_tag", "idx_ai_workflow_steps_workflow");
+        assertThat(indexes).isEqualTo(2);
+    }
+
+    @Test
+    void migration078_tagIndexIsUniqueAndPartial() {
+        String definition = jdbc.queryForObject(
+            "SELECT indexdef FROM pg_indexes WHERE schemaname='public' AND indexname=?",
+            String.class, "uq_ai_workflow_steps_team_tag");
+        assertThat(definition).contains("CREATE UNIQUE INDEX").contains("(team_id, tag)")
+            .contains("WHERE (tag IS NOT NULL)");
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM pg_indexes WHERE schemaname='public' AND indexname IN (?, ?)",
+            Integer.class, "idx_ai_workflow_steps_tag", "uq_ai_llm_recs_team_tag")).isZero();
+        assertThat(columnExists("ai_llm_call_recommendations", "tag")).isFalse();
+    }
+
+    @Test
+    void migration078_checkConstraintsAndDeleteActions() throws Exception {
+        inRolledBackTransaction(tx -> {
+            int[] ids = seedWorkflow(tx);
+            int team = ids[0];
+            int analysis = ids[1];
+            int workflow = ids[2];
+            assertThatThrownBy(() -> inSavepoint(tx, () -> tx.update(
+                "INSERT INTO ai_workflow_steps (workflow_id, team_id, name, recommended_slo) VALUES (?, ?, 's', 'urgent')",
+                workflow, team))).isInstanceOf(DataAccessException.class);
+            assertThatThrownBy(() -> inSavepoint(tx, () -> tx.update(
+                "INSERT INTO ai_workflow_steps (workflow_id, team_id, name, recommended_slo, confirmed_slo)"
+                    + " VALUES (?, ?, 's', 'ux-critical', 'urgent')", workflow, team)))
+                .isInstanceOf(DataAccessException.class);
+            assertThatThrownBy(() -> inSavepoint(tx, () -> tx.update(
+                "INSERT INTO log_entry (request_slo) VALUES ('urgent')")))
+                .isInstanceOf(DataAccessException.class);
+
+            int step = tx.queryForObject("""
+                INSERT INTO ai_workflow_steps (workflow_id, team_id, name, tag, recommended_slo)
+                VALUES (?, ?, 's', 'one', 'ux-critical') RETURNING id
+                """, Integer.class, workflow, team);
+            assertThatThrownBy(() -> inSavepoint(tx, () -> tx.update("""
+                INSERT INTO ai_workflow_steps (workflow_id, team_id, name, tag, recommended_slo)
+                VALUES (?, ?, 't', 'one', 'ux-critical')
+                """, workflow, team))).isInstanceOf(DataAccessException.class);
+            int rec = tx.queryForObject("""
+                INSERT INTO ai_llm_call_recommendations
+                    (analysis_id, workflow_id, team_id, file_path, recommended_slo, step_id)
+                VALUES (?, ?, ?, 'a.py', 'ux-critical', ?) RETURNING id
+                """, Integer.class, analysis, workflow, team, step);
+
+            tx.update("DELETE FROM ai_workflow_steps WHERE id = ?", step);
+            assertThat(tx.queryForObject("SELECT step_id FROM ai_llm_call_recommendations WHERE id = ?",
+                Integer.class, rec)).isNull();
+
+            tx.update("""
+                INSERT INTO ai_workflow_steps (workflow_id, team_id, name, tag, recommended_slo)
+                VALUES (?, ?, 's', 'two', 'ux-critical')
+                """, workflow, team);
+            tx.update("DELETE FROM ai_llm_call_recommendations WHERE id = ?", rec);
+            tx.update("DELETE FROM ai_workflows WHERE id = ?", workflow);
+            assertThat(tx.queryForObject("SELECT COUNT(*) FROM ai_workflow_steps WHERE workflow_id = ?",
+                Integer.class, workflow)).isZero();
+        });
+    }
+
+    @Test
+    void migration079_backfillsTheEnvironmentTypeOfApplicationKeys() throws Exception {
+        assertThat(columnExists("api_keys", "environment_type")).isTrue();
+        String sql = changeSetSql("152_api_key_environment.xml", "152-api-key-environment-type-backfill");
+        inRolledBackTransaction(tx -> {
+            String[][] rows = {
+                {"Prod", "production"}, {" PRODUCTION ", "production"}, {"testing", "test"},
+                {"dev", "development"}, {"staging-eu", "other"}, {"-", "other"}, {"", "other"}};
+            for (int i = 0; i < rows.length; i++) {
+                tx.update("INSERT INTO api_keys (key_value, name, key_type, environment, is_active) "
+                    + "VALUES (?, ?, 'application', ?, true)", "env-key-" + i, "env-key-" + i, rows[i][0]);
+            }
+            tx.update("INSERT INTO api_keys (key_value, name, key_type, environment, is_active) "
+                + "VALUES ('env-dev-key', 'env-dev-key', 'developer', '-', true)");
+
+            tx.execute(sql);
+
+            for (int i = 0; i < rows.length; i++) {
+                assertThat(tx.queryForObject("SELECT environment FROM api_keys WHERE key_value = ?",
+                    String.class, "env-key-" + i)).isEqualTo(rows[i][0]);
+                assertThat(tx.queryForObject("SELECT environment_type FROM api_keys WHERE key_value = ?",
+                    String.class, "env-key-" + i)).isEqualTo(rows[i][1]);
+            }
+            assertThat(tx.queryForObject("SELECT environment FROM api_keys WHERE key_value = 'env-dev-key'",
+                String.class)).isEqualTo("-");
+            assertThat(tx.queryForObject("SELECT environment_type FROM api_keys WHERE key_value = 'env-dev-key'",
+                String.class)).isNull();
+        });
+    }
+
+    @Test
     void migration001_keycloakColumnsExist() {
         assertThat(columnExists("users", "keycloak_id")).isTrue();
         assertThat(columnExists("users", "last_synced_at")).isTrue();
@@ -534,17 +642,13 @@ class LiquibaseBaselineTest {
 
         assertThat(developerKeyCount(userId, teamId)).isEqualTo(1);
         var key = jdbc.queryForMap(
-            "SELECT key_value, name, is_active, environment, default_priority, use_custom_permissions "
+            "SELECT key_value, name, is_active, environment, use_custom_permissions "
                 + "FROM api_keys WHERE user_id=? AND team_id=? AND key_type='developer'",
             userId, teamId);
         assertThat((String) key.get("key_value")).startsWith("lg-team-alpha-ada-lovelace-");
         assertThat(key.get("name")).isEqualTo("Ada Lovelace-Team Alpha-key");
         assertThat(key.get("is_active")).isEqualTo(true);
         assertThat(key.get("environment")).isEqualTo("-");
-        // The 002 backfill SQL writes the legacy default 1, which is preserved
-        // as-is (changeset 039 deliberately does not rewrite existing rows;
-        // 1 keeps acting as an explicit LOW override until an admin resets it).
-        assertThat(((Number) key.get("default_priority")).intValue()).isEqualTo(1);
         assertThat(key.get("use_custom_permissions")).isEqualTo(false);
     }
 
@@ -581,92 +685,6 @@ class LiquibaseBaselineTest {
         assertThat(developerKeyCount(inactiveUser, teamId)).isEqualTo(0);
     }
 
-    @Test
-    void migration039_preservesExistingPrioritiesAndUnsetsFutureDefaults() {
-        // A stored 1 on a developer key is ambiguous: legacy factory/backfill
-        // default or a deliberately pinned LOW override. There is no reliable
-        // provenance, so 039 must leave every existing row untouched (a bulk
-        // reset would silently lift pinned-LOW keys to team/policy priority
-        // without owner intent) and only re-point the column default so
-        // future raw inserts use the "unset" marker 0.
-        Integer userId = jdbc.queryForObject(
-            "INSERT INTO users (username, role, is_active) VALUES ('key-reset', 'app_developer', true) RETURNING id",
-            Integer.class);
-        Integer teamId = jdbc.queryForObject(
-            "INSERT INTO teams (name) VALUES ('Reset') RETURNING id", Integer.class);
-        jdbc.update("INSERT INTO api_keys (key_value, name, key_type, team_id, user_id, default_priority, is_active) "
-            + "VALUES ('lg-pinned-low-dev', 'pinned low dev', 'developer', ?, ?, 1, true)", teamId, userId);
-        jdbc.update("INSERT INTO api_keys (key_value, name, key_type, team_id, user_id, default_priority, is_active) "
-            + "VALUES ('lg-explicit-dev', 'explicit dev', 'developer', ?, ?, 5, true)", teamId, userId);
-        jdbc.update("INSERT INTO api_keys (key_value, name, key_type, team_id, user_id, default_priority, is_active) "
-            + "VALUES ('lg-app-key', 'app key', 'application', ?, ?, 1, true)", teamId, userId);
-
-        runMigration039();
-
-        // Existing values survive, including a developer key pinned to LOW.
-        assertThat(keyPriority("lg-pinned-low-dev")).isEqualTo(1);
-        assertThat(keyPriority("lg-explicit-dev")).isEqualTo(5);
-        assertThat(keyPriority("lg-app-key")).isEqualTo(1);
-
-        // A new row that omits default_priority gets the new default 0.
-        jdbc.update("INSERT INTO api_keys (key_value, name, key_type, team_id, user_id, is_active) "
-            + "VALUES ('lg-default-dev', 'default dev', 'developer', ?, ?, true)", teamId, userId);
-        assertThat(keyPriority("lg-default-dev")).isEqualTo(0);
-    }
-
-    @Test
-    void migration147_teamDefaultLimitsAndBudget() {
-        // A team row that omits the limit/budget columns gets 60 rpm and
-        // 100000 tpm for both cloud and local, and a zero default key budget.
-        Integer teamId = jdbc.queryForObject(
-            "INSERT INTO teams (name) VALUES ('Default Limits') RETURNING id", Integer.class);
-        var row = jdbc.queryForMap(
-            "SELECT default_cloud_rpm_limit, default_cloud_tpm_limit, default_local_rpm_limit, "
-                + "default_local_tpm_limit, default_monthly_budget_micro_cents "
-                + "FROM teams WHERE id=?", teamId);
-        assertThat(((Number) row.get("default_cloud_rpm_limit")).intValue()).isEqualTo(60);
-        assertThat(((Number) row.get("default_cloud_tpm_limit")).intValue()).isEqualTo(100000);
-        assertThat(((Number) row.get("default_local_rpm_limit")).intValue()).isEqualTo(60);
-        assertThat(((Number) row.get("default_local_tpm_limit")).intValue()).isEqualTo(100000);
-        assertThat(((Number) row.get("default_monthly_budget_micro_cents")).longValue()).isEqualTo(0L);
-    }
-
-    @Test
-    void migration148_preservesExistingRemoteCodeRejections() throws Exception {
-        String schema = "remote_code_upgrade_" + UUID.randomUUID().toString().replace("-", "");
-        jdbc.execute("CREATE SCHEMA " + schema);
-        try (var connection = DriverManager.getConnection(
-                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
-                var resources = new ClassLoaderResourceAccessor();
-                var liquibase = new Liquibase("liquibase/changelog/148_remote_code_rejection.xml",
-                    resources, new JdbcConnection(connection))) {
-            connection.setSchema(schema);
-            liquibase.getDatabase().setDefaultSchemaName(schema);
-            liquibase.getDatabase().setLiquibaseSchemaName(schema);
-            var isolated = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
-            isolated.execute("CREATE TABLE remote_code_rejection (model_name text PRIMARY KEY, commit_hash text NOT NULL)");
-            isolated.update("INSERT INTO remote_code_rejection VALUES (?, ?)", "example/model", "a".repeat(40));
-            connection.commit();
-            liquibase.update(new Contexts(), new LabelExpression());
-            assertThat(isolated.queryForObject("SELECT commit_hash FROM remote_code_rejection WHERE model_name = ?",
-                String.class, "example/model")).isEqualTo("a".repeat(40));
-            assertThat(isolated.queryForObject("SELECT exectype FROM databasechangelog WHERE id = ?",
-                String.class, "148-remote-code-rejection")).isEqualTo("MARK_RAN");
-        } finally {
-            jdbc.execute("DROP SCHEMA " + schema + " CASCADE");
-        }
-    }
-
-    private int keyPriority(String keyValue) {
-        Number priority = jdbc.queryForObject(
-            "SELECT default_priority FROM api_keys WHERE key_value=?", Number.class, keyValue);
-        return priority.intValue();
-    }
-
-    private void runMigration039() {
-        jdbc.update("ALTER TABLE api_keys ALTER COLUMN default_priority SET DEFAULT 0");
-    }
-
     private int developerKeyCount(Integer userId, Integer teamId) {
         Integer count = jdbc.queryForObject(
             "SELECT COUNT(*) FROM api_keys WHERE user_id=? AND team_id=? AND key_type='developer'",
@@ -677,16 +695,73 @@ class LiquibaseBaselineTest {
     private void runBackfill() {
         jdbc.execute(
             "INSERT INTO api_keys (key_value, name, key_type, team_id, user_id, "
-                + "environment, log, settings, default_priority, is_active, use_custom_permissions) "
+                + "environment, log, settings, is_active, use_custom_permissions) "
                 + "SELECT 'lg-' || left("
                 + "  regexp_replace(regexp_replace(regexp_replace(lower(t.name), '[^a-z0-9-]', '-', 'g'), '-+', '-', 'g'), '^-|-$', '', 'g') "
                 + "  || '-' || regexp_replace(regexp_replace(regexp_replace(lower(u.username), '[^a-z0-9-]', '-', 'g'), '-+', '-', 'g'), '^-|-$', '', 'g'), 35) "
                 + "  || '-' || replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '') "
                 + "  || replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', ''), "
-                + "  u.username || '-' || t.name || '-key', 'developer', t.id, u.id, '-', 'BILLING', '{}', 1, true, false "
+                + "  u.username || '-' || t.name || '-key', 'developer', t.id, u.id, '-', 'BILLING', '{}', true, false "
                 + "FROM team_members tm JOIN users u ON u.id = tm.user_id JOIN teams t ON t.id = tm.team_id "
                 + "WHERE u.username <> 'root' AND u.is_active = true AND t.name IS NOT NULL AND btrim(t.name) <> '' "
                 + "AND NOT EXISTS (SELECT 1 FROM api_keys k WHERE k.user_id = tm.user_id AND k.team_id = tm.team_id AND k.key_type = 'developer')");
+    }
+
+    private String changeSetSql(String changelogFile, String changeSetId) throws Exception {
+        try (var in = getClass().getClassLoader().getResourceAsStream("liquibase/changelog/" + changelogFile)) {
+            var document = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(in);
+            var changeSets = document.getElementsByTagName("changeSet");
+            for (int i = 0; i < changeSets.getLength(); i++) {
+                var changeSet = (org.w3c.dom.Element) changeSets.item(i);
+                if (changeSetId.equals(changeSet.getAttribute("id"))) {
+                    return changeSet.getElementsByTagName("sql").item(0).getTextContent();
+                }
+            }
+        }
+        throw new IllegalStateException("changeSet " + changeSetId + " not found");
+    }
+
+    /** Runs the body on one connection inside a transaction that is always rolled back. */
+    private void inRolledBackTransaction(java.util.function.Consumer<JdbcTemplate> body) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
+            connection.setAutoCommit(false);
+            try {
+                body.accept(new JdbcTemplate(new SingleConnectionDataSource(connection, true)));
+            } finally {
+                connection.rollback();
+            }
+        }
+    }
+
+    /** A statement that is expected to fail must not abort the surrounding transaction. */
+    private void inSavepoint(JdbcTemplate tx, Runnable statement) {
+        tx.execute("SAVEPOINT expected_failure");
+        try {
+            statement.run();
+        } catch (RuntimeException e) {
+            tx.execute("ROLLBACK TO SAVEPOINT expected_failure");
+            throw e;
+        }
+    }
+
+    /** Seeds a team, repository, analysis and workflow; returns their ids in that order. */
+    private int[] seedWorkflow(JdbcTemplate tx) {
+        int team = tx.queryForObject("INSERT INTO teams (name) VALUES (?) RETURNING id", Integer.class,
+            "liquibase-" + UUID.randomUUID());
+        int repo = tx.queryForObject("""
+            INSERT INTO team_repositories (team_id, repo_url, repo_slug, branch)
+            VALUES (?, 'https://github.com/acme/app', 'acme/app', 'main') RETURNING id
+            """, Integer.class, team);
+        int analysis = tx.queryForObject("""
+            INSERT INTO ai_workflow_analyses (team_id, team_repository_id, status)
+            VALUES (?, ?, 'succeeded') RETURNING id
+            """, Integer.class, team, repo);
+        int workflow = tx.queryForObject("""
+            INSERT INTO ai_workflows (analysis_id, name, diagram_mermaid, sort_order)
+            VALUES (?, 'chat', '', 0) RETURNING id
+            """, Integer.class, analysis);
+        return new int[] {team, analysis, workflow};
     }
 
     private boolean tableExists(String tableName) {

@@ -32,6 +32,12 @@ The local and cloud model relays run the same Go binary on separate workspace ne
 
 Set up the two hosts and migrate existing data with the [dedicated agent worker guide](../docs/admin/agent-worker.md).
 
+Agent model traffic goes to the orchestrator like any other caller's, with a
+Logos key. It is authenticated, policy-checked, logged, and billed. The
+orchestrator queue does not read the key's LOW priority setting: agent requests
+are ordered by tier and caller rank like any other request, so agent work is not
+held below users by that setting.
+
 ## Capacity, concretely
 
 The runner checks `/logosdb/scheduler_state` every **2 seconds**. Capacity

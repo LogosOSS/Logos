@@ -21,16 +21,11 @@ import {
 import { SearchInputComponent } from '../../../shared/components/search-input/search-input';
 import { ErrorMessageComponent } from '../../../shared/components/error-message/error-message';
 import {
-  KeySlo,
-  SLO_OPTIONS,
-  SLO_PRIORITY,
-  INHERITED_SLO_HINT,
-  effectiveSlo,
-  isUnsetPriority,
-  sloHint,
-  sloLabel,
-  sloOfPriority,
-} from '../tabs/key-slo';
+  KEY_ENVIRONMENT_NAME_MAX_LENGTH,
+  KEY_ENVIRONMENT_OPTIONS,
+  keyEnvironmentOf,
+} from '../tabs/key-environment';
+import { SelectComponent } from '../../../shared/components/select/select';
 import { CopyButton } from '../../../shared/components/copy-button/copy-button';
 import { budgetAmount, formatBudget, parseBudgetAmount } from '../tabs/budget';
 
@@ -42,7 +37,7 @@ function intOrMinus1(s: string): number {
 @Component({
   selector: 'app-api-key-modal',
   standalone: true,
-  imports: [CopyButton, FormsModule, ModalFormComponent, SearchInputComponent, ErrorMessageComponent],
+  imports: [CopyButton, FormsModule, SelectComponent, ModalFormComponent, SearchInputComponent, ErrorMessageComponent],
   templateUrl: './api-key-modal.html',
   changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './api-key-modal.scss',
@@ -66,18 +61,7 @@ export class ApiKeyModalComponent implements OnChanges {
   fLocalRpm = signal('');
   fLocalTpm = signal('');
   fEnv = signal('');
-  /**
-   * Selected SLO, or `''` when the key still inherits team/policy priority.
-   * Keeping inherited as a distinct empty value means picking any of the three
-   * real tiers — including the one that matches the effective inherited tier —
-   * is a real change that can pin the key.
-   */
-  fSlo = signal<KeySlo | ''>('');
-  /** The selection when the dialog opened. Unset stays `''` so a budget-only
-   *  save does not convert an inherited priority into an explicit one. */
-  private initialSlo: KeySlo | '' = '';
-  /** Effective inherited tier for the placeholder label (team → default). */
-  inheritedEffectiveSlo = signal<KeySlo>(sloOfPriority(0));
+  fEnvType = signal<string>('other');
   fLog = signal<'BILLING' | 'FULL'>('BILLING');
   fCustom = signal(false);
 
@@ -166,15 +150,8 @@ export class ApiKeyModalComponent implements OnChanges {
     this.fCloudTpm.set(s.cloud_tpm_limit && s.cloud_tpm_limit > 0 ? String(s.cloud_tpm_limit) : '');
     this.fLocalRpm.set(s.local_rpm_limit && s.local_rpm_limit > 0 ? String(s.local_rpm_limit) : '');
     this.fLocalTpm.set(s.local_tpm_limit && s.local_tpm_limit > 0 ? String(s.local_tpm_limit) : '');
-    this.fEnv.set(key.environment ?? '');
-    this.inheritedEffectiveSlo.set(effectiveSlo(0, this.team?.priority));
-    if (isUnsetPriority(key.default_priority)) {
-      this.initialSlo = '';
-      this.fSlo.set('');
-    } else {
-      this.initialSlo = sloOfPriority(key.default_priority);
-      this.fSlo.set(this.initialSlo);
-    }
+    this.fEnv.set(key.key_type === 'developer' ? '' : (key.environment ?? ''));
+    this.fEnvType.set(key.key_type === 'developer' ? 'other' : keyEnvironmentOf(key));
     this.fLog.set(key.log ?? 'BILLING');
     this.fCustom.set(!!key.use_custom_permissions);
     this.saveError.set('');
@@ -389,29 +366,8 @@ export class ApiKeyModalComponent implements OnChanges {
     return formatBudget(mc ?? 0);
   }
 
-  readonly sloOptions = SLO_OPTIONS;
-  readonly sloLabel = sloLabel;
-  readonly inheritedSloHint = INHERITED_SLO_HINT;
-
-  sloFieldHint(): string {
-    const slo = this.fSlo();
-    return slo === '' ? INHERITED_SLO_HINT : sloHint(slo);
-  }
-
-  /**
-   * Developer keys historically used priority `0` for team/policy inheritance
-   * (and changelog `039` left many of them at legacy `1`). The SLO select only
-   * offers the three tiers, so owners need a separate action to write `0` again
-   * after pinning — application keys keep an explicit SLO once chosen.
-   */
-  canResetDeveloperSlo(): boolean {
-    return this.key?.key_type === 'developer' && this.fSlo() !== '';
-  }
-
-  resetDeveloperSloToInherited(): void {
-    if (!this.canResetDeveloperSlo() || this.saveLoading()) return;
-    this.fSlo.set('');
-  }
+  readonly environmentOptions = KEY_ENVIRONMENT_OPTIONS;
+  readonly environmentNameMaxLength = KEY_ENVIRONMENT_NAME_MAX_LENGTH;
 
   get dialogHeader(): string {
     return this.key?.key_type === 'developer' ? 'Developer Key Settings' : 'Service Key Settings';
@@ -422,8 +378,13 @@ export class ApiKeyModalComponent implements OnChanges {
     this.closed.emit();
   }
 
-  readonly saveDisabled = computed(() => this.saveLoading()
-    || (this.fCustom() && (this.permsLoading() || this.permsFailed())));
+  saveDisabled(): boolean {
+    return (
+      this.saveLoading() ||
+      (this.key?.key_type !== 'developer' && !this.fEnv().trim()) ||
+      (this.fCustom() && (this.permsLoading() || this.permsFailed()))
+    );
+  }
 
   async save(): Promise<void> {
     const key = this.key;
@@ -439,6 +400,7 @@ export class ApiKeyModalComponent implements OnChanges {
 
     const payload: ApiKeyUpdatePayload = {
       environment: key.key_type === 'developer' ? '' : this.fEnv().trim(),
+      environment_type: key.key_type === 'developer' ? undefined : this.fEnvType(),
       log: this.fLog(),
       use_custom_permissions: this.fCustom(),
       budget_limit_micro_cents: budget,
@@ -447,17 +409,6 @@ export class ApiKeyModalComponent implements OnChanges {
       local_rpm_limit: intOrMinus1(this.fLocalRpm()),
       local_tpm_limit: intOrMinus1(this.fLocalTpm()),
     };
-
-    const selectedSlo = this.fSlo();
-    if (selectedSlo !== this.initialSlo) {
-      if (selectedSlo === '') {
-        // Developer-key reset-to-inherited (see canResetDeveloperSlo). Application
-        // keys cannot reach '' from an explicit tier through the UI.
-        payload.default_priority = 0;
-      } else {
-        payload.default_priority = SLO_PRIORITY[selectedSlo];
-      }
-    }
 
     try {
       if (this.fCustom()) {

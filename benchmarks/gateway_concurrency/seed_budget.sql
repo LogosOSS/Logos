@@ -51,11 +51,11 @@ DELETE FROM token_prices WHERE model_id = 501 AND provider_id = 501;
 -- ---------------------------------------------------------------------------
 INSERT INTO api_keys (
     id, key_value, name, key_type, team_id, user_id, environment, log,
-    settings, default_priority, is_active, use_custom_permissions
+    settings, is_active, use_custom_permissions
 )
 VALUES (
     502, 'lg-bench-gw-budget-0000', 'bench-gw-budget-key', 'application', 501, NULL, 'test', 'BILLING',
-    '{"budget_limit_micro_cents": 1000000000000000}'::jsonb, 1, true, false
+    '{"budget_limit_micro_cents": 1000000000000000}'::jsonb, true, false
 );
 
 -- ---------------------------------------------------------------------------

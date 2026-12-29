@@ -120,10 +120,11 @@ public class TeamController {
     }
 
     /**
-     * Overall queue priority of a team's traffic. The ordering of the team's
-     * members (application > app admin > developer) is fixed by the
-     * orchestrator; this shifts the whole team within the queue. A platform
-     * decision, therefore logos_admin only. Null unsets the priority.
+     * Queue priority of a team's traffic. Inside one SLO tier the orchestrator
+     * orders callers by rank (production, test, logos admin, app admin, app
+     * developer, service or unknown, local batch); this orders teams inside one
+     * rank, higher first. A platform decision, therefore logos_admin only.
+     * Null unsets the priority; an unset team ranks as Normal.
      */
     @PatchMapping("/{teamId}/priority")
     @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")

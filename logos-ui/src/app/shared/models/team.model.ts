@@ -5,6 +5,28 @@ export const TEAM_PRIVACY = {
 } as const;
 
 export type TeamPrivacy = keyof typeof TEAM_PRIVACY;
+
+/** The short name of a privacy scope, for a card or a badge. */
+export const TEAM_PRIVACY_SHORT: Record<TeamPrivacy, string> = {
+  LOCAL: 'Local',
+  EU: 'EU',
+  WORLDWIDE: 'Worldwide',
+};
+
+/** One line for a card: what a team may reach under a privacy scope. */
+export const TEAM_PRIVACY_BRIEF: Record<TeamPrivacy, string> = {
+  LOCAL: 'Own GPU workers only',
+  EU: 'Own workers, EU cloud',
+  WORLDWIDE: 'Any cloud, third-party hardware',
+};
+
+/** The same in a full sentence, for a hint. Each scope includes the ones before it. */
+export const TEAM_PRIVACY_DETAIL: Record<TeamPrivacy, string> = {
+  LOCAL: 'Requests run on our own GPU workers only.',
+  EU: 'Requests run on our own GPU workers and on cloud providers in the EU.',
+  WORLDWIDE: 'Requests run on our own GPU workers, on cloud providers worldwide and on third-party hardware.',
+};
+
 export const TEAM_PRIVACY_OPTIONS = Object.entries(TEAM_PRIVACY);
 
 export interface Team {
@@ -17,7 +39,7 @@ export interface Team {
   default_cloud_tpm_limit: number | null;
   default_local_rpm_limit: number | null;
   default_local_tpm_limit: number | null;
-  /** Queue priority of the team's traffic (1..10, same scale as API-key priorities); null = not set. */
+  /** Queue priority of the team's traffic (1..10); null = not set. */
   priority: number | null;
   is_caller_owner: boolean;
   privacy_scope: TeamPrivacy;
@@ -77,7 +99,7 @@ export interface TeamApiKey {
   key_value?: string;
   key_type?: string;
   environment?: string;
-  default_priority?: number;
+  environment_type?: string | null;
   log?: 'BILLING' | 'FULL';
   use_custom_permissions?: boolean;
   used_micro_cents?: number;
@@ -97,7 +119,7 @@ export interface TeamApiKey {
 
 export interface ApiKeyUpdatePayload {
   environment?: string;
-  default_priority?: number;
+  environment_type?: string;
   log?: 'BILLING' | 'FULL';
   use_custom_permissions?: boolean;
   budget_limit_micro_cents?: number | null;
@@ -108,10 +130,10 @@ export interface ApiKeyUpdatePayload {
 }
 
 export interface CreateApiKeyPayload {
-  name: string;
+  name?: string;
   key_type: 'application';
   environment: string;
-  default_priority: number;
+  environment_type: string;
   log: 'BILLING';
   settings: {
     budget_limit_micro_cents: number | null;
@@ -207,6 +229,18 @@ export interface WorkflowAnalysisSummary {
   finished_at?: string | null;
 }
 
+/** One LLM-calling step of a workflow, addressed by its tag. */
+export interface AiWorkflowStep {
+  id: number;
+  name: string;
+  sort_order: number;
+  tag: string | null;
+  /** Mermaid node id of the step in the diagram of its workflow; absent on steps of older analyses. */
+  node_id?: string | null;
+  recommended_slo?: RecommendedSlo | null;
+  confirmed_slo?: RecommendedSlo | null;
+}
+
 export interface AiWorkflow {
   id: number;
   analysis_id: number;
@@ -218,11 +252,12 @@ export interface AiWorkflow {
   diagram_set_by_owner?: boolean;
   /** Agent Mermaid that differs from the owner's; Accept / Keep mine. */
   proposed_diagram_mermaid?: string | null;
+  steps?: AiWorkflowStep[];
 }
 
 export type RecommendedSlo = 'ux-critical' | 'ux-high-prio' | 'ux-background';
 
-export type RecommendationReviewStatus = 'pending' | 'accepted' | 'overridden' | 'rejected';
+export type RecommendationReviewStatus = 'pending' | 'accepted' | 'overridden';
 
 /** Ordered optimization goals for a call site (most important first). */
 export type ObjectiveKey = 'latency' | 'quality' | 'price';
@@ -231,6 +266,7 @@ export interface AiLlmCallRecommendation {
   id: number;
   analysis_id: number;
   workflow_id?: number | null;
+  step_id?: number | null;
   team_id: number;
   file_path: string;
   start_line?: number | null;
@@ -288,7 +324,7 @@ export interface TeamWorkflowsResponse {
 }
 
 export interface ReviewRecommendationPayload {
-  action: 'accept' | 'override' | 'reject';
+  action: 'accept' | 'override';
   confirmed_slo?: RecommendedSlo;
   confirmed_objective_priority?: ObjectiveKey[];
   api_key_id?: number;

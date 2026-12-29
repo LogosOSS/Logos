@@ -152,6 +152,7 @@ public class MeKeysService {
         m.put("key_value", p.getKeyValue());
         m.put("key_type", p.getKeyType());
         m.put("environment", p.getEnvironment());
+        m.put("environment_type", p.getEnvironmentType());
         m.put("log", p.getLog());
         m.put("use_custom_permissions", p.getUseCustomPermissions());
         m.put("used_micro_cents", p.getUsedMicroCents());

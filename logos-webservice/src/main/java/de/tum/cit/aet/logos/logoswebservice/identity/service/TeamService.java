@@ -274,7 +274,7 @@ public class TeamService {
     /**
      * Sets (or, with null, unsets) the queue priority of a team's traffic.
      * The priority is a platform-level decision, so the endpoint is gated to
-     * logos_admin only. Null restores the policy-level priority behaviour.
+     * logos_admin only. Null unsets it; the queue then ranks the team as Normal.
      */
     @Transactional
     public Optional<TeamResponseDTO> updateTeamPriority(Integer teamId, Integer priority) {

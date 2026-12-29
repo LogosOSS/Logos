@@ -60,7 +60,7 @@ export default function Homepage(): React.JSX.Element {
             <h1 className={styles.heroHeadline}>LLM Orchestration and Management</h1>
             <div className={styles.heroSubtitle}>
               One OpenAI-compatible gateway for self-hosted GPU workers and
-              cloud providers, with request logs, billing, policies and team
+              cloud providers, with request logs, billing and team
               budgets.
             </div>
             <div className={styles.heroProof}>

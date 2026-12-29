@@ -18,7 +18,7 @@ export interface AppSelectOption {
   changeDetection: ChangeDetectionStrategy.Eager,
 })
 export class SelectComponent {
-  @Input() options: AppSelectOption[] = [];
+  @Input() options: readonly AppSelectOption[] = [];
   @Input() value: string | null = null;
   @Input() disabled = false;
   @Input() compact = false;

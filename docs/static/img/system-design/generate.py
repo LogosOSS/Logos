@@ -310,7 +310,6 @@ def data_model():
     s.klass(cx[0], 0, W, "User", ["username", "role", "OIDC subject"])
     s.klass(cx[1], 0, W, "Team", ["name", "budget", "default limits"])
     s.klass(cx[2], 0, W, "ApiKey", ["key value (secret)", "key type", "rate and budget limits", "priority"])
-    s.klass(cx[3], 0, W, "Policy", ["privacy, priority", "topic", "team or API key scope"], fill_head=MUTED)
     s.klass(cx[0], 300, W, "Model", ["name, aliases", "capabilities", "routing weights", "token prices"])
     s.klass(
         cx[1],

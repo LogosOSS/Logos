@@ -158,6 +158,73 @@ class ExportImportControllerTest {
     }
 
     @Test
+    void importExport_roundtripKeepsWorkflowStepsAndRecommendationStepLinks() throws Exception {
+        mvc.perform(post("/admin/teams/2001/repositories")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("""
+                    {"repo_url": "https://github.com/acme/steps.git", "branch": "main", "paths": ["src"]}
+                    """))
+           .andExpect(status().isOk());
+        Integer repoId = jdbc.queryForObject(
+            "SELECT id FROM team_repositories WHERE team_id = 2001 AND repo_slug = 'acme/steps'", Integer.class);
+        Integer analysisId = jdbc.queryForObject("""
+            INSERT INTO ai_workflow_analyses (team_id, team_repository_id, status)
+            VALUES (2001, ?, 'succeeded') RETURNING id
+            """, Integer.class, repoId);
+        Integer workflowId = jdbc.queryForObject("""
+            INSERT INTO ai_workflows (analysis_id, name, diagram_mermaid, sort_order)
+            VALUES (?, 'chat', '', 0) RETURNING id
+            """, Integer.class, analysisId);
+        Integer stepId = jdbc.queryForObject("""
+            INSERT INTO ai_workflow_steps
+                (workflow_id, team_id, name, sort_order, tag, recommended_slo, confirmed_slo)
+            VALUES (?, 2001, 'Summarise', 3, 'summarise', 'ux-background', 'ux-critical') RETURNING id
+            """, Integer.class, workflowId);
+        Integer recId = jdbc.queryForObject("""
+            INSERT INTO ai_llm_call_recommendations
+                (analysis_id, workflow_id, team_id, file_path, recommended_slo, step_id)
+            VALUES (?, ?, 2001, 'src/app.py', 'ux-background', ?) RETURNING id
+            """, Integer.class, analysisId, workflowId, stepId);
+
+        MvcResult exportResult = mvc.perform(post("/logosdb/export")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.result.ai_workflow_steps[0].tag").value("summarise"))
+           .andReturn();
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, Object> exportData =
+            objectMapper.readValue(exportResult.getResponse().getContentAsString(), java.util.Map.class);
+        String importBody = objectMapper.writeValueAsString(
+            java.util.Map.of("json_data", exportData.get("result")));
+
+        mvc.perform(post("/logosdb/import")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content(importBody))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.result").value("Import successful"));
+
+        java.util.Map<String, Object> step = jdbc.queryForMap(
+            "SELECT * FROM ai_workflow_steps WHERE id = ?", stepId);
+        org.assertj.core.api.Assertions.assertThat(step)
+            .containsEntry("workflow_id", workflowId)
+            .containsEntry("team_id", 2001)
+            .containsEntry("name", "Summarise")
+            .containsEntry("sort_order", 3)
+            .containsEntry("tag", "summarise")
+            .containsEntry("recommended_slo", "ux-background")
+            .containsEntry("confirmed_slo", "ux-critical");
+        org.assertj.core.api.Assertions.assertThat(jdbc.queryForObject(
+            "SELECT step_id FROM ai_llm_call_recommendations WHERE id = ?", Integer.class, recId))
+            .isEqualTo(stepId);
+        org.assertj.core.api.Assertions.assertThat(jdbc.queryForObject(
+            "SELECT count(*) FROM ai_workflow_steps WHERE team_id = 2001", Integer.class)).isEqualTo(1);
+    }
+
+    @Test
     void import_clearsCollidingAnalysisSessionIdsAcrossRepositories() throws Exception {
         mvc.perform(post("/admin/teams/2001/repositories")
                 .with(TestJwt.logosAdmin())

@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,26 +14,18 @@ type namedPolicy struct {
 	cost    int
 }
 
-func (g *Gateway) requestedPolicy(ctx context.Context, k gatewayKey, h http.Header) (namedPolicy, *admissionFailure) {
-	p := namedPolicy{privacy: "CLOUD_NOT_IN_EU_BY_US_PROVIDER", cost: -1024}
-	values := h.Values("Policy")
-	if len(values) == 0 {
-		return p, nil
+// defaultNamedPolicy leaves the privacy ceiling fully open: the privacy scope of the team is enforced by the
+// provider grants (team_privacy_providers), and a request cannot change the threshold.
+var defaultNamedPolicy = namedPolicy{privacy: "THIRD_PARTY_HARDWARE", cost: -1024}
+
+// Teamless keys have no team privacy scope to authorize the broadest provider
+// level. Keep their historical ceiling; team keys can reach third-party
+// hardware when their team is WORLDWIDE and the provider grant allows it.
+func namedPolicyForKey(k gatewayKey) namedPolicy {
+	if k.team == 0 {
+		return namedPolicy{privacy: "CLOUD_NOT_IN_EU_BY_US_PROVIDER", cost: -1024}
 	}
-	id, err := strconv.ParseInt(strings.TrimSpace(values[0]), 10, 64)
-	if len(values) != 1 || err != nil {
-		return p, &admissionFailure{400, "policy header must be an integer", nil}
-	}
-	err = g.db.QueryRowContext(ctx, `SELECT coalesce(p.threshold_privacy::text,'LOCAL'),coalesce(p.threshold_cost,0)
-		FROM policies p JOIN api_keys ak ON ak.id=$1 LEFT JOIN users u ON u.id=ak.user_id
-		WHERE p.id=$2 AND ak.is_active AND (p.api_key_id=ak.id OR p.team_id=ak.team_id OR u.role='logos_admin')`, k.id, id).Scan(&p.privacy, &p.cost)
-	if errors.Is(err, sql.ErrNoRows) {
-		return p, &admissionFailure{404, "Policy not found for this process", nil}
-	}
-	if err != nil {
-		return p, &admissionFailure{503, "Policy lookup unavailable", err}
-	}
-	return p, nil
+	return defaultNamedPolicy
 }
 
 func privacyRank(value string, unknown int) int {
@@ -109,10 +99,7 @@ func (g *Gateway) namedDeployment(ctx context.Context, k gatewayKey, h http.Head
 	if err != nil {
 		return deployment{}, &admissionFailure{503, "Gateway database unavailable", err}
 	}
-	policy, failed := g.requestedPolicy(ctx, k, h)
-	if failed != nil {
-		return deployment{}, failed
-	}
+	policy := namedPolicyForKey(k)
 	hints := h.Values("X-Logos-Provider")
 	if len(hints) > 1 {
 		return deployment{}, &admissionFailure{400, "Specify one provider", nil}

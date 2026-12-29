@@ -394,11 +394,23 @@ export class TeamManagementService {
     return firstValueFrom(this.http.put<void>(`/api/admin/api-keys/${keyId}/custom-permissions`, permissions));
   }
 
-  async createApiKey(teamId: number, payload: CreateApiKeyPayload): Promise<{ id: number; key_value: string }> {
+  async createApiKey(
+    teamId: number,
+    payload: CreateApiKeyPayload,
+  ): Promise<{ id: number; key_value: string; name: string; environment: string }> {
     const res = await firstValueFrom(
-      this.http.post<{ id: number; api_key: string }>(`/api/admin/teams/${teamId}/api-keys`, payload),
+      this.http.post<{ id: number; api_key: string; name?: string; environment?: string }>(
+        `/api/admin/teams/${teamId}/api-keys`,
+        payload,
+      ),
     );
-    return { id: res.id, key_value: res.api_key };
+    // The server names the key and its environment when the request left them empty.
+    return {
+      id: res.id,
+      key_value: res.api_key,
+      name: res.name ?? payload.name ?? '',
+      environment: res.environment ?? payload.environment,
+    };
   }
 
   /** Rotating another member's personal key returns no value: only its holder sees it. */

@@ -174,7 +174,7 @@ func (a *API) dispatch(ctx context.Context, job work) (result any, failure strin
 		}
 		return nil, "Invalid stored job body"
 	}
-	for _, field := range []string{"policy", "logos-context", "logos-logging", "logos_logging", "x-logos-provider", "x-logos-gateway-local-deployment", "anthropic-version", "anthropic-beta"} {
+	for _, field := range []string{"x-logos-workflow-tag", "logos-workflow-tag", "logos-context", "logos-logging", "logos_logging", "x-logos-provider", "x-logos-gateway-local-deployment", "anthropic-version", "anthropic-beta"} {
 		if value := doc.Headers[field]; value != "" {
 			req.Header.Set(field, value)
 		}

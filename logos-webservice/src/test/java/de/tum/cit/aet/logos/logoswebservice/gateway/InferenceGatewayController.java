@@ -140,7 +140,7 @@ public class InferenceGatewayController {
         if (modelName != null
                 && GatewayRouteResolver.isDirectCloudEligible(path, request.getMethod())
                 && !GatewayRouteResolver.isMessagesPath(path)
-                && !requiresOrchestratorPolicy(request, modelName)) {
+                && !requiresOrchestrator(request, modelName)) {
             GatewayAuthContext ctx = new GatewayAuthContext(
                 key, authService.deploymentsForModel(key, modelName));
             List<GatewayDeployment> privacyFiltered = filterByPrivacy(
@@ -248,15 +248,14 @@ public class InferenceGatewayController {
     }
 
     /**
-     * Policy-bearing requests stay on the orchestrator so threshold_privacy and
-     * stored policies apply. Direct cloud uses the default cloud threshold only.
+     * Requests carrying a per-request privacy threshold (logos-v model string) stay
+     * on the orchestrator. Direct cloud uses the default cloud threshold only.
      * Requests naming a reuse context (logos-context) stay there too: the
      * orchestrator holds the answer cache, and a direct cloud call would
      * bypass it.
      */
-    static boolean requiresOrchestratorPolicy(HttpServletRequest request, String modelName) {
-        if (headerPresent(request, "policy")
-                || headerPresent(request, "logos-context")
+    static boolean requiresOrchestrator(HttpServletRequest request, String modelName) {
+        if (headerPresent(request, "logos-context")
                 || headerPresent(request, "logos_context")) {
             return true;
         }

@@ -19,7 +19,6 @@ public record GatewayKey(
         String environment,
         boolean useCustomPermissions,
         String settingsJson,
-        int defaultPriority,
         String logLevel,
         TeamCloudLimits teamCloudLimits) {
 
@@ -27,9 +26,9 @@ public record GatewayKey(
     public GatewayKey(int id, String keyValue, String name, ApiKeyType keyType,
                       Integer teamId, Integer userId, String environment,
                       boolean useCustomPermissions, String settingsJson,
-                      int defaultPriority, String logLevel) {
+                      String logLevel) {
         this(id, keyValue, name, keyType, teamId, userId, environment,
-            useCustomPermissions, settingsJson, defaultPriority, logLevel, null);
+            useCustomPermissions, settingsJson, logLevel, null);
     }
 
     /** Defaults read with the key; null values mean that no positive team limit is set. */

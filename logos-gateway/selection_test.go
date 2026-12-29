@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -206,18 +205,6 @@ func TestNamedCloudInferenceWithoutOrchestrator(t *testing.T) {
 	g.client.Transport = provider.Client().Transport
 	server := httptest.NewServer(g)
 	t.Cleanup(server.Close)
-	var private, public int
-	createPolicy := func(privacy string) int {
-		var id int
-		err := db.QueryRow(`INSERT INTO policies(name,api_key_id,threshold_privacy,threshold_cost) VALUES($1,$3,$2::threshold_enum,-1024) RETURNING id`, "selection-"+suffix, privacy, testKey).Scan(&id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _, _ = db.Exec("DELETE FROM policies WHERE id=$1", id) })
-		return id
-	}
-	private = createPolicy("LOCAL")
-	public = createPolicy("CLOUD_NOT_IN_EU_BY_US_PROVIDER")
 	for i := 0; i < 3; i++ {
 		_, err := db.Exec(`INSERT INTO answer_cache(context_id,question_raw,question_normalized,embedding,intent,answer_template,source) VALUES($1,$2,$2,array_prepend(1::real,array_fill(0::real,ARRAY[383])),'customer-help','stored answer','seed')`, scoped, fmt.Sprintf("test question %d", i))
 		if err != nil {
@@ -225,17 +212,23 @@ func TestNamedCloudInferenceWithoutOrchestrator(t *testing.T) {
 		}
 	}
 	tests := []struct {
-		question, scope, policy string
-		code, calls             int
-		hit                     bool
+		question, scope, teamScope string
+		code, calls                int
+		hit                        bool
 	}{
-		{"absent question", scope, strconv.Itoa(public), 200, 1, false},
-		{"test question 0", scope, strconv.Itoa(public), 200, 1, true},
-		{"test question 0", scope + "-other", strconv.Itoa(public), 200, 2, false},
-		{"test question 0", "", strconv.Itoa(private), 404, 2, false},
-		{"invalid policy", "", "not-an-id", 400, 2, false},
+		{"absent question", scope, "", 200, 1, false},
+		{"test question 0", scope, "", 200, 1, true},
+		{"test question 0", scope + "-other", "", 200, 2, false},
+		// A team limited to local providers cannot reach the cloud provider.
+		{"test question 0", "", "LOCAL", 404, 2, false},
 	}
+	t.Cleanup(func() { _, _ = db.Exec("UPDATE teams SET privacy_scope='WORLDWIDE' WHERE id=501") })
 	for _, tc := range tests {
+		if tc.teamScope != "" {
+			if _, err := db.Exec("UPDATE teams SET privacy_scope=$1 WHERE id=501", tc.teamScope); err != nil {
+				t.Fatal(err)
+			}
+		}
 		doc, _ := json.Marshal(map[string]any{"model": "bench-cloud-model", "messages": []map[string]string{{"role": "user", "content": tc.question}}})
 		r, err := http.NewRequest("POST", server.URL+"/openai/chat/completions", strings.NewReader(string(doc)))
 		if err != nil {
@@ -243,7 +236,6 @@ func TestNamedCloudInferenceWithoutOrchestrator(t *testing.T) {
 		}
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("X-Api-Key", keyValue)
-		r.Header.Set("Policy", tc.policy)
 		if tc.scope != "" {
 			r.Header.Set("Logos-Context", tc.scope)
 		}

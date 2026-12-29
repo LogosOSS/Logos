@@ -11,25 +11,11 @@
     }
   </div>
 
-  @if (canEdit) {
-    <p class="section-hint">
-      <i class="pi pi-bars" aria-hidden="true"></i>
-      Drag a key by its handle to reorder it — dropping it on a row of another
-      SLO moves it to that SLO.
-    </p>
-  }
-
-  @if (sloError()) {
-    <app-error-message variant="banner" [message]="sloError()" />
-  }
-
   <app-data-table
     [columns]="[
       '',
-      '',
       'Key Name',
       'Environment',
-      'SLO',
       'Budget',
       'Cloud RPM',
       'Cloud TPM',
@@ -41,41 +27,16 @@
     [empty]="appKeys().length === 0"
     emptyMessage="No application keys found."
   >
-    <!-- Rows are ordered by SLO first, then by the manual drag order within a
-         tier; dragging a row past a tier boundary changes its SLO. -->
-    <div cdkDropList [cdkDropListDisabled]="!canEdit" (cdkDropListDropped)="onDrop($event)">
-      @for (key of orderedKeys(); track key.id) {
-        <!-- The row and its expanded panel share one draggable wrapper, so an
-             open row keeps its permissions visible while being moved. -->
-        <div
-          class="key-drag"
-          cdkDrag
-          [cdkDragDisabled]="!canEdit"
-          [style.--data-table-grid]="gridCols"
-        >
+    @for (key of orderedKeys(); track key.id) {
+      <!-- The row and its expanded panel share one wrapper. -->
+      <div class="key-group">
           <!-- Main row -->
           <div
             class="table-row table-row--clickable"
             [class.table-row--expanded]="keyPermissions.isExpanded(key.id)"
-            [class.table-row--tier-start]="startsTier($index)"
             role="row"
             (click)="onRowClick($event, key)"
           >
-            <div class="col-drag" role="cell">
-              @if (canEdit) {
-                <button
-                  cdkDragHandle
-                  class="btn-drag"
-                  type="button"
-                  [attr.aria-label]="'Reorder ' + key.name"
-                  title="Drag or use the up/down arrows to reorder. Moving a key into another SLO group changes its SLO."
-                  (keydown)="onHandleKeydown($event, $index)"
-                >
-                  <i class="pi pi-bars" aria-hidden="true"></i>
-                </button>
-              }
-            </div>
-
             <div class="col-chevron" role="cell">
               <button
                 class="btn-chevron"
@@ -98,59 +59,13 @@
             <div class="cell-env" role="cell">
               <div class="env-row">
                 <span class="key-env">{{ key.environment }}</span>
+                @if (key.key_type === 'application') {
+                  <span class="env-type" title="Environment type">{{ environmentTypeLabel(key) }}</span>
+                }
                 @if (key.use_custom_permissions) {
                   <span class="badge-custom badge-custom--env">custom</span>
                 }
               </div>
-            </div>
-            <div class="cell-slo" role="cell" data-label="SLO">
-              <span
-                class="slo-dot"
-                [class.slo-dot--critical]="sloOf(key) === 'ux-critical'"
-                [class.slo-dot--high-prio]="sloOf(key) === 'ux-high-prio'"
-                [class.slo-dot--background]="sloOf(key) === 'ux-background'"
-                [class.slo-dot--inherited]="isInherited(key)"
-                aria-hidden="true"
-              ></span>
-              @if (canEdit) {
-                <!-- Inherited keys use an empty selected value so every real
-                     tier — including the one that matches the effective
-                     inherited tier — fires change and can pin the key. -->
-                <select
-                  class="field-input slo-select"
-                  [attr.aria-label]="'SLO for ' + key.name"
-                  [title]="isInherited(key) ? inheritedSloHint : sloHint(sloOf(key))"
-                  [disabled]="sloSaving().has(key.id)"
-                  [value]="isInherited(key) ? '' : sloOf(key)"
-                  (click)="$event.stopPropagation()"
-                  (change)="changeSlo(key, $any($event.target).value)"
-                >
-                  @if (isInherited(key)) {
-                    <option value="" disabled selected>
-                      inherited ({{ sloLabel(sloOf(key)) }})
-                    </option>
-                  }
-                  @for (option of sloOptions; track option.value) {
-                    <option
-                      [value]="option.value"
-                      [selected]="!isInherited(key) && option.value === sloOf(key)"
-                    >
-                      {{ option.label }}
-                    </option>
-                  }
-                </select>
-              } @else {
-                <span
-                  class="slo-static"
-                  [title]="isInherited(key) ? inheritedSloHint : sloHint(sloOf(key))"
-                >
-                  @if (isInherited(key)) {
-                    inherited ({{ sloLabel(sloOf(key)) }})
-                  } @else {
-                    {{ sloLabel(sloOf(key)) }}
-                  }
-                </span>
-              }
             </div>
             <div class="cell-num" role="cell" data-label="Budget">
               <app-key-budget-cell [key]="key" [defaultBudget]="team?.default_monthly_budget_micro_cents" />
@@ -224,9 +139,8 @@
               </div>
             </div>
           }
-        </div>
-      }
-    </div>
+      </div>
+    }
   </app-data-table>
 </div>
 
@@ -248,34 +162,28 @@
   <div class="dialog-body">
     <div class="form-row-2">
       <div class="form-field">
-        <label class="field-label" for="c-env"> Environment <span class="required">*</span> </label>
+        <label class="field-label" for="c-env-type"> Environment type <span class="required">*</span> </label>
+        <app-select
+          [id]="'c-env-type'"
+          [options]="environmentOptions"
+          [value]="cEnvType()"
+          [disabled]="createLoading()"
+          ariaLabel="Environment type"
+          (valueChange)="cEnvType.set($any($event ?? ''))"
+        />
+      </div>
+      <div class="form-field">
+        <label class="field-label" for="c-env"> Environment name </label>
         <input
           id="c-env"
           class="field-input"
           type="text"
-          placeholder="prod, dev…"
+          placeholder="Optional, e.g. staging-eu"
+          [attr.maxlength]="environmentNameMaxLength"
           [value]="cEnv()"
           (input)="cEnv.set($any($event.target).value)"
           [disabled]="createLoading()"
         />
-      </div>
-      <div class="form-field">
-        <label class="field-label" for="c-slo">SLO</label>
-        <select
-          id="c-slo"
-          class="field-input"
-          [title]="sloHint(cSlo())"
-          [value]="cSlo()"
-          (change)="cSlo.set($any($event.target).value)"
-          [disabled]="createLoading()"
-        >
-          @for (option of sloOptions; track option.value) {
-            <option [value]="option.value" [selected]="option.value === cSlo()">
-              {{ option.label }}
-            </option>
-          }
-        </select>
-        <span class="field-hint">{{ sloHint(cSlo()) }}</span>
       </div>
     </div>
 
@@ -371,7 +279,7 @@
     <button
       class="btn-primary"
       type="button"
-      [disabled]="!cEnv().trim() || createLoading()"
+      [disabled]="createLoading()"
       (click)="submitCreate()"
     >
       @if (createLoading()) {

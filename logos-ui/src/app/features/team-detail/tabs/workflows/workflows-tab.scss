@@ -23,6 +23,37 @@
   color: rgb(var(--color-typography-0));
 }
 
+// The finder opened by the pending chip: position and arrows. It floats in the corner like the find bar of
+// a browser, so it stays within reach while the page scrolls to the calls.
+.pending-nav {
+  position: fixed;
+  // Below the notification and theme buttons in the corner of the page.
+  top: 72px;
+  right: 24px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border: 1px solid rgb(var(--input-border) / var(--input-border-opacity));
+  border-radius: 8px;
+  background: rgb(var(--color-background-0));
+  box-shadow: 0 4px 16px rgb(var(--shadow-color) / var(--opacity-soft));
+  font-weight: var(--font-weight-regular);
+
+  &:focus {
+    outline: none;
+  }
+}
+
+.pending-nav__position {
+  min-width: 56px;
+  text-align: center;
+  font-size: var(--font-size-xs);
+  color: rgb(var(--color-typography-500));
+  font-variant-numeric: tabular-nums;
+}
+
 .section-count {
   display: inline-flex;
   align-items: center;
@@ -35,6 +66,37 @@
   color: rgb(var(--color-text-accent));
   font-size: var(--font-size-xs);
   font-weight: var(--font-weight-bold);
+
+  // Looks like a button, not a label: a visible edge, a search icon and a lift on hover.
+  &--link {
+    gap: 6px;
+    height: 24px;
+    padding: 0 10px;
+    border: 1px solid rgb(var(--color-text-accent) / var(--opacity-strong));
+    border-radius: 12px;
+    cursor: pointer;
+    font-family: inherit;
+    transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+
+    .pi {
+      font-size: var(--font-size-xs);
+    }
+
+    &:hover {
+      background: rgb(var(--color-primary-400) / var(--opacity-border));
+      border-color: rgb(var(--color-text-accent));
+      box-shadow: 0 2px 6px rgb(var(--color-text-accent) / var(--opacity-soft));
+    }
+
+    &:active {
+      box-shadow: none;
+    }
+
+    &:focus-visible {
+      outline: 2px solid rgb(var(--color-text-accent));
+      outline-offset: 2px;
+    }
+  }
 }
 
 .section-hint {
@@ -45,14 +107,35 @@
   max-width: 52rem;
 }
 
-.loading-state,
-.empty-state {
+.workflow-skeleton {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 24px 0;
-  color: rgb(var(--color-typography-500));
-  font-size: var(--font-size-md);
+  flex-direction: column;
+  gap: 20px;
+  margin-top: 8px;
+}
+
+.workflow-skeleton__card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  border: 1px solid rgb(var(--input-border) / var(--input-border-opacity));
+  border-radius: 16px;
+}
+
+.workflow-skeleton__diagram {
+  height: 180px;
+  border-radius: 12px;
+}
+
+// A refresh keeps the page where it is and only softens it until the new data arrives.
+.workflows-body {
+  transition: opacity 0.15s ease;
+
+  &.is-refreshing {
+    opacity: 0.55;
+    pointer-events: none;
+  }
 }
 
 .repo-block {
@@ -106,7 +189,7 @@
   background: rgb(var(--nav-item-text) / var(--opacity-faint));
   color: rgb(var(--color-typography-0));
   font-size: var(--font-size-sm);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-family-mono);
 }
 
 .analysis-meta {
@@ -130,39 +213,7 @@
   background: rgb(var(--nav-item-text) / var(--opacity-faint));
   color: rgb(var(--color-typography-500));
   font-size: var(--font-size-xs);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
-
-.status-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 6px;
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-semibold);
-  text-transform: lowercase;
-  background: rgb(var(--nav-item-text) / var(--opacity-faint));
-  color: rgb(var(--color-typography-0));
-
-  &--succeeded,
-  &--accepted {
-    background: rgb(var(--color-success) / var(--opacity-soft));
-    color: rgb(var(--color-success));
-  }
-
-  &--failed,
-  &--rejected {
-    background: rgb(var(--color-error) / var(--opacity-soft));
-    color: rgb(var(--color-error));
-  }
-
-  &--queued,
-  &--running,
-  &--overridden,
-  &--pending {
-    background: rgb(var(--color-primary-400) / var(--opacity-soft));
-    color: rgb(var(--color-text-accent));
-  }
+  font-family: var(--font-family-mono);
 }
 
 .workflow-card {
@@ -207,6 +258,17 @@
   line-height: 1.4;
 }
 
+.step-tag {
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-xs);
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgb(var(--nav-item-text) / var(--opacity-faint));
+  color: rgb(var(--color-typography-500));
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
 .diagram-editor {
   display: flex;
   flex-direction: column;
@@ -229,7 +291,7 @@
   background: rgb(var(--input-fill) / var(--input-fill-opacity));
   color: rgb(var(--color-typography-0));
   font-size: var(--font-size-xs);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-family-mono);
   line-height: 1.45;
   resize: vertical;
 }
@@ -271,7 +333,7 @@
   background: rgb(var(--input-fill) / var(--input-fill-opacity));
   border: 1px solid rgb(var(--input-border) / var(--input-border-opacity));
   font-size: var(--font-size-xs);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-family-mono);
   color: rgb(var(--color-typography-0));
   white-space: pre-wrap;
   word-break: break-word;
@@ -293,20 +355,14 @@
   }
 }
 
-.recs-section {
-  margin-top: 16px;
+.workflow-calls {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgb(var(--nav-item-text) / var(--opacity-faint));
 }
 
-// Below 769px the shared table turns into cards and needs no minimum width.
-.recs-scroll {
-  overflow-x: auto;
-
-  @media (min-width: 769px) {
-    app-data-table {
-      display: block;
-      min-width: 66rem;
-    }
-  }
+.workflow-card--other {
+  border-style: dashed;
 }
 
 .recs-title {
@@ -316,26 +372,6 @@
   color: rgb(var(--color-typography-0));
   text-transform: uppercase;
   letter-spacing: var(--letter-spacing-wide);
-}
-
-.cell-file {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  font-size: var(--font-size-sm);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  // Break at "/" or "-" first; only a segment too long for the cell is split.
-  overflow-wrap: anywhere;
-
-  a {
-    color: rgb(var(--color-text-accent));
-    text-decoration: none;
-
-    &:hover {
-      text-decoration: underline;
-    }
-  }
 }
 
 .rec-justification {
@@ -362,6 +398,12 @@
     color: rgb(var(--color-typography-500));
     font-weight: var(--font-weight-regular);
   }
+
+  // The proposal an owner replaced: struck through and faded, so it is not read as the active SLO.
+  &--replaced {
+    text-decoration: line-through;
+    opacity: 0.6;
+  }
 }
 
 .flag-badge {
@@ -375,14 +417,6 @@
   font-size: var(--font-size-xs);
   font-weight: var(--font-weight-semibold);
   font-family: inherit;
-}
-
-.cell-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
 }
 
 .field-select {
@@ -415,110 +449,6 @@
   gap: 6px;
 }
 
-.btn-danger:hover:not(:disabled) {
-  background: rgb(var(--color-error) / var(--opacity-soft));
-  color: rgb(var(--color-error));
-}
-
-.cell-model {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  min-width: 0;
-
-  .field-select {
-    width: 100%;
-    max-width: 100%;
-  }
-}
-
-.cell-confidence {
-  font-variant-numeric: tabular-nums;
-}
-
-.key-picker {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  margin: 0 0 16px;
-
-  .field-select {
-    max-width: 18rem;
-  }
-}
-
-.key-picker-label {
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-semibold);
-  color: rgb(var(--color-typography-0));
-}
-
-.key-picker-hint {
-  font-size: var(--font-size-xs);
-  color: rgb(var(--nav-item-text));
-}
-
-.cell-recommended {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
-}
-
-.priority-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  width: 100%;
-}
-
-.priority-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: rgb(var(--nav-item-text) / var(--opacity-faint));
-  color: rgb(var(--color-typography-0));
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-semibold);
-}
-
-.priority-rank {
-  color: rgb(var(--color-typography-500));
-  font-weight: var(--font-weight-regular);
-}
-
-.priority-move {
-  display: inline-flex;
-  gap: 0;
-  margin-left: 2px;
-}
-
-.btn-icon--xs {
-  width: 1.25rem;
-  height: 1.25rem;
-  padding: 0;
-  font-size: 0.65rem;
-}
-
-.table-row--pending {
-  background: rgb(var(--color-primary-400) / 0.04);
-}
-
-@media (max-width: 767px) {
-  .cell-actions {
-    justify-content: flex-start;
-    width: 100%;
-  }
-}
-
 .previous-decision {
   margin: 4px 0 0;
   font-size: var(--font-size-2xs);
@@ -528,4 +458,273 @@
 .workflow-card .mermaid {
   display: flex;
   justify-content: center;
+}
+
+// One call = one row. On a wide screen the rows are a table under one header, so every column
+// lines up from row to row; below 1000px each row is a card and its cells stack.
+.call-list {
+  --call-columns: minmax(0, 2.4fr) minmax(0, 1.4fr) minmax(0, 1.6fr);
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  border: 1px solid rgb(var(--nav-item-text) / var(--opacity-faint));
+  background: rgb(var(--color-surface-0));
+  overflow: hidden;
+}
+
+.call-head {
+  display: none;
+  padding: 8px 14px;
+  background: rgb(var(--nav-item-text) / var(--opacity-faint));
+  color: rgb(var(--color-typography-500));
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: var(--letter-spacing-wide);
+}
+
+.call {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+
+  & + & {
+    border-top: 1px solid rgb(var(--nav-item-text) / var(--opacity-faint));
+  }
+
+  // The row the "pending" chip jumped to: a short pulse so the eye finds it.
+  &--found {
+    animation: call-found 1.4s ease-out;
+  }
+
+  // Nobody has decided this call yet: a soft yellow row with an edge.
+  &--pending {
+    background: rgb(var(--color-warning) / var(--opacity-soft));
+    box-shadow: inset 3px 0 0 rgb(var(--color-warning));
+  }
+}
+
+.c-call,
+.c-model,
+.c-slo {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.c-model {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.call-title,
+.call-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.call-step {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  color: rgb(var(--color-typography-0));
+}
+
+.call-where {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-xs);
+  color: rgb(var(--color-text-accent));
+  text-decoration: none;
+
+  &:hover {
+    text-decoration: underline;
+  }
+}
+
+.call-proposal {
+  font-size: var(--font-size-xs);
+  color: rgb(var(--color-typography-500));
+}
+
+.c-model .field-select,
+.c-slo .field-select {
+  width: 100%;
+  max-width: 100%;
+}
+
+.field-select--undecided {
+  background-color: rgb(var(--color-warning) / var(--opacity-soft));
+  border-color: rgb(var(--color-warning));
+}
+
+.use-suggested {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  color: rgb(var(--color-text-accent));
+  cursor: pointer;
+  text-align: left;
+
+  &:hover:not(:disabled) {
+    text-decoration: underline;
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+}
+
+// Stacked cards: the cells that have a heading in the table get a small label.
+@media (max-width: 999px) {
+  .c-model::before,
+  .c-slo::before {
+    content: attr(data-label);
+    width: 100%;
+    font-size: var(--font-size-2xs);
+    font-weight: var(--font-weight-bold);
+    letter-spacing: var(--letter-spacing-wider);
+    text-transform: uppercase;
+    color: rgb(var(--color-typography-700));
+  }
+}
+
+@media (min-width: 1000px) {
+  .call-head,
+  .call {
+    display: grid;
+    grid-template-columns: var(--call-columns);
+    column-gap: 20px;
+    align-items: start;
+  }
+
+  .c-model {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+// A step's number: on its row here and on its node in the diagram. Hovering either lights up both.
+.step-num {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgb(var(--color-text-accent));
+  color: rgb(var(--color-white));
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold, 700);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  transition: box-shadow 0.12s;
+}
+
+.call {
+  transition: background 0.12s;
+
+  &.step-hover {
+    background: rgb(var(--color-text-accent) / var(--opacity-faint));
+    box-shadow: inset 3px 0 0 rgb(var(--color-text-accent));
+
+    .step-num {
+      box-shadow: 0 0 0 4px rgb(var(--color-text-accent) / var(--opacity-soft));
+    }
+  }
+}
+
+.mermaid ::ng-deep {
+  // A badge sits on the corner of its node, partly outside the drawing.
+  svg {
+    overflow: visible;
+  }
+
+  // Mermaid gives its nodes a shadow and colors them through an id selector, so the badge needs !important.
+  .step-badge {
+    filter: none !important;
+  }
+
+  .step-badge circle {
+    fill: rgb(var(--color-text-accent)) !important;
+    stroke: rgb(var(--color-white)) !important;
+    stroke-width: 2px !important;
+    filter: none !important;
+    transition: stroke-width 0.12s;
+  }
+
+  .step-badge text {
+    fill: rgb(var(--color-white)) !important;
+    stroke: none !important;
+    font-family: var(--font-family-base) !important;
+    font-size: var(--font-size-sm) !important;
+    font-weight: 700 !important;
+    text-anchor: middle;
+    dominant-baseline: central;
+  }
+
+  // Rounded, softer nodes. Mermaid draws sharp rectangles with a hard shadow.
+  g.node rect {
+    rx: 12px;
+    ry: 12px;
+  }
+
+  g.node:not(.step-hover) rect {
+    stroke-width: 1.2px;
+  }
+
+  g.node {
+    filter: drop-shadow(0 1px 2px rgb(var(--shadow-color) / var(--opacity-faint)));
+    transition: filter 0.15s;
+  }
+
+  g.node[data-step-key] {
+    cursor: default;
+
+    &.step-hover {
+      filter: drop-shadow(0 4px 12px rgb(var(--color-text-accent) / var(--opacity-strong)));
+
+      // An accent tint and a solid accent edge: clearly different from the resting lavender, text stays readable.
+      rect,
+      polygon,
+      path,
+      ellipse {
+        fill: rgb(var(--color-text-accent) / var(--opacity-border)) !important;
+        stroke: rgb(var(--color-text-accent)) !important;
+        stroke-width: 2px !important;
+      }
+
+      .step-badge circle {
+        stroke-width: 3px !important;
+      }
+    }
+  }
+}
+
+@keyframes call-found {
+  0%,
+  60% {
+    box-shadow: inset 0 0 0 2px rgb(var(--color-text-accent));
+  }
+  100% {
+    box-shadow: inset 0 0 0 2px rgb(var(--color-text-accent) / 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .call--found {
+    animation: none;
+  }
 }

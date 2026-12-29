@@ -137,7 +137,7 @@ class GatewayVirtualResponseMvcTest {
         when(auth.requireActiveKey(any())).thenAnswer(invocation -> {
             requestThreads.add(Thread.currentThread());
             return new GatewayKey(1, "lg-test", "k", ApiKeyType.developer,
-                1, null, "test", false, null, 0, "BILLING");
+                1, null, "test", false, null, "BILLING");
         });
         when(auth.deploymentsForModel(any(), any())).thenReturn(List.of(new GatewayDeployment(1, "local", 10,
             "Local worker", "logosnode", null, null, null, null, null, null, "LOCAL", null)));

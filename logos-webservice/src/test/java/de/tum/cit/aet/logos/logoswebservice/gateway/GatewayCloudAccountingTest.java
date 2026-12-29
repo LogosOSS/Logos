@@ -727,7 +727,7 @@ class GatewayCloudAccountingTest {
             Integer.class, "lg-" + SEQ.getAndIncrement(), "k-" + SEQ.get(), teamId, logLevel);
 
         GatewayKey key = new GatewayKey(apiKeyId, "lg-x", "k", ApiKeyType.developer,
-            teamId, null, "test", false, null, 0, logLevel);
+            teamId, null, "test", false, null, logLevel);
         GatewayDeployment deployment = new GatewayDeployment(modelId, "m", providerId, "p",
             "cloud", "openai", "http://x", "/v1/chat/completions",
             "Authorization", "Bearer %s", "sk-x", "BILLING", null);

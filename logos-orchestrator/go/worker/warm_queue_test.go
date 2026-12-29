@@ -46,3 +46,36 @@ func TestQueuedWarmBookingsHonorPriorityRoleFIFOAndProviderScope(t *testing.T) {
 		t.Fatal("empty model queue retained")
 	}
 }
+
+func TestQueuedWarmBookingsServeTheHigherTeamPriorityFirstInsideOneTierAndRank(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	lanes := map[string]json.RawMessage{"lanes": json.RawMessage(`[{"lane_id":"serve","model":"m","runtime_state":"loaded"}]`)}
+	s := &session{Snapshot: Snapshot{Provider: 1, Heartbeat: time.Now(), HasStatus: true}}
+	s.warm.observe(lanes)
+	r.sessions[1] = s
+	queue := func(team int) *warmWaiter {
+		w := &warmWaiter{ctx: t.Context(), providers: []int64{1}, priority: QueuePriority{Value: 5, Role: 6, Team: team}}
+		r.enqueueWarm("m", w)
+		return w
+	}
+	busy := queue(5)
+	r.dispatchWarm("m")
+	if busy.lease == nil {
+		t.Fatal("the idle lane serves the first request")
+	}
+	early, late := queue(1), queue(9)
+	r.dispatchWarm("m")
+	if early.lease != nil || late.lease != nil {
+		t.Fatal("the lane is busy")
+	}
+	busy.lease.Release()
+	r.dispatchWarm("m")
+	if late.lease == nil || early.lease != nil {
+		t.Fatal("the team with the higher priority goes first although it arrived later")
+	}
+	late.lease.Release()
+	r.dispatchWarm("m")
+	if early.lease == nil {
+		t.Fatal("the other team follows")
+	}
+}

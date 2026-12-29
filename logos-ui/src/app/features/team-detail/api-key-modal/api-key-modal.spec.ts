@@ -139,7 +139,7 @@ describe('ApiKeyModalComponent', () => {
   });
 
   it.each(['application', 'developer'] as const)('loads and saves automatic grants for a %s key', async (type) => {
-    component.key = { ...key, key_type: type, use_custom_permissions: true };
+    component.key = { ...key, key_type: type, environment: 'prod', use_custom_permissions: true };
     const custom = {
       provider_ids: [11], model_ids: [20], all_local_providers: true, all_synced_model_provider_ids: [11],
     };
@@ -283,56 +283,6 @@ describe('ApiKeyModalComponent', () => {
     });
   });
 
-  describe('developer SLO inheritance reset', () => {
-    it('offers a reset action that saves default_priority 0 for developer keys', async () => {
-      const developerKey: TeamApiKey = {
-        ...key,
-        default_priority: 1,
-      };
-      component.key = developerKey;
-      component.team = { id: 1, name: 't', priority: 10 } as never;
-      component.ngOnChanges({
-        visible: new SimpleChange(false, true, false),
-        key: new SimpleChange(null, developerKey, false),
-      });
-      await fixture.whenStable();
-
-      expect(component.fSlo()).toBe('ux-background');
-      // Placeholder must reflect team inheritance (10 → critical), not the
-      // key's current explicit background tier.
-      expect(component.inheritedEffectiveSlo()).toBe('ux-critical');
-      expect(component.canResetDeveloperSlo()).toBe(true);
-
-      component.resetDeveloperSloToInherited();
-      expect(component.fSlo()).toBe('');
-      expect(component.canResetDeveloperSlo()).toBe(false);
-
-      await component.save();
-
-      expect(teamService.updateApiKey).toHaveBeenCalledWith(
-        42,
-        expect.objectContaining({ default_priority: 0 }),
-      );
-    });
-
-    it('does not offer the reset action for application keys', async () => {
-      const appKey: TeamApiKey = {
-        ...key,
-        key_type: 'application',
-        default_priority: 5,
-      };
-      component.key = appKey;
-      component.ngOnChanges({
-        visible: new SimpleChange(false, true, false),
-        key: new SimpleChange(null, appKey, false),
-      });
-      await fixture.whenStable();
-
-      expect(component.fSlo()).toBe('ux-high-prio');
-      expect(component.canResetDeveloperSlo()).toBe(false);
-    });
-  });
-
   describe('rotation', () => {
     it('updates the shared key object after a successful rotation', async () => {
       key.key_value = 'lg-old-key-42';
@@ -393,6 +343,56 @@ describe('ApiKeyModalComponent', () => {
       expect(component.rotateError()).toBe('Failed to rotate key, please try again.');
       // The confirm box stays open so the user can retry or cancel.
       expect(component.rotateConfirm()).toBe(true);
+    });
+  });
+
+  describe('environment name and type', () => {
+    const appKey: TeamApiKey = {
+      ...key,
+      id: 43,
+      key_type: 'application',
+      environment: 'staging-eu',
+      environment_type: 'test',
+    };
+
+    const open = async (target: TeamApiKey) => {
+      component.key = target;
+      component.ngOnChanges({
+        visible: new SimpleChange(false, true, false),
+        key: new SimpleChange(null, target, false),
+      });
+      await fixture.whenStable();
+    };
+
+    it('preselects the stored name and type and saves both', async () => {
+      await open(appKey);
+      expect(component.fEnv()).toBe('staging-eu');
+      expect(component.fEnvType()).toBe('test');
+
+      component.fEnv.set(' staging-us ');
+      component.fEnvType.set('production');
+      await component.save();
+
+      expect(teamService.updateApiKey).toHaveBeenCalledWith(
+        43,
+        expect.objectContaining({ environment: 'staging-us', environment_type: 'production' }),
+      );
+    });
+
+    it('derives the type of an older key without one from its name', async () => {
+      await open({ ...appKey, environment: 'prod', environment_type: null });
+      expect(component.fEnvType()).toBe('production');
+      await open({ ...appKey, environment: 'staging', environment_type: undefined });
+      expect(component.fEnvType()).toBe('other');
+    });
+
+    it('does not save an application key with a blank name', async () => {
+      await open(appKey);
+      component.fEnv.set('  ');
+
+      await component.save();
+
+      expect(teamService.updateApiKey).not.toHaveBeenCalled();
     });
   });
 });

@@ -14,6 +14,7 @@ import { ModalConfirmComponent } from '../../shared/components/modal/modal-confi
 import { AuthService } from '../../core/auth/services/auth.service';
 import { TeamManagementService } from '../../core/services/team-management.service';
 import { Team, AdminUser, TEAM_PRIVACY, TEAM_PRIVACY_OPTIONS, TeamPrivacy } from '../../shared/models/team.model';
+import { AppSelectOption, SelectComponent } from '../../shared/components/select/select';
 import { SearchInputComponent } from '../../shared/components/search-input/search-input';
 import { DataTableComponent } from '../../shared/components/data-table/data-table';
 import { ErrorMessageComponent } from '../../shared/components/error-message/error-message';
@@ -26,6 +27,7 @@ import { errorDetail } from '../../shared/utils/error-detail';
   standalone: true,
   imports: [
     FormsModule,
+    SelectComponent,
     ModalFormComponent,
     ModalConfirmComponent,
     SearchInputComponent,
@@ -38,6 +40,8 @@ import { errorDetail } from '../../shared/utils/error-detail';
   styleUrl: './team-management.scss',
 })
 export class TeamManagement implements OnInit {
+  private static readonly PRIORITY_COLUMN = 4;
+
   private auth = inject(AuthService);
   private router = inject(Router);
   private teamService = inject(TeamManagementService);
@@ -64,6 +68,10 @@ export class TeamManagement implements OnInit {
   readonly filteredOwners = computed(() => this.adminUsers().filter(user => userMatchesQuery(user, this.ownerSearch())));
   readonly privacyLabels = TEAM_PRIVACY;
   readonly privacyOptions = TEAM_PRIVACY_OPTIONS;
+  readonly privacySelectOptions: AppSelectOption[] = [
+    { value: '', label: 'Choose where requests can be processed', disabled: true },
+    ...TEAM_PRIVACY_OPTIONS.map(([value, label]): AppSelectOption => ({ value, label })),
+  ];
   createPrivacy = signal<TeamPrivacy | ''>('');
   createLoading = signal(false);
   createError = signal('');
@@ -80,19 +88,62 @@ export class TeamManagement implements OnInit {
   isAppAdmin = computed(() => this.auth.currentUser()?.role === 'app_admin');
   canCreateTeam = computed(() => this.isLogosAdmin() || this.isAppAdmin());
 
+  /** Column of the team table that sorts it (index into the table columns); the default is PRIORITY. */
+  sortColumn = signal(TeamManagement.PRIORITY_COLUMN);
+  sortDirection = signal<'asc' | 'desc'>('desc');
+  readonly sortableColumns = [0, 1, 2, 3, 4];
+
+  toggleSort(column: number): void {
+    if (this.sortColumn() === column) {
+      this.sortDirection.update((d) => (d === 'asc' ? 'desc' : 'asc'));
+      return;
+    }
+    this.sortColumn.set(column);
+    // Counts and priority read best highest first; names read best A to Z.
+    this.sortDirection.set(column >= 2 ? 'desc' : 'asc');
+  }
+
   filteredTeams = computed(() => {
     let list = this.teams();
     if (this.isAppAdmin()) {
       list = list.filter((t) => t.is_caller_owner);
     }
     const q = this.search().toLowerCase().trim();
-    if (!q) return list;
-    return list.filter(
-      (t) =>
-        t.name.toLowerCase().includes(q) ||
-        t.owners?.some((o) => userMatchesQuery(o, q)),
-    );
+    if (q) {
+      list = list.filter(
+        (t) =>
+          t.name.toLowerCase().includes(q) ||
+          t.owners?.some((o) => userMatchesQuery(o, q)),
+      );
+    }
+    const column = this.sortColumn();
+    const sign = this.sortDirection() === 'asc' ? 1 : -1;
+    const byName = (a: Team, b: Team) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+    const compare = (a: Team, b: Team): number => {
+      switch (column) {
+        case 0:
+          return byName(a, b);
+        case 1:
+          return this.ownersText(a).localeCompare(this.ownersText(b), undefined, { sensitivity: 'base' });
+        case 2:
+          return a.member_count - b.member_count;
+        case 3:
+          return a.model_count - b.model_count;
+        default:
+          return this.effectivePriority(a) - this.effectivePriority(b);
+      }
+    };
+    return [...list].sort((a, b) => sign * compare(a, b) || byName(a, b));
   });
+
+  /** An unset priority is queued as Normal (5). */
+  private effectivePriority(team: Team): number {
+    return team.priority ?? 5;
+  }
+
+  private ownersText(team: Team): string {
+    return team.owners?.length ? team.owners.map((o) => userDisplayName(o)).join(', ') : '';
+  }
 
   createValid = computed(() => this.createName().trim().length > 0 && !!this.createPrivacy());
 
@@ -166,20 +217,20 @@ export class TeamManagement implements OnInit {
   }
 
   // ── Team queue priority ─────────────────────────────────────────────────
-  /** Select options: Default (unset) plus every value the API accepts (1–10),
-   *  with Low/Normal/High annotating the classic bucket values. */
+  /** Select options: Default (unset, queued as 5) plus every value the API accepts (1–10),
+   *  with Low and High annotating 1 and 10. */
   readonly priorityOptions: { value: string; label: string }[] = [
-    { value: '', label: 'Default' },
+    { value: '', label: 'Default (5)' },
     ...Array.from({ length: 10 }, (_, i): { value: string; label: string } => {
       const v = i + 1;
-      const bucket: Record<number, string> = { 1: 'Low', 5: 'Normal', 10: 'High' };
+      const bucket: Record<number, string> = { 1: 'Low', 10: 'High' };
       return { value: String(v), label: bucket[v] ? `${bucket[v]} (${v})` : String(v) };
     }),
   ];
 
   priorityLabel(team: Team): string {
-    if (team.priority === null || team.priority === undefined) return 'Default';
-    const known: Record<number, string> = { 1: 'Low', 5: 'Normal', 10: 'High' };
+    if (team.priority === null || team.priority === undefined) return 'Default (5)';
+    const known: Record<number, string> = { 1: 'Low', 10: 'High' };
     return known[team.priority] ?? String(team.priority);
   }
 

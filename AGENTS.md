@@ -1,6 +1,6 @@
 # AGENTS.md — Logos Guide for AI Agents
 
-**Logos** is an LLM Engineering Platform: an intelligent proxy between LLM consumers and multiple LLM providers (self-hosted GPU workers, Azure, OpenAI), with usage logging, billing, central resource management, policy-based model selection, scheduling, GPU capacity planning, and monitoring.
+**Logos** is an LLM Engineering Platform: an intelligent proxy between LLM consumers and multiple LLM providers (self-hosted GPU workers, Azure, OpenAI), with usage logging, billing, central resource management, SLO-tier scheduling, scheduling, GPU capacity planning, and monitoring.
 
 `logos/` is a multi-service directory, not a single project.
 

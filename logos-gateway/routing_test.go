@@ -160,10 +160,12 @@ func TestCORSAndCapacity(t *testing.T) {
 	req := httptest.NewRequest("OPTIONS", "/v1/responses", nil)
 	req.Header.Set("Origin", "https://app.example")
 	req.Header.Set("Access-Control-Request-Method", "POST")
-	req.Header.Set("Access-Control-Request-Headers", "Content-Type,logos_key")
+	req.Header.Set("Access-Control-Request-Headers", "Content-Type,logos_key,X-Logos-Workflow-Tag")
 	rec := httptest.NewRecorder()
 	g.ServeHTTP(rec, req)
-	if rec.Code != 200 || rec.Header().Get("Access-Control-Allow-Credentials") != "true" || !strings.Contains(rec.Header().Get("Access-Control-Allow-Headers"), "logos_key") {
+	if rec.Code != 200 || rec.Header().Get("Access-Control-Allow-Credentials") != "true" ||
+		!strings.Contains(rec.Header().Get("Access-Control-Allow-Headers"), "logos_key") ||
+		!strings.Contains(rec.Header().Get("Access-Control-Allow-Headers"), "X-Logos-Workflow-Tag") {
 		t.Fatal(rec.Result())
 	}
 	req.Header.Set("Origin", "https://elsewhere.example")
@@ -235,7 +237,7 @@ func (a *authDB) Query([]driver.Value) (driver.Rows, error) { a.queries++; retur
 
 type emptyAuthRows struct{}
 
-func (emptyAuthRows) Columns() []string         { return make([]string, 13) }
+func (emptyAuthRows) Columns() []string         { return make([]string, 12) }
 func (emptyAuthRows) Close() error              { return nil }
 func (emptyAuthRows) Next([]driver.Value) error { return io.EOF }
 
@@ -317,5 +319,25 @@ func TestGatewayTransportKeepsProviderConnectionsWarm(t *testing.T) {
 	}
 	if tr.MaxIdleConnsPerHost != 32 || tr.MaxIdleConns != 100 {
 		t.Errorf("unexpected idle connection pool per host %d, total %d", tr.MaxIdleConnsPerHost, tr.MaxIdleConns)
+	}
+}
+
+func TestDefaultNamedPolicyAllowsEveryProviderLevel(t *testing.T) {
+	for _, level := range privacyLevels {
+		d := deployment{model: 1, provider: 1, kind: "cloud", privacy: level}
+		if !eligibleNamed(d, defaultNamedPolicy, "chat/completions") {
+			t.Fatalf("a %s provider must stay selectable; the team scope limits it, not the gateway", level)
+		}
+	}
+}
+
+func TestTeamlessNamedPolicyKeepsTheHistoricalPrivacyCeiling(t *testing.T) {
+	policy := namedPolicyForKey(gatewayKey{})
+	if policy.privacy != "CLOUD_NOT_IN_EU_BY_US_PROVIDER" {
+		t.Fatalf("teamless keys must keep the historical privacy ceiling, got %s", policy.privacy)
+	}
+	thirdParty := deployment{model: 1, provider: 1, kind: "cloud", privacy: "THIRD_PARTY_HARDWARE"}
+	if eligibleNamed(thirdParty, policy, "chat/completions") {
+		t.Fatal("teamless keys must not select third-party hardware")
 	}
 }

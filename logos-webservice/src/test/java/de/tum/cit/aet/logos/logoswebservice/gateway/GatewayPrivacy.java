@@ -19,7 +19,7 @@ final class GatewayPrivacy {
         "THIRD_PARTY_HARDWARE"
     );
 
-    /** Default when the client does not set a policy (orchestrator default). */
+    /** Default when the client does not set a privacy threshold (orchestrator default). */
     static final String DEFAULT_THRESHOLD = "CLOUD_NOT_IN_EU_BY_US_PROVIDER";
 
     private GatewayPrivacy() {
@@ -27,7 +27,7 @@ final class GatewayPrivacy {
 
     /**
      * Whether a deployment with privacy {@code level} satisfies a request
-     * whose policy demands {@code threshold}.
+     * whose privacy threshold is {@code threshold}.
      */
     static boolean privacyOk(String threshold, String level) {
         String t = threshold == null || threshold.isBlank() ? DEFAULT_THRESHOLD : threshold.strip();

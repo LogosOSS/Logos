@@ -21,7 +21,7 @@ Request → Auth → Log
 → Log Response (tokens, provider, classifications, scheduling stats)
 ```
 
-PROXY mode is not a scheduler bypass: it only skips classification (Laura). Privacy filtering, policy thresholds, ETTFT scoring across the model's deployments, queueing and the capacity planner still run.
+PROXY mode is not a scheduler bypass: it only skips classification (Laura). Privacy filtering (the privacy scope of the key's team), ETTFT scoring across the model's deployments, queueing and the capacity planner still run.
 
 `log_entry` rows are inserted at request arrival and updated later with routing, lifecycle timestamps, status, usage, and settled cost.
 

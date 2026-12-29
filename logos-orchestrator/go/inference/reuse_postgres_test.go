@@ -68,7 +68,7 @@ func newRoutingFixture(t *testing.T) routingFixture {
 	}
 	team := insert("INSERT INTO teams(name) VALUES($1) RETURNING id", name)
 	t.Cleanup(func() { db.Exec("DELETE FROM teams WHERE id=$1", team) })
-	key := identity.Caller{Team: &team, LogLevel: "BILLING", ID: insert("INSERT INTO api_keys(name,key_value,team_id,use_custom_permissions) VALUES($1,$1,$2,true) RETURNING id", name, team)}
+	key := identity.Caller{Team: &team, PrivacyScope: "WORLDWIDE", LogLevel: "BILLING", ID: insert("INSERT INTO api_keys(name,key_value,team_id,use_custom_permissions) VALUES($1,$1,$2,true) RETURNING id", name, team)}
 	t.Cleanup(func() { db.Exec("DELETE FROM api_keys WHERE id=$1", key.ID) })
 	model := insert("INSERT INTO models(name) VALUES($1) RETURNING id", name)
 	t.Cleanup(func() { db.Exec("DELETE FROM models WHERE id=$1", model) })
@@ -128,9 +128,6 @@ VALUES($1,$2,$2,array_prepend(1::real,array_fill(0::real,ARRAY[383])),'help','st
 	h.Set("Logos-Context", "unrelated")
 	request(h, name, false)
 	h.Set("Logos-Context", "help")
-	h.Set("Policy", "-1")
-	request(h, name, false)
-	h.Del("Policy")
 	h.Set("X-Logos-Gateway-Local-Deployment", fmt.Sprintf("%d/~%d", model, provider))
 	request(h, name, true)
 	h.Set("X-Logos-Gateway-Local-Deployment", fmt.Sprintf("%d/~0", model))

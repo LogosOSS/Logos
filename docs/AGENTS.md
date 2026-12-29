@@ -280,12 +280,13 @@ capturing.
    + application keys with rate-limit settings; cloud + local-looking
    providers and three models (capabilities, aliases, prices), a team grant on
 the alias `local-default`, application-key requests sent with an alias, plus one model
-   automatically allowed through Azure only; policies;
+   automatically allowed through Azure only;
    priced `log_entry` rows (billing + statistics + My Workspace usage bars);
    one `in_progress` and one `completed` batch; agent workspaces/sessions;
    the linked repository `docs-example/sample-app` with the coding agent,
    2 allowed network hosts and the comment permission, and 1 session on it;
-   and team budget / default rate limits for the team-detail overview. It
+   team budget / default rate limits for the team-detail overview; and an
+   example AI workflow with 3 steps (one confirmed, two pending review). It
    also creates a fourth, catalog-only model (`gpt-4o-mini`), gives it usage,
    and deletes it again — the delete trigger keeps that usage under the
    model's former name, so the statistics shot shows a trash-marked
@@ -553,6 +554,6 @@ docs-namespaced demo entities first). Prefer looking up Keycloak-synced
 **and** the matching role-guide prose in the same change.
 
 Prefer the throwaway screenshots compose DB (`doks-db`). The seed only
-deletes docs-namespaced providers/policies and models exclusive to those
+deletes docs-namespaced providers and models exclusive to those
 providers; it does not overwrite budget/limits on a pre-existing team just
 because it is named `Logos`.

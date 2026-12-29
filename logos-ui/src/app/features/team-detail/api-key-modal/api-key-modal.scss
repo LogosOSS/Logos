@@ -180,13 +180,16 @@
 
 .form-field { margin-bottom: 12px; }
 
+// Fields keep their own height (a hint under one field must not stretch its
+// neighbour) and stack on narrow screens.
 .form-row-2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
+  align-items: start;
   gap: 12px;
 
-  @media (max-width: 480px) {
-    &:has(#km-slo) { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  @media (max-width: 600px) {
+    grid-template-columns: 1fr;
   }
 }
 
@@ -202,24 +205,6 @@
   font-size: var(--font-size-xs);
   color: rgb(var(--color-typography-500));
   line-height: 1.35;
-}
-
-.slo-reset {
-  display: inline-block;
-  margin-top: 6px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: rgb(var(--color-text-accent));
-  font-size: var(--font-size-xs);
-  cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-
-  &:disabled {
-    opacity: var(--opacity-disabled);
-    cursor: not-allowed;
-  }
 }
 
 .field-input {

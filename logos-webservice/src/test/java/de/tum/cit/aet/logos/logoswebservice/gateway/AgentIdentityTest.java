@@ -48,7 +48,6 @@ class AgentIdentityTest {
         var row = rows.getFirst();
         assertThat(row.get("user_id")).isNull();
         assertThat(row.get("team_id")).isNull();
-        assertThat(row.get("default_priority")).isEqualTo(1);
         assertThat(row.get("is_active")).isEqualTo(true);
         String stored = (String) row.get("key_value");
         assertThat(gateway.findActiveKey(stored)).isEmpty();
@@ -57,9 +56,9 @@ class AgentIdentityTest {
     }
 
     @Test
-    void managedIdentityCannotAcquireHigherPriorityOrAnOwner() {
+    void managedIdentityCannotChangeItsScopeOrLoseItsPermissions() {
         assertThatThrownBy(() -> jdbc.update(
-                "UPDATE api_keys SET default_priority = 10 WHERE internal_service = 'agent'"))
+                "UPDATE api_keys SET key_type = 'developer' WHERE internal_service = 'agent'"))
                 .isInstanceOf(DataIntegrityViolationException.class);
         assertThatThrownBy(() -> jdbc.update(
                 "UPDATE api_keys SET use_custom_permissions = false WHERE internal_service = 'agent'"))

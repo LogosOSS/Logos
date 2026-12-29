@@ -182,6 +182,7 @@ func testSessionQueries(t *testing.T, d database) {
 	testRetriesSQL(t, d)
 	testCheckoutSQL(t, d)
 	testAnalysisIngestSQL(t, d)
+	testWorkflowStepsSQL(t, d)
 	testAnalysisPollingSQL(t, d)
 	testTriggerQueueSQL(t, d)
 	testFullRepositoryPoll(t, d)

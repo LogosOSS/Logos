@@ -18,6 +18,7 @@ import de.tum.cit.aet.logos.logoswebservice.audit.AuditLogService;
 import de.tum.cit.aet.logos.logoswebservice.identity.dto.CreateAppKeyRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.identity.dto.UpdateApiKeyRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.identity.entity.ApiKey;
+import de.tum.cit.aet.logos.logoswebservice.identity.entity.ApiKeyEnvironment;
 import de.tum.cit.aet.logos.logoswebservice.identity.entity.ApiKeyType;
 import de.tum.cit.aet.logos.logoswebservice.identity.entity.LogLevel;
 import de.tum.cit.aet.logos.logoswebservice.identity.repository.ApiKeyRepository;
@@ -67,9 +68,9 @@ public class ApiKeyAdminService {
                 m.put("key_type", p.getKeyType());
                 m.put("user_id", p.getUserId());
                 m.put("environment", p.getEnvironment());
+                m.put("environment_type", p.getEnvironmentType());
                 m.put("log", p.getLog());
                 m.put("settings", parseJson(p.getSettingsText()));
-                m.put("default_priority", p.getDefaultPriority());
                 m.put("is_active", p.getIsActive());
                 m.put("use_custom_permissions", p.getUseCustomPermissions());
                 m.put("used_micro_cents", p.getUsedMicroCents());
@@ -88,7 +89,7 @@ public class ApiKeyAdminService {
             m.put("team_id", k.getTeamId());
             m.put("user_id", k.getUserId());
             m.put("environment", k.getEnvironment());
-            m.put("default_priority", k.getDefaultPriority());
+            m.put("environment_type", k.getEnvironmentType());
             m.put("is_active", k.getIsActive());
             m.put("settings", parseJson(k.getSettings()));
             m.put("use_custom_permissions", k.getUseCustomPermissions());
@@ -100,6 +101,34 @@ public class ApiKeyAdminService {
         return teamMemberRepository.isOwner(teamId, userId);
     }
 
+    public static final String ENVIRONMENT_NAME_ERROR = "environment must be 1 to 64 characters";
+    public static final String ENVIRONMENT_TYPE_ERROR =
+        "environment_type must be one of: " + ApiKeyEnvironment.allowedValues();
+    private static final int ENVIRONMENT_NAME_MAX_LENGTH = 64;
+
+    /** The trimmed environment name, or null when it is blank or longer than 64 characters. */
+    public static String normalizeEnvironmentName(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String name = raw.trim();
+        return name.isEmpty() || name.length() > ENVIRONMENT_NAME_MAX_LENGTH ? null : name;
+    }
+
+    /**
+     * The environment name of a new application key that the request left empty: the type, then {@code type-2},
+     * {@code type-3}, ... until no active application key of the team has it.
+     */
+    public String generateEnvironmentName(int teamId, ApiKeyEnvironment type) {
+        String candidate = type.value();
+        int number = 1;
+        while (duplicateAppKeyExists(teamId, candidate)) {
+            number++;
+            candidate = type.value() + "-" + number;
+        }
+        return candidate;
+    }
+
     public boolean duplicateAppKeyExists(int teamId, String environment) {
         return apiKeyRepository.existsByTeamIdAndKeyTypeAndEnvironmentAndIsActive(
             teamId, ApiKeyType.application, environment, true);
@@ -108,28 +137,37 @@ public class ApiKeyAdminService {
     @Transactional
     public Map<String, Object> createAppKey(int teamId, CreateAppKeyRequestDTO req) {
         String keyTypeName = req.keyType() != null ? req.keyType() : "application";
-        String environment = req.environment() != null ? req.environment() : "-";
+        String environment = normalizeEnvironmentName(req.environment());
+        if (environment == null) {
+            throw new IllegalArgumentException(ENVIRONMENT_NAME_ERROR);
+        }
+        String environmentType = ApiKeyEnvironment.parse(req.environmentType())
+            .orElseThrow(() -> new IllegalArgumentException(ENVIRONMENT_TYPE_ERROR))
+            .value();
         String logName = req.log() != null ? req.log() : "BILLING";
-        int defaultPriority = req.defaultPriority() != null ? req.defaultPriority() : 0;
         boolean useCustomPermissions = Boolean.TRUE.equals(req.useCustomPermissions());
         String settingsJson = req.settings() != null ? toJson(req.settings()) : "{}";
 
         String keyValue = generateKey(teamId, keyTypeName, environment);
         ApiKey newKey = new ApiKey();
         newKey.setKeyValue(keyValue);
-        newKey.setName(req.name());
+        newKey.setName(req.name() != null && !req.name().isBlank()
+            ? req.name()
+            : teamRepository.findById(teamId).map(t -> t.getName() + "-" + environment).orElse(environment));
         newKey.setKeyType(ApiKeyType.valueOf(keyTypeName));
         newKey.setTeamId(teamId);
         newKey.setEnvironment(environment);
+        newKey.setEnvironmentType(environmentType);
         newKey.setLog(LogLevel.valueOf(logName));
         newKey.setSettings(settingsJson);
-        newKey.setDefaultPriority(defaultPriority);
         newKey.setIsActive(true);
         newKey.setUseCustomPermissions(useCustomPermissions);
         newKey = apiKeyRepository.save(newKey);
         return Map.of("result", "Application Key created",
                       "id", newKey.getId(),
-                      "api_key", newKey.getKeyValue());
+                      "api_key", newKey.getKeyValue(),
+                      "name", newKey.getName(),
+                      "environment", environment);
     }
 
     @Transactional
@@ -170,8 +208,20 @@ public class ApiKeyAdminService {
         applyLimit(settings, "local_tpm_limit", req.localTpmLimit() != null ? req.localTpmLimit().longValue() : null);
 
         k.setSettings(toJson(settings));
-        if (req.environment() != null) k.setEnvironment(req.environment());
-        if (req.defaultPriority() != null) k.setDefaultPriority(req.defaultPriority());
+        if (k.getKeyType() == ApiKeyType.application) {
+            if (req.environment() != null) {
+                String name = normalizeEnvironmentName(req.environment());
+                if (name == null) {
+                    throw new IllegalArgumentException(ENVIRONMENT_NAME_ERROR);
+                }
+                k.setEnvironment(name);
+            }
+            if (req.environmentType() != null) {
+                k.setEnvironmentType(ApiKeyEnvironment.parse(req.environmentType())
+                    .orElseThrow(() -> new IllegalArgumentException(ENVIRONMENT_TYPE_ERROR))
+                    .value());
+            }
+        }
         if (req.log() != null) k.setLog(LogLevel.valueOf(req.log()));
         if (req.useCustomPermissions() != null) k.setUseCustomPermissions(req.useCustomPermissions());
         apiKeyRepository.save(k);
@@ -184,7 +234,7 @@ public class ApiKeyAdminService {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("log", k.getLog() == null ? null : k.getLog().name());
         m.put("environment", k.getEnvironment());
-        m.put("default_priority", k.getDefaultPriority());
+        m.put("environment_type", k.getEnvironmentType());
         m.put("use_custom_permissions", k.getUseCustomPermissions());
         for (String field : List.of("budget_limit_micro_cents", "cloud_rpm_limit", "cloud_tpm_limit",
                 "local_rpm_limit", "local_tpm_limit")) {

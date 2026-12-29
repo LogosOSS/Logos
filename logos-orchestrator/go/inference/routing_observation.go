@@ -20,6 +20,7 @@ type routeCandidate struct {
 type routingObservation struct {
 	model, provider     int64
 	priority            string
+	workflow            sloAttribution
 	enqueued, scheduled int
 	candidates          []routeCandidate
 }
@@ -32,7 +33,7 @@ func (a *API) observeQueue(choices []deployment) routingObservation {
 	total, _ := a.Workers.QueueDepth(first.name)
 	// The live feed shows the initial target while waiting for capacity.
 	// The selected provider replaces it when a worker is actually reserved.
-	return routingObservation{model: first.model, provider: first.provider, priority: first.priority.Label(), enqueued: total}
+	return routingObservation{model: first.model, provider: first.provider, priority: first.priority.Label(), workflow: first.workflow, enqueued: total}
 }
 
 func (r *routingObservation) capture(choices []deployment, estimates map[int64]worker.Readiness, depth int) {

@@ -10,7 +10,8 @@ in one of two places:
   upstream Batch API. A cloud model can be missing from the batch offer of its
   provider. For example, Azure adds models to Batch long after Standard, so the
   newest models cannot be batched there for months. In this case, Logos schedules
-  the requests of the file itself at the **lowest queue priority**. The requests
+  the requests of the file itself in the BACKGROUND tier, behind all other
+  BACKGROUND traffic. The requests
   use the capacity that interactive traffic does not use. They finish as fast as
   that capacity allows.
 
@@ -202,7 +203,8 @@ With `"logos"`, the standard rate applies. With `"provider"`, the rate depends o
 This field does not confirm a discount. See [Billing](#billing) for the cost calculation.
 
 **What a Logos-run batch does.** Logos schedules each request line through the
-ordinary pipeline at queue priority `LOW`. Logos runs `LOGOS_BATCH_LOCAL_CONCURRENCY`
+ordinary pipeline. The lines have no workflow step tag, so they are BACKGROUND
+traffic, and they trail all other BACKGROUND requests. Logos runs `LOGOS_BATCH_LOCAL_CONCURRENCY`
 (default 8) lines at the same time. Each line is an ordinary request. Logos
 authorizes, routes, logs and meters it in the same way as a request from a
 client. The batch therefore shows in the statistics and budgets request by

@@ -1,6 +1,6 @@
 # AGENTS.md — logos-webservice
 
-Spring Boot (Java 25, Maven) service: management REST APIs for the Logos platform — identity (`/me`, `/users`, `/teams`), configuration (models, providers, policies, permissions), admin export/import, operations (stats, billing, request logs), and the stats websockets. Traefik routes management requests here under `/api` and strips that prefix. Public inference routes belong to `logos-gateway`.
+Spring Boot (Java 25, Maven) service: management REST APIs for the Logos platform — identity (`/me`, `/users`, `/teams`), configuration (models, providers, permissions), admin export/import, operations (stats, billing, request logs), and the stats websockets. Traefik routes management requests here under `/api` and strips that prefix. Public inference routes belong to `logos-gateway`.
 
 **This service owns the Postgres schema** via Liquibase.
 

@@ -143,4 +143,10 @@
     <include file="liquibase/changelog/148_remote_code_rejection.xml"/>
     <include file="liquibase/changelog/149_orchestrator_request_owner.xml"/>
     <include file="liquibase/changelog/150_local_inference_jobs.xml"/>
+    <include file="liquibase/changelog/151_workflow_steps.xml"/>
+    <include file="liquibase/changelog/152_api_key_environment.xml"/>
+    <include file="liquibase/changelog/153_recommendation_review_status_no_rejected.xml"/>
+    <include file="liquibase/changelog/154_drop_policies.xml"/>
+    <include file="liquibase/changelog/155_workflow_step_node_id.xml"/>
+    <include file="liquibase/changelog/156_api_key_priority_unused.xml"/>
 </databaseChangeLog>

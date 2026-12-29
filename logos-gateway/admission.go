@@ -71,9 +71,9 @@ func (a *admission) auth(ctx context.Context, secret string) (gatewayKey, admiss
 func (a *admission) readAuth(ctx context.Context, secret string) (authMetadata, error) {
 	var meta authMetadata
 	var keyValue, name, kind, settings, level sql.NullString
-	var team, user, priority, rpm, tpm sql.NullInt64
+	var team, user, rpm, tpm sql.NullInt64
 	var custom sql.NullBool
-	err := a.keyStatement.QueryRowContext(ctx, secret).Scan(&meta.id, &keyValue, &name, &kind, &team, &user, &meta.environment, &custom, &settings, &priority, &level, &rpm, &tpm)
+	err := a.keyStatement.QueryRowContext(ctx, secret).Scan(&meta.id, &keyValue, &name, &kind, &team, &user, &meta.environment, &custom, &settings, &level, &rpm, &tpm)
 	if err != nil {
 		return authMetadata{}, err
 	}
@@ -514,7 +514,7 @@ func rateCommand(conn net.Conn, args []string) (string, error) {
 }
 
 const quotaQuery = `SELECT ak.id,ak.key_value,ak.name,ak.key_type::text,ak.team_id,ak.user_id,
- ak.environment,ak.use_custom_permissions,ak.settings::text,ak.default_priority,ak.log::text,
+ ak.environment,ak.use_custom_permissions,ak.settings::text,ak.log::text,
  t.default_cloud_rpm_limit,t.default_cloud_tpm_limit
  FROM api_keys ak LEFT JOIN teams t ON t.id=ak.team_id
  WHERE ak.key_value=$1 AND ak.is_active AND ak.internal_service IS NULL`

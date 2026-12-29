@@ -27,9 +27,9 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, Integer> {
     boolean existsByTeamIdAndLogAndIsActive(Integer teamId, LogLevel log, boolean isActive);
 
     @Query(value = """
-        SELECT id, key_value, name, key_type::text AS key_type, user_id, environment,
+        SELECT id, key_value, name, key_type::text AS key_type, user_id, environment, environment_type,
                log::text AS log,
-               settings::text AS settings_text, default_priority, is_active,
+               settings::text AS settings_text, is_active,
                use_custom_permissions,
                COALESCE((SELECT cost_micro_cents FROM budget_usage
                          WHERE api_key_id = api_keys.id
@@ -45,6 +45,7 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, Integer> {
           ak.name,
           ak.key_type::text AS key_type,
           ak.environment,
+          ak.environment_type,
           ak.log::text AS log,
           ak.use_custom_permissions,
           ak.settings::text AS settings_text,

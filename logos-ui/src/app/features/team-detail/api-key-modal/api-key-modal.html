@@ -111,6 +111,37 @@
         <div class="kd-divider"></div>
         <div class="kd-section-title">Override Settings</div>
 
+        @if (key.key_type !== 'developer') {
+          <div class="form-row-2">
+            <div class="form-field">
+              <label class="field-label" for="km-env">Environment name</label>
+              <input
+                id="km-env"
+                class="field-input"
+                type="text"
+                placeholder="e.g. prod, staging-eu"
+                required
+                [attr.maxlength]="environmentNameMaxLength"
+                [value]="fEnv()"
+                (input)="fEnv.set($any($event.target).value)"
+                [disabled]="saveLoading()"
+              />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="km-env-type">Environment type</label>
+              <app-select
+                [id]="'km-env-type'"
+                [options]="environmentOptions"
+                [value]="fEnvType()"
+                [disabled]="saveLoading()"
+                ariaLabel="Environment type"
+                (valueChange)="fEnvType.set($any($event ?? ''))"
+              />
+              <span class="field-hint">The type sets the queue order: production first, then test, then development and other.</span>
+            </div>
+          </div>
+        }
+
         <div class="form-field">
           <label class="field-label" for="km-budget">Budget Limit (USD)</label>
           <input
@@ -182,75 +213,25 @@
           </div>
         </div>
 
-        @if (key.key_type !== 'developer') {
-          <div class="form-field">
-            <label class="field-label" for="km-env">Environment</label>
-            <input
-              id="km-env"
-              class="field-input"
-              type="text"
-              placeholder="prod, dev…"
-              [value]="fEnv()"
-              (input)="fEnv.set($any($event.target).value)"
-              [disabled]="saveLoading()"
-            />
-          </div>
-        }
-
-        <div class="form-row-2">
-          <div class="form-field">
-            <label class="field-label" for="km-slo">SLO</label>
-            <select
-              id="km-slo"
-              class="field-input"
-              [title]="sloFieldHint()"
-              [value]="fSlo()"
-              (change)="fSlo.set($any($event.target).value)"
-              [disabled]="saveLoading()"
+        <div class="form-field">
+          <span class="field-label" id="api-key-log-level-label">Log Level</span>
+          <div class="log-toggle" role="group" aria-labelledby="api-key-log-level-label">
+            <button
+              class="log-btn"
+              [class.log-btn--active]="fLog() === 'BILLING'"
+              type="button"
+              (click)="fLog.set('BILLING')"
             >
-              @if (fSlo() === '') {
-                <option value="" disabled selected>
-                  inherited ({{ sloLabel(inheritedEffectiveSlo()) }})
-                </option>
-              }
-              @for (option of sloOptions; track option.value) {
-                <option [value]="option.value" [selected]="option.value === fSlo()">
-                  {{ option.label }}
-                </option>
-              }
-            </select>
-            <span class="field-hint">{{ sloFieldHint() }}</span>
-            @if (canResetDeveloperSlo()) {
-              <button
-                type="button"
-                class="slo-reset"
-                (click)="resetDeveloperSloToInherited()"
-                [disabled]="saveLoading()"
-              >
-                Reset to inherited
-              </button>
-            }
-          </div>
-          <div class="form-field">
-            <span class="field-label" id="api-key-log-level-label">Log Level</span>
-            <div class="log-toggle" role="group" aria-labelledby="api-key-log-level-label">
-              <button
-                class="log-btn"
-                [class.log-btn--active]="fLog() === 'BILLING'"
-                type="button"
-                (click)="fLog.set('BILLING')"
-              >
-                Billing
-              </button>
-              <button
-                class="log-btn"
-                [class.log-btn--active]="fLog() === 'FULL'"
-                type="button"
-                (click)="fLog.set('FULL')"
-              >
-                Full
-              </button>
-            </div>
+              Billing
+            </button>
+            <button
+              class="log-btn"
+              [class.log-btn--active]="fLog() === 'FULL'"
+              type="button"
+              (click)="fLog.set('FULL')"
+            >
+              Full
+            </button>
           </div>
         </div>
 

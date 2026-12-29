@@ -450,6 +450,6 @@ class GatewayCloudRateLimiterTest {
             + "CAST(? AS jsonb)) RETURNING id",
             Integer.class, keyValue, "k-" + SEQ.get(), teamId, settings);
         return new GatewayKey(apiKeyId, keyValue, "k", ApiKeyType.application,
-            teamId, null, "test", false, settings, 0, "BILLING");
+            teamId, null, "test", false, settings, "BILLING");
     }
 }

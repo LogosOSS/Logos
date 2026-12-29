@@ -33,6 +33,7 @@ public class ApiKey {
     private Integer teamId;
     private Integer userId;
     private String environment;
+    private String environmentType;
 
     @Enumerated(EnumType.STRING)
     @JdbcTypeCode(SqlTypes.NAMED_ENUM)
@@ -42,9 +43,6 @@ public class ApiKey {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(columnDefinition = "jsonb")
     private String settings;
-
-    @Column(nullable = false)
-    private Integer defaultPriority = 1;
 
     @Column(nullable = false)
     private Boolean isActive = true;
@@ -59,9 +57,9 @@ public class ApiKey {
     public Integer getTeamId() { return teamId; }
     public Integer getUserId() { return userId; }
     public String getEnvironment() { return environment; }
+    public String getEnvironmentType() { return environmentType; }
     public LogLevel getLog() { return log; }
     public String getSettings() { return settings; }
-    public Integer getDefaultPriority() { return defaultPriority; }
     public Boolean getIsActive() { return isActive; }
     public Boolean getUseCustomPermissions() { return useCustomPermissions; }
 
@@ -71,9 +69,9 @@ public class ApiKey {
     public void setTeamId(Integer teamId) { this.teamId = teamId; }
     public void setUserId(Integer userId) { this.userId = userId; }
     public void setEnvironment(String environment) { this.environment = environment; }
+    public void setEnvironmentType(String environmentType) { this.environmentType = environmentType; }
     public void setLog(LogLevel log) { this.log = log; }
     public void setSettings(String settings) { this.settings = settings; }
-    public void setDefaultPriority(Integer defaultPriority) { this.defaultPriority = defaultPriority; }
     public void setIsActive(Boolean isActive) { this.isActive = isActive; }
     public void setUseCustomPermissions(Boolean useCustomPermissions) { this.useCustomPermissions = useCustomPermissions; }
 }

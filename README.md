@@ -7,7 +7,7 @@
 **LLM orchestration and management**
 
 One OpenAI-compatible gateway in front of self-hosted GPU workers and cloud providers,
-with policy-based routing, scheduling, usage logging, billing and monitoring.
+with privacy-aware routing, scheduling, usage logging, billing and monitoring.
 
 [![Test](https://github.com/LogosOSS/Logos/actions/workflows/logos_test.yml/badge.svg?branch=main)](https://github.com/LogosOSS/Logos/actions/workflows/logos_test.yml)
 [![Lint](https://github.com/LogosOSS/Logos/actions/workflows/logos_lint.yml/badge.svg?branch=main)](https://github.com/LogosOSS/Logos/actions/workflows/logos_lint.yml)
@@ -40,7 +40,7 @@ with policy-based routing, scheduling, usage logging, billing and monitoring.
 - **One API for every model.** Clients use the OpenAI APIs they already know — Chat Completions,
   Responses, audio, files and batches — against one endpoint, whether the model runs on your own
   GPUs or at Azure or OpenAI.
-- **Policies decide where a request goes.** Routing weighs privacy, priority, cost and quality, so
+- **Privacy decides where a request goes.** Routing honours the privacy level of each provider, so
   sensitive data stays on self-hosted workers and cheap requests do not land on expensive models.
 - **Your GPUs, fully used.** The orchestrator schedules requests across vLLM lanes on worker nodes,
   wakes and sleeps lanes on demand and calibrates VRAM profiles automatically.
@@ -96,10 +96,10 @@ The interactive API reference is served at `/docs` (Swagger). A `GET /v1` return
 | --- | --- |
 | [OpenAI-compatible API](https://logososs.github.io/Logos/user/api-usage) | `/v1/chat/completions`, `/v1/responses`, embeddings and models, streaming included; one API key per team member or application |
 | [Audio](https://logososs.github.io/Logos/user/api-usage#audio-transcription-and-translation) | `/v1/audio/transcriptions` and `/v1/audio/translations` against cloud Whisper deployments or compatible worker backends |
-| [Batch processing](https://logososs.github.io/Logos/batch-processing) | The OpenAI Batch API (`/v1/files`, `/v1/batches`); runs at the provider's batch rate where possible, otherwise inside Logos at the lowest queue priority. The **Batches** page does the same without a script |
+| [Batch processing](https://logososs.github.io/Logos/batch-processing) | The OpenAI Batch API (`/v1/files`, `/v1/batches`); runs at the provider's batch rate where possible, otherwise inside Logos as BACKGROUND traffic behind all other BACKGROUND requests. The **Batches** page does the same without a script |
 | Async jobs | `POST /jobs/v1/chat/completions` returns `202` with a `Location` header; poll `GET /jobs/{job_id}` |
 | [Decision models](https://logososs.github.io/Logos/decision-models) | `POST /v1/systemone` answers typed questions (yes/no, choice, score) with calibrated probabilities |
-| Policies and routing | Select a model and provider per request by privacy, priority, cost and quality |
+| Routing | Select a model and provider per request by privacy, queue priority, cost and quality |
 | [Scheduling and capacity](https://logososs.github.io/Logos/admin/operations) | Queues requests across vLLM lanes; the capacity planner sleeps idle lanes, wakes lanes on demand and tunes GPU memory utilization |
 | [Worker nodes](https://logososs.github.io/Logos/admin/worker-node) | GPU machines dial out to the core node over WebSocket, so they need no inbound ports; VRAM profiles are calibrated automatically and stored centrally |
 | [Benchmarks](https://logososs.github.io/Logos/admin/model-benchmarks) | Manual benchmarks with saved request datasets, plus an [automatic benchmark rotation](https://logososs.github.io/Logos/admin/automatic-benchmarks) that compares batching parameters per model and worker |

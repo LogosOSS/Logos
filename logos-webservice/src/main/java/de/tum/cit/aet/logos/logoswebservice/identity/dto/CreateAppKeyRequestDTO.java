@@ -4,8 +4,8 @@ public record CreateAppKeyRequestDTO(
     String name,
     String keyType,
     String environment,
+    String environmentType,
     String log,
     Object settings,
-    Integer defaultPriority,
     Boolean useCustomPermissions
 ) {}

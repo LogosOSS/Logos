@@ -5,7 +5,7 @@
 --
 -- Prefer the throwaway screenshots compose DB (`doks-db`). Against a shared
 -- development database the seed only deletes docs-namespaced providers /
--- policies and models that are exclusive to those providers — it never
+-- models that are exclusive to those providers — it never
 -- overwrites an existing team's budget/limits just because it is named
 -- "Logos".
 --
@@ -73,13 +73,6 @@ WHERE analysis_id IN (
 );
 DELETE FROM ai_workflow_analyses
 WHERE commit_sha IN ('abc123docsrolescreenshots', 'abc122docsrolescreenshots');
-
-DELETE FROM policies
-WHERE name LIKE 'Docs — %'
-   OR name IN (
-    -- legacy unprefixed names from earlier seed revisions
-    'Local-first routing', 'Cost saver for drafts', 'High-quality answers'
-);
 
 -- Demo models: only remove catalogue rows that are exclusive to the Docs
 -- providers (never delete a pre-existing model that also has other providers).
@@ -454,22 +447,6 @@ JOIN teams t ON t.id = tpp.team_id
 JOIN providers p ON p.id = tpp.provider_id
 WHERE t.name = 'Logos' AND p.name = 'Docs Cloud (EU)'
 ON CONFLICT DO NOTHING;
-
-INSERT INTO policies (
-    name, description, threshold_privacy,
-    threshold_latency, threshold_accuracy, threshold_cost, threshold_quality,
-    priority, topic, team_id
-)
-SELECT v.name, v.description, v.privacy::threshold_enum,
-       0, 0, 0, 0, v.priority, v.topic, t.id
-FROM teams t
-CROSS JOIN (VALUES
-    ('Docs — Local-first routing', 'Route to self-hosted models when they can answer.', 'LOCAL', 1, 'default'),
-    ('Docs — Cost saver for drafts', 'Prefer the cheapest models for drafting.', 'LOCAL', 2, 'drafting'),
-    ('Docs — High-quality answers', 'Use the most accurate models for customer-facing work.', 'LOCAL', 3, 'customer-facing')
-) AS v(name, description, privacy, priority, topic)
-WHERE t.name = 'Logos'
-  AND NOT EXISTS (SELECT 1 FROM policies p WHERE p.name = v.name);
 
 -- Usage + finalized cost → billing chart, statistics KPIs, My Workspace bars, team budget.
 INSERT INTO log_entry (
@@ -848,9 +825,11 @@ SELECT a.id,
        $mm$flowchart TD
   A[Session succeeds] --> B{no_push?}
   B -->|yes| C[Skip remote push]
-  C --> D[Write analysis.json]
-  D --> E[Ingest recommendations (pending review)]
-  B -->|no| F[Finalize + open PR]$mm$,
+  B -->|no| F[Finalize + open PR]
+  C --> D[Agent helper work]
+  F --> D
+  D --> E[Team detail load]
+  E --> G[Seed documentation]$mm$,
        0
 FROM ai_workflow_analyses a
 WHERE a.commit_sha = 'abc123docsrolescreenshots'
@@ -936,6 +915,41 @@ UPDATE ai_llm_call_recommendations cur
  WHERE cur.previous_recommendation_id = prev.id
    AND cur.recommended_slo = prev.confirmed_slo
    AND cur.objective_priority = prev.confirmed_objective_priority;
+
+-- One step per LLM call of the current analysis, linked to its recommendation. The step of the
+-- carried-over review keeps the confirmed SLO, so the Workflows tab shows one confirmed step (its
+-- tag resolves requests to a queue tier) and two pending ones. The steps go away with their workflow.
+INSERT INTO ai_workflow_steps (workflow_id, team_id, name, sort_order, tag, recommended_slo, node_id)
+SELECT w.id, a.team_id, s.name, s.sort_order, s.tag, s.slo, s.node_id
+FROM ai_workflow_analyses a
+JOIN ai_workflows w ON w.analysis_id = a.id
+JOIN (VALUES
+    ('Agent helper work', 0, 'docs-agent-helper-work', 'ux-high-prio', 'D'),
+    ('Team detail load', 1, 'docs-team-detail-load', 'ux-critical', 'E'),
+    ('Seed documentation', 2, 'docs-seed-documentation', 'ux-background', 'G')
+) AS s(name, sort_order, tag, slo, node_id) ON true
+WHERE a.commit_sha = 'abc123docsrolescreenshots'
+  AND NOT EXISTS (
+      SELECT 1 FROM ai_workflow_steps x WHERE x.workflow_id = w.id AND x.name = s.name
+  );
+
+UPDATE ai_llm_call_recommendations rec
+   SET step_id = st.id
+  FROM ai_workflow_steps st
+  JOIN (VALUES
+    ('logos-agent/app/sessions.py', 'Agent helper work'),
+    ('logos-ui/src/app/features/team-detail/team-detail.ts', 'Team detail load'),
+    ('docs/seed/role-screenshots.sql', 'Seed documentation')
+  ) AS m(file_path, step_name) ON m.step_name = st.name
+ WHERE rec.workflow_id = st.workflow_id
+   AND rec.file_path = m.file_path
+   AND rec.analysis_id = (SELECT id FROM ai_workflow_analyses WHERE commit_sha = 'abc123docsrolescreenshots');
+
+UPDATE ai_workflow_steps st
+   SET confirmed_slo = rec.confirmed_slo
+  FROM ai_llm_call_recommendations rec
+ WHERE rec.step_id = st.id
+   AND rec.confirmed_slo IS NOT NULL;
 
 -- Illustrative measurements for the isolated documentation database, not GPU results.
 INSERT INTO nightly_benchmarks(model_provider_id, enabled, status, last_run_date, report)
@@ -1142,7 +1156,6 @@ SELECT 'docs role-screenshots seed applied' AS status,
        (SELECT count(*) FROM models WHERE name IN (
             'llama-3.1-8b-instruct', 'qwen-2.5-72b-instruct', 'mistral-small-3.2-24b'
        )) AS models,
-       (SELECT count(*) FROM policies WHERE name LIKE 'Docs — %') AS policies,
        (SELECT count(*) FROM log_entry WHERE environment = 'docs-role-screenshots') AS log_entries,
        (SELECT count(*) FROM log_entry
         WHERE environment = 'docs-role-screenshots'

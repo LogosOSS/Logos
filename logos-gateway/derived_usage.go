@@ -29,7 +29,7 @@ func meteredOperation(op string, r *http.Request, d deployment) bool {
 	case "", "messages/count_tokens", "images/generations", "images/edits", "images/variations":
 		return false
 	case "chat/completions", "completions", "embeddings", "responses", "audio/speech", "audio/transcriptions", "audio/translations":
-		for _, header := range []string{"Policy", "Logos-Context", "Logos_context"} {
+		for _, header := range []string{"Logos-Context", "Logos_context"} {
 			if len(r.Header.Values(header)) > 0 {
 				return true
 			}

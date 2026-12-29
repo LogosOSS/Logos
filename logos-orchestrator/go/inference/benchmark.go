@@ -28,7 +28,7 @@ func (a *API) ServeBenchmark(w http.ResponseWriter, r *http.Request, path string
 		return
 	}
 	ctx := context.WithValue(t.Reservation.Context(r.Context()), benchmarkKey{}, t)
-	caller := identity.Caller{ID: -int(t.Job), Name: "internal-model-benchmark", Kind: "internal", Environment: "model-provider-benchmark", LogLevel: "FULL", Priority: 1}
+	caller := identity.Caller{ID: -int(t.Job), Name: "internal-model-benchmark", Kind: "internal", Environment: "model-provider-benchmark", LogLevel: "FULL", BatchLine: true}
 	a.execute(w, r.WithContext(ctx), path, caller, time.Now(), false)
 }
 

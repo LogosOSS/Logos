@@ -161,7 +161,7 @@ public class SecurityConfig {
         cfg.setExposedHeaders(List.of("Accept-Query", HttpHeaders.ALLOW));
         // Admin UI CORS stays tight. Inference paths previously went through the
         // orchestrator (allow-all headers); preserve that for /v1|/openai|/jobs so
-        // cross-origin clients can send policy and other OpenAI-compatible headers.
+        // cross-origin clients can send logos-context and other OpenAI-compatible headers.
         cfg.setAllowedHeaders(List.of("Authorization", "Content-Type", "logos_key", "logos-key"));
         cfg.setAllowCredentials(credentialsSafe);
 
@@ -181,7 +181,6 @@ public class SecurityConfig {
             "logos_logging",
             "logos-context",
             "logos_context",
-            "policy",
             "X-Request-ID",
             "X-Logos-Batch-Execution"
         ));

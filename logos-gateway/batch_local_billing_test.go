@@ -84,11 +84,6 @@ func TestManagedBatchCloudBilling(t *testing.T) {
 		queueID("managed-batch-billing"), provider.URL).Scan(&providerID); err != nil {
 		t.Fatal(err)
 	}
-	var policyID int
-	if err := db.QueryRow(`INSERT INTO policies(name,team_id,threshold_privacy,threshold_cost) VALUES($1,501,'CLOUD_NOT_IN_EU_BY_US_PROVIDER',-1024) RETURNING id`, queueID("test-policy")).Scan(&policyID); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { exec(t, "DELETE FROM policies WHERE id=$1", policyID) })
 	imageName := queueID("test-image-model")
 	if err := db.QueryRow(`INSERT INTO models(name) VALUES($1) RETURNING id`, imageName).Scan(&imageID); err != nil {
 		t.Fatal(err)
@@ -154,7 +149,7 @@ func TestManagedBatchCloudBilling(t *testing.T) {
 			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses", bytes.NewReader(body))
 			r.Header = headers
 			r.Header.Set("Content-Type", "application/json")
-			r.Header.Set("Policy", strconv.Itoa(policyID))
+			r.Header.Set("Logos-Context", "billing-test")
 			r.Header.Set("Authorization", "Bearer lg-bench-gw-0000")
 			w := httptest.NewRecorder()
 			g.ServeHTTP(w, r)
@@ -209,7 +204,7 @@ func TestManagedBatchCloudBilling(t *testing.T) {
 	t.Run("regular async job with measured zero", func(t *testing.T) {
 		run(t, "zero", "job", expected{cost: known(0)})
 	})
-	t.Run("direct policy route with measured zero", func(t *testing.T) {
+	t.Run("direct scoped route with measured zero", func(t *testing.T) {
 		run(t, "zero", "direct", expected{cost: known(0)})
 	})
 	t.Run("repeat finalization after interruption", func(t *testing.T) {

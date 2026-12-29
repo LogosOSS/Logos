@@ -72,7 +72,7 @@ class GatewayImageGenerationToolTest {
         upstream.start();
 
         GatewayKey key = new GatewayKey(1, "lg-test", "k", ApiKeyType.developer, 1, null, "test",
-            false, null, 0, "BILLING");
+            false, null, "BILLING");
         when(authService.requireActiveKey(any())).thenReturn(key);
         when(cloudAccounting.admitAndReserve(any(), any(), any(), any(), any(), any())).thenReturn(1);
         controller = new InferenceGatewayController(true, authService, cloudAccounting,

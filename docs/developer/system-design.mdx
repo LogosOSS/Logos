@@ -96,7 +96,7 @@ The Webservice owns the PostgreSQL schema (Liquibase). The diagram below is a
 
 <img
   src={useBaseUrl('/img/system-design/data-model.svg')}
-  alt="Logos simplified data model — User, Team, ApiKey, Model, Provider, Policy, LogEntry, BatchObject"
+  alt="Logos simplified data model — User, Team, ApiKey, Model, Provider, LogEntry, BatchObject"
   style={{width: '100%', height: 'auto', marginTop: '1rem', marginBottom: '0.5rem'}}
 />
 
@@ -110,15 +110,33 @@ Read the diagram from left to right:
 
 1. A **User** belongs to one or more **Teams** (membership).
 2. An **ApiKey** belongs to a team (and often to a user). It has rate limits,
-   budget limits, and a queue priority.
+   and budget limits. The queue tier of a request comes from its workflow
+   step tag, not from the key.
 3. Logos offers **Models** to clients. A **Provider** is the place where a model
    runs (`cloud` or `logosnode`).
 4. The team-level and key-level **permissions** decide which models a caller
    can use. The team permissions are the default for keys without custom
    permissions. Custom key permissions replace them and can include more
-   models. **Policies** also limit privacy, priority, and topic.
+   models.
 5. Each inference attempt creates a **LogEntry** (usage tokens and settled
    cost). **BatchObject** rows track OpenAI-compatible batch jobs.
+
+A **workflow** (found by the analysis of a linked repository) has many
+**steps**. Each step has its own tag, unique per team, a recommended SLO and a
+confirmed SLO. A request carries the tag in the header `X-Logos-Workflow-Tag`.
+The Orchestrator looks the tag up for the team of the calling key, and the
+confirmed SLO of that step decides the queue tier. Unconfirmed, unknown and
+untagged requests are BACKGROUND, and local batch jobs trail all other
+BACKGROUND traffic. A request that resolved a step is logged with the workflow
+tag, workflow ID, step ID and request SLO (`LogEntry` columns `workflow_tag`,
+`workflow_id`, `workflow_step_id`, `request_slo`). The agent gateway blanks the
+tag header for agent sessions, and the edge rate-limit gateway passes it
+through. Tiers and log attribution apply to requests that the Orchestrator
+schedules (local models). A named cloud model that the gateway answers directly
+is not queued and not attributed. Inside a tier, the queue orders requests by
+the caller rank (key of environment type production, type test, logos admin, app admin, app
+developer, service or unknown caller, local batch line), then the team priority
+(higher first; unset counts as Default, 5), then arrival.
 
 ## Inference Request Flow
 
