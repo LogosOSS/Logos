@@ -196,6 +196,10 @@ func (r *Registry) syncReported(s *session, f Frame) error {
 	}
 	r.mu.Unlock()
 	r.announceVerdicts(s, echoes, result.Rejected)
+	if len(result.Changed) > 0 {
+		// A calibration that the worker finished is stored now. Its key does not change, so no key report announces it.
+		r.requestAutoShare(s.Provider)
+	}
 	if len(result.Changed)+len(result.Rejected) > 0 {
 		r.refresh(s, "sync_model_profiles")
 	}

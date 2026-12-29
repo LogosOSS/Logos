@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -94,6 +95,67 @@ func validateOperatorEntries(entries []ConfigEntry) []string {
 	}
 	return append(problems, configWarnings(entries)...)
 }
+
+// wholeSettings maps each whole-number node setting to its allowed range.
+var wholeSettings = map[string][2]int{
+	"gpu_poll_interval":                           {1, 300},
+	"gpu_performance_score":                       {1, 10000},
+	"heartbeat_interval_seconds":                  {1, 15},
+	"reconnect_backoff_seconds":                   {1, 300},
+	"status_refresh_interval_seconds":             {1, 300},
+	"vllm_metrics_interval_seconds":               {1, 300},
+	"flashinfer_loglevel":                         {0, 10},
+	"sharded_checkpoint_min_tensor_parallel_size": {2, 64},
+	"sharded_checkpoint_max_file_size_bytes":      {1, 1 << 40},
+}
+
+// flagSettings are the true-or-false node settings.
+var flagSettings = []string{"auto_reboot_on_stuck_gpu", "prefetch_missing_models", "disable_sleep_mode", "nccl_p2p_available", "sharded_checkpoint_enabled", "sharded_checkpoint_convert_on_spawn"}
+
+var (
+	ncclLevel      = regexp.MustCompile(`^(?i)(|version|warn|info|trace)$`)
+	ncclSubsystems = regexp.MustCompile(`^(?i)\s*(init|coll|p2p|shm|net|graph|tuning|env|alloc)(\s*,\s*(init|coll|p2p|shm|net|graph|tuning|env|alloc))*\s*$|^\s*$`)
+	mediaLabel     = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+)
+
+// metalSettings only a Metal worker can use.
+var metalSettings = []string{"memory_fraction", "use_paged_attention", "multimodal_mode"}
+
+var multimodalModes = []string{"auto", "text-only-compat", "multimodal-native"}
+
+// knownSetting reports whether a node setting key exists at all.
+func knownSetting(k string) bool {
+	_, whole := wholeSettings[k]
+	return whole || slices.Contains(flagSettings, k) || slices.Contains(metalSettings, k) || slices.Contains([]string{"global_extra_args", "gpu_devices", "nccl_debug", "nccl_debug_subsys", "allowed_media_domains"}, k)
+}
+
+// internalHost says whether a host name points into the network of the worker: an IP address written in digits, or a local name.
+func internalHost(name string) bool {
+	name = strings.ToLower(name)
+	labels := strings.Split(name, ".")
+	last := labels[len(labels)-1]
+	if _, err := strconv.Atoi(last); err == nil {
+		return true
+	}
+	return last == "localhost" || last == "local" || last == "internal" || last == "lan"
+}
+
+func mediaDomainsProblem(raw json.RawMessage) string {
+	var names []string
+	if json.Unmarshal(raw, &names) != nil || names == nil || len(names) > 200 {
+		return "must be a list of at most 200 host names"
+	}
+	for _, name := range names {
+		if len(name) > 253 || slices.ContainsFunc(strings.Split(name, "."), func(label string) bool { return !mediaLabel.MatchString(label) }) {
+			return "host names only, without scheme, port, path or wildcard"
+		}
+		if internalHost(name) {
+			return "a public host name, not an IP address or a local name"
+		}
+	}
+	return ""
+}
+
 func settingProblems(values map[string]json.RawMessage) []string {
 	var failures []string
 	for _, k := range slices.Sorted(maps.Keys(values)) {
@@ -107,17 +169,51 @@ func settingProblems(values map[string]json.RawMessage) []string {
 			if json.Unmarshal(raw, &str) != nil || !operatorGPU.MatchString(strings.TrimSpace(str)) {
 				reason = `use "all", "none" or GPU numbers like "0,1"`
 			}
-		case "auto_reboot_on_stuck_gpu":
+		case "nccl_debug", "nccl_debug_subsys":
+			var str string
+			pattern := ncclLevel
+			if k == "nccl_debug_subsys" {
+				pattern = ncclSubsystems
+			}
+			if json.Unmarshal(raw, &str) != nil || !pattern.MatchString(str) {
+				reason = "not a value NCCL accepts"
+			}
+		case "allowed_media_domains":
+			reason = mediaDomainsProblem(raw)
+		case "memory_fraction":
+			var fraction float64
+			if json.Unmarshal(raw, &fraction) != nil || fraction <= 0 || fraction > 1 {
+				reason = "a number above 0 and up to 1"
+			}
+		case "use_paged_attention":
 			if string(raw) != "true" && string(raw) != "false" {
 				reason = "must be true or false"
 			}
-		case "gpu_poll_interval":
-			n, e := strconv.Atoi(string(raw))
-			if e != nil || n < 1 || n > 300 {
-				reason = "whole seconds from 1 to 300"
+		case "multimodal_mode":
+			var mode string
+			if json.Unmarshal(raw, &mode) != nil || !slices.Contains(multimodalModes, mode) {
+				reason = "use " + strings.Join(multimodalModes, ", ")
 			}
 		default:
-			reason = "unknown setting"
+			if slices.Contains(flagSettings, k) {
+				if string(raw) != "true" && string(raw) != "false" {
+					reason = "must be true or false"
+				}
+				break
+			}
+			bounds, whole := wholeSettings[k]
+			if !whole {
+				reason = "unknown setting"
+				break
+			}
+			n, e := strconv.Atoi(string(raw))
+			if e != nil || n < bounds[0] || n > bounds[1] {
+				unit := "number"
+				if k == "gpu_poll_interval" || strings.HasSuffix(k, "_seconds") {
+					unit = "seconds"
+				}
+				reason = fmt.Sprintf("whole %s from %d to %d", unit, bounds[0], bounds[1])
+			}
 		}
 		if reason != "" {
 			failures = append(failures, k+": "+reason)

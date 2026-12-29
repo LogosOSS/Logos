@@ -132,6 +132,41 @@ export interface NodeModelInsight {
   calibrating: boolean;
 }
 
+/** What a node does with the configuration of a model that another node shares. */
+export type NodeShareState = 'shared' | 'pending' | 'available' | 'excluded';
+
+export interface NodeShareNode {
+  provider_id: number;
+  name: string;
+  online: boolean;
+  state: NodeShareState;
+  /** fits, too_few_gpus or unknown_hardware. A node of another platform is not listed. */
+  status: string;
+  reason: string;
+  reserved: boolean;
+  has_own_config: boolean;
+  /** The state of the model on this node. */
+  calibration: 'calibrated' | 'outdated' | 'not_calibrated';
+  /** Why the last automatic attempt to give the configuration to this node failed. Empty if it did not fail. */
+  last_error?: string;
+}
+
+export interface NodeShares {
+  provider_id: number;
+  model: string;
+  /** The calibration of the model is current, so other nodes can rely on it. */
+  proven: boolean;
+  reason: string;
+  proof: { platform: 'cuda' | 'metal' | ''; tensor_parallel_size: number; kv_cache_mb: number };
+  nodes: NodeShareNode[];
+}
+
+export interface NodeShareResult {
+  provider_id: number;
+  ok: boolean;
+  error?: string;
+}
+
 export interface NodeGpuInsight {
   index: number;
   name: string | null;
@@ -147,6 +182,10 @@ export interface NodeInsights {
     calibrating: boolean;
     supports_actions: Record<string, boolean>;
     config_revision: number;
+    /** The device mode the worker reports while it is online: nvidia, metal, derived or none. */
+    device_mode?: string | null;
+    /** The platform of the node: the live report, else the last one Logos stored. Null until a worker reported one. */
+    platform?: 'cuda' | 'metal' | null;
   };
   gpus: NodeGpuInsight[];
   models: NodeModelInsight[];
@@ -157,7 +196,26 @@ export interface NodeSettingsValues {
   global_extra_args?: string[];
   gpu_devices?: string;
   auto_reboot_on_stuck_gpu?: boolean;
+  prefetch_missing_models?: boolean;
   gpu_poll_interval?: number;
+  gpu_performance_score?: number;
+  heartbeat_interval_seconds?: number;
+  reconnect_backoff_seconds?: number;
+  status_refresh_interval_seconds?: number;
+  vllm_metrics_interval_seconds?: number;
+  disable_sleep_mode?: boolean;
+  nccl_p2p_available?: boolean;
+  nccl_debug?: string;
+  nccl_debug_subsys?: string;
+  flashinfer_loglevel?: number;
+  allowed_media_domains?: string[];
+  sharded_checkpoint_enabled?: boolean;
+  sharded_checkpoint_convert_on_spawn?: boolean;
+  sharded_checkpoint_min_tensor_parallel_size?: number;
+  sharded_checkpoint_max_file_size_bytes?: number;
+  memory_fraction?: number;
+  use_paged_attention?: boolean;
+  multimodal_mode?: string;
 }
 
 export interface NodeSettings {

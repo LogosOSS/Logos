@@ -26,7 +26,7 @@ public class ExportImportService {
         "team_members", "api_keys", "providers",
         // What an admin set for each node. Importing providers truncates them with CASCADE,
         // so they travel with the export.
-        "node_model_config", "node_config_state", "node_settings",
+        "node_model_config", "node_config_state", "node_settings", "node_model_shares",
         "models", "model_aliases",
         "model_provider", "team_model_permissions", "api_key_model_permissions",
         "team_alias_permissions", "api_key_alias_permissions",
@@ -40,6 +40,7 @@ public class ExportImportService {
     /** Tables added after exports already existed; an export without one restores it empty. */
     private static final Set<String> OPTIONAL_TABLES = Set.of(
         "team_provider_budgets", "team_azure_model_auto_access", "node_model_config", "node_config_state", "node_settings",
+        "node_model_shares",
         "model_aliases", "team_alias_permissions", "api_key_alias_permissions");
 
     private static final List<String> SEQUENCE_TABLES = List.of(

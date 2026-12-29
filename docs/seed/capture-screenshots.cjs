@@ -740,6 +740,44 @@ const SHOTS = [
     go: (p, ids) => nodeModel(p, ids, "llama-3.1-8b-instruct"),
   },
   {
+    file: "roles/logos-admin-node-model-share.png",
+    user: ADMIN,
+    go: async (p, ids) => {
+      await nodeModel(p, ids, "mistral-small-3.2-24b");
+      // The screenshots stack has one worker node. The answer lists example nodes of the same platform.
+      const node = (id, name, over) => ({
+        provider_id: id, name, online: true, state: "available", status: "fits", reason: "",
+        reserved: false, has_own_config: false, calibration: "not_calibrated", ...over,
+      });
+      await p.route("**/node_config/shares", (route) =>
+        route.fulfill({
+          json: {
+            provider_id: ids.worker, model: "mistral-small-3.2-24b", proven: true, reason: "",
+            proof: { platform: "cuda", tensor_parallel_size: 2, kv_cache_mb: 4096 },
+            nodes: [
+              node(901, "Docs Secondary Worker", { state: "shared", calibration: "calibrated" }),
+              node(906, "Docs Second Edge Worker", { state: "shared" }),
+              node(902, "Docs Edge Worker", { state: "pending" }),
+              node(903, "Docs Small Worker", {
+                status: "too_few_gpus",
+                reason: "The calibration needed 2 GPUs. This node has 1.",
+              }),
+              node(904, "Docs Reserved Worker", { reserved: true }),
+              node(905, "Docs Failed Worker", { state: "excluded", last_error: "Unknown quantization method." }),
+              node(907, "Docs Offline Worker", { online: false, state: "pending" }),
+            ],
+          },
+        }),
+      );
+      await button(p, "Share config").click();
+      await p.locator(".share-row").first().waitFor();
+    },
+    after: async (p) => {
+      await p.keyboard.press("Escape");
+      await p.unroute("**/node_config/shares");
+    },
+  },
+  {
     file: "roles/logos-admin-node-model-edit.png",
     user: ADMIN,
     full: true,
@@ -850,7 +888,7 @@ const SHOTS = [
     full: true,
     go: async (p, ids) => {
       await p.goto(`${BASE}/providers/${ids.worker}/node-settings`);
-      await p.locator(".seg").waitFor();
+      await p.locator("#engine-media").waitFor();
       await p.addStyleTag({ content: ".savebar { position: static !important; }" });
     },
   },

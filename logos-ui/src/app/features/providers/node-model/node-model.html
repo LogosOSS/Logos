@@ -27,6 +27,12 @@
             Edit model settings
           </button>
         }
+        @if (canShare()) {
+          <button type="button" class="btn-secondary" (click)="shareOpen.set(true)">
+            <i class="pi pi-share-alt" aria-hidden="true"></i>
+            Share config
+          </button>
+        }
         @if (canCalibrate()) {
           <button
             type="button"
@@ -996,6 +1002,22 @@
   confirmLabel="Calibrate"
   [danger]="false"
   (confirmed)="calibrate()"
+/>
+
+@if (providerId() !== null) {
+  <app-node-share-dialog [visible]="shareOpen()" [providerId]="providerId()!" [model]="modelName()" (visibleChange)="shareOpen.set($event)" />
+}
+
+<app-modal-confirm
+  [visible]="shareUpdateAsk()"
+  (visibleChange)="shareUpdateAsk.set($event)"
+  title="Update the shared nodes?"
+  message="You changed settings of {{ modelName() }} that other nodes took from this node. Nodes that share this configuration take the new settings and replace their own values for them. Each node keeps its own TP, KV cache and context length."
+  icon="pi-share-alt"
+  confirmLabel="Update nodes"
+  cancelLabel="Keep them as they are"
+  [danger]="false"
+  (confirmed)="updateShares()"
 />
 
 <app-modal-confirm

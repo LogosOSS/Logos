@@ -28,6 +28,7 @@ import de.tum.cit.aet.logos.logoswebservice.configuration.dto.AddLaneRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.CalibrateUncalibratedRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.RetryCalibrationRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ReplaceNodeSettingsRequestDTO;
+import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ShareNodeConfigRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.CloudProviderOrderDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ConnectModelProviderRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.DeleteLaneRequestDTO;
@@ -240,6 +241,64 @@ public class ProviderController {
         if (req.entries() == null) return missing("entries");
         return relay(() -> workerAdminClient.replaceNodeConfig(
             req.providerId(), auth.userId(), req.expectedRevision(), req.entries()));
+    }
+
+    @PostMapping("/node_config/shares")
+    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
+    public ResponseEntity<?> nodeConfigShares(@RequestBody ShareNodeConfigRequestDTO req) {
+        if (req.providerId() == null) return missing("provider_id");
+        if (req.model() == null || req.model().isBlank()) return missing("model");
+        return relay(() -> workerAdminClient.nodeConfigShares(req.providerId(), req.model()));
+    }
+
+    @PostMapping("/node_config/share_add")
+    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
+    public ResponseEntity<?> nodeConfigShareAdd(
+            @RequestBody ShareNodeConfigRequestDTO req,
+            @RequestAttribute("authContext") AuthContext auth) {
+        if (req.providerId() == null) return missing("provider_id");
+        if (req.model() == null || req.model().isBlank()) return missing("model");
+        if (req.targets() == null || req.targets().isEmpty()) return missing("targets");
+        ResponseEntity<?> response = relay(() -> workerAdminClient.nodeConfigShareAdd(
+            req.providerId(), auth.userId(), req.model(), req.targets()));
+        if (response.getStatusCode().is2xxSuccessful()) {
+            auditLog.record("provider.config_shared", "provider", req.providerId(), null,
+                Map.of(), Map.of("model", req.model(), "targets", req.targets()));
+        }
+        return response;
+    }
+
+    @PostMapping("/node_config/share_remove")
+    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
+    public ResponseEntity<?> nodeConfigShareRemove(
+            @RequestBody ShareNodeConfigRequestDTO req,
+            @RequestAttribute("authContext") AuthContext auth) {
+        if (req.providerId() == null) return missing("provider_id");
+        if (req.model() == null || req.model().isBlank()) return missing("model");
+        if (req.target() == null) return missing("target");
+        ResponseEntity<?> response = relay(() -> workerAdminClient.nodeConfigShareRemove(
+            req.providerId(), auth.userId(), req.model(), req.target(), Boolean.TRUE.equals(req.disconnect())));
+        if (response.getStatusCode().is2xxSuccessful()) {
+            auditLog.record("provider.config_share_removed", "provider", req.providerId(), null,
+                Map.of(), Map.of("model", req.model(), "target", req.target()));
+        }
+        return response;
+    }
+
+    @PostMapping("/node_config/share_apply")
+    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
+    public ResponseEntity<?> nodeConfigShareApply(
+            @RequestBody ShareNodeConfigRequestDTO req,
+            @RequestAttribute("authContext") AuthContext auth) {
+        if (req.providerId() == null) return missing("provider_id");
+        if (req.model() == null || req.model().isBlank()) return missing("model");
+        ResponseEntity<?> response = relay(() -> workerAdminClient.nodeConfigShareApply(
+            req.providerId(), auth.userId(), req.model()));
+        if (response.getStatusCode().is2xxSuccessful()) {
+            auditLog.record("provider.config_share_updated", "provider", req.providerId(), null,
+                Map.of(), Map.of("model", req.model()));
+        }
+        return response;
     }
 
     @PostMapping("/node_settings/get")

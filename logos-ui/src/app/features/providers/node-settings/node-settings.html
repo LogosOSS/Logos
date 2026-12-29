@@ -102,6 +102,7 @@
     }
 
     <fieldset class="settings" [disabled]="saving()">
+      @if (!isMetal()) {
       <section class="card" aria-labelledby="pool-title">
         <h2 id="pool-title">Placement</h2>
         <div class="pool-head">
@@ -132,6 +133,7 @@
           <p class="ferr" role="alert"><i class="pi pi-exclamation-circle" aria-hidden="true"></i>{{ e }}</p>
         }
       </section>
+      }
 
       <section class="card" aria-labelledby="engine-title">
         <h2 id="engine-title">Engine defaults</h2>
@@ -151,13 +153,148 @@
           @if (remeasuring()) {
             <p class="hint hint--warn" role="status">
               <i class="pi pi-info-circle" aria-hidden="true"></i>
-              Changing these reaches the plan of every model, so every calibration of this node is measured again.
+              Changing this setting reaches every model of this node, so every calibration of this node is measured again.
             </p>
           }
           @if (fieldError('global_extra_args'); as e) {
             <p class="ferr" role="alert"><i class="pi pi-exclamation-circle" aria-hidden="true"></i>{{ e }}</p>
           }
         </div>
+      </section>
+
+      <section class="card" aria-labelledby="score-title">
+        <h2 id="score-title">Request routing</h2>
+        <p class="sub">How Logos shares requests between workers that are equally ready.</p>
+        <div class="row">
+          <div class="row-text">
+            <label class="label" for="score">Performance score <code class="key">gpu_performance_score</code></label>
+            <p class="hint">A weight from 1 to {{ maxScore }}. When two workers tie for a model, requests split in proportion to this value. Applies at once.</p>
+          </div>
+          <div class="row-control">
+            <div class="control">
+              <input
+                id="score"
+                class="num"
+                type="text"
+                inputmode="numeric"
+                placeholder="Default"
+                [value]="d.score"
+                [class.invalid]="fieldError('gpu_performance_score')"
+                [attr.aria-invalid]="fieldError('gpu_performance_score') ? 'true' : null"
+                (input)="setScore($any($event.target).value)"
+              />
+            </div>
+            @if (fieldError('gpu_performance_score'); as e) {
+              <p class="ferr" role="alert"><i class="pi pi-exclamation-circle" aria-hidden="true"></i>{{ e }}</p>
+            }
+          </div>
+        </div>
+      </section>
+
+      @for (group of engineGroups; track group.id) {
+        @if (visibleRows(group).length) {
+        <section class="card" [attr.aria-labelledby]="'engine-' + group.id">
+          <h2 [id]="'engine-' + group.id">{{ group.title }}</h2>
+          <p class="sub">{{ group.sub }}</p>
+          @if (group.id === 'engine' && remeasuring()) {
+            <p class="hint hint--warn" role="status">
+              <i class="pi pi-info-circle" aria-hidden="true"></i>
+              Sleep mode and peer-to-peer change how a model is measured, so every calibration of this node is measured again.
+            </p>
+          }
+          @for (row of visibleRows(group); track row.key) {
+            <div class="row">
+              <div class="row-text">
+                @if (row.kind === 'flag') {
+                  <span class="label" [id]="row.key + '-label'">{{ row.label }} <code class="key">{{ row.key }}</code></span>
+                } @else {
+                  <label class="label" [attr.for]="row.key">{{ row.label }} <code class="key">{{ row.key }}</code></label>
+                }
+                <p class="hint">{{ row.hint }}</p>
+              </div>
+              <div class="row-control">
+                @switch (row.kind) {
+                  @case ('flag') {
+                    <div class="seg" role="radiogroup" [attr.aria-labelledby]="row.key + '-label'">
+                      <button type="button" role="radio" [class.seg--on]="engineFlagOn(row)" [attr.aria-checked]="engineFlagOn(row)" (click)="setEngineFlag(row, true)">On</button>
+                      <button type="button" role="radio" [class.seg--on]="!engineFlagOn(row)" [attr.aria-checked]="!engineFlagOn(row)" (click)="setEngineFlag(row, false)">Off</button>
+                    </div>
+                  }
+                  @case ('choice') {
+                    <select [id]="row.key" class="num" [value]="d.engine[row.key]" (change)="setEngine(row.key, $any($event.target).value)">
+                      @for (option of row.options; track option) {
+                        <option [value]="option" [selected]="option === d.engine[row.key]">{{ option || 'Default' }}</option>
+                      }
+                    </select>
+                  }
+                  @case ('domains') {
+                    <textarea
+                      [id]="row.key"
+                      rows="3"
+                      spellcheck="false"
+                      placeholder="media.example.com"
+                      [value]="d.engine[row.key]"
+                      [class.invalid]="fieldError(row.key)"
+                      [attr.aria-invalid]="fieldError(row.key) ? 'true' : null"
+                      (input)="setEngine(row.key, $any($event.target).value)"
+                    ></textarea>
+                  }
+                  @default {
+                    <div class="control">
+                      <input
+                        [id]="row.key"
+                        class="num"
+                        type="text"
+                        [attr.inputmode]="row.kind === 'int' ? 'numeric' : null"
+                        placeholder="Default"
+                        [value]="d.engine[row.key]"
+                        [class.invalid]="fieldError(row.key)"
+                        [attr.aria-invalid]="fieldError(row.key) ? 'true' : null"
+                        (input)="setEngine(row.key, $any($event.target).value)"
+                      />
+                    </div>
+                  }
+                }
+                @if (fieldError(row.key); as e) {
+                  <p class="ferr" role="alert"><i class="pi pi-exclamation-circle" aria-hidden="true"></i>{{ e }}</p>
+                }
+              </div>
+            </div>
+          }
+        </section>
+        }
+      }
+
+      <section class="card" aria-labelledby="link-title">
+        <h2 id="link-title">Connection to Logos</h2>
+        <p class="sub">How often the worker reports to Logos. Each value applies at the next worker start.</p>
+        @for (item of intervals; track item.key) {
+          <div class="row">
+            <div class="row-text">
+              <label class="label" [attr.for]="item.field">{{ item.label }} <code class="key">{{ item.key }}</code></label>
+              <p class="hint">{{ item.hint }} 1 to {{ item.max }} seconds.</p>
+            </div>
+            <div class="row-control">
+              <div class="control">
+                <input
+                  [id]="item.field"
+                  class="num"
+                  type="text"
+                  inputmode="numeric"
+                  placeholder="Default"
+                  [value]="d[item.field]"
+                  [class.invalid]="fieldError(item.key)"
+                  [attr.aria-invalid]="fieldError(item.key) ? 'true' : null"
+                  (input)="setIntervalValue(item.field, $any($event.target).value)"
+                />
+                <span class="unit">s</span>
+              </div>
+              @if (fieldError(item.key); as e) {
+                <p class="ferr" role="alert"><i class="pi pi-exclamation-circle" aria-hidden="true"></i>{{ e }}</p>
+              }
+            </div>
+          </div>
+        }
       </section>
 
       <section class="card" aria-labelledby="care-title">
@@ -188,6 +325,7 @@
             }
           </div>
         </div>
+        @if (!isMetal()) {
         <div class="row">
           <div class="row-text">
             <span class="label" id="reboot-label">Reboot on stuck GPU <code class="key">auto_reboot_on_stuck_gpu</code></span>
@@ -197,6 +335,19 @@
             <div class="seg" role="radiogroup" aria-labelledby="reboot-label">
               <button type="button" role="radio" [class.seg--on]="d.reboot !== 'false'" [attr.aria-checked]="d.reboot !== 'false'" (click)="setReboot('true')">On</button>
               <button type="button" role="radio" [class.seg--on]="d.reboot === 'false'" [attr.aria-checked]="d.reboot === 'false'" (click)="setReboot('false')">Off</button>
+            </div>
+          </div>
+        </div>
+        }
+        <div class="row">
+          <div class="row-text">
+            <span class="label" id="prefetch-label">Download missing models <code class="key">prefetch_missing_models</code></span>
+            <p class="hint">Download the weights of a configured model in the background when this node does not have them. Applies to the next model that is added and at the next worker start.</p>
+          </div>
+          <div class="row-control">
+            <div class="seg" role="radiogroup" aria-labelledby="prefetch-label">
+              <button type="button" role="radio" [class.seg--on]="d.prefetch !== 'false'" [attr.aria-checked]="d.prefetch !== 'false'" (click)="setPrefetch('true')">On</button>
+              <button type="button" role="radio" [class.seg--on]="d.prefetch === 'false'" [attr.aria-checked]="d.prefetch === 'false'" (click)="setPrefetch('false')">Off</button>
             </div>
           </div>
         </div>

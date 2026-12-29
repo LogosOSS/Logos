@@ -134,6 +134,7 @@ func run(ctx context.Context) error {
 	api.Registry.Settings = pg
 	api.Registry.ShareProfiles = api.ShareProfiles
 	api.Registry.Capabilities = pg
+	api.Registry.Platforms = pg
 	api.Registry.MLXWorkerKey = pg.MLXWorkerKey
 	api.Registry.ColdGuards = pg
 	api.Registry.CalibrationDB = db
@@ -179,7 +180,9 @@ func run(ctx context.Context) error {
 	scheduler.Routes(mux)
 	benchmarks := &nightly.API{DB: db, Registry: api.Registry, Secret: health.Secret}
 	benchmarks.Routes(mux)
-	(worker.Operations{Registry: api.Registry, Store: pg, Secret: health.Secret, BenchmarkInsights: benchmarks.BenchmarkInsights}).Routes(mux)
+	operations := worker.Operations{Registry: api.Registry, Store: pg, Secret: health.Secret, BenchmarkInsights: benchmarks.BenchmarkInsights}
+	operations.Routes(mux)
+	go api.Registry.RunAutoShare(ctx, operations.AutoShare)
 	diagnostics := worker.Diagnostics{Registry: api.Registry, Store: pg, Secret: health.Secret}
 	diagnostics.Routes(mux)
 	contexts := worker.ContextWindows{Registry: api.Registry, Store: pg, Secret: health.Secret}

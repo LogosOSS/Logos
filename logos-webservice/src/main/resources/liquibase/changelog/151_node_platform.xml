@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- The platform a worker node reported last: cuda for an NVIDIA node,
+         metal for an Apple Silicon node. The orchestrator writes it from the
+         worker status. It stays set while the node is offline, so a model
+         configuration is only shared between nodes of the same platform.
+         NULL means no worker of the provider has reported a platform yet. -->
+    <changeSet id="151-node-platform" author="logos">
+        <preConditions onFail="MARK_RAN">
+            <not><columnExists tableName="providers" columnName="node_platform"/></not>
+        </preConditions>
+        <sql><![CDATA[
+            ALTER TABLE providers ADD COLUMN node_platform VARCHAR(16)
+                CONSTRAINT providers_node_platform_check CHECK (node_platform IN ('cuda', 'metal'));
+        ]]></sql>
+        <rollback>
+            <sql>ALTER TABLE providers DROP COLUMN IF EXISTS node_platform;</sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

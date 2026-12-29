@@ -849,6 +849,69 @@ Logos removes the result and the worker calibrates the model again.
 
 ![Unsupported calibration with the link to the model error report and the Retry calibration button](/img/roles/logos-admin-node-model-unsupported.png)
 
+### Share a configuration with other nodes
+
+Nodes with the same platform can use the same settings for a model.
+Use **Share config** on the model page of the source node to see and change which nodes share its settings.
+The button is on a model that has a stored configuration.
+
+1. Open the model page on the source node.
+2. Select **Share config**.
+3. Read the list. Each row is one node.
+4. Select **Add** to give the settings to a node whose worker is online. A node that the automatic sharing still waits for shows **Remove** instead. Select **Remove** to stop the sharing with a node and disconnect the model from it.
+5. Select **Close**.
+
+![Share config view with the nodes that share the settings of a model](/img/roles/logos-admin-node-model-share.png)
+
+The list shows only nodes with the same platform, CUDA or Metal.
+A node of another platform does not appear.
+The list shows one of these states for each node:
+
+- **Shared**: the node took the settings. The row also shows the calibration of the model on that node: **Calibrated**, **Not calibrated** or **Calibration outdated**.
+- **Not shared**: the node does not have the settings. A note under the name tells you why:
+  - **Shared automatically when the node comes online**: the node takes the settings when its worker is online.
+  - **Logos shares the configuration with this node**: the worker is online. The node takes the settings soon.
+  - **The worker is reserved**: Logos does not share with a reserved node automatically. You can add it.
+  - **This node has its own configuration**: Logos does not replace it automatically. You can add the node and replace it.
+  - A warning about the GPUs: the node has fewer GPUs than the calibration needed. You can add it.
+  - **The node was removed from the sharing**: you removed the node and disconnected the model from it. Logos does not add it again.
+- **Failed**: the worker of the node rejected the settings. The note shows the reason if Logos knows it. Logos does not add the node again until you select **Add**.
+
+Logos shares automatically after a successful calibration of the model.
+Each node of the same platform with enough GPUs takes the settings.
+This also applies to a node that connects later.
+Logos does not replace settings that a node already has for the model.
+A node that only connected the model, without settings, takes the shared settings.
+Logos also starts the automatic sharing each time you save a configuration.
+Logos does not share with a reserved node automatically. Add a reserved node yourself.
+
+A node needs the worker online to take the settings.
+If the node has fewer GPUs than the calibration needed, the row shows a warning.
+The warning does not stop you. Select **Add** to share with the node.
+If the worker of a node rejects the settings, the state of the node is **Failed**.
+Select **Add** to try again after you correct the cause.
+If the connection to a worker fails, Logos tries again when a worker connects or when you save a configuration.
+If the calibration of the source node is outdated, Logos does not share the model automatically.
+In that case, calibrate the model on the source node again.
+
+The nodes never take the tensor parallel size, the KV cache or the context length.
+They also do not take the pipeline parallel size, the GPU choice or the approval of remote code.
+Each node keeps its own values.
+Each node measures the model in its next calibration window and finds these values itself.
+Review remote code on each node.
+
+If you save a changed setting on the source node, Logos asks if the shared nodes follow.
+Select **Update nodes** to give them the new settings.
+The nodes replace their own values for these settings.
+Select **Keep them as they are** to leave them.
+A change of the tensor parallel size, the KV cache, the context length, the pipeline parallel size, the GPU choice or the approval of remote code does not cause this question, because the nodes never take these values.
+If you remove a node that took the settings, Logos asks you to confirm.
+A node that still waits for the automatic sharing leaves the sharing at once, without a question.
+Then Logos deletes the configuration of the model on that node, and the node stops serving the model.
+The worker of the node must be online.
+Logos does not add the node again. Select **Add** to connect the model to the node again.
+If you remove the model from the source node, Logos forgets which nodes shared its settings.
+
 ### Connect a model
 
 1. Expand the worker node.
@@ -866,6 +929,19 @@ Thus `qwen4` finds `Qwen/Qwen4-35B-A3B`.
 The model is in the list as **Not calibrated** with the placement **Not loadable**.
 The dialog shows only models that the node does not list yet.
 
+### Delete a model from a node
+
+1. Expand the worker node.
+2. Find the model in **Node models**.
+3. Select the trash icon in the row of the model.
+4. Select **Delete**.
+
+The worker of the node must be online.
+Logos deletes the configuration of the model on the node, and the node stops serving the model.
+The same applies to a model that only the worker reports. Logos sends the list without that model. The worker drops it.
+Logos does not share the model with this node again by itself.
+To connect the model again, use **Connect model** or select **Add** in **Share config**.
+
 ### Node settings
 
 The settings of the whole node are on one page. Select **Node settings** in the
@@ -875,10 +951,24 @@ expanded worker node.
 
 | Card | Setting | Meaning |
 |---|---|---|
-| **GPU pool** | `gpu_devices` | The GPUs on which the node can place lanes: all, none or selected GPUs. |
+| **Placement** | `gpu_devices` | The GPUs on which the node can place lanes: all, none or selected GPUs. |
 | **Engine defaults** | `global_extra_args` | The vLLM arguments that Logos adds to every lane. One argument in each line. |
 | **Node care** | `auto_reboot_on_stuck_gpu` | On Linux CUDA workers, if no lane can restart and at least one still holds GPU memory, then the worker restarts the host. The worker uses a new value after the next start. |
-| **Node care** | `gpu_poll_interval` | The time in seconds between two readings of the GPU memory (1 to 300). |
+| **Node care** | `gpu_poll_interval` | The time in seconds between two readings of the GPU memory (1 to 300). The worker uses a new value after the next start. |
+| **Node care** | `prefetch_missing_models` | If a configured model has no weights on the node, then the worker downloads them in the background. The worker uses a new value for the next model that it adds and at the next start. |
+| **Engine behaviour** | `disable_sleep_mode` | If on, every lane on the node stays awake. Logos then frees VRAM when it stops and starts lanes. A change makes Logos measure every model of the node again. The worker uses a new value for the next lane start. |
+| **Engine behaviour** | `nccl_p2p_available` | Turn this on only if NVLink links the GPUs. Off keeps peer-to-peer communication off for lanes on more than one GPU. A change makes Logos measure every model of the node again. The worker uses a new value for the next lane start. |
+| **Engine behaviour** | `sharded_checkpoint_enabled`, `sharded_checkpoint_convert_on_spawn`, `sharded_checkpoint_min_tensor_parallel_size`, `sharded_checkpoint_max_file_size_bytes` | Control the conversion of a model into one file part for each GPU. The worker uses a new value for the next lane start. |
+| **Diagnostics** | `flashinfer_loglevel`, `nccl_debug`, `nccl_debug_subsys` | Extra log output of the lanes. The worker uses a new value for the next lane start. |
+| **Media** | `allowed_media_domains` | The host names from which a request can load media. An empty list allows embedded media only. The worker uses a new value after the next start. |
+| **Apple Silicon (Metal)** | `memory_fraction`, `use_paged_attention`, `multimodal_mode` | Settings of vllm-metal. Logos shows them for a Metal node. Logos refuses them for a CUDA node. A change makes Logos measure every model of the node again. The worker uses a new value for the next lane start. |
+| **Request routing** | `gpu_performance_score` | A weight from 1 to 10000. If two workers are equally ready for a model, then Logos splits the requests in proportion to this weight. The worker uses a new value at once. |
+| **Connection to Logos** | `heartbeat_interval_seconds` | The time in seconds between two heartbeats of the worker (1 to 15). A longer time can make Logos treat the worker as stale. The worker uses a new value after the next start. |
+| **Connection to Logos** | `reconnect_backoff_seconds` | The time in seconds that the worker waits before it connects again (1 to 300). The worker uses a new value after the next start. |
+| **Connection to Logos** | `status_refresh_interval_seconds` | The longest time in seconds between two full status reports (1 to 300). The worker uses a new value after the next start. |
+| **Connection to Logos** | `vllm_metrics_interval_seconds` | The time in seconds between two sends of the lane metrics (1 to 300). The worker uses a new value after the next start. |
+
+Logos stores the platform that a worker reports, CUDA or Metal. If the node is a Metal node, then the page hides the settings that a Metal node does not use. The page does this also while the worker is offline. These are `gpu_devices`, `auto_reboot_on_stuck_gpu`, and the cards **Engine behaviour** and **Diagnostics**. Logos keeps their stored values.
 
 An empty field keeps the value of the `config.yml` file of the worker.
 If you change the global arguments, then every model of the node is measured again

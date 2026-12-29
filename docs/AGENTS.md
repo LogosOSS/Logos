@@ -453,6 +453,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-worker-key-created.png` | `tobias.wasner` | **Worker key rotated** with a disposable example key | `roles/logos-admin.md#provision-a-worker-key` |
 | `logos-admin-node-models.png` | `tobias.wasner` | `/providers` — the documentation worker expanded: **Node models** list, **Node settings** and **Connect model** | `roles/logos-admin.md` |
 | `logos-admin-node-model-view.png` | `tobias.wasner` | `/providers/:id/models?model=llama-3.1-8b-instruct` — the model page in view mode | `roles/logos-admin.md` |
+| `logos-admin-node-model-share.png` | `tobias.wasner` | **Share config** on the page of `mistral-small-3.2-24b`: shared, automatic, too-few-GPUs, reserved and removed nodes. The capture supplies example nodes in the answer of `node_config/shares`. | `roles/logos-admin.md#share-a-configuration-with-other-nodes` |
 | `logos-admin-node-model-edit.png` | `tobias.wasner` | the same page after **Edit model settings**: TP tiles, KV cache, context, **Advanced settings** | `roles/logos-admin.md` |
 | `logos-admin-node-model-calibrate.png` | `tobias.wasner` | the page of `mistral-small-3.2-24b`: **Calibration settings** with **Calibrate model** | `roles/logos-admin.md` |
 | `logos-admin-node-model-lane-report.png` | `tobias.wasner` | Configured model with a row expanded under **Running lanes** | `roles/logos-admin.md` |
@@ -460,7 +461,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-node-model-edit-settings.png` | `tobias.wasner` | **Edit model settings** on the uncalibrated model page | `roles/logos-admin.md#calibrate-a-model` |
 | `logos-admin-node-model-unsupported.png` | `tobias.wasner` | **Calibration not supported** on the model page, with **Open the error report** and **Retry calibration**. The capture supplies an example failure in the node insights response. | `roles/logos-admin.md#calibrate-a-model` |
 | `logos-admin-node-connect-model.png` | `tobias.wasner` | the **Connect model** dialog, **Model** list open with the search `qwen4`; the capture adds example catalog models to the answer of `get_models` | `roles/logos-admin.md` |
-| `logos-admin-node-settings.png` | `tobias.wasner` | `/providers/:id/node-settings` — **GPU pool**, **Engine defaults**, **Node care** | `roles/logos-admin.md` |
+| `logos-admin-node-settings.png` | `tobias.wasner` | `/providers/:id/node-settings` — all cards of a CUDA worker, from **Placement** to **Node care**. A Metal worker also shows **Apple Silicon (Metal)** and hides the CUDA-only settings. | `roles/logos-admin.md` |
 | `logos-admin-billing.png` | `tobias.wasner` | `/billing` | `roles/logos-admin.md` |
 | `logos-admin-cloud-billing-notifications.png` | `tobias.wasner` | `/billing` — open **Notifications** after applying `seed/billing-notices.sql` and allowing the webservice to publish the notices | `roles/logos-admin.md#cloud-billing-notifications` |
 | `logos-admin-user-management.png` | `tobias.wasner` | `/user-management` | `roles/logos-admin.md` |

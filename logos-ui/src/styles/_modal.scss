@@ -43,8 +43,19 @@
 // The unlayered Logos reset would otherwise override the library's padding utilities.
 .tumaet-ui-dialog:has(.modal-actions-grid) > *,
 .tumaet-ui-dialog:has(.connect-model-form) > *,
+.tumaet-ui-dialog:has(.share-dialog) > *,
 .tumaet-ui-dialog:has(.rotated-key-row) > * {
   padding: revert-layer;
+}
+
+// The Share config dialog uses the violet surface and outline of the cards on the page behind it.
+.tumaet-ui-dialog:has(.share-dialog) {
+  background: rgb(var(--color-surface-50));
+  border: 1px solid rgb(var(--color-outline-200) / var(--opacity-strong));
+}
+
+[data-theme="dark"] .tumaet-ui-dialog:has(.share-dialog) {
+  background: rgb(var(--color-surface-0));
 }
 
 .modal-actions-grid {

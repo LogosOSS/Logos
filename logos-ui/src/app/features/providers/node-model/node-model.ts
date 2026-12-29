@@ -46,6 +46,7 @@ import {
   withPlacement,
   withSettings,
 } from './node-model-edit';
+import { NodeShareDialogComponent, sharedSettingsChanged } from './node-share-dialog';
 import {
   advancedSettings,
   approveRemoteCode,
@@ -84,7 +85,7 @@ const CONTEXT_MIN = 1024;
 @Component({
   selector: 'app-node-model',
   standalone: true,
-  imports: [ErrorMessageComponent, ModalConfirmComponent, NgTemplateOutlet, RouterLink],
+  imports: [ErrorMessageComponent, ModalConfirmComponent, NgTemplateOutlet, NodeShareDialogComponent, RouterLink],
   templateUrl: './node-model.html',
   styleUrls: ['../node-page.scss', './node-model.scss'],
   changeDetection: ChangeDetectionStrategy.Eager,
@@ -592,6 +593,8 @@ export class NodeModel implements OnInit {
           this.calibrationStarting.set(false);
           this.calibrationStopping.set(false);
           this.calibrateAsk.set(false);
+          this.shareUpdateAsk.set(false);
+          this.shareUpdateFor = null;
           this.stopAsk.set(false);
           this.retryAsk.set(false);
           // What was typed or looked up about the commit of the model left must not be approved for this one.
@@ -1034,7 +1037,18 @@ export class NodeModel implements OnInit {
     if (id === null || !cfg || (!d && !adv) || this.saving()) {
       return;
     }
-    await this.saveEntries(id, this.editRevision ?? cfg.revision, this.entriesToSave(cfg.entries));
+    const entries = this.entriesToSave(cfg.entries);
+    const page = this.pageKey();
+    const model = this.modelName();
+    await this.saveEntries(id, this.editRevision ?? cfg.revision, entries);
+    // The save belongs to the page that started it. If the admin went to another model meanwhile, the nodes of that save are not asked about.
+    if (this.failure() === null && page === this.pageKey()) {
+      await this.askToUpdateShares(
+        { page, id, model },
+        cfg.entries.find((e) => e.model_name === model),
+        entries.find((e) => e.model_name === model),
+      );
+    }
   }
 
   async approveAndSave(commit: string): Promise<void> {
@@ -1225,6 +1239,57 @@ export class NodeModel implements OnInit {
     } finally {
       if (page === this.pageKey()) {
         this.calibrationStopping.set(false);
+      }
+    }
+  }
+
+  /** The view of the nodes that share the configuration of this model is open. */
+  readonly shareOpen = signal(false);
+  /** The admin saved shared settings and decides whether the nodes that took the configuration follow. */
+  readonly shareUpdateAsk = signal(false);
+  /** The page that the update question was asked for. */
+  private shareUpdateFor: string | null = null;
+  /** The stored configuration of this model can be shared. */
+  readonly canShare = computed(() => !!this.config()?.entries.some((e) => e.model_name === this.modelName()));
+
+  /** Asks whether the shared nodes follow, if a save changed a setting they took and some node shares this configuration. */
+  private async askToUpdateShares(
+    from: { page: string; id: number; model: string },
+    before: NodeConfigEntry | undefined,
+    after: NodeConfigEntry | undefined,
+  ): Promise<void> {
+    if (!sharedSettingsChanged(before, after)) return;
+    try {
+      const shares = await this.service.getNodeShares(from.id, from.model);
+      if (from.page === this.pageKey() && shares.nodes.some((n) => n.state === 'shared')) {
+        this.shareUpdateFor = from.page;
+        this.shareUpdateAsk.set(true);
+      }
+    } catch {
+      // The save is stored. Without the list, the admin opens Share config to update the nodes.
+    }
+  }
+
+  /** Gives the new settings to the nodes that took the configuration. The admin confirmed first. */
+  async updateShares(): Promise<void> {
+    this.shareUpdateAsk.set(false);
+    const id = this.providerId();
+    const page = this.pageKey();
+    // The question was asked for one page. A confirmation on another page updates nothing.
+    if (id === null || this.shareUpdateFor !== page) return;
+    this.shareUpdateFor = null;
+    try {
+      const { results } = await this.service.applyNodeShares(id, this.modelName());
+      if (page !== this.pageKey()) return;
+      const failed = results.filter((r) => !r.ok);
+      this.notice.set(
+        failed.length === 0
+          ? { title: 'Shared nodes updated', text: `${results.length} node(s) took the new settings. Each node keeps its own TP, KV cache and context length.` }
+          : { title: 'Some nodes were not updated', text: failed.map((r) => r.error).join(' ') },
+      );
+    } catch {
+      if (page === this.pageKey()) {
+        this.notice.set({ title: 'Update failed', text: 'The shared nodes could not be updated.' });
       }
     }
   }

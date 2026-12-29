@@ -1,0 +1,163 @@
+.share-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+
+  p {
+    margin: 0;
+  }
+}
+
+.form-intro,
+.form-hint {
+  font-size: var(--font-size-sm);
+  color: rgb(var(--color-typography-700));
+}
+
+.share-name {
+  font-weight: var(--font-weight-semibold);
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--font-size-md);
+  color: rgb(var(--color-typography-0));
+}
+
+.share-none {
+  color: rgb(var(--color-typography-700));
+}
+
+.share-warning {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-normal);
+  color: rgb(var(--color-typography-700));
+
+  i {
+    flex: none;
+    color: rgb(var(--color-warning));
+  }
+}
+
+.share-action {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+
+  // Add and Remove have the same size, so the buttons line up in a column.
+  button {
+    min-width: 6rem;
+    justify-content: center;
+  }
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+// The dialog's own footer padding insets the buttons like the content; the divider spans the whole footer.
+.modal-footer {
+  flex: 1;
+  padding-inline: 0;
+  padding-bottom: 0;
+  border-top-color: rgb(var(--color-primary-400) / 0.28);
+}
+
+// The table sits on the violet surface of the dialog without a fill of its own. The header and the hovered row get a tint of the same violet.
+.share-dialog ::ng-deep {
+  .table-card {
+    margin-top: 0;
+    background: transparent;
+    border-color: rgb(var(--color-primary-400) / var(--opacity-strong));
+  }
+
+  .table-header {
+    background: rgb(var(--color-primary-400) / 0.12);
+    border-bottom-color: rgb(var(--color-primary-400) / var(--opacity-strong));
+  }
+
+  .table-row {
+    border-bottom-color: rgb(var(--color-primary-400) / 0.28);
+
+    &:hover {
+      background: rgb(var(--color-primary-400) / 0.08);
+    }
+
+    &:last-child {
+      border-bottom: none;
+    }
+  }
+}
+
+// The two status cells are grid cells of the table. On a narrow screen they sit side by side in one line below the name.
+.share-status {
+  display: contents;
+}
+
+@media (max-width: 768px) {
+  .share-dialog ::ng-deep {
+    .table-card {
+      border: none;
+      background: transparent;
+    }
+
+    .table-row.share-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas:
+        'name action'
+        'status status';
+      align-items: center;
+      gap: 4px 12px;
+      min-height: 0;
+      margin-bottom: 8px;
+      padding: 10px 12px;
+      background: rgb(var(--color-primary-400) / 0.06);
+      border: 1px solid rgb(var(--color-primary-400) / 0.28);
+      border-radius: 8px;
+
+      &:last-child {
+        margin-bottom: 0;
+      }
+
+      > div,
+      .share-status > div {
+        padding: 0;
+      }
+
+      > div:first-child {
+        grid-area: name;
+      }
+
+      > .share-action {
+        grid-area: action;
+      }
+
+      > .share-status {
+        grid-area: status;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 2px 16px;
+      }
+    }
+
+    .share-none {
+      display: none;
+    }
+
+    .status {
+      font-size: var(--font-size-sm);
+    }
+  }
+}

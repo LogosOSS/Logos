@@ -169,6 +169,19 @@ _DIM = "\033[2m"
 _RESET = "\033[0m"
 
 
+# Node settings that the calibration keys depend on; a change or a restoration invalidates the calibration.
+_CALIBRATION_SETTINGS = frozenset(
+    {
+        "global_extra_args",
+        "nccl_p2p_available",
+        "disable_sleep_mode",
+        "memory_fraction",
+        "use_paged_attention",
+        "multimodal_mode",
+    }
+)
+
+
 class LogosBridgeClient:
     """Maintains the outbound control/data session to Logos."""
 
@@ -1367,8 +1380,8 @@ class LogosBridgeClient:
 
     async def _apply_node_settings(self, config: dict[str, Any]) -> set[str]:
         changed = set(apply_node_settings(self._app.state.config, config["settings"], config["revision"]))
-        if "global_extra_args" in changed:
-            # They are part of every plan, so every calibration key moves with them.
+        if changed & _CALIBRATION_SETTINGS:
+            # The global arguments are part of every plan, and the engine settings go into the key itself.
             await self._refresh_calibration_keys()
         lane_manager = getattr(self._app.state, "lane_manager", None)
         if lane_manager is not None:

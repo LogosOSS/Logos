@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- An admin who deletes a model from a worker node leaves an "excluded" row whose source and
+         target are the same node. The automatic sharing then leaves that node out of the model for
+         every source node. -->
+    <changeSet id="153-node-model-shares-allow-the-node-itself" author="logos">
+        <sql>ALTER TABLE node_model_shares DROP CONSTRAINT IF EXISTS node_model_shares_check;</sql>
+        <rollback>
+            <sql>
+                DELETE FROM node_model_shares WHERE source_provider_id = target_provider_id;
+                ALTER TABLE node_model_shares ADD CONSTRAINT node_model_shares_check CHECK (source_provider_id &lt;&gt; target_provider_id);
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

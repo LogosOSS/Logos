@@ -1,0 +1,96 @@
+<app-modal-form [visible]="visible" (visibleChange)="visibleChange.emit($event)" title="Share config" size="lg">
+  <div class="form-body share-dialog">
+    <p class="form-intro">
+      Nodes with the same platform take the settings of {{ model }} from this node. Each node finds its own TP, KV cache and
+      context length in its own calibration, and approves remote code itself.
+    </p>
+    @if (failure()) {
+      <app-error-message [message]="failure()!" />
+    }
+    @if (loading()) {
+      <p class="form-hint" role="status"><i class="pi pi-spin pi-spinner" aria-hidden="true"></i> Loading the nodes…</p>
+    } @else if (shares(); as list) {
+      @if (!list.proven) {
+        <p class="form-hint" role="status">
+          This model cannot be shared with more nodes yet. {{ list.reason }}
+        </p>
+      }
+      @if (list.proven && list.nodes.length === 0) {
+        <p class="form-hint">No other node with the same platform is registered.</p>
+      } @else if (list.nodes.length > 0) {
+        <p class="form-hint">
+          Matching nodes take the configuration on their own when the model is calibrated here. Remove a node to stop the sharing and disconnect the model from it.
+        </p>
+        <app-data-table [columns]="['Provider', 'Shared', 'Calibration', '']" gridCols="minmax(0, 1fr) 190px 190px 120px">
+          @for (node of list.nodes; track node.provider_id) {
+            <div class="table-row share-row" role="row" [attr.data-state]="node.state">
+              <div role="cell">
+                <span class="share-name">{{ node.name }}</span>
+                @if (warning(node); as text) {
+                  <p class="share-warning"><i class="pi pi-exclamation-triangle" aria-hidden="true"></i><span>{{ text }}</span></p>
+                }
+              </div>
+              <div class="share-status">
+                <div role="cell">
+                  <span class="status share-state">
+                    <span [class]="'status-dot status-dot--' + tone(node)" aria-hidden="true"></span>{{ label(node) }}
+                  </span>
+                </div>
+                <div role="cell">
+                  @if (calibration(node); as status) {
+                    <span class="status share-calibration">
+                      <span [class]="'status-dot status-dot--' + calibrationTone(node)" aria-hidden="true"></span>{{ status }}
+                    </span>
+                  } @else {
+                    <span class="share-none" aria-label="Not shared">–</span>
+                  }
+                </div>
+              </div>
+              <div class="share-action" role="cell">
+                @if (canRemove(node)) {
+                  <button
+                    class="btn-secondary btn-sm"
+                    type="button"
+                    [disabled]="busy() !== null || !canRemoveNow(node)"
+                    [attr.title]="canRemoveNow(node) ? null : 'The worker of this node must be online.'"
+                    (click)="askToRemove(node)"
+                  >
+                    @if (busy() === node.provider_id) {
+                      <i class="pi pi-spin pi-spinner" aria-hidden="true"></i>
+                    }
+                    Remove<span class="sr-only"> {{ node.name }}</span>
+                  </button>
+                } @else {
+                  <button
+                    class="btn-secondary btn-sm"
+                    type="button"
+                    [disabled]="busy() !== null || !canAdd(node)"
+                    [attr.title]="node.online ? null : 'The worker of this node must be online.'"
+                    (click)="add(node)"
+                  >
+                    @if (busy() === node.provider_id) {
+                      <i class="pi pi-spin pi-spinner" aria-hidden="true"></i>
+                    }
+                    Add<span class="sr-only"> {{ node.name }}</span>
+                  </button>
+                }
+              </div>
+            </div>
+          }
+        </app-data-table>
+      }
+    }
+  </div>
+  <div class="modal-footer" modal-footer>
+    <button class="btn-secondary" type="button" (click)="visibleChange.emit(false)">Close</button>
+  </div>
+</app-modal-form>
+
+<app-modal-confirm
+  [visible]="removeAsk() !== null"
+  (visibleChange)="$event || removeAsk.set(null)"
+  title="Remove {{ removeAsk()?.name }}?"
+  message="Logos stops sharing {{ model }} with this node and deletes its configuration of the model. The node stops serving the model. You can add the node again later."
+  confirmLabel="Remove"
+  (confirmed)="confirmRemove()"
+/>

@@ -8,8 +8,13 @@ import { NodeGpuInsight, NodeSettings, NodeSettingsSaved, NodeSettingsValues } f
 import { loadFailure, saveFailure, SaveFailure } from '../node-model/node-model-edit';
 import {
   draftErrors,
+  ENGINE_FIELDS,
+  EngineField,
+  EngineGroup,
   GpuMode,
   initialDraft,
+  INTERVALS,
+  MAX_PERFORMANCE_SCORE,
   MAX_POLL_SECONDS,
   remeasures,
   SettingsDraft,
@@ -32,6 +37,24 @@ export class NodeSettingsPage implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly maxPoll = MAX_POLL_SECONDS;
+  readonly maxScore = MAX_PERFORMANCE_SCORE;
+  readonly intervals = [
+    { ...INTERVALS[0], label: 'Heartbeat', hint: 'How often the worker tells Logos that it is alive.' },
+    { ...INTERVALS[1], label: 'Reconnect delay', hint: 'How long the worker waits before it connects again after a break.' },
+    { ...INTERVALS[2], label: 'Status refresh', hint: 'The longest time between two full status reports.' },
+    { ...INTERVALS[3], label: 'vLLM metrics', hint: 'How often the worker sends the metrics of its lanes.' },
+  ];
+  readonly engineGroups: { id: EngineGroup; title: string; sub: string; rows: readonly EngineField[] }[] = [
+    { id: 'engine', title: 'Engine behaviour', sub: 'How lanes on this node start and load their models.', rows: ENGINE_FIELDS.filter((f) => f.group === 'engine') },
+    { id: 'diagnostics', title: 'Diagnostics', sub: 'Extra log output of the lanes. Use it to find a problem.', rows: ENGINE_FIELDS.filter((f) => f.group === 'diagnostics') },
+    { id: 'media', title: 'Media', sub: 'Where requests may load media from.', rows: ENGINE_FIELDS.filter((f) => f.group === 'media') },
+    { id: 'metal', title: 'Apple Silicon (Metal)', sub: 'Settings of vllm-metal. Only a Metal worker uses them.', rows: ENGINE_FIELDS.filter((f) => f.group === 'metal') },
+  ];
+  /** The rows of a card that suit the platform of the worker. */
+  visibleRows(group: { id: EngineGroup; rows: readonly EngineField[] }): readonly EngineField[] {
+    if (group.id === 'metal') return this.isMetal() ? group.rows : [];
+    return this.isMetal() ? group.rows.filter((row) => !row.cudaOnly) : group.rows;
+  }
   readonly providerId = signal<number | null>(null);
   readonly providerName = signal('');
   readonly loading = signal(true);
@@ -39,6 +62,10 @@ export class NodeSettingsPage implements OnInit {
   readonly stored = signal<NodeSettings | null>(null);
   readonly gpus = signal<NodeGpuInsight[]>([]);
   readonly workerOnline = signal(false);
+  /** The platform of the node, also while it is offline; the Metal settings show for a Metal node only. */
+  readonly platform = signal<string | null>(null);
+  /** A Metal node ignores the CUDA-only settings, so the page hides them. */
+  readonly isMetal = computed(() => this.platform() === 'metal');
   readonly draft = signal<SettingsDraft | null>(null);
   readonly saving = signal(false);
   readonly failure = signal<SaveFailure | null>(null);
@@ -85,6 +112,7 @@ export class NodeSettingsPage implements OnInit {
     }
     this.loading.set(true);
     this.error.set(null);
+    this.platform.set(null);
     try {
       const [settings, insights, providers] = await Promise.all([
         this.service.getNodeSettings(id),
@@ -97,6 +125,7 @@ export class NodeSettingsPage implements OnInit {
       this.stored.set(settings);
       this.gpus.set(insights.gpus);
       this.workerOnline.set(insights.worker.online);
+      this.platform.set(insights.worker.platform ?? null);
       this.providerName.set(providers.find((p) => p.id === id)?.name ?? `Node ${id}`);
       this.draft.set(initialDraft(settings.settings));
     } catch (e) {
@@ -164,8 +193,37 @@ export class NodeSettingsPage implements OnInit {
     this.patch({ reboot: value === 'true' && unset ? '' : value });
   }
 
+  /** On is the value of a node without one, as for the reboot setting. */
+  setPrefetch(value: 'true' | 'false'): void {
+    const unset = this.stored()?.settings.prefetch_missing_models === undefined;
+    this.patch({ prefetch: value === 'true' && unset ? '' : value });
+  }
+
+  setEngine(key: string, value: string): void {
+    this.patch({ engine: { ...this.draft()!.engine, [key]: value } });
+  }
+
+  /** The value of a node without one is the default, so choosing it again after another value leaves nothing changed. */
+  setEngineFlag(field: EngineField & { kind: 'flag' }, on: boolean): void {
+    const unset = (this.stored()?.settings as Record<string, unknown> | undefined)?.[field.key] === undefined;
+    this.setEngine(field.key, on === field.on && unset ? '' : String(on));
+  }
+
+  engineFlagOn(field: EngineField & { kind: 'flag' }): boolean {
+    const text = this.draft()?.engine[field.key] ?? '';
+    return text === '' ? field.on : text === 'true';
+  }
+
   setPoll(value: string): void {
     this.patch({ poll: value });
+  }
+
+  setScore(value: string): void {
+    this.patch({ score: value });
+  }
+
+  setIntervalValue(field: (typeof INTERVALS)[number]['field'], value: string): void {
+    this.patch({ [field]: value });
   }
 
   reset(): void {

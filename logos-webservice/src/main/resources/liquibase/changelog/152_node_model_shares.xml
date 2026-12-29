@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- Which worker nodes take the configuration of a model from another node.
+         A row says what an admin decided for one target node of one source node:
+         shared means the node took the configuration, excluded means the admin
+         removed the node, so the automatic sharing leaves it out. A node without a row
+         is decided by the automatic sharing. TP, KV cache and context length are never shared. -->
+    <changeSet id="152-node-model-shares" author="logos">
+        <preConditions onFail="MARK_RAN">
+            <not><tableExists tableName="node_model_shares"/></not>
+        </preConditions>
+        <sql><![CDATA[
+            CREATE TABLE node_model_shares (
+                source_provider_id INTEGER NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+                model_name TEXT NOT NULL,
+                target_provider_id INTEGER NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+                state TEXT NOT NULL CHECK (state IN ('shared', 'excluded')),
+                updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (source_provider_id, model_name, target_provider_id),
+                CHECK (source_provider_id <> target_provider_id)
+            );
+            CREATE INDEX idx_node_model_shares_target ON node_model_shares (target_provider_id);
+        ]]></sql>
+        <rollback>
+            <sql>DROP TABLE IF EXISTS node_model_shares;</sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

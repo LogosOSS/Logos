@@ -150,4 +150,72 @@ class OrchestratorWorkerAdminClientNodeConfigTest {
         assertThat(sentTo("http://orchestrator/internal/logosnode/node_settings/replace").getBody())
             .doesNotContainKey("user_id");
     }
+
+    @Test
+    void listingTheSharesSendsTheProviderAndTheModel() {
+        client.nodeConfigShares(7, "org/a");
+
+        assertThat(sentTo("http://orchestrator/internal/logosnode/node_config/shares").getBody())
+            .isEqualTo(Map.of("provider_id", 7, "model", "org/a"));
+    }
+
+    @Test
+    void sharingSendsTheTargetsAndTheAuthor() {
+        client.nodeConfigShareAdd(7, 42, "org/a", List.of(8, 9));
+
+        HttpEntity<Map<String, Object>> request = sentTo("http://orchestrator/internal/logosnode/node_config/share_add");
+        assertThat(request.getBody())
+            .containsEntry("provider_id", 7)
+            .containsEntry("user_id", 42)
+            .containsEntry("model", "org/a")
+            .containsEntry("targets", List.of(8, 9));
+        assertThat(request.getHeaders().getFirst("Authorization")).isEqualTo("Bearer secret");
+    }
+
+    @Test
+    void sharingWithoutAnAuthorLeavesTheUserOut() {
+        client.nodeConfigShareAdd(7, null, "org/a", List.of(8));
+
+        assertThat(sentTo("http://orchestrator/internal/logosnode/node_config/share_add").getBody())
+            .doesNotContainKey("user_id");
+    }
+
+    @Test
+    void removingANodeSendsTheTargetAndWhetherToDisconnect() {
+        client.nodeConfigShareRemove(7, 42, "org/a", 8, true);
+
+        assertThat(sentTo("http://orchestrator/internal/logosnode/node_config/share_remove").getBody())
+            .containsEntry("provider_id", 7)
+            .containsEntry("user_id", 42)
+            .containsEntry("model", "org/a")
+            .containsEntry("target", 8)
+            .containsEntry("disconnect", true);
+    }
+
+    @Test
+    void removingANodeWithoutAnAuthorLeavesTheUserOut() {
+        client.nodeConfigShareRemove(7, null, "org/a", 8, false);
+
+        assertThat(sentTo("http://orchestrator/internal/logosnode/node_config/share_remove").getBody())
+            .doesNotContainKey("user_id")
+            .containsEntry("disconnect", false);
+    }
+
+    @Test
+    void updatingTheSharedNodesSendsTheModelAndTheAuthor() {
+        client.nodeConfigShareApply(7, 42, "org/a");
+
+        assertThat(sentTo("http://orchestrator/internal/logosnode/node_config/share_apply").getBody())
+            .containsEntry("provider_id", 7)
+            .containsEntry("user_id", 42)
+            .containsEntry("model", "org/a");
+    }
+
+    @Test
+    void updatingTheSharedNodesWithoutAnAuthorLeavesTheUserOut() {
+        client.nodeConfigShareApply(7, null, "org/a");
+
+        assertThat(sentTo("http://orchestrator/internal/logosnode/node_config/share_apply").getBody())
+            .doesNotContainKey("user_id");
+    }
 }

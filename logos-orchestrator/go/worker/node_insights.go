@@ -29,11 +29,15 @@ type insightData struct {
 	catalog     map[string]int64
 	profiles    map[string]insightProfile
 	calibrating bool
+	platform    string // the platform stored last: cuda, metal or empty
 }
 
 func (p Postgres) insights(ctx context.Context, id int64, extra []string) (insightData, error) {
 	out := insightData{sources: map[string]string{}, catalog: map[string]int64{}, profiles: map[string]insightProfile{}}
 	if e := p.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM maintenance_calibration WHERE provider_id=$1)`, id).Scan(&out.calibrating); e != nil {
+		return out, e
+	}
+	if e := p.DB.QueryRowContext(ctx, `SELECT coalesce(node_platform,'') FROM providers WHERE id=$1`, id).Scan(&out.platform); e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return out, e
 	}
 	values, e := (profiles.Store{DB: p.DB}).Load(ctx, id, nil)
@@ -221,6 +225,18 @@ func (p insightProfile) view() map[string]any {
 	}
 	return map[string]any{"status": status, "reason": reason, "calibrated_at": p.at, "stale": status == "outdated", "context_limit": v["max_context_length"], "results": results}
 }
+
+// deviceModeOf is the platform the worker reports: nvidia, metal, derived or none.
+func deviceModeOf(rt map[string]json.RawMessage) any {
+	var devices struct {
+		Mode string `json:"mode"`
+	}
+	if json.Unmarshal(rt["devices"], &devices) != nil || devices.Mode == "" {
+		return nil
+	}
+	return devices.Mode
+}
+
 func gpuInsights(rt map[string]json.RawMessage) []map[string]any {
 	var devices struct {
 		Devices []map[string]any `json:"devices"`
@@ -388,5 +404,5 @@ func (o Operations) nodeInsights(w http.ResponseWriter, q *http.Request) {
 		}
 		models = append(models, out)
 	}
-	writeJSON(w, 200, map[string]any{"provider_id": id, "worker": map[string]any{"online": online, "supports_actions": supports, "config_revision": cfg.Revision}, "gpus": gpuInsights(rt), "models": models})
+	writeJSON(w, 200, map[string]any{"provider_id": id, "worker": map[string]any{"online": online, "supports_actions": supports, "config_revision": cfg.Revision, "device_mode": deviceModeOf(rt), "platform": platformFor(rt, state.platform)}, "gpus": gpuInsights(rt), "models": models})
 }

@@ -92,4 +92,45 @@ describe('ProviderManagementService node configuration', () => {
 
     expect(await result).toEqual({ provider_id: 4, settings_revision: 3 });
   });
+
+  it('lists the nodes that share the configuration of a model', async () => {
+    const result = service.getNodeShares(4, 'org/a');
+    const request = http.expectOne('/api/logosdb/node_config/shares');
+    expect(request.request.body).toEqual({ provider_id: 4, model: 'org/a' });
+    request.flush({ provider_id: 4, model: 'org/a', proven: true, reason: '', nodes: [] });
+
+    expect((await result).proven).toBe(true);
+  });
+
+  it('gives the configuration of a model to nodes', async () => {
+    const result = service.addNodeShares(4, 'org/a', [8, 9]);
+    const request = http.expectOne('/api/logosdb/node_config/share_add');
+    expect(request.request.body).toEqual({ provider_id: 4, model: 'org/a', targets: [8, 9] });
+    request.flush({ results: [{ provider_id: 8, ok: true }, { provider_id: 9, ok: false, error: 'not connected' }] });
+
+    expect((await result).results).toHaveLength(2);
+  });
+
+  it('removes a node from the sharing, and disconnects the model only when asked to', async () => {
+    const plain = service.removeNodeShare(4, 'org/a', 8);
+    const first = http.expectOne('/api/logosdb/node_config/share_remove');
+    expect(first.request.body).toEqual({ provider_id: 4, model: 'org/a', target: 8, disconnect: false });
+    first.flush({});
+    await plain;
+
+    const withDisconnect = service.removeNodeShare(4, 'org/a', 8, true);
+    const second = http.expectOne('/api/logosdb/node_config/share_remove');
+    expect(second.request.body).toEqual({ provider_id: 4, model: 'org/a', target: 8, disconnect: true });
+    second.flush({});
+    await withDisconnect;
+  });
+
+  it('gives the current configuration to the nodes that took it', async () => {
+    const result = service.applyNodeShares(4, 'org/a');
+    const request = http.expectOne('/api/logosdb/node_config/share_apply');
+    expect(request.request.body).toEqual({ provider_id: 4, model: 'org/a' });
+    request.flush({ results: [{ provider_id: 8, ok: true }] });
+
+    expect((await result).results[0].ok).toBe(true);
+  });
 });

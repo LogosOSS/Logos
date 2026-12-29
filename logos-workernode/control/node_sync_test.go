@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"logos.local/worker/device"
 	"logos.local/worker/settings"
@@ -132,6 +133,122 @@ func TestRevisionsAreQueuedDuringCalibrationAndRemovedSettingsRestoreYAML(t *tes
 	}
 }
 
+func TestPerformanceScoreAppliesLiveAndFallsBackToYAML(t *testing.T) {
+	e := newLaneEngine(settings.Defaults())
+	push := func(rev int, values map[string]any) map[string]any {
+		t.Helper()
+		r, ok, err := e.syncCommand(t.Context(), "sync_node_settings", map[string]any{"revision": rev, "settings": values})
+		if !ok || err != nil {
+			t.Fatal(r, ok, err)
+		}
+		return r.(map[string]any)
+	}
+	r := push(1, map[string]any{"gpu_performance_score": 40})
+	if e.cfg.Worker.Performance != 40 || r["restart_needed"] != nil && len(r["restart_needed"].([]string)) != 0 {
+		t.Fatal(e.cfg.Worker.Performance, r)
+	}
+	push(2, map[string]any{"gpu_performance_score": 0})
+	if e.cfg.Worker.Performance != 40 {
+		t.Fatal("an unusable score must leave the current value", e.cfg.Worker.Performance)
+	}
+	push(3, map[string]any{"gpu_performance_score": 20})
+	push(4, map[string]any{})
+	if e.cfg.Worker.Performance != 100 {
+		t.Fatal(e.cfg.Worker.Performance)
+	}
+}
+
+func TestLogosIntervalsNeedARestartAndReturnToYAML(t *testing.T) {
+	e := newLaneEngine(settings.Defaults())
+	push := func(rev int, values map[string]any) map[string]any {
+		t.Helper()
+		r, ok, err := e.syncCommand(t.Context(), "sync_node_settings", map[string]any{"revision": rev, "settings": values})
+		if !ok || err != nil {
+			t.Fatal(r, ok, err)
+		}
+		return r.(map[string]any)
+	}
+	r := push(1, map[string]any{"heartbeat_interval_seconds": 10, "reconnect_backoff_seconds": 6, "status_refresh_interval_seconds": 30, "vllm_metrics_interval_seconds": 45})
+	l := e.cfg.Logos
+	if l.Heartbeat != 10 || l.Reconnect != 6 || l.Refresh != 30 || l.Metrics != 45 {
+		t.Fatal(l)
+	}
+	want := []string{"heartbeat_interval_seconds", "reconnect_backoff_seconds", "status_refresh_interval_seconds", "vllm_metrics_interval_seconds"}
+	if !reflect.DeepEqual(r["restart_needed"], want) {
+		t.Fatal(r["restart_needed"])
+	}
+	push(2, map[string]any{"heartbeat_interval_seconds": 16, "reconnect_backoff_seconds": 0})
+	l = e.cfg.Logos
+	if l.Heartbeat != 10 || l.Reconnect != 6 || l.Refresh != 15 || l.Metrics != 15 {
+		t.Fatal("unusable values keep the current setting and missing keys return to the YAML value", l)
+	}
+}
+
+func TestPrefetchFlagAppliesAtOnceAndReturnsToYAML(t *testing.T) {
+	e := newLaneEngine(settings.Defaults())
+	push := func(rev int, values map[string]any) map[string]any {
+		t.Helper()
+		r, ok, err := e.syncCommand(t.Context(), "sync_node_settings", map[string]any{"revision": rev, "settings": values})
+		if !ok || err != nil {
+			t.Fatal(r, ok, err)
+		}
+		return r.(map[string]any)
+	}
+	r := push(1, map[string]any{"prefetch_missing_models": false})
+	if e.cfg.Worker.Prefetch || r["restart_needed"] != nil && len(r["restart_needed"].([]string)) != 0 {
+		t.Fatal(e.cfg.Worker.Prefetch, r)
+	}
+	push(2, map[string]any{"prefetch_missing_models": "no"})
+	if e.cfg.Worker.Prefetch {
+		t.Fatal("a value that is not a boolean must leave the setting as it is")
+	}
+	push(3, map[string]any{})
+	if !e.cfg.Worker.Prefetch {
+		t.Fatal("removing the setting must bring back the YAML value")
+	}
+}
+
+func TestEngineSettingsApplyNormalizeAndReturnToYAML(t *testing.T) {
+	e := newLaneEngine(settings.Defaults())
+	push := func(rev int, values map[string]any) map[string]any {
+		t.Helper()
+		r, ok, err := e.syncCommand(t.Context(), "sync_node_settings", map[string]any{"revision": rev, "settings": values})
+		if !ok || err != nil {
+			t.Fatal(r, ok, err)
+		}
+		return r.(map[string]any)
+	}
+	v := &e.cfg.Engines.VLLM
+	r := push(1, map[string]any{
+		"disable_sleep_mode": true, "nccl_p2p_available": true, "sharded_checkpoint_enabled": false,
+		"sharded_checkpoint_convert_on_spawn": false, "flashinfer_loglevel": 5,
+		"sharded_checkpoint_min_tensor_parallel_size": 4, "sharded_checkpoint_max_file_size_bytes": float64(1 << 30),
+		"nccl_debug": " info ", "nccl_debug_subsys": "init, coll", "allowed_media_domains": []any{"Media.Example.com", "media.example.com"},
+	})
+	if !v.DisableSleep || !v.NCCLP2P || v.Shard || v.ConvertOnSpawn || v.FlashinferLogLevel != 5 || v.ShardMinTP != 4 || v.ShardBytes != 1<<30 {
+		t.Fatal(*v)
+	}
+	if v.NCCLDebug != "INFO" || v.NCCLSubsystem != "INIT,COLL" || !reflect.DeepEqual(v.Domains, []string{"media.example.com"}) {
+		t.Fatal(v.NCCLDebug, v.NCCLSubsystem, v.Domains)
+	}
+	if !reflect.DeepEqual(r["restart_needed"], []string{"allowed_media_domains"}) {
+		t.Fatal(r["restart_needed"])
+	}
+	push(2, map[string]any{
+		"disable_sleep_mode": true, "nccl_p2p_available": true, "sharded_checkpoint_enabled": false,
+		"sharded_checkpoint_convert_on_spawn": false, "flashinfer_loglevel": 11, "sharded_checkpoint_min_tensor_parallel_size": 1,
+		"nccl_debug": "LOUD", "nccl_debug_subsys": "INIT,NOPE", "allowed_media_domains": []any{"https://bad.example/x"},
+	})
+	if v.FlashinferLogLevel != 5 || v.ShardMinTP != 4 || v.NCCLDebug != "INFO" || v.NCCLSubsystem != "INIT,COLL" || !reflect.DeepEqual(v.Domains, []string{"media.example.com"}) {
+		t.Fatal("an unusable value must leave the current setting", *v)
+	}
+	push(3, map[string]any{})
+	d := settings.Defaults().Engines.VLLM
+	if v.DisableSleep != d.DisableSleep || v.NCCLP2P != d.NCCLP2P || v.Shard != d.Shard || v.FlashinferLogLevel != d.FlashinferLogLevel || v.ShardBytes != d.ShardBytes || v.NCCLDebug != d.NCCLDebug || len(v.Domains) != 0 {
+		t.Fatal("removed settings must bring back the YAML values", *v)
+	}
+}
+
 func TestProfileSyncRefreshesFlagsKeepsNewerLocalMeasurement(t *testing.T) {
 	e := newLaneEngine(settings.Defaults())
 	e.cfg.Logos.Configured = []string{"m"}
@@ -199,5 +316,31 @@ func TestRemovingProfileOverrideRestoresCurrentCoreMeasurement(t *testing.T) {
 	v, _ := nodeInt(e.profiles["m"]["base_residency_mb"])
 	if result.(map[string]any)["applied"] != true || v != 44 || e.profiles["m"]["residency_source"] != "calibrated" {
 		t.Fatal(e.profiles, result)
+	}
+}
+
+func TestTheBridgeTakesTheIntervalsAndMediaHostsThatLogosStores(t *testing.T) {
+	c, err := settings.Decode([]byte("logos:\n  enabled: true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newLaneEngine(c)
+	defer e.Close()
+	e.mu.Lock()
+	e.applySettingsLocked(map[string]any{
+		"heartbeat_interval_seconds":      7,
+		"reconnect_backoff_seconds":       11,
+		"status_refresh_interval_seconds": 13,
+		"vllm_metrics_interval_seconds":   17,
+		"allowed_media_domains":           []any{"media.example.com"},
+	}, 3)
+	e.mu.Unlock()
+
+	got := bridgeSettingsFrom(e, bridgeConfig{URL: "u", Key: "k", Heartbeat: time.Second})
+	if got.Heartbeat != 7*time.Second || got.Reconnect != 11*time.Second || got.Refresh != 13*time.Second || got.Metrics != 17*time.Second {
+		t.Fatal("the intervals come from the stored settings", got)
+	}
+	if !slices.Equal(got.AllowedMediaDomains, []string{"media.example.com"}) || got.URL != "u" || got.Key != "k" {
+		t.Fatal("the media hosts come from the stored settings and the rest stays", got)
 	}
 }

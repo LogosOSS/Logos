@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 
 	"regexp"
 	"strconv"
@@ -120,6 +121,7 @@ func run(parent context.Context, c settings.Config) error {
 	if err := e.syncBootstrap(ctx, bcfg); err != nil {
 		return err
 	}
+	bcfg = bridgeSettingsFrom(e, bcfg)
 	e.warmupKernels(ctx)
 	e.initRAMCache()
 	wg.Go(func() { e.ramLoop(ctx) })
@@ -173,4 +175,18 @@ func main() {
 		log.Print(err)
 		os.Exit(1)
 	}
+}
+
+// bridgeSettingsFrom takes the connection intervals and the media hosts from the settings that the engine holds after the
+// bootstrap, so that the values that Logos stores reach the bridge and not only the values of config.yml.
+func bridgeSettingsFrom(e *laneEngine, bcfg bridgeConfig) bridgeConfig {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	seconds := func(n int) time.Duration { return time.Duration(n) * time.Second }
+	bcfg.AllowedMediaDomains = slices.Clone(e.cfg.Engines.VLLM.Domains)
+	bcfg.Heartbeat = seconds(e.cfg.Logos.Heartbeat)
+	bcfg.Refresh = seconds(e.cfg.Logos.Refresh)
+	bcfg.Metrics = seconds(e.cfg.Logos.Metrics)
+	bcfg.Reconnect = seconds(e.cfg.Logos.Reconnect)
+	return bcfg
 }
