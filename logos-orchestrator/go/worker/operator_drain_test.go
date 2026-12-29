@@ -415,9 +415,19 @@ func TestManualSleepIsIndependentOfDrain(t *testing.T) {
 		call := operatorRequest(p.ctx, Operations{Registry: p.r, Store: p.store, Secret: "ops"})
 		sleep := func() { p.done <- call("lanes/sleep", `{"provider_id":7,"lane_id":"main"}`) }
 		go sleep()
+		if w := <-p.done; w.Code != 409 || !strings.Contains(w.Body.String(), "host RAM") || len(p.store.events) != 0 || p.blocked() {
+			t.Fatal("unsafe sleep should leave the lane running", w.Code, w.Body)
+		}
+		p.data["host_memory"].(map[string]any)["available_mb"] = 39096
+		p.report()
+		go sleep()
 		var cmd operatorCommand
 		if err := wsjson.Read(p.ctx, p.peer, &cmd); err != nil || cmd.Action != "sleep_lane" || cmd.Params["level"] != 1.0 || cmd.Params["mode"] != "wait" || cmd.Params["lane_id"] != "main" {
 			t.Fatal(cmd, err)
+		}
+		go sleep()
+		if w := <-p.done; w.Code != 409 || !p.blocked() {
+			t.Fatal("allowed concurrent sleep", w.Code, w.Body)
 		}
 		if err := p.r.receive(p.s, Frame{Type: "command_result", ID: cmd.ID, Success: true, Result: json.RawMessage(`{"lane_id":"main"}`)}); err != nil {
 			t.Fatal(err)
@@ -425,8 +435,15 @@ func TestManualSleepIsIndependentOfDrain(t *testing.T) {
 		if w := <-p.done; w.Code != 200 || !strings.Contains(w.Body.String(), `"lane_id":"main"`) {
 			t.Fatal(w.Code, w.Body)
 		}
+		if !p.blocked() {
+			t.Fatal("released the reservation before a fresh status")
+		}
 		p.lane()["sleep_state"] = " Unsupported "
 		p.report()
+		synctest.Wait()
+		if p.blocked() {
+			t.Fatal("sleep reservation leaked")
+		}
 		go sleep()
 		if w := <-p.done; w.Code != 409 || !strings.Contains(w.Body.String(), "enable_sleep_mode") || len(p.store.events) != 0 {
 			t.Fatal(w.Code, w.Body)

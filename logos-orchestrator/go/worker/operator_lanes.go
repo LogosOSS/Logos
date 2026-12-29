@@ -86,7 +86,7 @@ func (o Operations) laneCall(w http.ResponseWriter, r *http.Request, action stri
 		if action == "sleep_lane" {
 			params["level"], params["mode"] = 1, "wait"
 		}
-		reply, e = o.Registry.commandGuarded(ctx, id, action, params, s, func() bool { return !o.Registry.benchmarkLaneHeld(s, lane) })
+		reply, e = o.Registry.adminLaneCommand(ctx, s, action, params, func() bool { return !o.Registry.benchmarkLaneHeld(s, lane) })
 	}
 	if errors.Is(e, ErrOffline) || errors.Is(e, ErrStale) {
 		laneConnectionError(w, action, e)
@@ -131,6 +131,10 @@ func (o Operations) commandResponse(w http.ResponseWriter, f Frame, e error) {
 		return
 	}
 	if !f.Success {
+		if f.Reason == hostRAMPressure || f.Reason == sleepConflict {
+			opError(w, 409, f.Error)
+			return
+		}
 		opError(w, 502, f.Error)
 		return
 	}

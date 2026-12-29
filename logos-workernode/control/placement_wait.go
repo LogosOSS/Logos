@@ -37,8 +37,8 @@ func (e *laneEngine) claim(ctx context.Context, request laneStart, static bool, 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for {
-		if ctx.Err() != nil {
-			return nil, lane.Launch{}, ctx.Err()
+		if err := e.waitForSleepLocked(ctx); err != nil {
+			return nil, lane.Launch{}, err
 		}
 		l, launch, err := e.claimLocked(request, static, budget, replacing)
 		if !errors.Is(err, errGPUTransition) {

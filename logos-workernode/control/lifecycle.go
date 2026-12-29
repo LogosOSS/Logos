@@ -206,8 +206,6 @@ func (e *laneEngine) claimLocked(request laneStart, static bool, budget *budgetO
 	if e.ram != nil {
 		if _, ok := e.ram.entries[c.Model]; ok {
 			l.ramHome = e.ram.home
-			launch.Env["HF_HOME"] = l.ramHome
-			launch.Env["HF_HUB_CACHE"] = filepath.Join(l.ramHome, "hub")
 		}
 	}
 	if c.Engine.Sleep {
@@ -256,6 +254,16 @@ func (e *laneEngine) spawn(ctx context.Context, c laneStart, static bool, budget
 			launch.Args = slices.Insert(launch.Args, 3, "--load-format", "sharded_state", "--served-model-name", c.Model)
 		}
 	}
+	if l.ramHome != "" {
+		// The RAM copy can predate a variant change. Never download a
+		// missing folder into tmpfs outside its admission budget.
+		hub := filepath.Join(l.ramHome, "hub")
+		source := parseModelSource(launch.Args)
+		if source.subfolder == "" || cachedSubfolder(hub, l.config.Model, source) != "" {
+			launch.Env["HF_HOME"] = l.ramHome
+			launch.Env["HF_HUB_CACHE"] = hub
+		}
+	}
 	if err := expandModelPath(ctx, l.config, &launch); err != nil {
 		e.mu.Lock()
 		abandon()
@@ -275,14 +283,15 @@ func (e *laneEngine) spawn(ctx context.Context, c laneStart, static bool, budget
 	}
 	cmd.Env = env
 	e.mu.Lock()
-	if ctx.Err() != nil {
-		abandon()
-		close(l.done)
-		e.mu.Unlock()
-		return nil, ctx.Err()
+	// A sleep may have moved weights to RAM while the cache was prepared.
+	if err = e.waitForSleepLocked(ctx); err == nil {
+		err = e.checkAdditionalLoadLocked(l)
 	}
 	// A pending launch may outlive its approval while preparing the cache.
-	if _, err = e.modelSourceLocked(l.config.Model, l.config.Engine.Args); err == nil {
+	if err == nil {
+		_, err = e.modelSourceLocked(l.config.Model, l.config.Engine.Args)
+	}
+	if err == nil {
 		err = cmd.Start()
 	}
 	if err != nil {
@@ -508,10 +517,9 @@ func (e *laneEngine) sleepWake(ctx context.Context, id string, wake bool, p map[
 		}
 		endpoint = "/sleep?" + url.Values{"mode": []string{mode}, "level": []string{strconv.Itoa(level)}}.Encode()
 		target, event = "sleeping", "slept"
-		e.mu.Lock()
-		l.transition = "falling_asleep"
-		e.changedLocked()
-		e.mu.Unlock()
+		if err := e.prepareSleep(ctx, l, level); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := localGet(ctx, l.port, http.MethodPost, endpoint, 2*time.Minute); err != nil {
 		if errors.Is(err, errWakeOOM) {

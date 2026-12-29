@@ -74,6 +74,7 @@ type laneEngine struct {
 	modelQueue                             []string
 	fetchingModel                          string
 	health                                 device.LiveHealth
+	hostMemory                             func() map[string]any
 	hfMetadata                             metadataCache
 	calSession                             *activeCalibration
 	reserved                               []int
@@ -100,7 +101,7 @@ type laneEngine struct {
 
 func newLaneEngine(c settings.Config) *laneEngine {
 	gpu := device.NewNvidia()
-	return &laneEngine{served: map[string]int{}, rejected: map[sharedCalibration]bool{}, health: gpu.LiveHealth(), modelWake: make(chan struct{}, 1), cfg: c, profiles: map[string]map[string]any{}, settingsBaseline: map[string]any{}, gpu: gpu, started: time.Now().UTC(), lanes: map[string]*managedLane{}, changed: make(chan struct{}), events: []map[string]any{}}
+	return &laneEngine{served: map[string]int{}, rejected: map[sharedCalibration]bool{}, health: gpu.LiveHealth(), hostMemory: device.HostMemory, modelWake: make(chan struct{}, 1), cfg: c, profiles: map[string]map[string]any{}, settingsBaseline: map[string]any{}, gpu: gpu, started: time.Now().UTC(), lanes: map[string]*managedLane{}, changed: make(chan struct{}), events: []map[string]any{}}
 }
 func (e *laneEngine) broadcastLocked() {
 	if e.changed != nil {

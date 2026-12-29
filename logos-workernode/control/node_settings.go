@@ -53,7 +53,7 @@ func nodeSetting(key string, v any) (any, bool) {
 	switch key {
 	case "global_extra_args":
 		args, ok := textList(v)
-		if source := parseModelSource(args); source.trust || source.invalid {
+		if source := parseModelSource(args); source.trust || source.subfolder != "" || source.validate() != nil {
 			return nil, false
 		}
 		for _, arg := range args {

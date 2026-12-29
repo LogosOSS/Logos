@@ -68,11 +68,13 @@ type coldGPU struct {
 	headroom, free float64
 }
 type coldLane struct {
-	VRAM         float64        `json:"effective_vram_mb"`
-	Host         float64        `json:"host_ram_mb"`
-	SleepEnabled bool           `json:"sleep_mode_enabled"`
-	Static       bool           `json:"is_static"`
-	Config       map[string]any `json:"lane_config"`
+	VRAM         float64         `json:"effective_vram_mb"`
+	Host         float64         `json:"host_ram_mb"`
+	ColdSeconds  json.RawMessage `json:"last_cold_load_s"`
+	LastWake     json.RawMessage `json:"last_wake_from_sleep_s"`
+	SleepEnabled bool            `json:"sleep_mode_enabled"`
+	Static       bool            `json:"is_static"`
+	Config       map[string]any  `json:"lane_config"`
 	laneTelemetry
 	GPUs      string `json:"gpu_devices"`
 	Effective string `json:"effective_gpu_devices"`

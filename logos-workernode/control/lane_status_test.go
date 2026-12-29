@@ -13,6 +13,7 @@ import (
 
 func observedTestLane() (*laneEngine, *managedLane) {
 	e := newLaneEngine(settings.Defaults())
+	e.hostMemory = testHostMemory
 	l := &managedLane{config: lane.Config{Model: "m"}, process: &exec.Cmd{Process: &os.Process{Pid: 2147483640}}, state: "loaded", sleeping: "awake"}
 	l.config.Engine.Sleep = true
 	e.lanes["m"] = l

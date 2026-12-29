@@ -213,18 +213,27 @@ func probeHostRAM(p map[string]any, tp int) float64 {
 }
 
 func (e *laneEngine) hostRAMForLoadLocked(name string, tp int) float64 {
+	return e.profileHostRAMLocked(name, tp, 0)
+}
+
+func (e *laneEngine) profileHostRAMLocked(name string, tp int, beforeSleep float64) float64 {
 	p := e.profiles[name]
 	if value, set := effectiveOverrides(&e.cfg, name)["host_ram_mb"]; set {
 		if mb, ok := finiteNumber(value); ok {
-			return max(0, mb)
+			return max(beforeSleep, mb)
 		}
 	}
+	probe := probeHostRAM(p, tp)
+	resident, _ := nodeInt(p["host_resident_bytes"])
+	shards := float64(max(0, resident)) / mib
+	if beforeSleep > 0 {
+		return max(beforeSleep, probe, shards)
+	}
 	mb, _ := finiteNumber(p["host_ram_mb"])
-	if measured := max(mb, probeHostRAM(p, tp)); measured > 0 {
+	if measured := max(mb, probe); measured > 0 {
 		return measured
 	}
-	resident, _ := nodeInt(p["host_resident_bytes"])
-	return float64(max(0, resident)) / mib
+	return shards
 }
 
 func importHostRAM(p map[string]any) {
@@ -336,12 +345,21 @@ func (e *laneEngine) syncProfilesLocked(rows map[string]any) []string {
 	return changed
 }
 
+func entrySource(entry settings.ModelEntry) modelSource {
+	args, _ := textList(modelPlan(entry, nil)["extra_args"])
+	return parseModelSource(args)
+}
+
 func (e *laneEngine) applyConfigLocked(entries []settings.ModelEntry, revision int, boot bool) {
 	// Keep the received entries as calibration input. Only the serving copy
 	// receives derived KV budgets and normalized fields.
 	prior := map[string]map[string]any{}
 	for name := range e.profiles {
 		prior[name] = effectiveOverrides(&e.cfg, name)
+	}
+	previous := map[string]modelSource{}
+	for _, entry := range e.cfg.Entries {
+		previous[entry.Name] = entrySource(entry)
 	}
 	e.cfg.Entries = entries
 	caps := map[string]map[string]any{}
@@ -376,13 +394,22 @@ func (e *laneEngine) applyConfigLocked(entries []settings.ModelEntry, revision i
 		}
 	}
 	if !boot {
-		var added []string
-		for _, name := range names {
-			if !slices.Contains(e.cfg.Logos.Configured, name) {
-				added = append(added, name)
+		var fetch []string
+		for _, entry := range entries {
+			// A folder can be selected after connecting the repository.
+			old, present := previous[entry.Name]
+			next := entrySource(entry)
+			changed := old.subfolder != next.subfolder || next.subfolder != "" && old.revision != next.revision
+			if !present || changed {
+				fetch = append(fetch, entry.Name)
+			}
+			if p := e.profiles[entry.Name]; present && changed && p != nil {
+				p["calibration_stale"] = true
+				delete(p, "calibration_unsupported")
+				delete(p, "calibration_unsupported_reason")
 			}
 		}
-		e.enqueueModelsLocked(added)
+		e.enqueueModelsLocked(fetch)
 	}
 	e.cfg.Logos.Configured = names
 	e.cfg.Logos.Overrides = caps

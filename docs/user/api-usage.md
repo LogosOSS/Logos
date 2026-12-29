@@ -24,29 +24,58 @@ curl https://logos.aet.cit.tum.de/v1/chat/completions \
 
 ## Web search in OpenClient
 
-Use the Logos server URL with the suffix `/v1` in OpenClient.
-Logos also accepts the extra `/v1` that OpenClient adds to the search paths.
+Use `https://logos.example/openai` as the **Server URL** in OpenClient. Replace `logos.example` with your Logos host.
+If the URL ends in `/v1` or `/openai/v1`, replace that suffix with `/openai`.
+OpenClient adds `v1/` to search paths but uses `models` and `chat/completions` directly.
+With an extra `/v1`, chat can work while search returns HTTP 404.
 
-1. Select a chat model that supports function calls.
-2. In **Settings**, go to **Web Search** and select **Load Available Tools**.
-3. Select `logos-search`.
-4. Start a new chat and enable web search.
+1. In **Settings**, enter the **Server URL** and your Logos API key.
+2. Select **Save**.
+3. Under **Web Search**, select **Load Available Tools** or **Refresh Tools**.
+4. Make sure that **Search Tool** shows `logos-search`.
+5. Select a chat model that supports function calls.
+6. Start a new chat and enable web search.
 
-OpenClient reads the model capabilities from `GET /v1/model/info`.
+OpenClient reads the model capabilities from `GET /openai/model/info`.
 If automatic detection misses a capability, open the model settings and disable **Automatic capabilities**.
 Select **Tools** for function calls and **Vision** for image input if the model supports these features.
 Start a new chat after you change the settings.
 
 Logos sends the search query to DuckDuckGo. Each request requires a Logos API key.
 
-| Request | Result |
-| --- | --- |
-| `GET /v1/search/tools` | List of search tools with the tool name and search provider |
-| `POST /v1/search/logos-search` | Search results with a title, URL and text excerpt for each page |
+| OpenClient request | Equivalent API request | Result |
+| --- | --- | --- |
+| `GET /openai/v1/search/tools` | `GET /v1/search/tools` | List of search tools with the tool name and search provider |
+| `POST /openai/v1/search/logos-search` | `POST /v1/search/logos-search` | Search results with a title, URL and text excerpt for each page |
 
 Send a JSON body such as `{"query":"solar eclipse","max_results":5}`.
 The query can contain 1 to 500 characters. The result limit is 1 to 20, with a default of 10.
 Logos returns up to 10 results from the search provider.
+
+## Web search in Chatbox
+
+Use `POST /v1/search/chat/completions` to let a chat model search the web through Logos.
+The standard `/v1/chat/completions` path does not add this tool.
+For the web application, the Logos administrator must permit the Chatbox origin in the CORS settings.
+
+1. In Chatbox, open **Settings** → **Model Provider** → **Add** → **Add Custom Provider**.
+2. Select **OpenAI API Compatible**.
+3. Enter your Logos API key in **API Key**.
+4. Set **API Host** to `https://logos.example/v1`. Replace `logos.example` with your Logos host.
+5. Set **API Path** to `/search/chat/completions`.
+6. Select **Fetch** and add a model that supports function calls.
+7. Select **Check** and confirm the test results.
+8. Leave **Web Search** off in Chatbox. This switch uses a separate search service.
+9. Start a new chat and select the model.
+
+The model can request 1 search per API request. Logos sends the model's query to DuckDuckGo.
+The query can contain text from the conversation. Use this path only for public information.
+To prevent a separate request for each chat title, disable **Settings** → **Chat** → **Auto-Generate Chat Titles**.
+
+Logos waits for the first model response before it sends data to the client.
+If the model requests a search, Logos sends the results to the model in a second request.
+Both model requests count toward your usage. The response reports token counts for the last model request.
+To disable the Logos search tool, change **API Path** to `/chat/completions`.
 
 ## Reusing answers to similar questions
 

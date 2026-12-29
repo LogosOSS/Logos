@@ -140,11 +140,13 @@ func (r *Registry) tryReclaim(s *session, target string, p *placement, victims [
 		summary.Devices = slices.Clone(p.summary.Devices)
 		rows := slices.Clone(s.residency.rows)
 		var selected []reclaimStep
+		var sleepMB float64
 		for _, v := range victims {
 			l := v.lane
 			cmd := "sleep_lane"
 			freed := l.VRAM - s.residency.profiles[l.Model].Residual
-			if !l.SleepEnabled || l.Sleep == "sleeping" || !canSleep(s, l, 1) || allowDelete {
+			available, required, known := s.sleepBudget(l, 1)
+			if !l.SleepEnabled || l.Sleep == "sleeping" || known && available < required+sleepMB || allowDelete {
 				if !allowDelete || l.Static || !assumeWaiting && !r.mayStopIdle(s, v, target, now) {
 					continue
 				}
@@ -159,6 +161,9 @@ func (r *Registry) tryReclaim(s *session, target string, p *placement, victims [
 			if cmd == "delete_lane" {
 				rows = slices.DeleteFunc(rows, func(row coldLane) bool { return row.ID == l.ID })
 			} else {
+				// Budget each offload alongside the target, keeping one margin
+				// for the host. A fresh report confirms each actual transfer.
+				sleepMB += required - hostMarginMB
 				for i := range rows {
 					if rows[i].ID == l.ID {
 						rows[i].Sleep = "sleeping"
@@ -173,7 +178,7 @@ func (r *Registry) tryReclaim(s *session, target string, p *placement, victims [
 			step.action = a
 			selected = append(selected, step)
 			plan := availablePlacement(s.Runtime, summary, rows, target, p.profile, p.mem, false)
-			if plan != nil && hostFits(s.Runtime, plan.hostMB, s.pendingHost(target)) {
+			if plan != nil && hostFits(s.Runtime, plan.hostMB+sleepMB, summary.restoreHostMB()+s.pendingHost(target)) {
 				if !assumeWaiting && r.planner.mode == "demand" && !r.canLoadAfterReclaim(s, plan, now) {
 					return nil, true
 				}

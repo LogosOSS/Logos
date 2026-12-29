@@ -336,6 +336,9 @@ func (c Config) environment(w settings.Config, root, arch string) map[string]str
 	if c.Engine.Sleep || c.Engine.DevMode {
 		env["VLLM_SERVER_DEV_MODE"] = "1"
 	}
+	if endpoint, ok := c.Engine.Env["HF_ENDPOINT"]; ok && endpoint != env["HF_ENDPOINT"] {
+		delete(env, "HF_TOKEN")
+	}
 	maps.Copy(env, c.Engine.Env)
 	env["VLLM_MEDIA_URL_ALLOW_REDIRECTS"] = "0"
 	return env

@@ -111,7 +111,7 @@ func digest(value any) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(ca
 func modelPlan(entry settings.ModelEntry, global []string) map[string]any {
 	plan := map[string]any{"model": entry.Name}
 	for k, v := range entry.Capability {
-		if k != "nightly_prefix_caching" && k != "nightly_ngram" {
+		if k != "model" && k != "nightly_prefix_caching" && k != "nightly_ngram" && !strings.HasPrefix(k, "_") {
 			plan[k] = v
 		}
 	}

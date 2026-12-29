@@ -36,6 +36,9 @@ type placementCommand struct {
 func TestDemandRechecksPublishedCapacityAcrossTwoGPUs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := residentFixture()
+		const hostMB, offloadMB = 96000, 40000 - 500
+		host := f["host_memory"].(map[string]any)
+		host["available_mb"] = hostMB
 		f["gpu_devices"] = "0,1"
 		devices := f["devices"].(map[string]any)
 		devices["free_memory_mb"] = 11000
@@ -82,7 +85,8 @@ func TestDemandRechecksPublishedCapacityAcrossTwoGPUs(t *testing.T) {
 				l["runtime_state"], l["sleep_state"], l["effective_vram_mb"] = "sleeping", "sleeping", 500
 				gpus[j].(map[string]any)["memory_free_mb"] = 45000
 			}
-			devices["free_memory_mb"] = 11000 + (i+1)*39500
+			devices["free_memory_mb"] = 11000 + (i+1)*offloadMB
+			host["available_mb"] = hostMB - (i+1)*offloadMB
 			if err := r.receive(s, Frame{Type: "status", Runtime: coldRuntime(t, f)}); err != nil {
 				t.Fatal(err)
 			}

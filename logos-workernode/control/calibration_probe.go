@@ -71,7 +71,31 @@ func (e *laneEngine) budgetedProbe(measure measurePosition, check map[string]any
 		}
 		plan = maps.Clone(plan)
 		plan["_host_ram_mb"] = required
-		plan["_probe_hf_home"] = e.prepareProbeCache(ctx, name, required, memory, disk)
+		args, _ := textList(plan["extra_args"])
+		source := parseModelSource(args)
+		if source.subfolder != "" {
+			e.mu.Lock()
+			env := e.snapshotEnvLocked(plan["env_overrides"])
+			e.mu.Unlock()
+			folder, err := ensureSubfolder(ctx, name, source, env)
+			if err != nil {
+				return probeMeasurement{Result: map[string]any{
+					"success": false, "retryable_fatal_reason": "model-download",
+					"error": err.Error(), "tensor_parallel_size": tp, "gpu_devices": plan["gpu_devices"],
+				}}, nil
+			}
+			plan["_model_path"] = folder
+			plan["extra_args"] = withoutSubfolder(args)
+		}
+		home := e.prepareProbeCache(ctx, name, required, memory, disk)
+		if source.subfolder != "" && home != "" {
+			if cached := cachedSubfolder(filepath.Join(home, "hub"), name, source); cached != "" {
+				plan["_model_path"] = cached
+			} else {
+				home = ""
+			}
+		}
+		plan["_probe_hf_home"] = home
 		if err := ctx.Err(); err != nil {
 			return probeMeasurement{}, err
 		}
@@ -83,6 +107,15 @@ func (e *laneEngine) budgetedProbe(measure measurePosition, check map[string]any
 					"error":                fmt.Sprintf("Insufficient host RAM for calibration. Need %.0f MiB, only %.0f MiB available.", required, available),
 					"tensor_parallel_size": tp, "gpu_devices": plan["gpu_devices"],
 				}}, nil
+			}
+		}
+		// Check the original selector and pins again after a long download.
+		if source.trust {
+			e.mu.Lock()
+			_, err := e.modelSourceLocked(name, args)
+			e.mu.Unlock()
+			if err != nil {
+				return probeMeasurement{}, err
 			}
 		}
 		return measure(ctx, plan, level, p2p, dir)
